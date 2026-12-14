@@ -5,7 +5,7 @@ import {
 	RaiserOpcode, RaiserInstruction, TYPED_SLOTS, RaiserRegClass, RaiserRole, RaiserConvClass, regClassLetter, inRefFile, operandTagged,
 	opRole, opHasSite, siteArgCount, convTarget, convSource, raiserABC, raiserABx, SHAPED_SCALAR_SITE, SHAPED_BLOCK_SITE, placeKind
 } from "./bytecode";
-import { RaiserValue, RaiserValueKind, raiserBool } from "./value";
+import { RaiserValue, RaiserValueKind, raiserBool, raiserInt } from "./value";
 import { MemKind } from "./layout";
 
 const MAX_FIELD: int32 = 65535;
@@ -344,7 +344,7 @@ export function layoutRegisters(name: string, code: RaiserInstruction[], constan
 			const ca = inst.a < regCount ? classes[inst.a as int32] : RaiserRegClass.Dyn;
 			const cb = inst.b < regCount ? classes[inst.b as int32] : RaiserRegClass.Dyn;
 			if (inst.a >= regCount || inst.b >= regCount || ca != cb) throw new Error(`internal: Move at instruction ${pc} of ${name} copies R${inst.b} (${inst.b < regCount ? regClassLetter(cb) : "none"}) to R${inst.a} (${inst.a < regCount ? regClassLetter(ca) : "none"}) across register classes`);
-			op = inRefFile(ca) ? RaiserOpcode.MoveR : RaiserOpcode.MoveW;
+			op = ca == RaiserRegClass.Dyn ? RaiserOpcode.MoveD : inRefFile(ca) ? RaiserOpcode.MoveR : RaiserOpcode.MoveW;
 		}
 		if (op == RaiserOpcode.LoadSlot && inst.a < regCount && inst.slot < TYPED_SLOTS) op = typedSlot(op, classes[inst.a as int32], inst.place);
 		if (op == RaiserOpcode.StoreSlot && inst.c < regCount && inst.slot < TYPED_SLOTS) op = typedSlot(op, classes[inst.c as int32], inst.place);
@@ -372,7 +372,8 @@ export function layoutRegisters(name: string, code: RaiserInstruction[], constan
 		if (op == RaiserOpcode.LoadConst || op == RaiserOpcode.LoadConstW) {
 			const index = (inst.b * 256 + inst.c) as int32;
 			const dest = classes[inst.a as int32];
-			if (index < constants.length && (constantMask(constants[index]) & classBit(dest)) == 0) throw new Error(`internal: LoadConst at instruction ${pc} of ${name} loads a constant of value kind ${constants[index].kind} into R${inst.a}, a ${regClassLetter(dest)} register`);
+			if (index >= constants.length) throw new Error(`internal: LoadConst at instruction ${pc} of ${name} names constant K${index}, past the ${constants.length} the function holds`);
+			if ((constantMask(constants[index]) & classBit(dest)) == 0) throw new Error(`internal: LoadConst at instruction ${pc} of ${name} loads a constant of value kind ${constants[index].kind} into R${inst.a}, a ${regClassLetter(dest)} register`);
 		}
 		if (op == RaiserOpcode.Conv && (convDestMask(inst.c) & classBit(classes[inst.a as int32])) == 0) throw new Error(`internal: Conv at instruction ${pc} of ${name} writes R${inst.a}, a ${regClassLetter(classes[inst.a as int32])} register, where its target class needs ${maskText(convDestMask(inst.c))}`);
 		let c = fields[2];
@@ -435,6 +436,27 @@ function refusal(code: RaiserInstruction[], classes: RaiserRegClass[], inferred:
 		return (e as Error).message;
 	}
 	return "";
+}
+
+test "a Move of a Dyn pair lays out as MoveD, of a Ref pair as MoveR and of a Word pair as MoveW" {
+	const classes = [RaiserRegClass.Ref, RaiserRegClass.Ref, RaiserRegClass.Dyn, RaiserRegClass.Dyn, RaiserRegClass.Word, RaiserRegClass.Word];
+	const layout = layoutRegisters("moves", [raiserABC(RaiserOpcode.Move, 1, 0, 0), raiserABC(RaiserOpcode.Move, 3, 2, 0), raiserABC(RaiserOpcode.Move, 5, 4, 0)], [], 6, classes);
+	assert layout.code[0].op == RaiserOpcode.MoveR && layout.code[1].op == RaiserOpcode.MoveD && layout.code[2].op == RaiserOpcode.MoveW;
+	assert refusal([raiserABC(RaiserOpcode.MoveR, 1, 0, 0)], [RaiserRegClass.Dyn, RaiserRegClass.Dyn]).includes("a D register, where the opcode needs R");
+	assert refusal([raiserABC(RaiserOpcode.MoveD, 1, 0, 0)], [RaiserRegClass.Ref, RaiserRegClass.Ref]).includes("a R register, where the opcode needs D");
+}
+
+test "a LoadConst past the function's constants is refused with the instruction, one at the last constant is not" {
+	const word = [RaiserRegClass.Word];
+	let past = "";
+	try {
+		layoutRegisters("probe", [raiserABx(RaiserOpcode.LoadConst, 0, 1)], [raiserInt(7)], 1, word);
+	} catch (e) {
+		past = (e as Error).message;
+	}
+	assert past == "internal: LoadConst at instruction 0 of probe names constant K1, past the 1 the function holds", past;
+	const layout = layoutRegisters("probe", [raiserABx(RaiserOpcode.LoadConst, 0, 0)], [raiserInt(7)], 1, word);
+	assert layout.code[0].op == RaiserOpcode.LoadConstW;
 }
 
 test "an operand of a class its role does not name is refused with the instruction and the register" {

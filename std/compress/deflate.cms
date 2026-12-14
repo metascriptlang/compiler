@@ -109,8 +109,8 @@ export class DeflateStream {
 		const staging = (this.staging as Span<uint8>) as Ptr<uint8>;
 		let at: int64 = 0;
 		while (true) {
-			let inputSize: CSize = (input.length as int64 - at) as uint64;
-			let outputSize: CSize = STAGING_SIZE as uint64;
+			let inputSize = (input.length as int64 - at) as CSize;
+			let outputSize = STAGING_SIZE as CSize;
 			const rest = input[at .. input.length];
 			const status = compressSome(
 				this.state(),

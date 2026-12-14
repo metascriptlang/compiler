@@ -11,6 +11,7 @@ import {
 	createDefineTable,
 	applyDefineSwitch,
 	initDefines,
+	memoryModeOnTarget,
 	cpuPointerBytes,
 	defineSymbol,
 	applyConfigDefines,
@@ -379,7 +380,7 @@ export function applyBuildTarget(opts: CliOptions, name: string): Result<void, s
 
 export function seedOptionDefines(opts: CliOptions): void {
 	const backendName = opts.target == Target.JS ? "js" : (opts.target == Target.Raiser ? "raiser" : "c");
-	initDefines(opts.defines, backendName, opts.targetOs, buildCpu(opts.targetOs, opts.cpuTarget), opts.gcMode, opts.mode);
+	initDefines(opts.defines, backendName, opts.targetOs, buildCpu(opts.targetOs, opts.cpuTarget), memoryModeOnTarget(opts.targetOs, opts.gcMode), opts.mode);
 	if (backendName == "js" && runsUnderNode(opts.command)) defineSymbol(opts.defines, "nodejs", "true");
 	if (opts.wasmHalf) defineSymbol(opts.defines, "wasmHalf", "true");
 	if (backendName == "c") {

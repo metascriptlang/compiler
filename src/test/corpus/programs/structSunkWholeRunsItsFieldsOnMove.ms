@@ -1,5 +1,5 @@
 // @skip-js: C-only by design: user lifecycle hooks run where the DRC runs; JS has no destructors
-// @xfail(raiser): the Raiser moves a holder's cell and runs no onMove of its fields (inbox 2026-12-12-a-struct-sunk-as-a-whole-runs-no-onmove-of-its-fields)
+// @xfail(raiser): the Raiser reports `a Ptr<void> that holds the address of a struct is not an object` when a holder's field onMove raises during the sink (inbox 2026-12-12-a-struct-sunk-as-a-whole-runs-no-onmove-of-its-fields)
 // @stdout: whole 1 moves=1
 // @stdout: two deep 2 moves=1
 // @stdout: from a call 3 moves=1

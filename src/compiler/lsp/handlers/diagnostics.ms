@@ -263,12 +263,12 @@ export function buildDiagnosticsJson(
 	}
 
 	// FREESTANDING E01 (LSP side): when build.ms declares a freestanding target
-	// (bare, solana or manual memory), async/await/spawn surface is a WARNING, not an
+	// (bare or solana), async/await/spawn surface is a WARNING, not an
 	// error — the editor cannot know if the user will build with a different
 	// target. Silent unless the lsp section opts in (the host default refuses nothing).
 	const lspTarget = getLspTarget(path);
 	if (
-		refusesAsync(lspTarget.os, lspTarget.mm) &&
+		refusesAsync(lspTarget.os) &&
 		!(db.stdPath != "" && path.startsWith(db.stdPath))
 	) {
 		const fsProgram = dbGetCheckedProgram(db, path);

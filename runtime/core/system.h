@@ -70,8 +70,6 @@ void msWarnln(msString s);
 
 /* ===== DRC Lifecycle Stubs ===== */
 
-/* Error flag — declared later (after MS_THREAD_LOCAL is defined by future.h) */
-
 /* Closure function pointer types — with env (for lifted closures) */
 typedef void (*msClosureFn)(void*, ...);
 typedef double (*msClosureFnD)(void*, ...);
@@ -149,13 +147,9 @@ void msRoClosureArrayCopy(msClosureArray* dest, const msClosureArray* src);
 #ifdef MSOS_SOLANA
 #define msErr (msSolanaCurrentContext()->err)
 #define msCurrException (msSolanaCurrentContext()->currException)
-#elif defined(MSOS_BARE)
+#else
 extern bool msErr;
 extern msException* msCurrException;
-#else
-#include "runtime/hcrTls.h"
-MS_TLS_EXTERN(bool, msErr);
-MS_TLS_EXTERN(msException*, msCurrException);
 #endif
 
 static inline void msClearException(void) {
@@ -185,7 +179,6 @@ void msReportUnhandledError(void);
 /* Async dispatcher (event loop, msWaitFor, sleepAsync) */
 #include "runtime/promise/dispatch.h"
 
-/* MS_THREAD_LOCAL becomes available via future.h above. */
 MS_TLS_EXTERN(bool, msErr);
 MS_TLS_EXTERN(msException*, msCurrException);
 void msClearException(void);
@@ -210,12 +203,8 @@ static inline void msTestErrorFlag(void) {
 
 static inline void msExit(int32_t code) {
     msTestErrorFlag();
-#ifdef MSOS_BARE
     (void)code;
     __builtin_trap();
-#else
-    exit((int)code);
-#endif
 }
 
 #else
@@ -343,19 +332,12 @@ static inline void msStringCopy(msString* dest, msString src) { *dest = src; }
 
 /* ===== Boxing ===== */
 static inline void* msBoxString(msString v) {
-#ifdef MSOS_BARE
     msString* p = (msString*)msArenaAlloc(sizeof(msString));
-#else
-    msString* p = (msString*)msMemAlloc(sizeof(msString));
-#endif
     *p = v;
     return p;
 }
 static inline msString msUnboxString(void* p) {
     msString v = *(msString*)p;
-#ifndef MSOS_BARE
-    free(p);
-#endif
     return v;
 }
 
@@ -418,13 +400,8 @@ static inline void* msWaitFor(void* fut)    { (void)fut; return (void*)0; }
 static inline void msWaitForReady(void* fut) { (void)fut; }
 static inline void msCallSoon(msClosure cb) { (void)cb; }
 typedef void (*msCallSoonFn)(msClosure);
-#ifdef MSOS_BARE
 extern msCallSoonFn msCallSoonProc;
 extern void* msErrPayload;
-#else
-MS_TLS_EXTERN(msCallSoonFn, msCallSoonProc);
-MS_TLS_EXTERN(void*, msErrPayload);
-#endif
 
 #else
 /* ===== DRC Lifecycle Macros ===== */
@@ -475,6 +452,19 @@ void msStringCopy(msString* dest, msString src);
 		(d).p = NULL; \
 	} \
 	(d).len = (s).len; \
+} while(0)
+#define msArrayCopyWindow(d, src, n)   do { \
+	int64_t _aw_n = (n); \
+	if (_aw_n > 0) { \
+		size_t _aw_esz = sizeof((d).p->data[0]); \
+		(d).p = (__typeof__((d).p))(__alignof__((d).p->data[0]) > 8 \
+			? msArrayPayloadNewAligned(_aw_n, (int64_t)_aw_esz, (int64_t)__alignof__((d).p->data[0])) \
+			: msArrayPayloadNewUninit(_aw_n, (int64_t)_aw_esz)); \
+		memcpy((d).p->data, (src), (size_t)_aw_n * _aw_esz); \
+	} else { \
+		(d).p = NULL; \
+	} \
+	(d).len = _aw_n; \
 } while(0)
 #define msArraySetLen(d, s)            msGenericArraySetLen(&(d), (s).len)
 #define msArrayCopyPayload(d, s)       do { \

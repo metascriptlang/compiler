@@ -22,13 +22,15 @@ import {
 import { RaiserOpcode, RaiserInstruction, RaiserSlotShape, ElemWidth, arrayClassSlot, RaiserConvClass, RaiserRegClass, RaiserCombine, raiserABC, raiserABx, raiserAx, convOperand, convClassBits, convClassSigned, fitsImm, immField, branchField, inRefFile, MAX_SLOT, MAX_PLACE_OFFSET, UNOWNED_LIVE, regClassLetter, slotPlace as partPlace, placeOffset } from "../../raiser/bytecode";
 import { RaiserValueKind, createClassType, setClassPlacement, raiserInt, raiserFloat, raiserNil, raiserBool, raiserConstString } from "../../raiser/value";
 import { lookupHost } from "../../raiser/hostRegistry";
+import { MAP_SET_KERNEL, MAP_HAS_KERNEL, MAP_GET_KERNEL } from "../../raiser/nativeMap";
+import { declaringSymOf } from "../../checker/visibility";
 import { opName } from "../../raiser/disasm";
 import { raiserRefusal, stdModuleName, hostRoutineKey } from "../../module/tiers";
 import { demandNativeBridge, isNativeExtern } from "./nativeBridge";
 import { emitAggregateAssign, structShapeOperand, emitValueAssign, needsValueAssign, regClassOf, allocFor, joinClass, heldByLocation, layoutOf, slotKindsOf, slotPlacementOf, placedMaybeValues, slotPlaceOf, slotCyclicOf, slotUncountedOf, fieldInst, newArrayInst, borrowHoldsReference, elemWidthOf, packedSlotShapeOf, hookedUnionArm, addressedStructOf, addressedRefTo, addressedPtrTo, emitZeroFill, zeroArrayType, emitOmittedFieldZeros, emitTrapValue, nullIsZeroValue, emitZeroValue, isInlineSlot, inlineSlotOffset, emitCellAddress, emitAddressPlus } from "./valueCopy";
 import { placedInstanceOf, placedInstances } from "../../checker/instantiate";
 import { nonNullMemberOfNullable } from "../../checker/compat";
-import { typedArrayElement, declaredFieldType, createPrimitive, brandBase, isPlainFunctionPointer, runtimeClassSym, hasGenericParams, classParentOf, widenNumberLiteralType, typeDisplayName, unwrapRefNullUnion, getElementType, unwrapRef, typeofTagOf, isMaybeType, isTagCarriedUnion, distinctBody, nullType, peelTransparentInstance, setRepr, int32Type, createPrimitive, skipModifier, peelToStructOrUnion, numberLiteralSet, isStringLike, literalBase, fieldTypeView, declaredFieldType, isAtomicRef, isDiscriminatedUnion, getDiscriminantName, jsMemberKind, unionMemberDisplay, isAwaitable, storesNothing, typeKey, offsetOfField } from "../../checker/types";
+import { typedArrayElement, declaredFieldType, createPrimitive, brandBase, isPlainFunctionPointer, runtimeClassSym, hasGenericParams, classParentOf, widenNumberLiteralType, typeDisplayName, unwrapRefNullUnion, getElementType, unwrapRef, typeofTagOf, isMaybeType, isTagCarriedUnion, distinctBody, nullType, peelTransparentInstance, setRepr, int32Type, createPrimitive, skipModifier, peelToStructOrUnion, numberLiteralSet, isStringLike, literalBase, fieldTypeView, declaredFieldType, isAtomicRef, isDiscriminatedUnion, getDiscriminantName, jsMemberKind, unionMemberDisplay, isAwaitable, storesNothing, typeKey, offsetOfField, isBuiltinKeyType, isReadonlyView } from "../../checker/types";
 import { isSlotUnion, storesUnionTag, objectHolderSlots, objectPathHolders } from "../../checker/fit";
 import { SymbolFlag, classDeclNodeOf, hasFlag, makeSymbol } from "../../checker/symbol";
 import { byteViewRefusal, NO_BYTE_MEMORY, pointerOpRefusal, NO_ADDRESS_ARITHMETIC } from "../../checker/byteViews";
@@ -95,9 +97,14 @@ export function noteHostSignature(s: RaiserCompState, sym: Symbol, hostName: str
 	if (isNativeExtern(sym)) return;
 	const entry = lookupHost(hostName);
 	if (entry != null && entry.runtime) return;
+	const signature = hostSignatureText(sym.symbolType);
+	if (entry != null && entry.declared && entry.signature != "" && entry.signature != signature) {
+		const at = sym.declNode;
+		queueRaiserCompileError(`the program declares host routine '${hostName}' as ${signature}; the host declared it as ${entry.signature}`, at != null ? at.location.line : 0, at != null ? at.location.column : 0, true);
+	}
 	for (let i = 0; i < s.hostSignatures.length; i += 2) if (s.hostSignatures[i] == hostName) return;
 	s.hostSignatures.push(hostName);
-	s.hostSignatures.push(hostSignatureText(sym.symbolType));
+	s.hostSignatures.push(signature);
 }
 
 export function hostSignatureText(fnType: Type): string {
@@ -777,19 +784,50 @@ function hostBlockShape(s: RaiserCompState, resultType: Type | null): RaiserSlot
 	return kind == MemKind.I64 || kind == MemKind.U64 || kind == MemKind.F64 ? shape : null;
 }
 
-interface HostCallSite { sym: Symbol; name: string; args: Node[]; callee: Node; }
+// `params` are the declared parameter types of a call site that names them (a Map call), null when each argument keeps its own class;
+// `entry` is the entry struct a Map insert allocates, which the call carries as one more Word argument naming its class type.
+interface HostCallSite { sym: Symbol; name: string; args: Node[]; callee: Node; params: readonly Unowned<Type>[] | null; entry: Type | null; }
+
+// A call of the std Map's `set`, `has` or mutable `get` whose key and value are builtin scalars is the native kernel at the call site, chosen by
+// the types alone, as the reference's builtin is chosen by the routine's name; the kernel does the whole operation and never hands back to the body.
+interface MapKernelCall { name: string; params: readonly Unowned<Type>[]; entry: Type | null; }
+
+function mapKernelCall(node: Node): MapKernelCall | null {
+	if (node.kind != NodeKind.CallExpr) return null;
+	const d = node.data as CallExprData;
+	let sym = d.callee.resolvedSym;
+	if (sym == null || (d.callee.kind != NodeKind.Identifier && d.callee.kind != NodeKind.MemberExpr)) return null;
+	const origin = sym.instantiatedFrom != null ? sym.instantiatedFrom : sym;
+	if (origin.name != "set" && origin.name != "get" && origin.name != "has") return null;
+	const key = hostRoutineKey(sym);
+	const name = key == "std/core/struct.set" ? MAP_SET_KERNEL : key == "std/core/struct.has" ? MAP_HAS_KERNEL : key == "std/core/struct.get" ? MAP_GET_KERNEL : "";
+	if (name == "") return null;
+	if (sym.overloads.length > 0) sym = overloadAt(sym, resolveOverloadWinner(sym, d.resolvedOverloadIdx));
+	const params = calleeParamTypes(sym);
+	if (params == null || params.length != (name == MAP_SET_KERNEL ? 3 : 2)) return null;
+	const owner = declaringSymOf(params[0]);
+	if (owner == null || owner.name != "Map" || stdModuleName(owner.modulePath) != "std/core/struct") return null;
+	if (name == MAP_GET_KERNEL && isReadonlyView(unwrapRef(params[0]))) return null;
+	const map = unwrapRef(params[0]);
+	if (map.kind != TypeKind.GenericInstance || map.typeChildren.length != 2 || !isBuiltinKeyType(map.typeChildren[0]) || !isBuiltinKeyType(map.typeChildren[1])) return null;
+	const entries = declaredFieldType(params[0], "entries");
+	const entry = entries != null && entries.kind == TypeKind.Array ? entries.typeReturn : null;
+	if (entry == null) throw new Error("internal: the Map of '" + typeDisplayName(map) + "' has no entry array type");
+	return { name, params, entry: name == MAP_SET_KERNEL ? entry : null };
+}
 
 function hostCallSite(node: Node): HostCallSite | null {
 	if (node.kind != NodeKind.CallExpr) return null;
 	const d = node.data as CallExprData;
 	const sym = d.callee.resolvedSym;
 	if (sym == null || (d.callee.kind != NodeKind.Identifier && d.callee.kind != NodeKind.MemberExpr)) return null;
-	const name = runtimeHostName(sym);
+	const kernel = mapKernelCall(node);
+	const name = kernel != null ? kernel.name : runtimeHostName(sym);
 	if (name == "") return null;
 	const all: Node[] = [];
 	if (d.callee.kind == NodeKind.MemberExpr && !node.flags.has(NodeFlag.ExtStatic)) all.push((d.callee.data as MemberExprData).object);
 	for (const a of d.arguments) all.push(a);
-	return { sym, name, args: hostValues(all), callee: d.callee };
+	return { sym, name, args: hostValues(all), callee: d.callee, params: kernel != null ? kernel.params : null, entry: kernel != null ? kernel.entry : null };
 }
 
 function emitHostCall(s: RaiserCompState, node: Node, site: HostCallSite): int32 {
@@ -801,12 +839,18 @@ function emitHostCall(s: RaiserCompState, node: Node, site: HostCallSite): int32
 		const classes: RaiserRegClass[] = [RaiserRegClass.Word, RaiserRegClass.Word];
 		for (const a of site.args) classes.push(regClassOf(s, a.nodeType));
 		dest = allocBlock(s, classes);
+	} else if (site.params != null) {
+		const classes: RaiserRegClass[] = [regClassOf(s, node.nodeType)];
+		for (let i = 0; i < site.args.length; i += 1) classes.push(argumentClass(s, i < site.params.length ? site.params[i] : null, site.args[i]));
+		if (site.entry != null) classes.push(RaiserRegClass.Word);
+		dest = allocBlock(s, classes);
 	} else {
 		dest = callBlock(s, node.nodeType, site.args, null);
 	}
 	const first = dest + (block ? 2 : 1);
 	for (let i = 0; i < site.args.length; i = i + 1) compileClosureArg(s, site.args[i], first + i, closures.held[i]);
-	const call = raiserABC(RaiserOpcode.CallHost, dest, addConst(s, raiserConstString(site.name)), site.args.length);
+	if (site.entry != null) emitLoadConst(s, first + site.args.length, raiserInt(structShapeOperand(s, site.entry, site.entry, layoutOf(site.entry), slotKindsOf(s, site.entry))));
+	const call = raiserABC(RaiserOpcode.CallHost, dest, addConst(s, raiserConstString(site.name)), site.args.length + (site.entry != null ? 1 : 0));
 	if (block) call.slot = 3;
 	emitInst(s, call);
 	releaseClosureArgs(s, closures);
@@ -865,7 +909,7 @@ function shapedSourceCall(s: RaiserCompState, node: Node): int32 {
 	if (d.callee.kind != NodeKind.Identifier || resolveLocal(s, d.callee.resolvedSym) >= 0 || resolveGlobal(s, d.callee.resolvedSym) >= 0) return -1;
 	let sym = d.callee.resolvedSym;
 	if (sym != null && sym.overloads.length > 0) sym = overloadAt(sym, resolveOverloadWinner(sym, d.resolvedOverloadIdx));
-	if (sym == null || runtimeHostName(sym) != "") return -1;
+	if (sym == null || runtimeHostName(sym) != "" || mapKernelCall(node) != null) return -1;
 	const idx = routineIndex(s, sym);
 	const packed = s.funcMap.packed.get(idx);
 	if (packed == null) return -1;
@@ -980,7 +1024,7 @@ function compilePackedExprRaw(s: RaiserCompState, node: Node, valueType: Type): 
 		}
 		let sym = call.callee.resolvedSym;
 		if (sym != null && sym.overloads.length > 0) sym = overloadAt(sym, resolveOverloadWinner(sym, call.resolvedOverloadIdx));
-		const idx = call.callee.kind == NodeKind.Identifier ? routineIndex(s, sym) : -1;
+		const idx = call.callee.kind == NodeKind.Identifier && mapKernelCall(node) == null ? routineIndex(s, sym) : -1;
 		const packed = s.funcMap.packed.get(idx);
 		if (packed != null && packed.shape.result.block) {
 			if (packed.resultType == null || typeKey(packed.resultType) != typeKey(valueType)) throw new Error("internal: packed source result schema mismatch");
@@ -3280,6 +3324,8 @@ function compileCallExprBody(s: RaiserCompState, node: Node): int32 {
 		emitInst(s, raiserABC(RaiserOpcode.RcDec, line, 0, 0));
 		return dest;
 	}
+
+	if (mapKernelCall(node) != null) return hostLegacyResult(s, node, emitHostCall(s, node, hostCallSite(node)!));
 
 	// Generic native call: any callee resolved to a Symbol with nativeName
 	// (extern decl) becomes a CallHost lookup at the registered name. New

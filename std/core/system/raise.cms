@@ -25,11 +25,15 @@ when (!manual && !solana) {
 
 	extern function msHeader(p: Ptr<void>): Ptr<msRefHeader>;
 
-	function stop(text: string, code: int32): never {
-		cFwrite(text as cstring, 1, msStrLen(text) as uint64, stderr);
+	function leave(code: int32): never {
 		const trap = msFatalTrap;
 		if (trap != null) trap();
 		cExit(code);
+	}
+
+	function stop(text: string, code: int32): never {
+		cFwrite(text as cstring, 1, msStrLen(text) as uint64, stderr);
+		leave(code);
 	}
 
 	function shownName(t: Readonly<Ptr<msTypeInfo>> | null): string {
@@ -159,7 +163,10 @@ when (!manual && !solana) {
 	@exportName("msRaiseUnreachable")
 	@codegenDecl("_Noreturn $# $#$#")
 	function raiseUnreachable(text: cstring): never {
-		stop("Error: " + msStringFromCStr(text) + "\n", 1);
+		cFputs("Error: ", stderr);
+		cFputs(text, stderr);
+		cFputs("\n", stderr);
+		leave(1);
 	}
 
 	@exportName("msMapFatal")

@@ -1,5 +1,4 @@
 // @skip-js: C-only by design: user lifecycle hooks run where the DRC runs; JS has no destructors
-// @xfail(raiser): the cell of a struct with a user onMove leaks when it moves inside another struct or into a field (inbox 2026-12-09-raiser-leaks-the-cell-of-a-hooked-struct-moved-inside-another-or-into-a-field)
 // @stdout: nested assign n1
 // @stdout: drops 2
 // @stdout: nested decl n1

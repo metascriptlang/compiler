@@ -61,4 +61,20 @@ extern unsigned long _tls_index;
 #define MS_TLS_PUBLISH(name)
 #endif
 
+/* ===== Thread-Local Storage (Standard reference threadvar pattern) ===== */
+
+#ifndef MS_THREAD_LOCAL
+#if defined(MSOS_BARE)
+  #define MS_THREAD_LOCAL
+#elif defined(__STDC_VERSION__) && __STDC_VERSION__ >= 201112L && !defined(__STDC_NO_THREADS__)
+  #define MS_THREAD_LOCAL _Thread_local
+#elif defined(__GNUC__) || defined(__clang__)
+  #define MS_THREAD_LOCAL __thread
+#elif defined(_MSC_VER)
+  #define MS_THREAD_LOCAL __declspec(thread)
+#else
+  #define MS_THREAD_LOCAL /* fallback: single-threaded */
+#endif
+#endif
+
 #endif

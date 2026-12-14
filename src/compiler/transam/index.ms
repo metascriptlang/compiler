@@ -16,7 +16,7 @@ import { TaAbsentProbes, createAbsentProbes, enterCheckProbes, leaveCheckProbes,
 import { ResolverConfig, createDefaultConfig, resolveImportWithConfig, Backend, backendName } from "../../module/resolver";
 import { parseAsBuildOf, getParserDefines, setParserDefines } from "../../parser/context";
 import { CheckerContext, CheckerError, CancelCtx, createContext, createContextWithCache, nextDisamb, extensionsOf, isCancelled } from "../../checker/context";
-import { lookupLocal, lookupSymbol, defineSymbolAs, builtinKindName, openScope, ScopeKind } from "../../checker/symbol";
+import { lookupLocal, lookupSymbol, defineSymbolAs, builtinKindName, openScope, ScopeKind, forgetImmutableModuleConst, markImmutableModuleConst } from "../../checker/symbol";
 import { intrinsicBuiltins } from "../../checker/decoratorHelpers";
 import {
 	TaQueryKey, TaQueryKind, TaQueryState, TaDurability,
@@ -114,6 +114,9 @@ export function dbSetResolverConfig(db: TransAmDb, config: ResolverConfig): void
 
 export function dbBindGraph(db: TransAmDb, graph: ModuleGraph): void {
 	db.graph = graph;
+	for (const consts of db.constsImmutable.values()) {
+		for (const sym of consts) forgetImmutableModuleConst(sym);
+	}
 	graph.dispatchRegistry = db.dispatchRegistry;
 	const fDispatch = flowStart();
 	scopeDispatchToProgram(db.dispatchRegistry, graph.loadOrder);
@@ -154,6 +157,7 @@ function importEdgesText(graph: ModuleGraph): string {
 	for (const m of graph.modules) {
 		for (const imp of m.imports) if (!imp.typeOnly) lines.push(`${m.path}\t${imp.sourcePath}`);
 	}
+	lines.push(graph.loadOrder.join("\t"));
 	return lines.join("\n");
 }
 
@@ -213,6 +217,7 @@ export class TransAmDb {
 	editorDependents: TaEditorDependents;
 	lexAhead: TaLexAhead;
 	constsJudged: HashMap<int32, Node>;        // fileId → the checked program its const verdicts were judged on
+	constsImmutable: HashMap<int32, Symbol[]>; // fileId → its consts that judgment found immutable
 }
 
 // The modules whose import closure holds a file open in the editor, at a revision: each surface edit collects them again.
@@ -296,6 +301,7 @@ export function createTransAmDb(kept: boolean = true): TransAmDb {
 		editorDependents: { revision: -1, ids: new HashSet<int32>() },
 		lexAhead: createLexAhead(),
 		constsJudged: new HashMap<int32, Node>(),
+		constsImmutable: new HashMap<int32, Symbol[]>(),
 	};
 }
 
@@ -1577,9 +1583,18 @@ function dbBindModule(db: TransAmDb, filePath: string, program: Node, imports: I
 		leaveModuleOwner(owner);
 	}
 	const unit = bound!;
-	if (!isCancelled(db.cancelCtx, startVersion)) settleAdoption(adoption);
-	if (!isCancelled(db.cancelCtx, startVersion)) db.bound.set(filePath, { revision: db.revision.value, inputs: bindInputs(db, filePath), unit });
+	if (isCancelled(db.cancelCtx, startVersion)) {
+		holdDiscardedTree(db, filePath, program);
+		return unit;
+	}
+	settleAdoption(adoption);
+	db.bound.set(filePath, { revision: db.revision.value, inputs: bindInputs(db, filePath), unit });
 	return unit;
+}
+
+function holdDiscardedTree(db: TransAmDb, filePath: string, program: Node): void {
+	if (findModuleExports(db.exportRegistry, filePath) == null && previousExports(db.exportStore, filePath) == null) return;
+	db.trees.set(exportNodeKey(getFileId(db.fileInput, filePath)), program);
 }
 
 let _checkingDb: TransAmDb | null = null;
@@ -1771,6 +1786,7 @@ function typeCheckQuery(db: TransAmDb, filePath: string): CheckerContext | null 
 			forgetClientsOfDiscardedUnit(db, fileId);
 			db.contexts.delete(checkCtxKey(fileId));
 			db.trees.delete(checkNodeKey(fileId));
+			holdDiscardedTree(db, filePath, program);
 			return checkerCtx;
 		}
 
@@ -2074,17 +2090,21 @@ function recordVerdictReads(db: TransAmDb, paths: HashSet<string>, judging: int3
 	}
 }
 
-export function dbJudgeConsts(db: TransAmDb, filePath: string, program: Node, judge: () => string, keep: boolean): void {
+export function dbJudgeConsts(db: TransAmDb, filePath: string, program: Node, judge: () => string, keep: boolean, immutable: () => Symbol[]): void {
 	const fileId = getFileId(db.fileInput, filePath);
 	if (fileId < 0) throw new Error(`internal: the consts of ${filePath} are judged with no file in the db`);
 	const key = createQueryKey(TaQueryKind.Consts, fileId);
 	if (!keep) {
 		db.constsJudged.delete(fileId);
+		db.constsImmutable.delete(fileId);
 		judge();
 		return;
 	}
 	prepareDispatch(db.dispatch, db.cache, db.fileInput, db.depStack, db.revision.value);
-	if (db.constsJudged.get(fileId) == program && dbMarkGreen(db, key)) return;
+	if (db.constsJudged.get(fileId) == program && dbMarkGreen(db, key)) {
+		for (const sym of db.constsImmutable.get(fileId) ?? []) markImmutableModuleConst(sym);
+		return;
+	}
 	pushFrame(db.depStack, key);
 	recordDurability(db.depStack, getFileDurability(db.fileInput, fileId));
 	const bodyReads = new HashSet<string>();
@@ -2119,6 +2139,7 @@ export function dbJudgeConsts(db: TransAmDb, filePath: string, program: Node, ju
 	const changedAt = outputChangedAt(db.outputs, db.cache, key, output, [], db.revision.value);
 	executeQueryWith(db.cache, db.fileInput, db.depStack, key, db.revision.value, changedAt, true);
 	db.constsJudged.set(fileId, program);
+	db.constsImmutable.set(fileId, immutable());
 }
 
 export function dbStoreLowered(db: TransAmDb, filePath: string, lowered: Node): void {
@@ -3816,6 +3837,28 @@ function importerErrorsAfterEdit(db: TransAmDb, root: string): string[] {
 	const messages: string[] = [];
 	for (const e of dbTypeCheck(db, use).errors) messages.push(e.message);
 	return messages;
+}
+
+function bindDiscarded(db: TransAmDb, path: string): void {
+	const program = treeForCheck(db, path, "bindDiscarded")!;
+	dbBindModule(db, path, program, buildImportEntries(db, path), [], getCancelVersion(db.cancelCtx));
+}
+
+test "a module bound twice under a cancelled check reads only declarations the db still holds" {
+	const deps = [
+		"export function one(): int32 {\n\treturn two();\n}\nfunction two(): int32 {\n\treturn 2;\n}\nexport class Box {\n\tv: int32 = 1;\n\tget(): int32 {\n\t\treturn this.v;\n\t}\n}\n",
+		MACRO_TWICE + "export function one(): int32 {\n\treturn 1;\n}\n",
+	];
+	for (const depText of deps) {
+		const db = macroDb(depText, 'import { one } from "./mac";\nexport const a: int32 = one();\n');
+		assert checkMessages(db, "/m/use.ms") == "";
+		db.cancelCtx.cancelled = true;
+		bindDiscarded(db, "/m/mac.ms");
+		bindDiscarded(db, "/m/mac.ms");
+		resetCancel(db.cancelCtx);
+		const messages = checkMessages(db, "/m/mac.ms");
+		assert messages == "", messages;
+	}
 }
 
 test "a cancelled first check of a bound-only module keeps the class its importer names" {

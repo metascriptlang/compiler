@@ -1,0 +1,27 @@
+An importer extends a library class whose method calls itself in tail position: the library's stored unit lowered that call into a loop while the class had no subclass, so it is lowered again and the call dispatches to the override as a cold build does.
+#!FILE lib.ms
+export class Counter {
+	count(n: int32, acc: int32): int32 {
+		if (n == 0) return acc;
+		return this.count(n - 1, acc + 1);
+	}
+}
+#!FILE main.ms
+import { Counter } from "./lib";
+const c = new Counter();
+console.log(c.count(3, 0));
+#!STEP expect: 3
+#!FILE sub.ms
+import { Counter } from "./lib";
+export class Twice extends Counter {
+	count(n: int32, acc: int32): int32 {
+		if (n == 0) return acc;
+		return super.count(n, acc + 10);
+	}
+}
+#!FILE main.ms
+import { Counter } from "./lib";
+import { Twice } from "./sub";
+const c: Counter = new Twice();
+console.log(c.count(3, 0));
+#!STEP expect: 33; rebuilt

@@ -323,9 +323,10 @@ function writtenWhileAlive(w: WriteEffects, p: Partitions, vid: int32, slots: st
 	if (slots.length == 0) return false;
 	const v = p.vars[vid];
 	const viewRoot = ufRoot(p, vid);
+	const viewsModuleState = slots.some((slot: string): boolean => slot.startsWith("G:"));
 	for (let k = 0; k < writeSites.length; k += 1) {
 		if (writeTimes[k] < v.aliveStart || writeTimes[k] > v.aliveEnd) continue;
-		if (mayWrite(w, writeSites[k], slots, defs) && !writesOtherPartition(w, p, writeSites[k], viewRoot, defs) && !(unownedViews[vid] && assignsUnownedView(p, vid, writeSites[k]))) return true;
+		if (mayWrite(w, writeSites[k], slots, defs) && (viewsModuleState || !writesOtherPartition(w, p, writeSites[k], viewRoot, defs)) && !(unownedViews[vid] && assignsUnownedView(p, vid, writeSites[k]))) return true;
 	}
 	return false;
 }
@@ -502,7 +503,7 @@ function destMightOwn(w: WriteEffects, p: Partitions, destIdx: int32, src: Node)
 			const srcId = variableId(p, src.resolvedSym);
 			if (srcId < 0) {
 				// Unknown variable (module-level, imported) — unsafe to alias
-				if ((src.resolvedSym == null || !judgedImmutableModuleConst(src.resolvedSym)) && !lentOwnedElement(p.vars[destIdx].sym!)) p.vars[destIdx].flags = p.vars[destIdx].flags | VF_OWNS_DATA;
+				if ((src.resolvedSym == null || !judgedImmutableModuleConst(src.resolvedSym)) && !lentModuleElement(p.vars[destIdx].sym!)) p.vars[destIdx].flags = p.vars[destIdx].flags | VF_OWNS_DATA;
 			} else {
 				ufConnect(p, p.vars[destIdx].sym, p.vars[srcId].sym);
 				// [x] or {field: x} context — container owns a copy
@@ -991,6 +992,10 @@ function lentOwnedElement(sym: Symbol): boolean {
 	return hasFlag(sym, SymbolFlag.ForVar) && ownedEdgeOf(sym.symbolType) != null;
 }
 
+function lentModuleElement(sym: Symbol): boolean {
+	return lentOwnedElement(sym) || (hasFlag(sym, SymbolFlag.ForVar) && isHandleType(sym.symbolType));
+}
+
 function unassignedTemp(p: Partitions, id: int32): boolean {
 	const v = p.vars[id];
 	return v.sym != null && v.sym.symbolKind == SymbolKind.Temp && (v.flags & VF_ASSIGNED) == 0 && v.reassignedTo == null;
@@ -1032,7 +1037,7 @@ function deps(w: WriteEffects, p: Partitions, dest: Symbol | null, src: Node): v
 		const viewedId = variableId(p, srcSym);
 		if (viewsThroughEdges && viewedId >= 0 && unownedViews[viewedId]) unownedViews[destId] = true;
 		if (hasFlag(srcSym, SymbolFlag.Global)) {
-			if (!judgedImmutableModuleConst(srcSym) && !lentOwnedElement(dest!)) p.vars[destId].flags = p.vars[destId].flags | VF_PREVENT_CURSOR;
+			if (!judgedImmutableModuleConst(srcSym) && !lentModuleElement(dest!)) p.vars[destId].flags = p.vars[destId].flags | VF_PREVENT_CURSOR;
 			continue;
 		}
 		const srcId = variableId(p, srcSym);

@@ -138,3 +138,47 @@ test "moduleConstShare: a readonly array const crosses threads when its elements
 	];
 	for (const item of refused) assert refuses(item.decls + probe, "uses module-level 'RO'"), item.name;
 }
+
+const INIT_ORDER_JOB = `
+export class Job { run(): int32 { return 1; } }
+let registered: Job | null = null;
+export function register(j: Job): void { registered = j; }
+export function pickJob(): Job { const r = registered; if (r != null) return r; return new Job(); }
+`;
+
+const INIT_ORDER_FAST = `
+import { Job, register } from "./job";
+actor Ticker { n: int32 = 0; }
+export class Fast extends Job { override run(): int32 { const t = new Ticker(); return 4; } }
+register(new Fast());
+`;
+
+const INIT_ORDER_CONSTS = `
+import { pickJob } from "./job";
+export class Node { kids: Node[] = []; }
+export const started = pickJob().run();
+export const ROOT: Readonly<Node> = new Node();
+`;
+
+const INIT_ORDER_TASKS = `
+const r = spawn((): Readonly<Node> => ROOT);
+console.log((await r) === ROOT, started, new Fast().run());
+`;
+
+function initOrderErrors(imports: string): string[] {
+	return checkProjectDiagnostics([
+		{ entryPath: "src/job.ms", entrySource: INIT_ORDER_JOB },
+		{ entryPath: "src/fast.ms", entrySource: INIT_ORDER_FAST },
+		{ entryPath: "src/a.ms", entrySource: INIT_ORDER_CONSTS },
+		{ entryPath: "src/main.ms", entrySource: imports + INIT_ORDER_TASKS },
+	], "src/main.ms");
+}
+
+test "moduleConstShare: a module const crosses threads when the override a call before it may reach belongs to a module that initialises after it, and is refused when that module initialises first" {
+	const consts = "import { Node, ROOT, started } from \"./a\";\n";
+	const fast = "import { Fast } from \"./fast\";\n";
+	const later = initOrderErrors(consts + fast);
+	assert later.length == 0, "the override's module initialises after the consts:\n" + later.join("\n");
+	const first = initOrderErrors(fast + consts).join("\n");
+	assert first.contains("module-level 'ROOT'"), "the override's module initialises first:\n" + first;
+}

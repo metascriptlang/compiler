@@ -1,14 +1,13 @@
 when (!bare && !solana && !wasm && !emcc) {
 	@include("stdatomic.h");
 	@include("runtime/actor/actor.h");
+	import { msMessage, msMpscQueue, msStringBits, msMsgSetPtr, msMsgFree, msMpscPush } from "./mailbox";
 
 	extern type AtomicBool: uint8 from "_Atomic bool";
 	extern const memory_order_acquire: int32;
 	extern const memory_order_release: int32;
 	extern const MS_ACTOR_SUSPENDED: uint8;
 
-	extern struct msMessage { kind: int32; replyFuture: Ptr<void> | null; }
-	extern struct msMpscQueue { }
 	extern struct msFutureBase { finished: AtomicBool; failed: boolean; actorReply: boolean; error: Ptr<void> | null; }
 	extern struct msFuture_double { base: msFutureBase; value: float64; }
 	extern struct msFuture_int32 { base: msFutureBase; value: int32; }
@@ -16,7 +15,6 @@ when (!bare && !solana && !wasm && !emcc) {
 	extern struct msFuture_bool { base: msFutureBase; value: boolean; }
 	extern struct msFuture_ptr from "msFuture" { base: msFutureBase; value: Ptr<void> | null; }
 	extern struct msFuture_bigint { base: msFutureBase; value: bigint; }
-	extern struct msStringBits from "msString" { }
 	extern struct msFuture_msString { base: msFutureBase; value: msStringBits; }
 	extern struct msActor { mailbox: msMpscQueue; schedulerID: int32; hasWork: AtomicBool; alive: AtomicBool; }
 
@@ -28,10 +26,7 @@ when (!bare && !solana && !wasm && !emcc) {
 	extern function msDecrefAny(p: Ptr<void> | null): void;
 	extern function msNoteOrphanError(err: Ptr<void> | null): void;
 	extern function msMsgReplyDispatch(fut: Ptr<void>): void;
-	extern function msMsgSetPtr(m: Ptr<msMessage>, idx: int32, val: Ptr<void>): void;
 	extern function msMsgDrop(m: Ptr<msMessage>, drop: Ptr<void> | null): void;
-	extern function msMsgFree(m: Ptr<msMessage>): void;
-	extern function msMpscPush(ref q: msMpscQueue, msg: Ptr<msMessage>): boolean;
 	extern function msFutureFail(fut: Ptr<void>, err: Ptr<void> | null): void;
 	extern function msFuturePublishCrossThread(fut: Ptr<void>): void;
 	extern function msActorHasFlag(a: Ptr<msActor>, flag: uint8): boolean;

@@ -1,58 +1,22 @@
-#undef MSOS_BARE
-#undef MS_HEAP_USE_MALLOC
-#define MS_HEAP_USE_MALLOC 0
-#undef MS_ALLOCATOR_H
-#define msHeapAlloc msHeapIdleProbeAlloc
-#define msHeapCalloc msHeapIdleProbeCalloc
-#define msHeapAlloc0 msHeapIdleProbeAlloc0
-#define msHeapRealloc msHeapIdleProbeRealloc
-#define msHeapRealloc0 msHeapIdleProbeRealloc0
-#define msHeapFree msHeapIdleProbeFree
-#define msHeapReset msHeapIdleProbeReset
-#define msHeapThreadRelease msHeapIdleProbeRelease
-#define msHeapThreadFlush msHeapIdleProbeFlush
-#define msHeapTryAllocPages msHeapIdleProbeTryAllocPages
-#define msHeapDeallocPages msHeapIdleProbeDeallocPages
-#define msHeapResetPages msHeapIdleProbeResetPages
-#define msHeapOutOfMemory msHeapIdleProbeOutOfMemory
-#define msHeapReturnIdle msHeapIdleProbeReturnIdle
-#define msHeapReturnUnused msHeapIdleProbeReturnUnused
-#define msHeapIdleWaitMs msHeapIdleProbeWaitMs
-#define msHeapDiscardPages msHeapIdleProbeDiscardPages
-#define msHeapReusePages msHeapIdleProbeReusePages
-#define msThreadAttach msHeapIdleProbeAttach
-#define msHeapFreedTwice msHeapIdleProbeFreedTwice
-#define msHeapKeepFirstPage msHeapIdleProbeKeepFirstPage
-#define msHeapDropFirstPage msHeapIdleProbeDropFirstPage
+#include "runtime/allocator.h"
+#include "runtime/allocatorInternals.h"
 #include <stdint.h>
-static int64_t probeNowMs = 1000300;
-static unsigned probeClockReads;
-static unsigned probeClockEvery = 1;
-#define MS_HEAP_CLOCK_EVERY probeClockEvery
 #if defined(_WIN32)
 #include <windows.h>
-ULONGLONG probeTickCount(void);
-#define GetTickCount64 probeTickCount
 #else
-#include <time.h>
-int probeClockGettime(clockid_t id, struct timespec* t);
-#define clock_gettime probeClockGettime
+#include <pthread.h>
 #endif
-#include "../../../../runtime/allocator.c"
-#if defined(_WIN32)
-ULONGLONG probeTickCount(void) {
+
+#define msHeapCurrent (msHeapCurrentHandle())
+static int64_t probeNowMs = 1000300;
+static unsigned probeClockReads;
+unsigned msProbeClockEvery = 1;
+#define probeClockEvery msProbeClockEvery
+
+int64_t msProbeNowMs(void) {
     __atomic_add_fetch(&probeClockReads, 1, __ATOMIC_RELAXED);
-    return (ULONGLONG)probeNowMs;
+    return probeNowMs;
 }
-#else
-int probeClockGettime(clockid_t id, struct timespec* t) {
-    (void)id;
-    __atomic_add_fetch(&probeClockReads, 1, __ATOMIC_RELAXED);
-    t->tv_sec = probeNowMs / 1000;
-    t->tv_nsec = (probeNowMs % 1000) * 1000000;
-    return 0;
-}
-#endif
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -110,27 +74,35 @@ static void protectNone(void* p, size_t n) { if (osPages(&p, &n, 0)) CHECK(mprot
 static int protectRw(void* p, size_t n) { return !osPages(&p, &n, 1) || mprotect(p, n, PROT_READ | PROT_WRITE) == 0; }
 #endif
 
-void* msHeapTryAllocPages(size_t bytes) {
+static int reserveLock;
+static void reserveOnce(void) {
+    if (__atomic_load_n(&reserved, __ATOMIC_ACQUIRE)) return;
+    while (__atomic_exchange_n(&reserveLock, 1, __ATOMIC_ACQUIRE)) {}
+    if (!reserved) reserve();
+    __atomic_store_n(&reserveLock, 0, __ATOMIC_RELEASE);
+}
+
+void* msProbeTryAllocPages(size_t bytes) {
+    reserveOnce();
     size_t at = __atomic_fetch_add(&carved, bytes, __ATOMIC_RELAXED);
     return at + bytes <= RESERVED ? reserved + at : NULL;
 }
-void msHeapDeallocPages(void* p, size_t bytes) { (void)p; (void)bytes; }
-int msHeapKeepFirstPage(void* p, size_t bytes) { (void)p; (void)bytes; return 1; }
-void msHeapDropFirstPage(void* p, size_t bytes) { (void)p; (void)bytes; }
-_Noreturn void msHeapFreedTwice(void* p) { (void)p; fprintf(stderr, "GUARD-FAIL allocator idle %s: a block was freed twice\n", phase); abort(); }
-void msHeapResetPages(void) {}
-_Noreturn void msHeapOutOfMemory(void) { fprintf(stderr, "GUARD-FAIL allocator idle %s: out of memory\n", phase); abort(); }
-void msThreadAttach(void) {}
+void msProbeDeallocPages(void* p, size_t bytes) { (void)p; (void)bytes; }
+int msProbeKeepFirstPage(void* p, size_t bytes) { (void)p; (void)bytes; return 1; }
+void msProbeDropFirstPage(void* p, size_t bytes) { (void)p; (void)bytes; }
+_Noreturn void msProbeFreedTwice(void* p) { (void)p; fprintf(stderr, "GUARD-FAIL allocator idle %s: a block was freed twice\n", phase); abort(); }
+void msProbeResetPages(void) {}
+_Noreturn void msProbeOutOfMemory(void) { fprintf(stderr, "GUARD-FAIL allocator idle %s: out of memory\n", phase); abort(); }
 
-void msHeapDiscardPages(void* p, size_t bytes) {
+void msProbeDiscardPages(void* p, size_t bytes) {
     CHECK(((uintptr_t)p & (MS_HEAP_PAGE_SIZE - 1)) == 0);
-    CHECK(msHeapContains(MS_HEAP_REGION(msHeapCurrent), (uintptr_t)p) == 0);
+    CHECK(msHeapContains((&msHeapThreadRegion), (uintptr_t)p) == 0);
     memset(p, UNCLEARED, bytes);
     protectNone(p, bytes);
     __atomic_add_fetch(&discardedBytes, bytes, __ATOMIC_RELAXED);
 }
 
-int msHeapReusePages(void* p, size_t bytes) {
+int msProbeReusePages(void* p, size_t bytes) {
     __atomic_add_fetch(&reusedBytes, bytes, __ATOMIC_RELAXED);
     return protectRw(p, bytes);
 }
@@ -141,12 +113,12 @@ static void checkZeroWritable(unsigned char* p, size_t n) {
 }
 
 enum { MIB = 1 << 20, AGE_MS = MS_HEAP_RETURN_AFTER_MS + MS_HEAP_RETURN_STEP_MS };
-static msHeapRegion* region(void) { return MS_HEAP_REGION(msHeapCurrent); }
+static msHeapRegion* region(void) { return (&msHeapThreadRegion); }
 
 /* A free chunk without the discarded flag must be readable on every page: a flag lost while
  * its pages were still discarded faults here. */
 static void freeChunksSound(void) {
-    msHeapRegion* a = MS_HEAP_REGION(msHeapCurrent);
+    msHeapRegion* a = (&msHeapThreadRegion);
     for (unsigned fl = 0; fl < MS_HEAP_FL_COUNT; ++fl)
         for (unsigned sl = 0; sl < MS_HEAP_SL_COUNT; ++sl)
             for (msHeapBig* chunk = a->matrix[fl][sl]; chunk; chunk = chunk->next) {
@@ -322,7 +294,7 @@ static void remoteFreesRaceIdleReturns(void) {
     }
     probeJoin(t);
     msHeapReturnIdle();
-    CHECK(MS_HEAP_REGION(msHeapCurrent)->received == NULL && __atomic_load_n(&msHeapCurrent->inbox, __ATOMIC_ACQUIRE) == NULL);
+    CHECK((&msHeapThreadRegion)->received == NULL && __atomic_load_n(&msHeapCurrent->inbox, __ATOMIC_ACQUIRE) == NULL);
     checkZeroWritable(msHeapCalloc(1, 2 * MIB), 2 * MIB);
 }
 
@@ -382,6 +354,37 @@ static void splitRestKeepsItsAge(void) {
     msHeapReturnUnused();
     CHECK(discardedBytes - before >= 2 * MIB);
     for (int i = 0; i <= inside; ++i) msHeapFree(takes[i]);
+}
+
+/* A take that re-arms a discarded chunk stamps what it leaves of it with the clock rounded down to
+ * the return step, so one return turn reads every chunk of that second alike. */
+static void rearmStampsTheRoundedClock(void) {
+    phase = "the rest of a re-armed discarded chunk carries the clock rounded to the return step";
+    enum { WHOLE = 4 * MIB, REQUEST = 20 * 1024, TRIES = 32 };
+    const int64_t phaseMs = probeNowMs % MS_HEAP_RETURN_STEP_MS;
+    msHeapReturnIdle();
+    unsigned char* p = msHeapAlloc(WHOLE);
+    memset(p, 0x5a, WHOLE);
+    msHeapFree(p);
+    probeNowMs += AGE_MS + MS_HEAP_RETURN_STEP_MS + 300 - probeNowMs % MS_HEAP_RETURN_STEP_MS;
+    msHeapReturnUnused();
+    void* takes[TRIES];
+    int taken = 0, rearmed = 0;
+    while (taken < TRIES && !rearmed) {
+        size_t before = reusedBytes;
+        takes[taken++] = msHeapAlloc(REQUEST);
+        rearmed = reusedBytes > before;
+    }
+    CHECK(rearmed);
+    msHeapBig* chunk = (msHeapBig*)msHeapPage(takes[taken - 1]);
+    msHeapBig* rest = (msHeapBig*)((unsigned char*)chunk + chunk->base.size);
+    CHECK(msHeapContains(region(), (uintptr_t)rest) && (rest->base.prevSize & 1) == 0 && rest->zeroed == 0);
+    CHECK(*msHeapUnusedSince(rest) == stampOf(probeNowMs));
+    for (int i = 0; i < taken; ++i) msHeapFree(takes[i]);
+    msHeapReturnIdle();
+    probeNowMs += AGE_MS;
+    msHeapReturnUnused();
+    probeNowMs += MS_HEAP_RETURN_STEP_MS + phaseMs - probeNowMs % MS_HEAP_RETURN_STEP_MS;
 }
 
 static void joinedChunkKeepsTheOlderAge(void) {
@@ -1280,13 +1283,13 @@ static void freeAfterAQuietSpell(void* unused) {
     msHeapFree(p);
     msHeapReturnUnused();
     CHECK(discardedBytes == before);
-    msHeapIdleProbeRelease();
+    msHeapThreadRelease();
 }
 
 static void readOnceAndRelease(void* unused) {
     (void)unused;
     msHeapFree(msHeapAlloc(8192));
-    msHeapIdleProbeRelease();
+    msHeapThreadRelease();
 }
 
 static void quietTurnsKeepTheNextStampFresh(void) {
@@ -1319,7 +1322,6 @@ static void quietTurnsKeepTheNextStampFresh(void) {
 }
 
 int32_t msAllocatorIdleChecks(void) {
-    reserve();
     dirtyChunkGoesBack();
     freeChunksSound();
     discardedChunkReadsZero();
@@ -1336,6 +1338,7 @@ int32_t msAllocatorIdleChecks(void) {
     unusedChunkWaitsItsAge();
     freeChunksSound();
     splitRestKeepsItsAge();
+    rearmStampsTheRoundedClock();
     freeChunksSound();
     joinedChunkKeepsTheOlderAge();
     freeChunksSound();

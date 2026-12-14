@@ -1,4 +1,4 @@
-import { Node, NodeKind } from "../../ast/node";
+import { Node, NodeKind, Symbol } from "../../ast/node";
 import { Visit, anyDescendant } from "../../ast/visitor";
 import { CheckerContext } from "../../checker/context";
 import { invokedMacroSym } from "../../checker/callResolve";
@@ -8,6 +8,8 @@ import {
 	snapMoved, noteMinter, unitOwners, probeStageT, openStageT, stageTPub, stageTStub, writeStageT, encodeLowered, unitModuleKey, loweredSourceDigest, loweredReadRows, nodesRestarted,
 } from "./lowered";
 
+import { answerSubclassReads, subclassReadNow, SUBCLASSES_READ } from "./lowerReads";
+import { subclassFactNow } from "../../transform/cycles";
 import { flowStart, flowStop } from "../flows";
 
 // Partial hits before analysis (MSC_LOWER_UNITS_MODE=rw): a module whose unit is valid is loaded in place of its transform head and tail.
@@ -110,6 +112,7 @@ export class RwVerdict {
 // Before any head runs: whether each module's key and the recorded reads that can be asked now still hold. The reads of what an import lowered are asked at the module's head turn.
 export function rwProbeAll(rw: RwState, order: string[], raws: HashMap<string, string>, asyncBodies: HashSet<string>, closures: HashMap<string, HashSet<string>>, overridesNow: (key: string) => string | null, ctorBound: HashMap<string, string>, verdicts: HashMap<string, string>, lazyNodes: boolean = false): void {
 	const t0 = performance.now();
+	answerSubclassReads((key: string): string | null => subclassFactNow(key, (name: string): Symbol | null => rw.reg.homes.symsByName.get(name) ?? null));
 	const own = new HashMap<string, boolean>();
 	for (const modPath of order) {
 		const key = rw.keys.get(modPath) ?? "";
@@ -134,7 +137,7 @@ export function rwProbeAll(rw: RwState, order: string[], raws: HashMap<string, s
 				if (r[2] != (ctorBound.get(modPath) ?? "")) why = "constructor bindings changed";
 			} else if (r[0] == "constVerdict") {
 				if (r[2] != (verdicts.get(r[1]) ?? "0")) why = "a const verdict changed";
-			} else if (r[0] == "iterOffer" || r[0] == "iterOffersAny" || r[0] == "hookOp") {
+			} else if (r[0] == "iterOffer" || r[0] == "iterOffersAny" || r[0] == "hookOp" || r[0] == SUBCLASSES_READ) {
 				continue;
 			} else throw new Error(`internal: lowered unit of ${modPath} records a read of kind '${r[0]}' that nothing can ask again`);
 		}
@@ -165,6 +168,14 @@ export function rwLoad(rw: RwState, modPath: string, ctx: CheckerContext, readNo
 	const t0 = performance.now();
 	const fCheck = flowStart();
 	for (const r of probe.reads) {
+		if (r[0] == SUBCLASSES_READ) {
+			if (subclassReadNow(r[1]) != r[2]) {
+				v.reason = "a subclass fact changed";
+				v.detail = r[1];
+				return v;
+			}
+			continue;
+		}
 		if (r[0] != "iterOffer" && r[0] != "iterOffersAny" && r[0] != "hookOp") continue;
 		if (readNow(r[0], r[1]) != r[2]) {
 			v.reason = "a fact of an import changed";

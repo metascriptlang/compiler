@@ -29,6 +29,7 @@
 //   chunk, a small chunk beside a discarded left one stayed dirty, a join passed the size cap, or
 //   blocks that sat only in the inbox stayed mapped (no due time reported, no pages returned)
 //   while the owner idled.
+// GUARD-FLAGS -d:allocProbePages -d:allocProbeClock --passC=-DMS_HEAP_USE_MALLOC=0
 // GUARD-TSAN
 @compile("./fixtures/allocatorIdleChecks.c", "-O2");
 @include("./fixtures/allocatorIdleChecks.h");
