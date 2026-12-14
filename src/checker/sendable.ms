@@ -165,19 +165,16 @@ function replyScope(ctx: CheckerContext): FreshScope {
 		moveNames: [],
 		table: null,
 		buildsAlone: (site: Node): boolean => (site.kind == NodeKind.NewExpr ? newEffect(effectWalk(ctx), site, Effect.SideEffect) : callEffect(effectWalk(ctx), site, Effect.SideEffect)) == null,
-		movesAlone: (mv: Node): boolean => {
-			if (movesOutOfThis(mv)) followMoveRoot(ctx, mv, mv.location, []);
-			return true;
-		},
+		movesAlone: (mv: Node): boolean => followMoveRoot(ctx, mv, mv.location, []) != null,
 	};
 }
 
 function replyValueScope(ctx: CheckerContext, result: Node, method: string): FreshScope {
 	const s = replyScope(ctx);
 	s.movesAlone = (mv: Node): boolean => {
-		if (!movesOutOfThis(mv)) return true;
-		const label = followMoveRoot(ctx, mv, mv.location, [])!;
-		rewordSoleOwnerAsReply(ctx, label, method, mv.location);
+		const label = followMoveRoot(ctx, mv, mv.location, []);
+		if (label == null) return false;
+		rewordSoleOwnerAsReply(ctx, label!, method, mv.location);
 		return true;
 	};
 	return s;
@@ -2848,6 +2845,20 @@ function rootedAtOwner(n: Node, w: OwnerWalk): boolean {
 	return cur != null && refersToOwner(cur, w);
 }
 
+function readsOwnFields(n: Node, w: OwnerWalk): boolean {
+	let cur = peelView(n);
+	while (cur.kind == NodeKind.MemberExpr || cur.kind == NodeKind.ArrayAccess) {
+		if (cur.kind == NodeKind.MemberExpr && !isStoredField(cur)) return false;
+		cur = peelView(cur.kind == NodeKind.MemberExpr ? (cur.data as MemberExprData).object : (cur.data as ArrayAccessData).array);
+	}
+	return refersToOwner(cur, w);
+}
+
+function isStoredField(member: Node): boolean {
+	const sym = member.resolvedSym;
+	return sym != null && sym.symbolKind == SymbolKind.Property;
+}
+
 function escapesOwner(n: Node | null, w: OwnerWalk): boolean {
 	if (n == null) return false;
 	const p = peelView(n);
@@ -2953,11 +2964,6 @@ function moveRoot(mv: Node): Node | null {
 	return arg.kind == NodeKind.Identifier ? arg : pathRoot(arg);
 }
 
-function movesOutOfThis(mv: Node): boolean {
-	const root = moveRoot(mv);
-	return root != null && root.resolvedSym != null && root.resolvedSym!.name == "this";
-}
-
 function ownsAnEnvOfCopies(ctx: CheckerContext, closure: Node): boolean {
 	if (!closure.flags.has(NodeFlag.SendableClosure)) return false;
 	const views: Symbol[] = [];
@@ -3029,7 +3035,9 @@ function walkOwner(node: Node | null, w: OwnerWalk): void {
 		NodeKind.BinaryExpr => {
 			const d = node.data as BinaryExprData;
 			if (d.operator == "=") {
-				if (rootedAtOwner(d.left, w)) requireFresh(d.right, "the value assigned into '" + describeExpr(d.left) + "'", w);
+				if (rootedAtOwner(d.left, w)) {
+					if (!readsOwnFields(d.right, w)) requireFresh(d.right, "the value assigned into '" + describeExpr(d.left) + "'", w);
+				}
 				else if (!isMovedName(rootName(d.left), w) && escapesOwner(d.right, w)) reportEscape(node, "it is assigned to '" + describeExpr(d.left) + "'", w);
 			}
 			walkOwner(d.left, w);
@@ -3101,6 +3109,16 @@ export function isActorRef(t: Type | null): boolean {
 	return bare.kind == TypeKind.Ref && bare.sym != null && bare.sym.symbolKind == SymbolKind.Actor;
 }
 
+// Moving a part writes through the parameter, so refuseKeptBorrow refuses every lend of it (ULTRALOCK V6) and
+// each caller hands it over by a move this walk checked (V2): the method owns the graph.
+function handedOverToActor(ctx: CheckerContext, sym: Symbol): boolean {
+	if (sym.symbolKind != SymbolKind.Parameter || ctx.currentActor == null || ctx.currentFunction == null) return false;
+	let dn = ctx.currentFunction!.declNode;
+	if (dn != null && dn.kind == NodeKind.DecoratedDecl) dn = (dn.data as DecoratedDeclData).decoratedNode;
+	if (dn == null || dn.kind != NodeKind.MethodDecl || (dn.data as MethodDeclData).methodIsStatic) return false;
+	return dn.paramSyms != null && dn.paramSyms!.includes(sym);
+}
+
 export function checkMoveSoleOwner(ctx: CheckerContext, sym: Symbol, moveNames: string[], thunk: Node, at: SourceLocation, path: string = "", chain: Symbol[] = []): void {
 	const label = path == "" ? sym.name : path;
 	if (!typeCarriesRef(sym.symbolType) || (path == "" && isActorRef(sym.symbolType))) return;
@@ -3109,7 +3127,7 @@ export function checkMoveSoleOwner(ctx: CheckerContext, sym: Symbol, moveNames: 
 		return;
 	}
 	const sinkParam = sym.symbolKind == SymbolKind.Parameter && hasFlag(sym, SymbolFlag.Sink);
-	const ownedParam = sinkParam && isValueOnlyType(sym.symbolType);
+	const ownedParam = (sinkParam && isValueOnlyType(sym.symbolType)) || (path != "" && handedOverToActor(ctx, sym));
 	if (sym.symbolKind == SymbolKind.Parameter && !ownedParam) {
 		const why = sinkParam
 			? "it is a sink parameter holding a reference, and a caller that keeps using its value passes a copy that shares the graph — pass a fresh value or bind a fresh copy locally and move that"
