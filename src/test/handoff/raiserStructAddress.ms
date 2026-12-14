@@ -76,6 +76,22 @@ function viaVoid(): int32 {
 console.log(viaVoid());
 `;
 
+const COUNTED_CALLS = `struct Tag { name: string; n: int64; }
+function bump(ref t: Tag): void {
+	t.n += 1;
+	t.name = t.name + "!";
+}
+function size(ref t: Tag): int64 { return t.name.length + t.n; }
+function rename(out t: Tag): void { t = { name: "new", n: 7 }; }
+function viaLocal(): int64 {
+	let t: Tag = { name: "ab", n: 1 };
+	bump(t);
+	rename(t);
+	return size(t);
+}
+console.log(viaLocal());
+`;
+
 function compiled(source: string): RaiserModule {
 	const dir = tmpDir() + "/ms-structAddress-" + String(Math.floor(Math.random() * 1000000000));
 	if (!mkdirExclusive(dir).ok) throw new Error(`cannot create ${dir}`);
@@ -152,6 +168,23 @@ test "a ref parameter of a nested scalar struct reaches a nested part at its sum
 	const f = named(mod, "grow");
 	assert count(f, RaiserOpcode.LoadAt) >= 2 && count(f, RaiserOpcode.StoreAt) == 2, disasmFunc(f);
 	assert count(f, RaiserOpcode.NewObject) == 0 && count(f, RaiserOpcode.LoadSlot) == 0 && count(f, RaiserOpcode.StoreSlot) == 0, disasmFunc(f);
+}
+
+test "a local struct with a string passed by ref and out stays a frame block whose address the caller forms" {
+	const mod = compiled(COUNTED_CALLS);
+	const f = named(mod, "viaLocal");
+	assert count(f, RaiserOpcode.NewObject) == 0, disasmFunc(f);
+	assert count(f, RaiserOpcode.AddrSlot) == 3 && count(f, RaiserOpcode.AddrCell) == 0, disasmFunc(f);
+}
+
+test "a ref parameter of a struct with a string reads and writes its parts at its address, and a whole write counts through it" {
+	const mod = compiled(COUNTED_CALLS);
+	const f = named(mod, "bump");
+	assert count(f, RaiserOpcode.LoadAt) >= 2 && count(f, RaiserOpcode.StoreAt) == 2, disasmFunc(f);
+	assert count(f, RaiserOpcode.NewObject) == 0 && count(f, RaiserOpcode.LoadSlot) == 0 && count(f, RaiserOpcode.StoreSlot) == 0, disasmFunc(f);
+	const g = named(mod, "rename");
+	assert count(g, RaiserOpcode.StoreAt) == 2 && count(g, RaiserOpcode.RcDec) >= 1, disasmFunc(g);
+	assert count(g, RaiserOpcode.StoreSlot) == 0, disasmFunc(g);
 }
 
 function refusedWith(source: string): string {
