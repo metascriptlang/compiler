@@ -3952,7 +3952,7 @@ function compileObjectLiteral(s: RaiserCompState, node: Node): int32 {
 	const dest = allocRef(s);
 	const valueTypes: Type[] = [];
 	for (const property of d.properties) if (property.nodeType != null) valueTypes.push(property.nodeType);
-	const literalType = valueTypes.length == d.properties.length ? hookedUnionArm(node.nodeType, d.keys, valueTypes) ?? node.nodeType : node.nodeType;
+	const literalType = valueTypes.length == d.properties.length ? hookedUnionArm(s, node.nodeType, d.keys, valueTypes) ?? node.nodeType : node.nodeType;
 
 	emitObjectShell(s, dest, literalType);
 
