@@ -1206,6 +1206,7 @@ function hookRoutines(w: WriteEffects, t: Type, seen: HashSet<Type>, out: Symbol
 			| TypeKind.Float32 | TypeKind.Float64 | TypeKind.Boolean | TypeKind.String | TypeKind.Void | TypeKind.Function => { return; },
 		_ => {},
 	};
+	if (destroysNothingThrough(t)) return;
 	for (const name of LIFECYCLE_HOOK_NAMES) {
 		const hook = lookupInstanceHook(t, lifecycleHookOp(name));
 		if (hook != null) addHook(out, hook);
@@ -1218,6 +1219,10 @@ function hookRoutines(w: WriteEffects, t: Type, seen: HashSet<Type>, out: Symbol
 	for (const c of t.typeChildren) { if (c != null) hookRoutines(w, c, seen, out, byType, none); }
 	if (t.typeReturn != null) hookRoutines(w, t.typeReturn, seen, out, byType, none);
 	if (t.typeExtra != null) hookRoutines(w, t.typeExtra, seen, out, byType, none);
+}
+
+function destroysNothingThrough(t: Type): boolean {
+	return t.kind == TypeKind.Ptr || t.kind == TypeKind.Cursor || isUnownedRef(t);
 }
 
 function isHookOfReceiver(w: WriteEffects, s: WriteSummary, params: Symbol[] | null): boolean {
