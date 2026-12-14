@@ -8,7 +8,7 @@ import { linkExternsToExports } from "./exportLink";
 import { RaiserOpcode, raiserABC } from "../../raiser/bytecode";
 import { RaiserValue, raiserNil } from "../../raiser/value";
 import { RaiserFunction, RaiserModule, RaiserExport } from "../../raiser/module";
-import { DynamicModulePlan } from "../../module/graph";
+import { DynamicModulePlan, evaluationPositions } from "../../module/graph";
 import { stdModuleName } from "../../module/tiers";
 import { ctorBodyPosition, isCtorSignature } from "../../checker/ctorRoutine";
 import { CheckerError, Severity, DispatchRegistry, ExportedSymInfo } from "../../checker/context";
@@ -743,7 +743,8 @@ function compileProgramChunk(table: ChunkDecls, chunks: RaiserChunk[], plan: Dyn
 		const entryS = createCompState();
 		entryS.funcMap = st.funcMap;
 		let lastResultReg = 0;
-		for (let mi = 0; mi < chunks.length; mi += 1) {
+		const runs = evaluationPositions(plan, table.modules.map((m: RaiserModuleInput): string => m.modulePath));
+		for (const mi of runs) {
 			if (plan.lazy.has(table.modules[mi].modulePath)) continue;
 			const destReg = allocDyn(entryS);
 			emitInst(entryS, raiserABC(RaiserOpcode.Call, destReg, importSlot(st, RaiserChunkRef.Init, chunks[mi].id, "__init", ""), 0));
@@ -766,7 +767,8 @@ function compileProgramChunk(table: ChunkDecls, chunks: RaiserChunk[], plan: Dyn
 			patchJumpTo(entryS, emitJumpPlaceholder(entryS), round);
 			patchJumpTo(entryS, done, codeLen(entryS));
 		}
-		for (let mi = chunks.length - 1; mi >= 0; mi -= 1) {
+		for (let ri = runs.length - 1; ri >= 0; ri -= 1) {
+			const mi = runs[ri];
 			if (chunks[mi].deinit < 0) continue;
 			emitInst(entryS, raiserABC(RaiserOpcode.Call, allocDyn(entryS), importSlot(st, RaiserChunkRef.Deinit, chunks[mi].id, "__deinit", ""), 0));
 		}

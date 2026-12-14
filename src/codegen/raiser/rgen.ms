@@ -20,7 +20,7 @@ import {
 	RaiserModule, RaiserFunction, RaiserExport,
 	createRaiserFunction, createRaiserModule
 } from "../../raiser/module";
-import { DynamicModulePlan } from "../../module/graph";
+import { DynamicModulePlan, evaluationPositions } from "../../module/graph";
 import { mangleModuleName, buildModuleNameRoots } from "../c/names";
 import { RaiserContext, createContext, load, execute } from "../../raiser/context";
 import {
@@ -1085,21 +1085,25 @@ function generateProjectCode(modules: RaiserModuleInput[], dispatchRegistry: Dis
 	const hostKeepsGlobals = keepGlobals || exports.length > 0;
 	const initIndices: number[] = [];
 	const deinitIndices: number[] = [];
+	let deinits = 0;
 	for (let mi = 0; mi < modules.length; mi += 1) {
 		const path = modules[mi].modulePath;
 		if (plan.lazy.has(path) && !plan.records.includes(path)) {
 			initIndices.push(-1);
+			deinitIndices.push(-1);
 			continue;
 		}
 		setRaiserModulePath(path);
 		const body = compileModuleBody(modules[mi].program, globalFuncMap, globals, `_${mi}`, hostKeepsGlobals);
 		if (body.deinit != null) {
 			functions.push(body.deinit!);
-			deinitIndices.push(functions.length - 1);
+			deinits += 1;
 		}
+		deinitIndices.push(body.deinit != null ? functions.length - 1 : -1);
 		functions.push(body.init);
 		initIndices.push(functions.length - 1);
 	}
+	const runs = evaluationPositions(plan, modules.map((m: RaiserModuleInput): string => m.modulePath));
 	for (const exported of exports) {
 		if (exported.global >= 0) continue;
 		demandBody(exported.funcIdx);
@@ -1111,7 +1115,7 @@ function generateProjectCode(modules: RaiserModuleInput[], dispatchRegistry: Dis
 	// Calls all init functions in order, halts with last result
 	const entryS = createCompState();
 	let lastResultReg = 0;
-	for (let ii = 0; ii < initIndices.length; ii += 1) {
+	for (const ii of runs) {
 		if (plan.lazy.has(modules[ii].modulePath)) continue;
 		const destReg = allocDyn(entryS);
 		emitInst(entryS, raiserABC(RaiserOpcode.Call, destReg, initIndices[ii], 0));
@@ -1120,7 +1124,7 @@ function generateProjectCode(modules: RaiserModuleInput[], dispatchRegistry: Dis
 	if (initIndices.length == 0) {
 		emitLoadConst(entryS, allocRef(entryS), raiserNil());
 	}
-	if (deinitIndices.length > 0 || actorExitStop >= 0) emitInst(entryS, raiserABC(RaiserOpcode.Halt, lastResultReg, 2, 0));
+	if (deinits > 0 || actorExitStop >= 0) emitInst(entryS, raiserABC(RaiserOpcode.Halt, lastResultReg, 2, 0));
 	if (actorExitStop >= 0) {
 		demandBody(actorExitStop);
 		const round = codeLen(entryS);
@@ -1131,8 +1135,8 @@ function generateProjectCode(modules: RaiserModuleInput[], dispatchRegistry: Dis
 		patchJumpTo(entryS, emitJumpPlaceholder(entryS), round);
 		patchJumpTo(entryS, done, codeLen(entryS));
 	}
-	for (let di = deinitIndices.length - 1; di >= 0; di -= 1) {
-		emitInst(entryS, raiserABC(RaiserOpcode.Call, allocDyn(entryS), deinitIndices[di], 0));
+	for (let ri = runs.length - 1; ri >= 0; ri -= 1) {
+		if (deinitIndices[runs[ri]] >= 0) emitInst(entryS, raiserABC(RaiserOpcode.Call, allocDyn(entryS), deinitIndices[runs[ri]], 0));
 	}
 	emitInst(entryS, raiserABC(RaiserOpcode.Halt, lastResultReg, 0, 0));
 	functions.push(createCompiledFunction(entryS, "__entry", 0));
