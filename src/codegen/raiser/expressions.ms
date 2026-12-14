@@ -3021,6 +3021,13 @@ export function wordAddressNode(s: RaiserCompState, node: Node): boolean {
 	return node.kind == NodeKind.HiddenAddr && addressedStructOf(s, (node.data as HiddenDerefData).expr.nodeType) != null;
 }
 
+// An address taken of a struct held as a cell names the struct's address only for a by-address parameter; a parameter that is a plain `Ref` takes the cell the place holds.
+function cellArgument(s: RaiserCompState, arg: Node, declared: Type | null): Node {
+	if (declared == null || declared.kind != TypeKind.Ref || !wordAddressNode(s, arg)) return arg;
+	const place = (arg.data as HiddenDerefData).expr;
+	return holdsAddress(s, place) || storedFramePlace(s, place) != null ? arg : place;
+}
+
 function argumentClass(s: RaiserCompState, declared: Type | null, arg: Node): RaiserRegClass {
 	if (declared != null) return regClassOf(s, declared);
 	return wordAddressNode(s, arg) ? RaiserRegClass.Word : regClassOf(s, arg.nodeType);
@@ -3665,7 +3672,7 @@ function compileCallExprBody(s: RaiserCompState, node: Node): int32 {
 			const runtimeArgs: Node[] = [];
 			const runtimeParams: Unowned<Type>[] = [];
 			for (let i = 0; i < d.arguments.length; i = i + 1) {
-				const arg = d.arguments[i];
+				const arg = cellArgument(s, d.arguments[i], declaredParams != null && i < declaredParams.length ? declaredParams[i] : null);
 				const slotType = declaredParams != null && i < declaredParams.length ? declaredParams[i] : arg.nodeType;
 				if (slotType != null && slotType.kind == TypeKind.Void) {
 					if (arg.kind != NodeKind.Identifier) compileExpr(s, arg);
