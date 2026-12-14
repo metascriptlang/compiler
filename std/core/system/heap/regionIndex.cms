@@ -1163,24 +1163,20 @@ when (!solana && !wasm && !emcc) {
 
 	@codegenDecl("static inline __attribute__((always_inline)) $# $#$#")
 	@checks(false)
-	function takeSmall(size: CSize, ref zeroed: int32, clearing: boolean): Ptr<void> | null {
-		const a = threadOrOnlyRegion();
-		const cellSize = (size + (MS_HEAP_ALIGN as CSize) - 1) & ~((MS_HEAP_ALIGN as CSize) - 1);
-		const chunk = a.small[cellSize / (MS_HEAP_ALIGN as CSize)];
-		if (__builtin_expect(chunk == null, 0)) return null;
-		const result = takeCell(a, chunk as Ptr<Small>, cellSize, zeroed);
-		if (clearing && zeroed == 0) zero(result, size);
-		return result;
+	function smallCell(size: CSize): CSize {
+		return (size + (MS_HEAP_ALIGN as CSize) - 1) & ~((MS_HEAP_ALIGN as CSize) - 1);
 	}
 
 	@exportName("msHeapRegionAlloc")
 	@checks(false)
 	function alloc(size: CSize): Ptr<void> {
 		if (__builtin_expect(size > (MS_HEAP_SMALL_ROOM as CSize), 0)) return takeBigPlain(size);
+		const a = threadOrOnlyRegion();
+		const cellSize = smallCell(size);
+		const chunk = a.small[cellSize / (MS_HEAP_ALIGN as CSize)];
+		if (__builtin_expect(chunk == null, 0)) return takeSlowPlain(size);
 		let zeroed: int32 = 0;
-		const p = takeSmall(size, zeroed, false);
-		if (__builtin_expect(p == null, 0)) return takeSlowPlain(size);
-		return p as Ptr<void>;
+		return takeCell(a, chunk as Ptr<Small>, cellSize, zeroed);
 	}
 
 	@exportName("msHeapRegionTakeTracked")
@@ -1188,9 +1184,11 @@ when (!solana && !wasm && !emcc) {
 	@checks(false)
 	function takeTracked(size: CSize, ref zeroed: int32): Ptr<void> {
 		if (__builtin_expect(size > (MS_HEAP_SMALL_ROOM as CSize), 0)) return takeBig(size, zeroed);
-		const p = takeSmall(size, zeroed, false);
-		if (__builtin_expect(p == null, 0)) return takeSlow(size, zeroed);
-		return p as Ptr<void>;
+		const a = threadOrOnlyRegion();
+		const cellSize = smallCell(size);
+		const chunk = a.small[cellSize / (MS_HEAP_ALIGN as CSize)];
+		if (__builtin_expect(chunk == null, 0)) return takeSlow(size, zeroed);
+		return takeCell(a, chunk as Ptr<Small>, cellSize, zeroed);
 	}
 
 	@noinline
@@ -1206,10 +1204,14 @@ when (!solana && !wasm && !emcc) {
 	@checks(false)
 	function takeZeroed(bytes: CSize): Ptr<void> {
 		if (__builtin_expect(bytes > (MS_HEAP_SMALL_ROOM as CSize), 0)) return callocSlow(bytes);
+		const a = threadOrOnlyRegion();
+		const cellSize = smallCell(bytes);
+		const chunk = a.small[cellSize / (MS_HEAP_ALIGN as CSize)];
+		if (__builtin_expect(chunk == null, 0)) return callocSlow(bytes);
 		let zeroed: int32 = 0;
-		const p = takeSmall(bytes, zeroed, true);
-		if (__builtin_expect(p == null, 0)) return callocSlow(bytes);
-		return p as Ptr<void>;
+		const p = takeCell(a, chunk as Ptr<Small>, cellSize, zeroed);
+		if (zeroed == 0) zero(p, bytes);
+		return p;
 	}
 
 	@checks(false)
