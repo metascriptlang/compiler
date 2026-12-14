@@ -853,21 +853,9 @@ when (!solana && !wasm && !emcc) {
 	extern function msHeapHomeMark(chunk: Ptr<Small>): UIntPtr;
 	extern function msHeapGainedRoom(a: Ptr<Region>, chunk: Ptr<Small>, size: CSize, before: uint32): void;
 
-	extern function expectValue(value: int64, expected: int64): int64 from "__builtin_expect";
+	extern function __builtin_expect(value: boolean, expected: int64): boolean;
 	extern function msHeapSmallData(chunk: Ptr<Small>): Ptr<void>;
 	extern function msHeapSizeOf(base: Ptr<Chunk>): CSize;
-
-	@codegenDecl("static inline __attribute__((always_inline)) $# $#$#")
-	@checks(false)
-	function unlikely(condition: boolean): boolean {
-		return expectValue(condition ? 1 : 0, 0) != 0;
-	}
-
-	@codegenDecl("static inline __attribute__((always_inline)) $# $#$#")
-	@checks(false)
-	function likely(condition: boolean): boolean {
-		return expectValue(condition ? 1 : 0, 1) != 0;
-	}
 
 	when (bare) {
 		@codegenDecl("static inline __attribute__((always_inline)) $# $#$#")
@@ -964,7 +952,7 @@ when (!solana && !wasm && !emcc) {
 		@checks(false)
 		function hereRegion(): Ptr<Region> {
 			const a = threadRegion as Ptr<Region>;
-			if (unlikely(a.regionHandle == null)) acquire(a);
+			if (__builtin_expect(a.regionHandle == null, 0)) acquire(a);
 			return a;
 		}
 
@@ -1052,8 +1040,8 @@ when (!solana && !wasm && !emcc) {
 	@codegenDecl("static inline __attribute__((always_inline)) $# $#$#")
 	@checks(false)
 	function putHome(a: Ptr<Region>, chunk: Ptr<Small>, cell: Ptr<Cell>, size: CSize): void {
-		if (unlikely(((cell as uint64) - (msHeapSmallData(chunk) as uint64)) >= (msHeapHandedOut(chunk) as uint64))) msHeapFreedTwice(cell as Ptr<void>);
-		if (unlikely(msHeapMarkOf(cell) == msHeapHomeMark(chunk))) checkFree(chunk, cell);
+		if (__builtin_expect(((cell as uint64) - (msHeapSmallData(chunk) as uint64)) >= (msHeapHandedOut(chunk) as uint64), 0)) msHeapFreedTwice(cell as Ptr<void>);
+		if (__builtin_expect(msHeapMarkOf(cell) == msHeapHomeMark(chunk), 0)) checkFree(chunk, cell);
 		linkHome(a, chunk, cell, size);
 	}
 
@@ -1133,7 +1121,7 @@ when (!solana && !wasm && !emcc) {
 	@checks(false)
 	function takeCell(a: Ptr<Region>, chunk: Ptr<Small>, cellSize: CSize, ref zeroed: int32): Ptr<void> {
 		let result: Ptr<Cell>;
-		if (likely(chunk.freeList != null)) {
+		if (__builtin_expect(chunk.freeList != null, 1)) {
 			result = chunk.freeList as Ptr<Cell>;
 			chunk.freeList = result.next;
 			zeroed = 0;
@@ -1179,7 +1167,7 @@ when (!solana && !wasm && !emcc) {
 		const a = threadOrOnlyRegion();
 		const cellSize = (size + (MS_HEAP_ALIGN as CSize) - 1) & ~((MS_HEAP_ALIGN as CSize) - 1);
 		const chunk = a.small[cellSize / (MS_HEAP_ALIGN as CSize)];
-		if (unlikely(chunk == null)) return null;
+		if (__builtin_expect(chunk == null, 0)) return null;
 		const result = takeCell(a, chunk as Ptr<Small>, cellSize, zeroed);
 		if (clearing && zeroed == 0) zero(result, size);
 		return result;
@@ -1188,10 +1176,10 @@ when (!solana && !wasm && !emcc) {
 	@exportName("msHeapRegionAlloc")
 	@checks(false)
 	function alloc(size: CSize): Ptr<void> {
-		if (unlikely(size > (MS_HEAP_SMALL_ROOM as CSize))) return takeBigPlain(size);
+		if (__builtin_expect(size > (MS_HEAP_SMALL_ROOM as CSize), 0)) return takeBigPlain(size);
 		let zeroed: int32 = 0;
 		const p = takeSmall(size, zeroed, false);
-		if (unlikely(p == null)) return takeSlowPlain(size);
+		if (__builtin_expect(p == null, 0)) return takeSlowPlain(size);
 		return p as Ptr<void>;
 	}
 
@@ -1199,9 +1187,9 @@ when (!solana && !wasm && !emcc) {
 	@noinline
 	@checks(false)
 	function takeTracked(size: CSize, ref zeroed: int32): Ptr<void> {
-		if (unlikely(size > (MS_HEAP_SMALL_ROOM as CSize))) return takeBig(size, zeroed);
+		if (__builtin_expect(size > (MS_HEAP_SMALL_ROOM as CSize), 0)) return takeBig(size, zeroed);
 		const p = takeSmall(size, zeroed, false);
-		if (unlikely(p == null)) return takeSlow(size, zeroed);
+		if (__builtin_expect(p == null, 0)) return takeSlow(size, zeroed);
 		return p as Ptr<void>;
 	}
 
@@ -1217,10 +1205,10 @@ when (!solana && !wasm && !emcc) {
 	@codegenDecl("static inline __attribute__((always_inline)) $# $#$#")
 	@checks(false)
 	function takeZeroed(bytes: CSize): Ptr<void> {
-		if (unlikely(bytes > (MS_HEAP_SMALL_ROOM as CSize))) return callocSlow(bytes);
+		if (__builtin_expect(bytes > (MS_HEAP_SMALL_ROOM as CSize), 0)) return callocSlow(bytes);
 		let zeroed: int32 = 0;
 		const p = takeSmall(bytes, zeroed, true);
-		if (unlikely(p == null)) return callocSlow(bytes);
+		if (__builtin_expect(p == null, 0)) return callocSlow(bytes);
 		return p as Ptr<void>;
 	}
 
@@ -1265,7 +1253,7 @@ when (!solana && !wasm && !emcc) {
 	@exportName("msHeapRegionFree")
 	@checks(false)
 	function free(p: Ptr<void> | null): void {
-		if (unlikely(p == null)) return;
+		if (__builtin_expect(p == null, 0)) return;
 		const q = p as Ptr<void>;
 		const base = msHeapPage(q);
 		const size = msHeapSizeOf(base);
@@ -1277,7 +1265,7 @@ when (!solana && !wasm && !emcc) {
 				freeRemote(here, owner, q, size);
 				return;
 			}
-			if (unlikely(here == null)) {
+			if (__builtin_expect(here == null, 0)) {
 				freeSlow(q);
 				return;
 			}
@@ -1296,7 +1284,7 @@ when (!solana && !wasm && !emcc) {
 			freeSlow(q);
 			return;
 		}
-		if (msHeapMarkOf(cell) == msHeapHomeMark(chunk)) {
+		if (__builtin_expect(msHeapMarkOf(cell) == msHeapHomeMark(chunk), 0)) {
 			freeSlow(q);
 			return;
 		}
