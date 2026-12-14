@@ -15,7 +15,7 @@ import {
 	engineMark, publishRows, checkedRowPayload,
 } from "./stdUnit";
 import { CheckerContext, ModuleExports, ExtensionRegistry, createContextWithCache, registerExtension, updateModuleExports, dispatchRecordMethod, startDispatchCapture, endDispatchCapture, moduleItemId, moduleItemPaths, errorCount, defaultCheckedAtDeclaration, DefaultsRows, DefaultsMark, defaultsMark, defaultsFrom, replayDefaults, routineFlagTextMark, routineFlagTextKeysFrom, prewarmRoutineFlagTexts } from "./context";
-import { routineFlagMark, routineFlagKeysFrom, prewarmRoutineFlags } from "./symbol";
+import { routineFlagMark, routineFlagKeysFrom, prewarmRoutineFlags, forgetImmutableModuleConst } from "./symbol";
 import { wellKnownTypes, createMaybeType, MaybeEntry, maybeMark, maybeEntriesFrom, replayMaybeEntries, duVariantMark, duVariantsFrom, replayDuVariants, HeldNote, heldNoteMark, heldNotesFrom, replayHeldNotes } from "./types";
 import { HookScan, hookScanMark, hookScansFrom, replayHookScans, hookChangeMark, hookMayMark, instanceHookRows, localGenericCount, lookupModuleCtx, lookupModuleProgram } from "./instantiate";
 import { CtorRow, ctorVariantRoutines, startCtorCapture, endCtorCapture } from "./ctorRoutine";
@@ -27,7 +27,7 @@ import { getIdentId } from "./idents";
 import { importedExtensionRegistry, preludeContextFor } from "./checkPass";
 import { TransAmDb, createTransAmDb, dbBindGraph, dbTypeCheck, dbFileTextOf, dbCheckRecord, dbCheckRecordMissing, dbRestoreCheck, dbHoldsCheck, dbExportsCollected } from "../compiler/transam/index";
 import { Symbol, Type } from "../ast/node";
-import { noteEffectsChecked } from "./effects";
+import { immutableModuleConsts, noteEffectsChecked } from "./effects";
 import { globalCacheRoot } from "../utils/cachePaths";
 import { markUsed, nowSeconds } from "../utils/stampDirs";
 import { readFile } from "std/fs";
@@ -749,6 +749,7 @@ export function restoreSegment(read: SegmentRead, db: TransAmDb): void {
 	prewarmRoutineFlags(read.records.flagKeys);
 	prewarmRoutineFlagTexts(read.records.flagTextKeys);
 	dbRestoreCheck(db, m.path, m.ctx, m.program, m.record);
+	for (const sym of immutableModuleConsts({ path: m.path, program: m.program, ctx: m.ctx })) forgetImmutableModuleConst(sym);
 }
 
 export function segmentsRequested(): boolean {
