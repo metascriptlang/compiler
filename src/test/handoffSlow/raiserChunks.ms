@@ -618,6 +618,40 @@ test "a module lowered again after a fresh build gives the output it gave there,
 	assert steps == "leaf.ms,mid.ms | leaf.ms,mid.ms", steps;
 }
 
+const HOOK_OWNER = `import { leaf } from "./leaf";
+
+export struct Pose {
+	name: string;
+	at: int32;
+}
+
+export function pose(): Pose {
+	const p: Pose = { name: "a", at: 1 };
+	const q = p;
+	return q.at > 0 ? q : p;
+}
+
+export function score(): int32 {
+	return leaf() + 1;
+}
+`;
+const HOOK_READER = `import { Pose, pose } from "./owner";
+
+export function read(): int32 {
+	const p = pose();
+	const at = (): int32 => p.at;
+	const named = (q: Pose): int32 => q.name.length + at();
+	return named(p) + p.at;
+}
+`;
+const HOOK_MAIN = "import { read } from \"./reader\";\nimport { score } from \"./owner\";\n\nconsole.log(read() + score());\n";
+
+test "a module lowered again lifts the hooks it lifted before as the same routines, so a module that calls one stays as it was" {
+	const files = [["main.ms", HOOK_MAIN], ["reader.ms", HOOK_READER], ["owner.ms", HOOK_OWNER], ["leaf.ms", CHAIN_LEAF]];
+	const steps = rebuiltSteps(files, "main.ms", [[["leaf.ms", CHAIN_LEAF + "const unused: int32 = 3;\n"]], [["leaf.ms", CHAIN_LEAF + "const unused: int32 = 4;\n"]]]);
+	assert steps == "leaf.ms,owner.ms | leaf.ms,owner.ms", steps;
+}
+
 const AWAITS = `export class Link {
 	next: Link | null = null;
 }
