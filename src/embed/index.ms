@@ -1802,7 +1802,7 @@ test "a saved program loads without its sources, runs its module bodies and serv
 }
 
 test "a declared routine compiles with the guest's macro and comptime block, and runs or passes the load check only where it is implemented" {
-	const dir = scratchDir();
+	const dir = projectDir();
 	writeFile(`${dir}/main.ms`, `console.log("plain");\n`);
 	const plain = saveProgram(testInterpreter(), `${dir}/main.ms`);
 	assert plain.ok, plain.ok ? "" : plain.error[0].message;
@@ -1828,7 +1828,7 @@ test "a declared routine compiles with the guest's macro and comptime block, and
 	assert !declaredOnly.ok && declaredOnly.error.message.includes("host routine 'embedTest.declaredStyle' is declared for compile only"), declaredOnly.ok ? "reloaded" : declaredOnly.error.message;
 	implementRoutine(ui.value, "embedTest.declaredStyle", (args: RaiserValue[]): RaiserValue => boxInt(unboxInt(args[0]) * 2), "(int32) => int32");
 	const implemented = reloadProgram(ui.value, saved.value);
-	assert implemented.ok || !implemented.error.message.includes("host routine"), implemented.ok ? "" : implemented.error.message;
+	assert implemented.ok, implemented.ok ? "" : implemented.error.message;
 	removeAll(dir);
 }
 
