@@ -2229,7 +2229,7 @@ function resultsShareImmortalConsts(dispatchRegistry: DispatchRegistry, thunk: N
 	return results.length > 0 && results.every((r: Node): boolean => rootedInImmortalConst(dispatchRegistry, r));
 }
 
-function rootedInImmortalConst(dispatchRegistry: DispatchRegistry, n: Node): boolean {
+export function rootedInImmortalConst(dispatchRegistry: DispatchRegistry, n: Node): boolean {
 	const p = peelOperand(n);
 	if (p.kind == NodeKind.NullLiteral) return true;
 	if (p.kind == NodeKind.ConditionalExpr) {
@@ -3109,7 +3109,7 @@ function walkOwner(node: Node | null, w: OwnerWalk): void {
 	};
 }
 
-function isActorRef(t: Type | null): boolean {
+export function isActorRef(t: Type | null): boolean {
 	if (t == null) return false;
 	const bare = unwrapRefNullUnion(t) ?? t;
 	return bare.kind == TypeKind.Ref && bare.sym != null && bare.sym.symbolKind == SymbolKind.Actor;

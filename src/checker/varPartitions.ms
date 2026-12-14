@@ -8,10 +8,11 @@ import {
 	ArrowFunctionData, FunctionExprData, TestDeclData, ProgramData, ReturnStmtData, AwaitExprData, SpreadExprData,
 	MatchExprData, MatchCaseData, TryExprData, ExprStmtData, IfStmtData, TryCatchStmtData, DestructuringDeclData, ObjectPatternData,
 	ObjectPatternPropData, ArrayPatternData, ActorDeclData, createNodeAt, BuiltinKind } from "../ast/node";
-import { forEachChild } from "../ast/visitor";
+import { forEachChild, anyChild } from "../ast/visitor";
 import { isAssignOp } from "../ast/operators";
-import { isScopeBoundary } from "../ast/shape";
-import { receiverOf, returnsView, routineBody, viewCallSources, isViewCall, aliasTarget, boundRoutine, isImmortalModuleConst, moduleSourceOf, moduleStateCause, mayStoreIntoReceiver, runsVisibleBody, calledRoutine, unpackDecl, installResultReach, noteSourceCut, EffectCause, cause, through, LentUse, installLentUse, foreignTakesNothing, calledRoutineType, isExternalRoutine } from "./effects";
+import { isRoutineNode, isScopeBoundary } from "../ast/shape";
+import { moduleCycleOf } from "../module/graph";
+import { receiverOf, returnsView, routineBody, viewCallSources, isViewCall, aliasTarget, boundRoutine, isImmortalModuleConst, moduleSourceOf, moduleStateCause, mayStoreIntoReceiver, runsVisibleBody, calledRoutine, unpackDecl, installResultReach, noteSourceCut, EffectCause, cause, through, LentUse, installLentUse, foreignTakesNothing, calledRoutineType, isExternalRoutine, declaredAtModuleLevel, bodiesChecked, judgeEffectsAs } from "./effects";
 import { hasGenericParams, valueCopyRepr, isAwaitable, isOwnedRef, ownsNoStorage, typeVisitAdd, viewStructChangesInPlace, isPrimitiveKind, isViewType, isViewStruct, findViewType, nestedViewType, nestedViewShown, ownedAlternativeOf, holdsViewSkippingClear, TypeVisitSet, isReadonlyView, isStructType, typeDisplayName, isLockedRef, isAtomicRef, typeCarriesRef, withoutReadonlyView, withoutNullMember, isSendableFunction } from "./types";
 import { hasFlag, SymbolFlag, RoutineFlag, routineFlagSet } from "./symbol";
 import { CheckerContext, DispatchRegistry, addError, dispatchEntryFor, dispatchOverridesFor } from "./context";
@@ -19,7 +20,7 @@ import { isAddressTaking, checkPointerEscapesIn } from "./pointerAddress";
 import { isMutatingArrayMethod } from "./paramMutationAnalysis";
 import { sameUpToDistinct } from "./checkExprPass";
 import { isSpawnCall } from "./freestanding";
-import { refuseBorrowingHandleEscapes, actorCallBorrows, isActorMessageCall } from "./sendable";
+import { refuseBorrowingHandleEscapes, actorCallBorrows, isActorMessageCall, rootedInImmortalConst, isActorRef } from "./sendable";
 import { recordBodyRead } from "./bodyReads";
 
 export const MAX_TIME: int32 = 999999;
@@ -398,9 +399,10 @@ export function resetResizeSummaries(): void {
 	madeCuts = 0;
 	idleReach = emptyReachTables();
 	lentScan = false;
-	lentMemo = [];
+	lentMemo = new HashMap<Node, LentMemo[]>();
 	lentOpen = [];
-	lentCut = false;
+	lentStack = [];
+	lentCounter = 0;
 }
 
 export class ResizeSummariesState {
@@ -428,13 +430,14 @@ export class ResizeSummariesState {
 	madeCuts: int32;
 	idleReach: ReachTables;
 	lentScan: boolean;
-	lentMemo: LentMemo[];
+	lentMemo: HashMap<Node, LentMemo[]>;
 	lentOpen: LentMemo[];
-	lentCut: boolean;
+	lentStack: LentMemo[];
+	lentCounter: int32;
 }
 
 export function swapResizeSummaries(next: ResizeSummariesState | null): ResizeSummariesState {
-	const prev: ResizeSummariesState = { resizeDone: resizeDone, resizeOpen: resizeOpen, resizeStack: resizeStack, resizeCyclic: resizeCyclic, pendingDone: pendingDone, pendingOpen: pendingOpen, pendingStack: pendingStack, pendingCyclic: pendingCyclic, reachDone: reachDone, reachOpen: reachOpen, reachIndex: reachIndex, reachLow: reachLow, reachStack: reachStack, reachCounter: reachCounter, reachCurrent: reachCurrent, reachSelf: reachSelf, reachSettling: reachSettling, reachLate: reachLate, leaverScansOpen: leaverScansOpen, madeDone: madeDone, madeScansOpen: madeScansOpen, madeCuts: madeCuts, idleReach: idleReach, lentScan: lentScan, lentMemo: lentMemo, lentOpen: lentOpen, lentCut: lentCut };
+	const prev: ResizeSummariesState = { resizeDone: resizeDone, resizeOpen: resizeOpen, resizeStack: resizeStack, resizeCyclic: resizeCyclic, pendingDone: pendingDone, pendingOpen: pendingOpen, pendingStack: pendingStack, pendingCyclic: pendingCyclic, reachDone: reachDone, reachOpen: reachOpen, reachIndex: reachIndex, reachLow: reachLow, reachStack: reachStack, reachCounter: reachCounter, reachCurrent: reachCurrent, reachSelf: reachSelf, reachSettling: reachSettling, reachLate: reachLate, leaverScansOpen: leaverScansOpen, madeDone: madeDone, madeScansOpen: madeScansOpen, madeCuts: madeCuts, idleReach: idleReach, lentScan: lentScan, lentMemo: lentMemo, lentOpen: lentOpen, lentStack: lentStack, lentCounter: lentCounter };
 	resetResizeSummaries();
 	if (next != null) {
 		resizeDone = next.resizeDone;
@@ -463,7 +466,8 @@ export function swapResizeSummaries(next: ResizeSummariesState | null): ResizeSu
 		lentScan = next.lentScan;
 		lentMemo = next.lentMemo;
 		lentOpen = next.lentOpen;
-		lentCut = next.lentCut;
+		lentStack = next.lentStack;
+		lentCounter = next.lentCounter;
 	}
 	return prev;
 }
@@ -3571,7 +3575,16 @@ function innerParams(node: Node | null, out: Symbol[]): void {
 
 function lendable(sym: Symbol): boolean {
 	if (sym.symbolKind != SymbolKind.Variable && sym.symbolKind != SymbolKind.Parameter) return false;
-	return !isLockedRef(sym.symbolType) && !isAtomicRef(sym.symbolType);
+	return lendableType(sym.symbolType);
+}
+
+function lendableType(t: Type | null): boolean {
+	return !isLockedRef(t) && !isAtomicRef(t);
+}
+
+function countedOnEachThread(t: Type | null): boolean {
+	const bare = withoutReadonlyView(t);
+	return typeCarriesRef(bare) && lendableType(bare) && !isActorRef(bare);
 }
 
 function lentRoots(p: Partitions | null, node: Node | null, inner: Symbol[], out: Symbol[], via: Symbol[]): void {
@@ -4594,21 +4607,37 @@ function isOwnParam(routine: Node, sym: Symbol): boolean {
 	return sym.name == "this";
 }
 
+// Kept: an actor's lent parameter, every way a callee could keep or change it. Task: a spawn's
+// BORROW captures, where writes and stores are refused by the worker checks and what is left is
+// a frame that counts the lent value on the task's thread. Lends: a parameter the routine hands
+// to a spawn whose task holds it in such a frame.
+enum LentScan {
+	Kept,
+	Task,
+	Lends,
+}
+
 interface LentMemo {
 	decl: Node;
 	input: int32;
+	scan: LentScan;
 	use: LentUse | null;
+	index: int32;
+	low: int32;
 }
 
 interface LentWalk {
 	u: BorrowUnit;
 	roots: int32[];
 	fresh: Symbol[];
+	scan: LentScan;
 }
 
-let lentMemo: LentMemo[] = [];
+const CLOSURE_SCAN: int32 = -1;
+let lentMemo = new HashMap<Node, LentMemo[]>();
 let lentOpen: LentMemo[] = [];
-let lentCut = false;
+let lentStack: LentMemo[] = [];
+let lentCounter: int32 = 0;
 
 function lentHit(site: Node, writes: boolean, action: string): LentUse {
 	return { site, writes, action };
@@ -4626,7 +4655,7 @@ function rootedInLent(w: LentWalk, node: Node | null): boolean {
 }
 
 function reachesLent(w: LentWalk, node: Node | null): boolean {
-	return node != null && carriesPointer(node.nodeType) && rootedInLent(w, node);
+	return node != null && (w.scan == LentScan.Kept ? carriesPointer(node.nodeType) : countedOnEachThread(node.nodeType)) && rootedInLent(w, node);
 }
 
 function peelPlace(node: Node | null): Node | null {
@@ -4753,16 +4782,38 @@ function lentClosureUse(w: LentWalk, made: Node, handed: boolean): LentUse | nul
 		for (const p of made.paramSyms ?? []) { if (carriesPointer(p.symbolType)) lent.push(p); }
 	}
 	const body = routineBody(made);
-	return lent.length == 0 || body == null ? null : scanLent(w.u.ctx, made, body, lent, false);
+	if (lent.length == 0 || body == null) return null;
+	if (lentOpen.some((m: LentMemo): boolean => m.decl == made && m.input == CLOSURE_SCAN && m.scan == w.scan)) return null;
+	lentOpen.push({ decl: made, input: CLOSURE_SCAN, scan: w.scan, use: null, index: -1, low: -1 });
+	const use = scanLent(w.u.ctx, made, body, lent, false, w.scan);
+	lentOpen.pop();
+	return use;
+}
+
+function lentTaskUse(w: LentWalk, spawn: Node): LentUse | null {
+	const args = (spawn.data as CallExprData).arguments;
+	const thunk = args.length > 0 ? madeRoutine(peelConv(args[0])) : null;
+	const body = routineBody(thunk);
+	if (thunk == null || body == null) return null;
+	const captured: Symbol[] = [];
+	lentCaptures(w, thunk, captured);
+	const lent = captured.filter((c: Symbol): boolean => countedOnEachThread(c.symbolType));
+	const use = lent.length == 0 ? null : scanLent(w.u.ctx, thunk, body, lent, false, LentScan.Task);
+	return use != null ? lentHit(spawn, false, "lends it to the spawn at " + spawn.location.line + ":" + spawn.location.column + ", whose task " + use.action) : null;
 }
 
 function lentCallUse(w: LentWalk, call: Node, parent: Node | null): LentUse | null {
-	if (isSpawnCall(call) || isMessageSend(call)) return null;
+	if (isMessageSend(call)) return null;
+	if (isSpawnCall(call)) return w.scan == LentScan.Lends ? lentTaskUse(w, call) : null;
+	if (w.scan == LentScan.Lends && !callReaches(call, LENDS_TO_TASK)) return null;
+	if (w.scan == LentScan.Task && !callReaches(call, HOLDS_IN_FRAME)) return null;
 	const ctx = w.u.ctx;
 	const d = call.data as CallExprData;
 	const recv = receiverOf(call);
 	const name = calleeName(call);
-	if (recv != null && resizesReceiver(call, recv) && !isFreshLocal(w, recv) && rootedInLent(w, recv)) {
+	const everyUse = w.scan == LentScan.Kept;
+	const inTask = w.scan != LentScan.Lends;
+	if (everyUse && recv != null && resizesReceiver(call, recv) && !isFreshLocal(w, recv) && rootedInLent(w, recv)) {
 		return lentHit(call, true, "calls '" + placeName(d.callee) + "'");
 	}
 	const passed: Node[] = call.flags.has(NodeFlag.ExtCall) && recv != null ? [recv] : [];
@@ -4770,7 +4821,7 @@ function lentCallUse(w: LentWalk, call: Node, parent: Node | null): LentUse | nu
 	const fnType = calledRoutineType(call) ?? (d.callee != null ? d.callee.nodeType : null);
 	for (let i = 0; i < passed.length; i += 1) {
 		const formal = formalAt(fnType, i);
-		if (formal != null && formal.kind == TypeKind.Var && rootedInLent(w, passed[i])) {
+		if (everyUse && formal != null && formal.kind == TypeKind.Var && rootedInLent(w, passed[i])) {
 			return lentHit(call, true, "passes '" + placeName(passed[i]) + "' to '" + name + "', which may change it");
 		}
 	}
@@ -4784,7 +4835,7 @@ function lentCallUse(w: LentWalk, call: Node, parent: Node | null): LentUse | nu
 		if (made != null) fns.push(made);
 	}
 	for (const made of fns) {
-		if (kept && made != called && mentionsLent(w, made)) return lentHit(call, false, "hands a function that reads it to '" + name + "'");
+		if (everyUse && kept && made != called && mentionsLent(w, made)) return lentHit(call, false, "hands a function that reads it to '" + name + "'");
 		const inner = lentClosureUse(w, made, handsLent);
 		if (inner != null) return lentHit(call, inner.writes, "passes it to '" + name + "' with a function that " + inner.action);
 	}
@@ -4793,14 +4844,15 @@ function lentCallUse(w: LentWalk, call: Node, parent: Node | null): LentUse | nu
 		const params = b.decl.paramSyms ?? [];
 		const framed = suspendsInFrame(b.decl) && !(staysPending(call) && !joinedCall(w.u, call, parent));
 		for (let i = 0; i < params.length; i += 1) {
-			if (!reachesLent(w, actualAt(call, b.decl, i as int32))) continue;
-			if (framed && hasFlag(params[i], SymbolFlag.Used)) return lentHit(call, false, "passes it to '" + name + "', whose parameter '" + params[i].name + "' is held in the frame it suspends in");
-			const use = lentParamUse(ctx, b.decl, i as int32);
+			const actual = actualAt(call, b.decl, i as int32);
+			if (!reachesLent(w, actual)) continue;
+			if (inTask && framed && hasFlag(params[i], SymbolFlag.Used)) return lentHit(call, false, "passes it to '" + name + "', whose parameter '" + params[i].name + "' is held in the frame it suspends in");
+			const use = lentParamUse(ctx, b.decl, i as int32, w.scan);
 			if (use != null) return lentHit(call, use.writes, "passes it to '" + name + "', which " + use.action);
 		}
 	}
 	const sym = call.resolvedSym;
-	if (bodies.length == 0 && sym != null && (sym.symbolKind == SymbolKind.Function || sym.symbolKind == SymbolKind.Method) && !hasFlag(sym, SymbolFlag.GeneratedOp)) {
+	if (everyUse && bodies.length == 0 && sym != null && (sym.symbolKind == SymbolKind.Function || sym.symbolKind == SymbolKind.Method) && !hasFlag(sym, SymbolFlag.GeneratedOp)) {
 		for (let i = 0; i < passed.length; i += 1) {
 			if (recv != null && (passed[i] != recv || isFreshLocal(w, recv))) continue;
 			if (reachesLent(w, passed[i]) && !foreignTakesNothing(sym, formalAt(fnType, i), passed[i])) {
@@ -4808,7 +4860,7 @@ function lentCallUse(w: LentWalk, call: Node, parent: Node | null): LentUse | nu
 			}
 		}
 	}
-	if (staysPending(call) && handsLent && !joinedCall(w.u, call, parent)) return lentHit(call, false, "starts '" + name + "' with it and does not await it");
+	if (inTask && staysPending(call) && handsLent && !joinedCall(w.u, call, parent)) return lentHit(call, false, "starts '" + name + "' with it and does not await it");
 	return null;
 }
 
@@ -4816,15 +4868,23 @@ function lentNewUse(w: LentWalk, node: Node): LentUse | null {
 	const ctor = constructedBy(node);
 	const args = (node.data as NewExprData).newArguments;
 	if (ctor == null) return null;
+	if (w.scan != LentScan.Kept && !routineReaches(ctor, w.scan == LentScan.Lends ? LENDS_TO_TASK : HOLDS_IN_FRAME)) return null;
 	for (let i = 0; i < args.length; i += 1) {
 		if (!reachesLent(w, args[i])) continue;
-		const use = lentParamUse(w.u.ctx, ctor, (i + 1) as int32);
+		const use = lentParamUse(w.u.ctx, ctor, (i + 1) as int32, w.scan);
 		if (use != null) return lentHit(node, use.writes, "passes it to 'new " + placeName((node.data as NewExprData).newCallee) + "', which " + use.action);
 	}
 	return null;
 }
 
 function lentUseAt(w: LentWalk, node: Node, parent: Node | null): LentUse | null {
+	if (w.scan != LentScan.Kept) {
+		return match (node.kind) {
+			NodeKind.CallExpr => lentCallUse(w, node, parent),
+			NodeKind.NewExpr => lentNewUse(w, node),
+			_ => null,
+		};
+	}
 	const here: LentUse | null = match (node.kind) {
 		NodeKind.BinaryExpr => lentWrite(w, isAssignOp((node.data as BinaryExprData).operator) ? (node.data as BinaryExprData).left : null),
 		NodeKind.UpdateExpr => lentWrite(w, (node.data as UpdateExprData).updateArg),
@@ -4856,7 +4916,7 @@ function lentWalk(w: LentWalk, node: Node | null, parent: Node | null): LentUse 
 	return found;
 }
 
-function scanLent(ctx: CheckerContext, decl: Node, body: Node, lent: Symbol[], receiver: boolean): LentUse | null {
+function scanLent(ctx: CheckerContext, decl: Node, body: Node, lent: Symbol[], receiver: boolean, scan: LentScan = LentScan.Kept): LentUse | null {
 	const entered = !lentScan;
 	if (entered) {
 		lentScan = true;
@@ -4877,7 +4937,7 @@ function scanLent(ctx: CheckerContext, decl: Node, body: Node, lent: Symbol[], r
 	}
 	const fresh: Symbol[] = [];
 	freshLocals(ctx.dispatchRegistry, body, fresh);
-	const w: LentWalk = { u, roots, fresh };
+	const w: LentWalk = { u, roots, fresh, scan };
 	const use = (receiver ? keptByReceiver(w, lent, body) : null) ?? lentWalk(w, body, null);
 	if (entered) {
 		swapReachTables();
@@ -4886,25 +4946,47 @@ function scanLent(ctx: CheckerContext, decl: Node, body: Node, lent: Symbol[], r
 	return use;
 }
 
-function lentParamUse(ctx: CheckerContext, decl: Node, input: int32): LentUse | null {
-	for (const m of lentMemo) { if (m.decl == decl && m.input == input) return m.use; }
-	for (const m of lentOpen) {
-		if (m.decl != decl || m.input != input) continue;
-		lentCut = true;
+function lentParamUse(ctx: CheckerContext, decl: Node, input: int32, scan: LentScan = LentScan.Kept): LentUse | null {
+	for (const m of lentMemo.get(decl) ?? []) { if (m.input == input && m.scan == scan) return m.use; }
+	for (const m of lentStack) {
+		if (m.decl != decl || m.input != input || m.scan != scan) continue;
+		lowerLentLow(m.index);
 		return null;
 	}
 	const body = routineBody(decl);
 	const params = decl.paramSyms ?? [];
 	if (body == null || input < 0 || input >= params.length) return null;
-	const entry: LentMemo = { decl, input, use: null };
-	const outerCut = lentCut;
-	lentCut = false;
+	const entry: LentMemo = { decl, input, scan, use: null, index: lentCounter, low: lentCounter };
+	lentCounter += 1;
+	lentStack.push(entry);
 	lentOpen.push(entry);
-	entry.use = scanLent(ctx, decl, body, [params[input]], false);
+	entry.use = scanLent(ctx, decl, body, [params[input]], false, scan);
 	lentOpen.pop();
-	if (entry.use != null || !lentCut) lentMemo.push(entry);
-	lentCut = lentOpen.length > 0 && (lentCut || outerCut);
+	if (entry.low == entry.index) {
+		while (true) {
+			const top = lentStack.pop()!;
+			if (top.use != null || entry.use == null) rememberLentUse(top);
+			if (top == entry) break;
+		}
+	} else {
+		lowerLentLow(entry.low);
+	}
 	return entry.use;
+}
+
+function lowerLentLow(to: int32): void {
+	for (let i = lentOpen.length - 1; i >= 0; i -= 1) {
+		const m = lentOpen[i];
+		if (m.input == CLOSURE_SCAN) continue;
+		if (to < m.low) m.low = to;
+		return;
+	}
+}
+
+function rememberLentUse(m: LentMemo): void {
+	const known = lentMemo.get(m.decl);
+	if (known != null) known.push(m);
+	else lentMemo.set(m.decl, [m]);
 }
 
 function receiverLentUse(method: Node, param: int32): LentUse | null {
@@ -4913,6 +4995,191 @@ function receiverLentUse(method: Node, param: int32): LentUse | null {
 	const params = method.paramSyms ?? [];
 	if (ctx == null || body == null || param < 0 || param >= params.length) return null;
 	return scanLent(ctx, method, body, [params[param]], true);
+}
+
+interface RoutineReach {
+	here: (n: Node) => boolean;
+	done: HashMap<Node, boolean>;
+	index: HashMap<Node, int32>;
+	low: HashMap<Node, int32>;
+	stack: Node[];
+	counter: int32;
+	current: Node | null;
+}
+
+function routineReach(here: (n: Node) => boolean): RoutineReach {
+	return { here, done: new HashMap<Node, boolean>(), index: new HashMap<Node, int32>(), low: new HashMap<Node, int32>(), stack: [], counter: 0, current: null };
+}
+
+const LENDS_TO_TASK = routineReach((n: Node): boolean => n.kind == NodeKind.CallExpr && isSpawnCall(n));
+const HOLDS_IN_FRAME = routineReach((n: Node): boolean => n.kind == NodeKind.CallExpr ? staysPending(n) : isRoutineNode(n) && suspendsInFrame(n));
+
+function callReaches(call: Node, r: RoutineReach): boolean {
+	if (r.here(call)) return true;
+	for (const b of calledBodies(call)) { if (routineReaches(b.decl, r)) return true; }
+	for (const a of (call.data as CallExprData).arguments) {
+		const made = a.nodeType != null && a.nodeType.kind == TypeKind.Function ? madeRoutine(peelConv(a)) : null;
+		if (made != null && routineReaches(made, r)) return true;
+	}
+	return false;
+}
+
+function lowerReachLow(r: RoutineReach, to: int32): void {
+	const at = r.current;
+	if (at != null && to < r.low.get(at)!) r.low.set(at, to);
+}
+
+function routineReaches(decl: Node, r: RoutineReach): boolean {
+	const known = r.done.get(decl);
+	if (known != null) return known;
+	const seen = r.index.get(decl);
+	if (seen != null) {
+		lowerReachLow(r, seen);
+		return false;
+	}
+	const own = r.counter;
+	r.counter += 1;
+	r.index.set(decl, own);
+	r.low.set(decl, own);
+	r.stack.push(decl);
+	const outer = r.current;
+	r.current = decl;
+	const found = r.here(decl) || bodyReaches(routineBody(decl), r);
+	r.current = outer;
+	const low = r.low.get(decl)!;
+	if (found || low == own) {
+		while (true) {
+			const top = r.stack.pop()!;
+			r.done.set(top, found);
+			if (top == decl) break;
+		}
+	} else {
+		lowerReachLow(r, low);
+	}
+	return found;
+}
+
+function bodyReaches(node: Node | null, r: RoutineReach): boolean {
+	if (node == null) return false;
+	if (r.here(node)) return true;
+	if (node.kind == NodeKind.CallExpr && callReaches(node, r)) return true;
+	if (node.kind == NodeKind.NewExpr) {
+		const ctor = constructedBy(node);
+		if (ctor != null && routineReaches(ctor, r)) return true;
+	}
+	return anyChild(node, (child: Node): boolean => bodyReaches(child, r));
+}
+
+const FRAME_COUNT_RULE = "; a frame counts what it holds without atomics, so the threads that share it race on its count";
+
+function sharedByEveryThread(ctx: CheckerContext, sym: Symbol): boolean {
+	const target = aliasTarget(sym) ?? sym;
+	if (target.symbolKind == SymbolKind.Function) return declaredAtModuleLevel(target);
+	return isImmortalModuleConst(ctx.dispatchRegistry, target) || declaredAtModuleLevel(target);
+}
+
+function taskCaptures(ctx: CheckerContext, node: Node | null, inner: Symbol[], out: Symbol[]): void {
+	if (node == null || node.kind == NodeKind.MoveExpr) return;
+	const sym = node.kind == NodeKind.Identifier ? node.resolvedSym : null;
+	if (sym != null && lendable(sym) && countedOnEachThread(sym.symbolType) && !inner.includes(sym) && !out.includes(sym) && !sharedByEveryThread(ctx, sym)) out.push(sym);
+	forEachChild(node, (child: Node): void => { taskCaptures(ctx, child, inner, out); });
+}
+
+function refuseFramedSpawnLend(ctx: CheckerContext, spawn: Node, named: Node | null): void {
+	const args = (spawn.data as CallExprData).arguments;
+	const thunk = args.length > 0 ? madeRoutine(peelConv(args[0])) : null;
+	const body = routineBody(thunk);
+	if (thunk == null || body == null) return;
+	const inner: Symbol[] = [];
+	declaredIn(thunk, inner);
+	const captured: Symbol[] = [];
+	taskCaptures(ctx, thunk, inner, captured);
+	const own = named != null ? named.paramSyms ?? [] : [];
+	for (const c of captured) {
+		if (own.includes(c)) continue;
+		const use = scanLent(ctx, thunk, body, [c], false, LentScan.Task);
+		if (use == null) continue;
+		addError(ctx, `'${c.name}' cannot be lent to this spawn: its task ${use.action}${FRAME_COUNT_RULE}; declare '${c.name}' once as a module const (a Sendable<F> for a function) and capture that, or move it into the task`,
+			spawn.location.line, spawn.location.column);
+		return;
+	}
+}
+
+function forwardsOwnParam(arg: Node, named: Node | null): boolean {
+	if (named == null) return false;
+	const roots: Symbol[] = [];
+	rootsOf(arg, roots);
+	const own = named.paramSyms ?? [];
+	return roots.length > 0 && roots.every((r: Symbol): boolean => own.includes(r));
+}
+
+function sharedArgument(ctx: CheckerContext, arg: Node): boolean {
+	const p = peelConv(arg);
+	if (p != null && p.kind == NodeKind.Identifier && p.resolvedSym != null && sharedByEveryThread(ctx, p.resolvedSym!)) return true;
+	return rootedInImmortalConst(ctx.dispatchRegistry, arg);
+}
+
+function refuseFramedCallLend(ctx: CheckerContext, call: Node, named: Node | null): void {
+	if (call.resolvedSym == null || call.nodeType == null || isMessageSend(call)) return;
+	const recv = receiverOf(call);
+	const passed = (call.data as CallExprData).arguments;
+	const lendable = (a: Node): boolean => countedOnEachThread(a.nodeType) && !forwardsOwnParam(a, named) && !sharedArgument(ctx, a);
+	if (!(recv != null && lendable(recv)) && !passed.some(lendable)) return;
+	let starts = false;
+	let asked = false;
+	for (const b of calledBodies(call)) {
+		const params = b.decl.paramSyms ?? [];
+		for (let i = 0; i < params.length; i += 1) {
+			const arg = actualAt(call, b.decl, i as int32);
+			if (arg == null || !countedOnEachThread(arg.nodeType) || forwardsOwnParam(arg, named) || sharedArgument(ctx, arg)) continue;
+			if (!asked) {
+				asked = true;
+				starts = callReaches(call, LENDS_TO_TASK);
+			}
+			if (!starts) return;
+			const use = lentParamUse(ctx, b.decl, i as int32, LentScan.Lends);
+			if (use == null) continue;
+			const name = placeName(arg);
+			addError(ctx, `'${name}' cannot be lent to '${calleeName(call)}': its parameter '${params[i].name}' ${use.action}${FRAME_COUNT_RULE}; declare the value once as a module const (a Sendable<F> for a function) and pass that, or pass a module-level function`,
+				arg.location.line, arg.location.column);
+			return;
+		}
+	}
+}
+
+function refuseFramedTaskLends(ctx: CheckerContext, node: Node | null, named: Node | null): void {
+	if (node == null) return;
+	const inside = node.kind == NodeKind.FunctionDecl || node.kind == NodeKind.MethodDecl ? node : isScopeBoundary(node) ? null : named;
+	if (node.kind == NodeKind.CallExpr) {
+		if (isSpawnCall(node)) refuseFramedSpawnLend(ctx, node, named);
+		else refuseFramedCallLend(ctx, node, named);
+	}
+	forEachChild(node, (child: Node): void => { refuseFramedTaskLends(ctx, child, inside); });
+}
+
+interface LendsAwaitingCycle {
+	ctx: CheckerContext;
+	program: Node;
+}
+
+let lendsAwaitingCycle: LendsAwaitingCycle[] = [];
+
+function refuseFramedTaskLendsOnceCycleChecked(ctx: CheckerContext, program: Node): void {
+	const cycle = moduleCycleOf(ctx.moduleGraph, ctx.modulePath);
+	if (cycle.size == 0) {
+		refuseFramedTaskLends(ctx, program, null);
+		return;
+	}
+	lendsAwaitingCycle = lendsAwaitingCycle.filter((w: LendsAwaitingCycle): boolean => w.ctx.modulePath != ctx.modulePath);
+	lendsAwaitingCycle.push({ ctx, program });
+	for (const path of cycle) { if (!bodiesChecked(path)) return; }
+	const ready = lendsAwaitingCycle.filter((w: LendsAwaitingCycle): boolean => cycle.has(w.ctx.modulePath));
+	lendsAwaitingCycle = lendsAwaitingCycle.filter((w: LendsAwaitingCycle): boolean => !cycle.has(w.ctx.modulePath));
+	for (const w of ready) {
+		prepareResultReach(w.ctx);
+		judgeEffectsAs(w.ctx, (): void => { refuseFramedTaskLends(w.ctx, w.program, null); });
+	}
+	prepareResultReach(ctx);
 }
 
 function scanUnits(ctx: CheckerContext, node: Node | null, actor: string = ""): void {
@@ -4957,4 +5224,5 @@ export function checkViewBorrows(ctx: CheckerContext, program: Node): void {
 	prepareResultReach(ctx);
 	checkUnit(ctx, program);
 	for (const stmt of (program.data as ProgramData).programStmts) { scanUnits(ctx, stmt); }
+	refuseFramedTaskLendsOnceCycleChecked(ctx, program);
 }

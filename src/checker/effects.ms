@@ -342,6 +342,23 @@ export function runDeferredEffectChecks(ctx: CheckerContext, program: Node): voi
 	forgetModuleWalks();
 }
 
+export function bodiesChecked(path: string): boolean {
+	return checkedModules.has(path);
+}
+
+export function judgeEffectsAs(ctx: CheckerContext, judge: () => void): void {
+	const unchecked = uncheckedBodiesReported;
+	const outerModule = unitModule;
+	uncheckedBodiesReported = unchecked || hasErrors(ctx);
+	unitModule = ctx.modulePath;
+	try {
+		judge();
+	} finally {
+		uncheckedBodiesReported = unchecked;
+		unitModule = outerModule;
+	}
+}
+
 export function deferredEffectMark(): int32 {
 	return deferred.length as int32;
 }
@@ -1304,6 +1321,12 @@ function noTaskStartsBefore(dispatchRegistry: DispatchRegistry, sym: Symbol, sta
 		if (declares(stmt, decl)) return cycleStartsNoTask(dispatchRegistry, sym.modulePath);
 	}
 	return false;
+}
+
+export function declaredAtModuleLevel(sym: Symbol): boolean {
+	const decl = sym.declNode;
+	const stmts = decl != null ? moduleStatements(sym.modulePath) : null;
+	return stmts != null && stmts.some((stmt: Node): boolean => declares(stmt, decl!));
 }
 
 function declares(stmt: Node, decl: Node): boolean {
