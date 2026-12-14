@@ -6,6 +6,7 @@ import { globalCacheRoot } from "../../utils/cachePaths";
 import { markUsed, nowSeconds, collectStaleFlatEntries, collectStaleTrees, keepFresh } from "../../utils/stampDirs";
 import { atomicWriteFile } from "../io";
 import { tmpDir } from "../../utils/path";
+import { tryLockStep } from "./stepLock";
 
 export function stepStoreRoot(): string {
 	const root = globalCacheRoot();
@@ -14,6 +15,14 @@ export function stepStoreRoot(): string {
 
 function manifestOf(store: string, key: string): string {
 	return `${store}/m/${hashContent(key)}.m`;
+}
+
+// The lock a builder holds on a key from its lookup to its publish, or -1 while another builder holds it. It lives
+// beside the key's manifest and goes with it when the key is unused for a week; a lock dropped while contended only
+// lets two builders run the step at once, which storePublish already settles.
+export function claimStepKey(store: string, key: string): int32 {
+	ensureDir(`${store}/m`);
+	return tryLockStep(`${store}/m/${hashContent(key)}.l`);
 }
 
 const MANIFEST_ENTRIES = 16;
@@ -92,7 +101,7 @@ export function storePublish(store: string, key: string, scratch: string, digest
 
 export function collectStepStore(store: string): void {
 	const now = nowSeconds();
-	collectStaleFlatEntries(`${store}/m`, now, [".m"]);
+	collectStaleFlatEntries(`${store}/m`, now, [".m", ".l"]);
 	collectStaleTrees(`${store}/o`, `${store}/tmp`, now);
 }
 

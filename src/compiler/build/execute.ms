@@ -6,7 +6,8 @@ import {
 	resetHeaderPresence, projectDependencyCurrent, PROJECT_DEP_COMMENT, PROJECT_DEP_HEADER,
 } from "../cache";
 import { hashContent } from "../../utils/contentHash";
-import { stepStoreRoot, storedOutput, storeScratch, storePublish, storeKeepScratch } from "./store";
+import { claimStepKey, stepStoreRoot, storedOutput, storeScratch, storePublish, storeKeepScratch } from "./store";
+import { pauseForStepLock, unlockStep } from "./stepLock";
 import { atomicCopyFile, atomicWriteFile } from "../io";
 import { exists, isDir, readDir, readFile, writeFile, ensureDir, removeAll } from "std/fs";
 import { join, dirname, basename, isAbsolute } from "std/fs/path";
@@ -53,6 +54,7 @@ export interface Execution {
 	dryRun: boolean;
 	ran: string[];
 	reused: string[];
+	deferred: boolean;
 	fromStore: HashSet<int32>;
 	results: HashMap<int32, NodeResult>;
 	succeeded: int32;
@@ -81,7 +83,7 @@ function bytes(n: number): string {
 }
 
 export function newExecution(graph: BuildGraph, opts: CliOptions, projectRoot: string, dryRun: boolean, passArgs: string[], target: int32, jobs: int32): Execution {
-	return { graph, opts, projectRoot, outputs: new HashMap<int32, string>(), digests: new HashMap<int32, string>(), dryRun, ran: [], reused: [], fromStore: new HashSet<int32>(), results: new HashMap<int32, NodeResult>(), succeeded: 0, failures: 0, skipped: 0, passArgs, target, jobs, seed: opts.graphSeed, hashed: [], hashedDirs: [], maxRss: buildMaxRss(opts), claimedRss: 0, baseNames: new HashMap<int32, string>(), pkgConfigNames: null };
+	return { graph, opts, projectRoot, outputs: new HashMap<int32, string>(), digests: new HashMap<int32, string>(), dryRun, ran: [], reused: [], deferred: false, fromStore: new HashSet<int32>(), results: new HashMap<int32, NodeResult>(), succeeded: 0, failures: 0, skipped: 0, passArgs, target, jobs, seed: opts.graphSeed, hashed: [], hashedDirs: [], maxRss: buildMaxRss(opts), claimedRss: 0, baseNames: new HashMap<int32, string>(), pkgConfigNames: null };
 }
 
 function shuffle(plan: GraphNode[], seed: int32): void {
@@ -606,6 +608,27 @@ function runCompile(x: Execution, n: GraphNode, staticLib: boolean): Job | null 
 	let key = `${STORE_FORMAT}\ncompile2\n${platform}\n${n.argv.some(isTrimpath) ? "" : x.projectRoot}\n${n.compiler >= 0 ? x.digests.get(n.compiler)! : hashFile(execPath)}\n${keyPath(x, entry)}\n${n.name}\n`;
 	for (const flag of args.slice(3, args.length)) key = `${key}${linked.includes(flag) ? "" : flag}\n`;
 	for (const libId of n.link) key = `${key}link:${x.digests.get(libId)!}\n`;
+	const lock = claimStepKey(store, key);
+	if (lock < 0) {
+		x.deferred = true;
+		return null;
+	}
+	let held = true;
+	const release = (): void => {
+		if (!held) return;
+		held = false;
+		unlockStep(lock);
+	};
+	try {
+		return compileHolding(x, n, args, store, key, entry, file, installed, importLib, linked, compiler, release);
+	} catch (e) {
+		release();
+		throw e;
+	}
+}
+
+// The rest of runCompile, run while this builder holds the key: a second builder of the key waits, then reuses.
+function compileHolding(x: Execution, n: GraphNode, args: string[], store: string, key: string, entry: string, file: string, installed: string, importLib: string, linked: string[], compiler: string, release: () => void): Job | null {
 	resetHeaderPresence();
 	const known = storedStep(n, store, key, (path: string): string => {
 		if (path.startsWith(PROJECT_DEP_COMMENT)) {
@@ -617,6 +640,7 @@ function runCompile(x: Execution, n: GraphNode, staticLib: boolean): Job | null 
 	if (known != "") {
 		handOut(x, n, join(known, file), installed, importLib);
 		reuse(x, n);
+		release();
 		return null;
 	}
 	const tmp = storeScratch(store, key);
@@ -626,31 +650,42 @@ function runCompile(x: Execution, n: GraphNode, staticLib: boolean): Job | null 
 	const depFile = join(tmp, "inputs.d");
 	args.push(`--depfile=${depFile}`);
 	const shown = `${n.compiler >= 0 ? compiler : "msc"} ${args[0]} ${entry}`;
+	return job(n, compiler, args, x.projectRoot, shown, tmp, (j: Job): void => {
+		try {
+			finishCompile(x, n, j, store, key, tmp, file, installed, importLib, depFile, shown, built);
+		} finally {
+			release();
+		}
+	}, (): void => {
+		removeAll(tmp);
+		release();
+	});
+}
+
+function finishCompile(x: Execution, n: GraphNode, j: Job, store: string, key: string, tmp: string, file: string, installed: string, importLib: string, depFile: string, shown: string, built: string): void {
 	const kept = (): void => {
 		storeKeepScratch(tmp);
 		handOut(x, n, built, installed, importLib);
 	};
-	return job(n, compiler, args, x.projectRoot, shown, tmp, (j: Job): void => {
-		for (const made of importLib == "" ? [file] : [file, importLib]) {
-			if (exists(join(tmp, made))) continue;
-			removeAll(tmp);
-			throw new Error(`${label(n)}: ${shown} did not write ${made}`);
-		}
-		x.ran.push(label(n));
-		const lines = (try readFile(depFile) catch "").split("\n");
-		const read = readSetUnchangedSinceStart(x, j, [depFile], x.projectRoot, tmp);
-		removeAll(depFile);
-		if (read == null || read.length == 0 || !lines.includes(PROJECT_DEP_HEADER)) return kept();
-		resetHeaderPresence();
-		for (const line of lines) {
-			if (!line.startsWith(PROJECT_DEP_COMMENT)) continue;
-			if (!projectDependencyCurrent(line.slice(PROJECT_DEP_COMMENT.length))) return kept();
-			read.push(`${line}\tcurrent`);
-		}
-		const placed = storePublish(store, key, tmp, treeHash(tmp, [], []).slice(2), read);
-		if (placed == "") throw new Error(`${label(n)}: cannot place its output in ${store}/o`);
-		handOut(x, n, join(placed, file), installed, importLib);
-	}, (): void => removeAll(tmp));
+	for (const made of importLib == "" ? [file] : [file, importLib]) {
+		if (exists(join(tmp, made))) continue;
+		removeAll(tmp);
+		throw new Error(`${label(n)}: ${shown} did not write ${made}`);
+	}
+	x.ran.push(label(n));
+	const lines = (try readFile(depFile) catch "").split("\n");
+	const read = readSetUnchangedSinceStart(x, j, [depFile], x.projectRoot, tmp);
+	removeAll(depFile);
+	if (read == null || read.length == 0 || !lines.includes(PROJECT_DEP_HEADER)) return kept();
+	resetHeaderPresence();
+	for (const line of lines) {
+		if (!line.startsWith(PROJECT_DEP_COMMENT)) continue;
+		if (!projectDependencyCurrent(line.slice(PROJECT_DEP_COMMENT.length))) return kept();
+		read.push(`${line}\tcurrent`);
+	}
+	const placed = storePublish(store, key, tmp, treeHash(tmp, [], []).slice(2), read);
+	if (placed == "") throw new Error(`${label(n)}: cannot place its output in ${store}/o`);
+	handOut(x, n, join(placed, file), installed, importLib);
 }
 
 // A compile node's consumers are handed its stored output, which no later build replaces; the invocation's target is
@@ -1506,6 +1541,7 @@ function executePlan(x: Execution, id: int32): string {
 	};
 	while (done.size < plan.length) {
 		let moved = false;
+		let waitsOnLock = false;
 		for (const n of plan) {
 			if (started.has(n.id)) continue;
 			if (n.deps.some((d: int32): boolean => unusable.has(d))) {
@@ -1518,11 +1554,19 @@ function executePlan(x: Execution, id: int32): string {
 			if (running.length >= x.jobs) continue;
 			if (!n.deps.every((d: int32): boolean => done.has(d))) continue;
 			if (x.claimedRss + n.maxRss > x.maxRss) continue;
+			const movedBefore = moved;
 			started.add(n.id);
 			moved = true;
 			const startedAt = performance.now();
 			try {
 				const j = startNode(x, n);
+				if (j == null && x.deferred) {
+					x.deferred = false;
+					started.delete(n.id);
+					moved = movedBefore;
+					waitsOnLock = true;
+					continue;
+				}
 				if (j == null) {
 					conclude(n, x.fromStore.has(n.id) ? NodeState.Reused : NodeState.Success, startedAt, 0);
 					continue;
@@ -1585,6 +1629,7 @@ function executePlan(x: Execution, id: int32): string {
 			moved = true;
 		}
 		if (!moved && running.length > 0) pump(running[0], 10);
+		else if (!moved && waitsOnLock) pauseForStepLock();
 		else if (!moved) throw new Error(`internal: the build graph stalled with ${plan.length - done.size} node(s) left`);
 	}
 	return x.outputs.get(id) ?? "";
