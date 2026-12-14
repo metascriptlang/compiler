@@ -151,6 +151,12 @@ when (!solana && !wasm && !emcc) {
 	@exportName("msHeapExclude")
 	@checks(false)
 	function exclude(a: Ptr<Region>, address: UIntPtr): void {
+		excludeBody(a, address);
+	}
+
+	@codegenDecl("static inline __attribute__((always_inline)) $# $#$#")
+	@checks(false)
+	function excludeBody(a: Ptr<Region>, address: UIntPtr): void {
 		const page = address / (MS_HEAP_PAGE_SIZE as UIntPtr);
 		const trunk = findTrunk(a, page >> MS_HEAP_TRUNK_SHIFT);
 		const bit = page & ((MS_HEAP_TRUNK_BITS as UIntPtr) - 1);
@@ -206,6 +212,7 @@ when (!solana && !wasm && !emcc) {
 		a.flBitmap |= (1 as uint32) << fl;
 	}
 
+	@codegenDecl("static inline __attribute__((always_inline)) $# $#$#")
 	@checks(false)
 	function removeBigFrom(a: Ptr<Region>, chunk: Ptr<Big>, fl: uint32, sl: uint32): void {
 		if (chunk.next != null) chunk.next.prev = chunk.prev;
@@ -236,6 +243,12 @@ when (!solana && !wasm && !emcc) {
 	@exportName("msHeapRemoveBig")
 	@checks(false)
 	function removeBig(a: Ptr<Region>, chunk: Ptr<Big>): void {
+		removeBigBody(a, chunk);
+	}
+
+	@codegenDecl("static inline __attribute__((always_inline)) $# $#$#")
+	@checks(false)
+	function removeBigBody(a: Ptr<Region>, chunk: Ptr<Big>): void {
 		let fl: uint32 = 0;
 		let sl: uint32 = 0;
 		mapping(chunk.base.size, fl, sl);
@@ -550,7 +563,7 @@ when (!solana && !wasm && !emcc) {
 		chunk.base.prevSize &= ~(1 as CSize);
 		msHeapSetBigState(chunk, 0);
 		if (chunk.base.size > (MS_HEAP_MAX_BIG as CSize)) {
-			exclude(a, addr(chunk));
+			excludeBody(a, addr(chunk));
 			releaseHuge(chunk);
 			return;
 		}
@@ -562,11 +575,11 @@ when (!solana && !wasm && !emcc) {
 				const left = (leftAt as uint64) as Ptr<Big>;
 				if ((left.base.prevSize & 1) == 0 && left.base.size == prevSize && (left.zeroed & (MS_HEAP_DISCARDED as CSize)) == 0 &&
 					left.base.size < (MS_HEAP_MAX_BIG as CSize)) {
-					removeBig(a, left);
+					removeBigBody(a, left);
 					joined = true;
 					since = joinedSince(left, chunk.base.size, since);
 					msHeapSetSize(left.base, left.base.size + chunk.base.size);
-					exclude(a, addr(chunk));
+					excludeBody(a, addr(chunk));
 					chunk = left;
 					chunk.zeroed = 0;
 					if (chunk.base.size > (MS_HEAP_MAX_BIG as CSize)) {
@@ -583,12 +596,12 @@ when (!solana && !wasm && !emcc) {
 		if (rightHeld) {
 			const right = (rightAt as uint64) as Ptr<Big>;
 			if ((right.base.prevSize & 1) == 0 && (right.zeroed & (MS_HEAP_DISCARDED as CSize)) == 0 && chunk.base.size < (MS_HEAP_MAX_BIG as CSize)) {
-				removeBig(a, right);
+				removeBigBody(a, right);
 				joined = true;
 				rightJoined = true;
 				since = joinedSince(right, chunk.base.size, since);
 				msHeapSetSize(chunk.base, chunk.base.size + right.base.size);
-				exclude(a, rightAt);
+				excludeBody(a, rightAt);
 				if (chunk.base.size > (MS_HEAP_MAX_BIG as CSize)) insertUnused(a, split(a, chunk, MS_HEAP_MAX_BIG as CSize), since);
 			}
 		}
