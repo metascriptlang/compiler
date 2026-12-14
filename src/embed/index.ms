@@ -6,7 +6,7 @@ import { RaiserOpcode } from "../raiser/bytecode";
 import { RAISER_RUNTIME_FINGERPRINT, RAISER_RUNTIME_OS } from "../raiser/fingerprint";
 import { LoadError, LoadErrorKind, LoadedArtifact, LoadedRun, runSavedProgram, rerunSavedProgram, swapSavedProgram, spawnSavedRun, leaveSavedProgram, _setRuntimeOsForTests } from "./load";
 import { RaiserRegistry } from "../raiser/registry";
-import { ensureHostTableLoaded, compileHostRoutines } from "../compiler/meta/hostTable";
+import { compileHostRoutines } from "../compiler/meta/hostTable";
 import { Uint8Array } from "std/core/typed/core";
 import { BUILD_STOPPED } from "../compiler/io";
 import { CliOptions, ProjectOverlay, Target, applyProjectConfig, newCliOptions, seedOptionDefines, targetOsNamed } from "../compiler/options";
@@ -20,7 +20,7 @@ import { RaiserModule } from "../raiser/module";
 import { RaiserContext } from "../raiser/context";
 import { RaiserValue, RaiserValueKind, classTypesInUse } from "../raiser/value";
 import { RaiserHostFn, RaiserHostValue, RaiserPrintSink, boxVoid, unboxString, copyToHost, copyToVm, returnToVm } from "../raiser/marshal";
-import { HostCapability, HostRoutines, declareHostRoutine, registerHostFn, routeHostFnThroughSystem, raiseFromHost, createHostRoutines, addHostRoutine, activeHostRoutines, setActiveHostRoutines } from "../raiser/hostRegistry";
+import { HostCapability, HostRoutines, declareHostRoutine, registerHostFn, routeHostFnThroughSystem, raiseFromHost, createHostRoutines, addHostRoutine } from "../raiser/hostRegistry";
 import { RaiserVM, HostCall, RaiserInPlaceHostFn, registerInPlaceHostFn, addInPlaceHostRoutine, vmCallHeld, vmDumpStack, vmReleaseRun, vmRunDueTimers, vmRunReadyWork, vmNextTimerDelayMs, vmNextTimerDueMs, vmDropPendingWork } from "../raiser/vm";
 import { liveCellBlocks } from "../raiser/memory";
 import { ledgerAudits } from "../raiser/ledger";
@@ -218,7 +218,7 @@ function savingFor(interp: Interpreter, targetOs: string): Result<Interpreter, s
 		kept.opts = opts;
 		return Result.ok(kept);
 	}
-	const saver: Interpreter = { opts, session: createBuildSession(true), run: null, output: [], system: interp.system, routines: interp.routines, artifact: null, registry: null, hearing: interp.hearing, inputs: [], savers: new HashMap<string, Interpreter>() };
+	const saver: Interpreter = { opts, session: createBuildSession(true, interp.routines), run: null, output: [], system: interp.system, routines: interp.routines, artifact: null, registry: null, hearing: interp.hearing, inputs: [], savers: new HashMap<string, Interpreter>() };
 	interp.savers.set(os, saver);
 	return Result.ok(saver);
 }
@@ -243,32 +243,19 @@ function endedBuild(interp: Interpreter, file: string, e: Error, heard: StopHear
 	}
 	diagnostics.push(errorAt(file, `internal: ${e.message}`));
 	diagnostics.push({ file, line: 0, column: 0, message: SESSION_REPLACED, severity: ErrorSeverity.Warning });
-	interp.session = createBuildSession(true);
+	interp.session = createBuildSession(true, interp.routines);
 }
 
 function underGuestConfig<T>(interp: Interpreter, compile: () => T): T {
 	const host = getParserDefines();
 	const hostProject = installedProjectConfig();
-	const hostRoutines = activeHostRoutines();
 	setParserDefines(interp.opts.defines);
 	installProjectConfig(interp.opts.project);
-	setActiveHostRoutines(interp.routines);
 	try {
 		return compile();
 	} finally {
 		setParserDefines(host);
 		installProjectConfig(hostProject);
-		setActiveHostRoutines(hostRoutines);
-	}
-}
-
-function asInterpreter<T>(routines: HostRoutines, work: () => T): T {
-	const outerRoutines = activeHostRoutines();
-	setActiveHostRoutines(routines);
-	try {
-		return work();
-	} finally {
-		setActiveHostRoutines(outerRoutines);
 	}
 }
 
@@ -285,7 +272,8 @@ export function createInterpreter(runtimeRoot: string, searchPaths: string[] = [
 	setHostRuntimeDir(runtimeRoot);
 	const sandbox = system != null ? readingRuntimeFromMachine(system, [runtimeRoot, resolveRuntimeDir()]) : null;
 	opts.system = sandbox;
-	return Result.ok(hearingStderr({ opts, session: createBuildSession(true), run: null, output: [], system: sandbox, routines: compileHostRoutines(sandbox), artifact: null, registry: null, hearing: { sink: null }, inputs: [], savers: new HashMap<string, Interpreter>() }));
+	const routines = compileHostRoutines(sandbox);
+	return Result.ok(hearingStderr({ opts, session: createBuildSession(true, routines), run: null, output: [], system: sandbox, routines, artifact: null, registry: null, hearing: { sink: null }, inputs: [], savers: new HashMap<string, Interpreter>() }));
 }
 
 function printingTo(hearing: HostHearing, lines: string[]): RaiserPrintSink {
@@ -315,7 +303,7 @@ function asHost<T>(interp: Interpreter, work: () => T): T {
 	const sink = interp.printSink;
 	hearing.sink = sink != null ? sink : null;
 	try {
-		return asInterpreter(interp.routines, work);
+		return work();
 	} finally {
 		hearing.sink = outer;
 	}
@@ -349,7 +337,7 @@ function evaluate(interp: Interpreter, path: string): Result<Evaluation, Diagnos
 	if (compiled == null) return Result.err(diagnostics);
 
 	const lines: string[] = [];
-	const ctx = runRaiser(compiled, [path], printingTo(interp.hearing, lines), true, "", true, null, true);
+	const ctx = runRaiser(compiled, [path], printingTo(interp.hearing, lines), true, "", true, null, true, interp.routines);
 	if (ctx.lastError != "") return Result.err([errorAt(path, `raiser runtime error: ${ctx.lastError}`)]);
 	if (ctx.orphanFailures.length > 0) {
 		const failures: Diagnostic[] = [];
@@ -373,7 +361,7 @@ function evaluate(interp: Interpreter, path: string): Result<Evaluation, Diagnos
 export function saveProgram(interp: Interpreter, entryPath: string, targetOs: string = ""): Result<Uint8Array, Diagnostic[]> {
 	const saver = savingFor(interp, targetOs);
 	if (!saver.ok) return Result.err([errorAt(entryPath, saver.error)]);
-	const saved = asInterpreter(saver.value.routines, () => saveFrom(saver.value, entryPath, interp.stopRequested ?? null));
+	const saved = saveFrom(saver.value, entryPath, interp.stopRequested ?? null);
 	interp.inputs = saver.value.inputs;
 	return saved;
 }
@@ -451,11 +439,11 @@ function startedRun(loaded: LoadedRun): Result<RaiserContext, LoadError> {
 // A program `saveProgram` wrote, checked and run as `evalModule` runs one; the host routines it calls must be registered first.
 // `printSink` hears what its module bodies print, as `Interpreter.printSink` does later.
 export function loadProgram(bytes: Uint8Array, system: System | null = null, printSink: PrintSink | null = null): Result<Interpreter, LoadError> {
-	ensureHostTableLoaded();
-	const made = hearingStderr({ opts: raiserOptions(system), session: createBuildSession(true), run: null, output: [], system, routines: compileHostRoutines(system), artifact: null, registry: null, hearing: { sink: null }, inputs: [], savers: new HashMap<string, Interpreter>() });
+	const routines = compileHostRoutines(system);
+	const made = hearingStderr({ opts: raiserOptions(system), session: createBuildSession(true, routines), run: null, output: [], system, routines, artifact: null, registry: null, hearing: { sink: null }, inputs: [], savers: new HashMap<string, Interpreter>() });
 	if (printSink != null) made.printSink = printSink;
 	return asHost(made, (): Result<Interpreter, LoadError> => {
-		const loaded = runSavedProgram(rawBytes(bytes), ["program"], printingTo(made.hearing, made.output));
+		const loaded = runSavedProgram(rawBytes(bytes), ["program"], printingTo(made.hearing, made.output), made.routines);
 		if (!loaded.ok) return Result.err(loaded.error);
 		const run = startedRun(loaded.value);
 		if (!run.ok) return Result.err(run.error);
@@ -469,11 +457,10 @@ export function loadProgram(bytes: Uint8Array, system: System | null = null, pri
 // A changed program for the one `interp` runs, in a fresh VM: its module state starts over. A refusal leaves the running program as it was.
 export function reloadProgram(interp: Interpreter, bytes: Uint8Array): Result<Reload, LoadError> {
 	if (interp.artifact == null) return Result.err({ kind: LoadErrorKind.Init, message: "the interpreter runs no loaded program; loadProgram starts one" });
-	ensureHostTableLoaded();
 	return asHost(interp, (): Result<Reload, LoadError> => {
 		const lines: string[] = [];
 		const base = interp.registry != null ? interp.registry!.artifact : interp.artifact!;
-		const loaded = rerunSavedProgram(rawBytes(bytes), ["program"], base, printingTo(interp.hearing, lines));
+		const loaded = rerunSavedProgram(rawBytes(bytes), ["program"], base, printingTo(interp.hearing, lines), interp.routines);
 		if (!loaded.ok) return Result.err(loaded.error);
 		const run = startedRun(loaded.value);
 		if (!run.ok) return Result.err(run.error);
@@ -491,12 +478,12 @@ export function reloadProgram(interp: Interpreter, bytes: Uint8Array): Result<Re
 
 export function spawnProgram(interp: Interpreter, printSink: PrintSink | null = null): Result<Interpreter, LoadError> {
 	if (interp.run == null || interp.registry == null || interp.artifact == null) return Result.err({ kind: LoadErrorKind.Init, message: "the interpreter runs no loaded program; loadProgram starts one" });
-	ensureHostTableLoaded();
-	const made = hearingStderr({ opts: raiserOptions(interp.system), session: createBuildSession(true), run: null, output: [], system: interp.system, routines: compileHostRoutines(interp.system), artifact: null, registry: null, hearing: { sink: null }, inputs: [], savers: new HashMap<string, Interpreter>() });
+	const routines = compileHostRoutines(interp.system);
+	const made = hearingStderr({ opts: raiserOptions(interp.system), session: createBuildSession(true, routines), run: null, output: [], system: interp.system, routines, artifact: null, registry: null, hearing: { sink: null }, inputs: [], savers: new HashMap<string, Interpreter>() });
 	if (printSink != null) made.printSink = printSink;
 	return asHost(made, (): Result<Interpreter, LoadError> => {
 		const from: LoadedRun = { run: interp.run!, artifact: interp.artifact!, registry: interp.registry! };
-		const loaded = spawnSavedRun(from, ["program"], printingTo(made.hearing, made.output));
+		const loaded = spawnSavedRun(from, ["program"], printingTo(made.hearing, made.output), made.routines);
 		if (!loaded.ok) return Result.err(loaded.error);
 		const run = startedRun(loaded.value);
 		if (!run.ok) {
@@ -525,7 +512,6 @@ export function closeInterpreter(interp: Interpreter): void {
 // initializer that throws, leaves the running program and its state as they were.
 export function reloadProgramInPlace(interp: Interpreter, bytes: Uint8Array): Result<Reload, LoadError> {
 	if (interp.artifact == null || interp.registry == null || interp.run == null) return Result.err({ kind: LoadErrorKind.Init, message: "the interpreter runs no loaded program; loadProgram starts one" });
-	ensureHostTableLoaded();
 	return asHost(interp, (): Result<Reload, LoadError> => {
 		const running: LoadedRun = { run: interp.run!, artifact: interp.artifact!, registry: interp.registry! };
 		const lines: string[] = [];
@@ -2140,7 +2126,7 @@ test "a reload whose changed chunk does not verify is refused and the running pr
 	const app = loaded.value;
 	assert textCall(app, "step") == "v1 1";
 	writeFile(`${dir}/logic.ms`, `export function label(): string { return "v2"; }\nexport function other(): int32 { return 1; }\n`);
-	const read = readRaiserArtifact(rawBytes(savedBytes(editor, `${dir}/main.ms`)), RAISER_RUNTIME_FINGERPRINT, RAISER_RUNTIME_OS);
+	const read = readRaiserArtifact(rawBytes(savedBytes(editor, `${dir}/main.ms`)), RAISER_RUNTIME_FINGERPRINT, RAISER_RUNTIME_OS, editor.routines);
 	assert read.ok, read.ok ? "" : read.error.message;
 	let broken = 0;
 	for (const c of read.value.chunks) {
@@ -2242,7 +2228,7 @@ test "a saved program records the defines it was compiled under, and saving for 
 }
 
 function appChunkId(bytes: Uint8Array, os: string): string {
-	const read = readRaiserArtifact(rawBytes(bytes), RAISER_RUNTIME_FINGERPRINT, os);
+	const read = readRaiserArtifact(rawBytes(bytes), RAISER_RUNTIME_FINGERPRINT, os, compileHostRoutines(null));
 	if (!read.ok) return `unreadable: ${read.error.message}`;
 	for (const c of read.value.chunks) if (c.id.endsWith("app.ms")) return c.id;
 	return "no app chunk";

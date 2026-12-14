@@ -30,7 +30,7 @@ import { disasmFunc, opName } from "../../raiser/disasm";
 import { RaiserContext, createContext, load, execute } from "../../raiser/context";
 import { ModuleGraph, createModuleGraph } from "../../module/graph";
 import { RaiserVM, HostCall, execModule, execLoop, createVM, vmReleaseHeaps, vmDumpStack, registerInPlaceHostFn, hostArgInt, hostArgFloat, hostReturnInt, hostReturnFloat, hostReturnNull } from "../../raiser/vm";
-import { registerHostFn, HostCapability } from "../../raiser/hostRegistry";
+import { registerHostFn, HostCapability, HostRoutines } from "../../raiser/hostRegistry";
 import { RaiserModule, RaiserFunction, createRaiserModule, createRaiserFunction, makeTestModule } from "../../raiser/module";
 import { RaiserFuncMap, createFuncMap, registerRaiserOnDemand, isRoutineSym, constructorKey, takeRaiserCompileErrors, restoreRaiserCompileErrors, queueRaiserCompileError } from "./context";
 import { ctorBodiesOf, isCtorSignature } from "../../checker/ctorRoutine";
@@ -42,10 +42,11 @@ import { lookupModuleCtx, moduleCtxInCheck, preludeModuleCtx, preludeBodyCtx, re
 import { boundModuleCtx } from "../../checker/checkerCallbacks";
 import { synthToken } from "../../compiler/meta/bridge";
 import { generateRaiser, generateRaiserProject, RaiserModuleInput, appendProgramToImage, lowerForRaiser, underLiftedOps, unwrapToFuncDecl } from "./rgen";
+import { CallInlining } from "../../transform/lowering/iterInline";
 import { LiftedOpsState, freshLiftedOps } from "../../transform/lowering/destructorLifting";
 import { hasHostCallback, unservedCallReason } from "./expressions";
 import { getComptimeOuterCtx, keepingComptimeOuter, setOuterProgramForComptime, clearOuterCheckContext, registerMacroEngineCompiler, EngineMacroResult, callComptimeHelperPreparer, callHelperBindSymBaker, registerEngineStdSymbol, enterEngineCompile, leaveEngineCompile, engineCompiling, registerEngineHolds, registerModuleRecheck } from "../../compiler/meta/callbacks";
-import { ensureHostTableLoaded } from "../../compiler/meta/hostTable";
+import { compileHostRoutines, loadCompileHosts } from "../../compiler/meta/hostTable";
 import { registerTypeQueryHostFns } from "../../compiler/meta/typeQuery";
 import { callWithComptimeHostPolicy, observeComptimeRuns } from "../../compiler/meta/hostPolicy";
 import { recordBodyRead, installBodyReadSink } from "../../checker/bodyReads";
@@ -55,8 +56,8 @@ import { unwrapDecl } from "../../checker/visibility";
 
 export function evalSourceFull(code: string): RaiserContext {
 	const parseResult = parseSource(code);
-	if (!parseResult.ok) return createContext();
-	return evalASTFull(parseResult.value);
+	if (!parseResult.ok) return createContext(null);
+	return evalASTFull(parseResult.value, compileHostRoutines(null));
 }
 
 // --- AST-based eval (no parsing step) ---
@@ -98,10 +99,8 @@ let _pendingHelperErrors: CheckerError[] = [];
 // Check + lower over a synthetic Program, ready for
 // bytecode generation. Runs the inner pipeline destructively, so the caller must
 // pass a Program whose real-module decls are CLONED (never the canonical nodes).
-function transformForEngine(program: Node, lifted: LiftedOpsState, dispatchRegistry: DispatchRegistry): Node {
-	// Macro bodies dispatch string/array builtins through CallHost — the host
-	// registry must be populated first (same as @comptime via evalComptimeBlock).
-	registerTypeQueryHostFns(ensureHostTableLoaded());
+function transformForEngine(program: Node, lifted: LiftedOpsState, dispatchRegistry: DispatchRegistry, routines: HostRoutines): Node {
+	registerTypeQueryHostFns(routines);
 	const outer = getComptimeOuterCtx();
 	const hasFullOuterCtx = outer != null
 		&& outer.registry != null
@@ -117,9 +116,9 @@ function transformForEngine(program: Node, lifted: LiftedOpsState, dispatchRegis
 		if (checkerCtx.dispatchRegistry != dispatchRegistry) throw new Error("internal: engine checker and emitter have different dispatch owners");
 		_lastEngineCheckErrors = checkerCtx.errors;
 		keepEngineInstances(checkerCtx);
-		const transformed = readingEngineFamilies(dispatchRegistry, (): Node => lowerForRaiser(program, checkerCtx, lifted));
+		const transformed = readingEngineFamilies(dispatchRegistry, (): Node => lowerForRaiser(program, checkerCtx, lifted, new CallInlining([], routines)));
 		keepEngineNodes(checkerCtx, transformed);
-		_lastEngineGuardFail = guardFailModule(checkerCtx, lifted);
+		_lastEngineGuardFail = guardFailModule(checkerCtx, lifted, routines);
 		return transformed;
 	});
 }
@@ -127,9 +126,10 @@ function transformForEngine(program: Node, lifted: LiftedOpsState, dispatchRegis
 // A prelude routine was checked once, in the prelude; the engine lowers that checked body
 // as it stands, so its clone keeps the types and symbols the check gave it.
 function transformCheckedForEngine(program: Node, bodyCtx: CheckerContext): Node {
-	registerTypeQueryHostFns(ensureHostTableLoaded());
+	const routines = _engine.funcMap.routines!;
+	registerTypeQueryHostFns(routines);
 	_lastEngineCheckErrors = [];
-	const transformed = readingEngineFamilies(bodyCtx.dispatchRegistry, (): Node => lowerForRaiser(program, bodyCtx, _engine != null ? _engine.lifted : null));
+	const transformed = readingEngineFamilies(bodyCtx.dispatchRegistry, (): Node => lowerForRaiser(program, bodyCtx, _engine.lifted, new CallInlining([], routines)));
 	if (_engine != null) _engine.kept.push(transformed);
 	return transformed;
 }
@@ -173,18 +173,18 @@ function engineDispatchRegistry(): DispatchRegistry {
 	return _engine != null ? _engine.funcMap.dispatchRegistry : createDispatchRegistry();
 }
 
-export function evalASTFull(program: Node): RaiserContext {
+export function evalASTFull(program: Node, routines: HostRoutines): RaiserContext {
 	const lifted = _engine != null ? _engine.lifted : freshLiftedOps();
 	const dispatchRegistry = engineDispatchRegistry();
-	const transformed = transformForEngine(program, lifted, dispatchRegistry);
-	const ctx = createContext();
+	const transformed = transformForEngine(program, lifted, dispatchRegistry, routines);
+	const ctx = createContext(routines);
 	for (const e of _lastEngineCheckErrors) {
 		if (e.severity != Severity.Error) continue;
 		ctx.lastError = e.message;
 		return ctx;
 	}
 	const guardFail = _lastEngineGuardFail!;
-	load(ctx, underLiftedOps(lifted, (): RaiserModule => generateRaiserProject([guardFail, { modulePath: "main", program: transformed }], dispatchRegistry)));
+	load(ctx, underLiftedOps(lifted, (): RaiserModule => generateRaiserProject([guardFail, { modulePath: "main", program: transformed }], dispatchRegistry, routines)));
 	execute(ctx);
 	return ctx;
 }
@@ -263,7 +263,15 @@ function inEngineCompilation(token: CheckerContext): boolean {
 	return _engineGraph == null && token == _engineToken;
 }
 
-function freshEngine(dispatchRegistry: DispatchRegistry): ComptimeEngine {
+// The table a compile-time run reads: its compile's own, or one the engine owns when the compile has none.
+function engineRoutines(token: CheckerContext): HostRoutines {
+	const session = token.session;
+	if (session == null) return compileHostRoutines(token.moduleGraph != null ? token.moduleGraph.system : null);
+	loadCompileHosts(session.routines);
+	return session.routines;
+}
+
+function freshEngine(dispatchRegistry: DispatchRegistry, routines: HostRoutines): ComptimeEngine {
 	// Seed with a never-called Halt entry so createVM has a valid entry frame;
 	// macro functions append at index 1+.
 	const entryCode: RaiserInstruction[] = [raiserABC(RaiserOpcode.Halt, 0, 0, 0)];
@@ -271,9 +279,8 @@ function freshEngine(dispatchRegistry: DispatchRegistry): ComptimeEngine {
 	const entryFn = createRaiserFunction("__engineEntry", entryCode, entryConsts, 0, 0, 2);
 	const functions: RaiserFunction[] = [entryFn];
 	const image = createRaiserModule("comptime-engine", functions, 0);
-	const funcMap = createFuncMap(dispatchRegistry);
-	ensureHostTableLoaded();
-	const vm = createVM(image, true);
+	const funcMap = createFuncMap(dispatchRegistry, routines);
+	const vm = createVM(image, routines, true);
 	vm.printSink = (text: string): void => { writeToolchainLine(text); };
 	const bodyCtxs = new HashMap<CheckerContext, CheckerContext>();
 	const instanceCtxs = new HashMap<Symbol, CheckerContext>();
@@ -627,7 +634,7 @@ function compileProgramIntoEngine(program: Node, seeds: NamedSymbol[], exts: Ext
 	const frame = openEngineFrame();
 	defer closeEngineFrame(frame, before, wantSym, ownerPath);
 	registerSeedSymbols(withMetaSeeds(seeds), exts);
-	const transformed = transformForEngine(program, _engine.lifted, _engine.funcMap.dispatchRegistry);
+	const transformed = transformForEngine(program, _engine.lifted, _engine.funcMap.dispatchRegistry, _engine.funcMap.routines!);
 	clearSeedSymbols();
 	// appendProgramToImage triggers on-demand helper compiles (ensureCompiledIntoEngine)
 	// whose nested transformForEngine overwrites _lastEngineCheckErrors — restore this
@@ -668,7 +675,7 @@ function compileIntoEngineSeeded(program: Node, token: CheckerContext, macroFnNa
 	const nested = engineCompiling();
 	if (!nested) {
 		if (!inEngineCompilation(token)) {
-			_engine = freshEngine(token.dispatchRegistry);
+			_engine = freshEngine(token.dispatchRegistry, engineRoutines(token));
 			_engineGraph = token.moduleGraph;
 		}
 		_engineToken = token;
@@ -977,7 +984,9 @@ let _buildLoweringBlockedBy = "";
 function unservedCall(call: Node): string {
 	const sym = (call.data as CallExprData).callee.resolvedSym;
 	if (sym != null && sym.modulePath.endsWith(".jms")) return "js prelude routine";
-	return unservedCallReason(createCompState(), call);
+	const s = createCompState();
+	s.funcMap = _engine.funcMap;
+	return unservedCallReason(s, call);
 }
 
 function blockedForm(node: Node, afterTransform: boolean): string {
@@ -1231,7 +1240,7 @@ function ensureCompiledIntoEngine(sym: Symbol): int32 {
 	const name = isClass ? sym.name + "_new" : sym.name;
 	const seenIdx = isClass ? _engine.funcMap.ctorIndices.get(sym) : _engine.funcMap.symbolIndices.get(sym);
 	if (seenIdx != null) return seenIdx;
-	if (sym.declNode == null || hasHostCallback(sym)) return -1;
+	if (sym.declNode == null || hasHostCallback(_engine.funcMap.routines, sym)) return -1;
 	if (sym.symFlags.has(SymbolFlag.GeneratedOp)) return compileLiftedOpIntoEngine(sym);
 	_engineBodyNames.push(sym.name);
 	const homeOutsideBuild = lookupModuleCtx(sym.modulePath) == null;
@@ -1311,7 +1320,7 @@ export function releaseEngineHeaps(): void {
 
 export function evalProgramViaEngine(program: Node, token: CheckerContext, fnName: string): RaiserContext {
 	const result = compileIntoEngineSeeded(program, token, fnName, token, enclosingScopeNamed(token.table));
-	if (result == null as unknown as EngineMacroResult) return createContext();
+	if (result == null as unknown as EngineMacroResult) return createContext(null);
 	let refused = false;
 	if (result.errors != null) {
 		for (const e of result.errors) {
@@ -1320,7 +1329,7 @@ export function evalProgramViaEngine(program: Node, token: CheckerContext, fnNam
 			refused = true;
 		}
 	}
-	if (refused || result.funcIdx < 0) return createContext();
+	if (refused || result.funcIdx < 0) return createContext(null);
 	const noArgs: RaiserValue[] = [];
 	const resultVal = callWithComptimeHostPolicy(result.vm, result.funcIdx, noArgs, token.modulePath);
 	if (result.vm.diagMessage != "") {
@@ -1347,33 +1356,33 @@ function evalFull(code: string): RaiserContext {
 	const parseResult = parseSource(code);
 	if (!parseResult.ok) {
 		unreachable;
-		return createContext();
+		return createContext(null);
 	}
-	return evalASTFull(parseResult.value);
+	return evalASTFull(parseResult.value, compileHostRoutines(null));
 }
 
-function compileLowered(code: string): RaiserModule {
-	ensureHostTableLoaded();
+function compileLowered(code: string, routines: HostRoutines): RaiserModule {
 	const parseResult = parseSource(code);
 	if (!parseResult.ok) { unreachable; }
 	const program = parseResult.value;
 	const checkerCtx = checkProgram(program);
 	const lifted = freshLiftedOps();
-	return underLiftedOps(lifted, (): RaiserModule => generateRaiserProject([guardFailModule(checkerCtx, lifted), { modulePath: "main", program: lowerForRaiser(program, checkerCtx, lifted) }], checkerCtx.dispatchRegistry));
+	return underLiftedOps(lifted, (): RaiserModule => generateRaiserProject([guardFailModule(checkerCtx, lifted, routines), { modulePath: "main", program: lowerForRaiser(program, checkerCtx, lifted, new CallInlining([], routines)) }], checkerCtx.dispatchRegistry, routines));
 }
 
 // A guarded module binding read calls the prelude's msModuleBindingUninitialized; a program compiled on its own links that
 // routine beside it, as a project links the module that declares it.
-function guardFailModule(checkerCtx: CheckerContext, lifted: LiftedOpsState): RaiserModuleInput {
+function guardFailModule(checkerCtx: CheckerContext, lifted: LiftedOpsState, routines: HostRoutines): RaiserModuleInput {
 	const guardFail = checkerCtx.compilerFuncs.get("msModuleBindingUninitialized");
 	if (guardFail == null || guardFail.declNode == null) throw new Error("internal: the checked prelude declares no msModuleBindingUninitialized to link beside a guarded module binding read");
 	const failProgram = createNode(NodeKind.Program, { programStmts: [cloneNodeKeepSem(guardFail.declNode!)] }, synthToken(guardFail.declNode!.location));
-	return { modulePath: guardFail.modulePath, program: lowerForRaiser(failProgram, checkerCtx, lifted) };
+	return { modulePath: guardFail.modulePath, program: lowerForRaiser(failProgram, checkerCtx, lifted, new CallInlining([], routines)) };
 }
 
 // Full pipeline — returns the VM so heap state is inspectable.
 function evalVM(code: string): RaiserVM {
-	return execModule(compileLowered(code), false);
+	const routines = compileHostRoutines(null);
+	return execModule(compileLowered(code, routines), routines, false);
 }
 
 test "engine: an extern routine read as a value calls its host bridge when stored, passed or held in an array" {
@@ -1460,7 +1469,7 @@ function engineCompileAcrossRebind(rebound: (base: Symbol, first: Symbol) => Sym
 	body.sym = base;
 	const first = familyMethod(base, 2);
 	dispatchRecordMethod(registry, base, "name", first);
-	const outer = swapEngine({ engine: freshEngine(registry), token: null as unknown as CheckerContext, graph: null as unknown as ModuleGraph });
+	const outer = swapEngine({ engine: freshEngine(registry, compileHostRoutines(null)), token: null as unknown as CheckerContext, graph: null as unknown as ModuleGraph });
 	try {
 		_engine.importsOf = (path: string): string[] => path == FAMILY_MAIN ? [FAMILY_BASE] : [];
 		const before = _engine.image.functions.length as int32;
@@ -1493,7 +1502,7 @@ test "engine: a module bound again while an engine compile reads dispatch drops 
 
 test "engine: a dispatch change under an engine compile inside a cached query is still refused" {
 	const registry = createDispatchRegistry();
-	const outer = swapEngine({ engine: freshEngine(registry), token: null as unknown as CheckerContext, graph: null as unknown as ModuleGraph });
+	const outer = swapEngine({ engine: freshEngine(registry, compileHostRoutines(null)), token: null as unknown as CheckerContext, graph: null as unknown as ModuleGraph });
 	const query = installDispatchReadSink(registry, (owner: Symbol, method: string): void => {});
 	let message = "";
 	try {
@@ -1950,9 +1959,10 @@ test "engine: a struct literal that omits a field stores the field's zero value"
 const RAISER_TIER_SLEEP = "@builtin(\"SleepAsync\") extern function nap(ms: number): Promise<void> from \"msSleepAsync\";";
 
 test "engine: sleepAsync parks the strand for at least its delay" {
-	const mod = compileLowered(RAISER_TIER_SLEEP + " await nap(30); console.log(\"woke\");");
+	const routines = compileHostRoutines(null);
+	const mod = compileLowered(RAISER_TIER_SLEEP + " await nap(30); console.log(\"woke\");", routines);
 	const started = performance.now();
-	const vm = execModule(mod, false);
+	const vm = execModule(mod, routines, false);
 	assert vm.error == "", vm.error;
 	assert vm.output == "woke\n", vm.output;
 	assert performance.now() - started >= 30;
@@ -2779,11 +2789,12 @@ function evalRaiserDirect(code: string): RaiserContext {
 	const parseResult = parseSource(code);
 	if (!parseResult.ok) {
 		unreachable;
-		return createContext();
+		return createContext(null);
 	}
+	const routines = compileHostRoutines(null);
 	const checkerCtx = checkProgram(parseResult.value);
-	const mod = generateRaiser(parseResult.value, checkerCtx.dispatchRegistry);
-	const ctx = createContext();
+	const mod = generateRaiser(parseResult.value, checkerCtx.dispatchRegistry, routines);
+	const ctx = createContext(routines);
 	load(ctx, mod);
 	execute(ctx);
 	return ctx;
@@ -3420,11 +3431,12 @@ test "engine: a counted for loop steps, counts and tests its bound in one instru
 	const top = evalVM("let t: int64 = 0; for (let i: int64 = 0; i < 70000; i++) { t += i; } console.log(`${t}`);");
 	assert top.error == "" && top.output == "2449965000\n", `${top.error} ${top.output}`;
 	const program = "function f(): int64 { let s: int64 = 0; for (let i: int64 = 0; i < 100; i++) { s += 1; } return s; } console.log(`${f()}`);";
-	const fits = createVM(compileLowered(program), false);
+	const routines = compileHostRoutines(null);
+	const fits = createVM(compileLowered(program, routines), routines, false);
 	fits.loopLimit = 100;
 	execLoop(fits);
 	assert fits.error == "" && fits.output == "100\n", `${fits.error} ${fits.output}`;
-	const short = createVM(compileLowered(program), false);
+	const short = createVM(compileLowered(program, routines), routines, false);
 	short.loopLimit = 99;
 	execLoop(short);
 	assert short.error.indexOf("too many iterations (limit 99)") >= 0 && short.loopCount == 100 && short.output == "", short.error;
@@ -3836,7 +3848,7 @@ function countNamed(f: RaiserFunction, name: string): number {
 
 // The code of routine `name`, kept a routine: a call to it from the probe would otherwise be inlined and leave nothing to read.
 function gapFunc(code: string, name: string): RaiserFunction {
-	const mod = compileLowered(code.replace(`function ${name}(`, `@noinline function ${name}(`));
+	const mod = compileLowered(code.replace(`function ${name}(`, `@noinline function ${name}(`), compileHostRoutines(null));
 	let names = "";
 	for (const f of mod.functions) {
 		if (f.name == name) return f;
@@ -3890,8 +3902,9 @@ const variantReads = "enum K { Num, Str } type D = match (kind: K) { K.Num => { 
 	+ " const b = new Box(); console.log(read(b)); if (b.d.kind == K.Str) { setNum(b); console.log(b.d.text); }";
 
 test "engine: a variant read through a narrowed union decodes its check once and refuses the other variant by name" {
-	const mod = compileLowered(variantReads);
-	const vm = execModule(mod, false);
+	const routines = compileHostRoutines(null);
+	const mod = compileLowered(variantReads, routines);
+	const vm = execModule(mod, routines, false);
 	assert vm.output == "hihihi\n", vm.output;
 	assert vm.error.includes("field 'text' is not accessible for type 'D' using 'kind = Num'"), vm.error;
 	const read = mod.functions.find((f: RaiserFunction): boolean => f.name == "read");
@@ -3904,8 +3917,9 @@ const classOrNumber = "class Row { value: int32; constructor(value: int32) { thi
 	+ " const r = rowOf(0); console.log(`${r == null ? -1 : r.value} ${rowOf(1) == null}`); console.log(rowOf(2) == null);";
 
 test "engine: a checked as out of a class and number union keeps the class and null and refuses the number by name" {
-	const mod = compileLowered(classOrNumber);
-	const vm = execModule(mod, false);
+	const routines = compileHostRoutines(null);
+	const mod = compileLowered(classOrNumber, routines);
+	const vm = execModule(mod, routines, false);
 	assert vm.output == "7 true\n", vm.output;
 	assert vm.error.includes("member 'Row' is not accessible for type 'Row | number' using 'number'"), vm.error;
 	const rowOf = mod.functions.find((f: RaiserFunction): boolean => f.name == "rowOf");
@@ -4112,13 +4126,13 @@ test "arena: a string a container holds survives the register that read it being
 }
 
 test "a string a host function stores in the array it builds is held by that array, comptime or not" {
-	ensureHostTableLoaded();
+	const routines = compileHostRoutines(null);
 	const mod = makeTestModule(
 		[raiserABC(RaiserOpcode.CallHost, 0, 0, 0), raiserABC(RaiserOpcode.Halt, 0, 0, 0)],
 		[raiserConstString("msProcessArgv")]
 	);
 	for (const comptime of [false, true]) {
-		const vm = createVM(mod, comptime);
+		const vm = createVM(mod, routines, comptime);
 		vm.programArgv = ["a.ms", "b c"];
 		execLoop(vm);
 		assert vm.error == "", vm.error;
@@ -4250,7 +4264,7 @@ function classTable(f: RaiserFunction): string {
 }
 
 function funcNamed(code: string, prefix: string): RaiserFunction {
-	const mod = compileLowered(code);
+	const mod = compileLowered(code, compileHostRoutines(null));
 	for (const f of mod.functions) {
 		if (f.name.indexOf(prefix) == 0) return f;
 	}
@@ -4437,7 +4451,7 @@ test "engine: a task returning a view of a module const returns it counted, beca
 		+ " const EMPTY: Readonly<Node> = chain();"
 		+ " const next = spawn((): Readonly<Node> | null => EMPTY.next);"
 		+ " console.log((await next) === EMPTY.next);";
-	const thunks = compileLowered(code).functions.map((f) => disasmFunc(f)).filter((d) => d.contains("$fn_anon") && d.contains("LoadGlobal"));
+	const thunks = compileLowered(code, compileHostRoutines(null)).functions.map((f) => disasmFunc(f)).filter((d) => d.contains("$fn_anon") && d.contains("LoadGlobal"));
 	assert thunks.length == 1, thunks.join("\n");
 	const body = thunks[0];
 	assert body.contains("RcInc") && body.indexOf("RcInc") < body.indexOf("Ret "), body;
@@ -4495,7 +4509,6 @@ const NULLABLE_HOST = "extern function probeInt(x: int64): int64 | null from \"t
 	+ " console.log(`${pick(4)} ${pick(-3)} ${pick(0)} ${pickFloat(3.0)} ${pickFloat(-2.0)}`);";
 
 function registerNullableHosts(inPlace: boolean): void {
-	ensureHostTableLoaded();
 	if (inPlace) {
 		registerInPlaceHostFn("test.nullInt", (call: HostCall): void => {
 			const n = hostArgInt(call, 0);

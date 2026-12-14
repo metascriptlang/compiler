@@ -87,7 +87,6 @@ export interface HostRoutines {
 }
 
 let _routineStamps = Atomic.create<int32>(0);
-let _activeRoutines: HostRoutines | null = null;
 
 function nextRoutineStamp(): int32 {
 	return _routineStamps.fetchAdd(1 as int32) + 1;
@@ -95,14 +94,6 @@ function nextRoutineStamp(): int32 {
 
 export function createHostRoutines(system: System | null = null): HostRoutines {
 	return { entries: new Map<string, HostEntry>(), stamp: nextRoutineStamp(), slots: createHostSlots(system), runtimeLoaded: false };
-}
-
-export function setActiveHostRoutines(routines: HostRoutines | null): void {
-	_activeRoutines = routines;
-}
-
-export function activeHostRoutines(): HostRoutines | null {
-	return _activeRoutines;
 }
 
 export function hostRoutinesSystem(routines: HostRoutines | null): System | null {
@@ -216,10 +207,6 @@ export function lookupHostIn(routines: HostRoutines | null, name: string): HostE
 	return _registry.entries.get(name)!;
 }
 
-export function lookupHost(name: string): HostEntry | null {
-	return lookupHostIn(_activeRoutines, name);
-}
-
 let _unrecordedHostCalls: int32 = 0;
 
 export function unrecordedHostCallCount(): int32 {
@@ -292,7 +279,7 @@ import { createVM } from "./vm";
 import { createRaiserModule } from "./module";
 
 function testCall(): HostCall {
-	return createVM(createRaiserModule("host", [], -1));
+	return createVM(createRaiserModule("host", [], -1), null);
 }
 
 test "register and lookup host fn" {
@@ -301,7 +288,7 @@ test "register and lookup host fn" {
 		return args[0];
 	};
 	registerHostFn("echo", echoFn);
-	const entry = lookupHost("echo");
+	const entry = lookupHostIn(null, "echo");
 	assert entry != null;
 	const result = entry!.fn(testCall(), [raiserConstString("hello")]);
 	assert result.kind == RaiserValueKind.String;
@@ -310,7 +297,7 @@ test "register and lookup host fn" {
 
 test "lookup missing returns null" {
 	_resetHostRegistryForTests();
-	assert lookupHost("nonexistent") == null;
+	assert lookupHostIn(null, "nonexistent") == null;
 }
 
 test "registry size tracks entries" {
@@ -330,16 +317,16 @@ test "re-registration overwrites" {
 	registerHostFn("dup", fnA);
 	registerHostFn("dup", fnB);
 	assert hostRegistrySize() == 1;
-	const first = lookupHost("dup")!;
+	const first = lookupHostIn(null, "dup")!;
 	registerHostFn("dup", fnA);
 	assert first.fn(testCall(), []).intVal == 1;
-	assert lookupHost("dup")!.fn(testCall(), []).intVal == 1;
+	assert lookupHostIn(null, "dup")!.fn(testCall(), []).intVal == 1;
 	registerHostFn("dup", fnB);
 	assert first.fn(testCall(), []).intVal == 2;
 	assert first.live;
 	_resetHostRegistryForTests();
 	assert !first.live;
-	assert lookupHost("dup") == null;
+	assert lookupHostIn(null, "dup") == null;
 }
 
 test "restricted host access allows only classified pure and file-read hosts" {
@@ -348,9 +335,9 @@ test "restricted host access allows only classified pure and file-read hosts" {
 	registerHostFn("unsafe", fn);
 	registerHostFn("pure", fn, HostCapability.Pure);
 	registerHostFn("read", fn, HostCapability.FileRead);
-	assert !hostEntryAllowedInRestrictedMode(lookupHost("unsafe")!);
-	assert hostEntryAllowedInRestrictedMode(lookupHost("pure")!);
-	assert hostEntryAllowedInRestrictedMode(lookupHost("read")!);
-	assert lookupHost("missing") == null;
+	assert !hostEntryAllowedInRestrictedMode(lookupHostIn(null, "unsafe")!);
+	assert hostEntryAllowedInRestrictedMode(lookupHostIn(null, "pure")!);
+	assert hostEntryAllowedInRestrictedMode(lookupHostIn(null, "read")!);
+	assert lookupHostIn(null, "missing") == null;
 }
 

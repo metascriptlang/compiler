@@ -2,8 +2,8 @@
 
 import { RaiserValue, RaiserValueKind, RaiserObjectHeap, RaiserArrayHeap, raiserNil, raiserInt, heapStringText } from "../../raiser/value";
 import { RaiserVM, addRuntimeInPlace, hostArg, hostArgCount, hostReturn, hostReturnFloat, hostReturnInt, hostReturnString, hostReturnBool } from "../../raiser/vm";
-import { HostCapability, HostRoutines, lookupHost, raiseFromHost, createHostRoutines, setActiveHostRoutines } from "../../raiser/hostRegistry";
-import { registerRuntimeHosts, runtimeHostsActive, observeCompileTime } from "../../raiser/hostTable";
+import { HostCapability, HostRoutines, lookupHostIn, raiseFromHost, createHostRoutines } from "../../raiser/hostRegistry";
+import { registerRuntimeHosts, observeCompileTime } from "../../raiser/hostTable";
 import { wireGet } from "../../raiser/wire";
 import { wireLiteralIsFloat, wireLiteralInteger, wireLiteralIntegerRefusal, wireLiteralFloat, boundTypeOfObject, boundSymOfObject } from "./bridge";
 import { nodeKindName } from "../../ast/fieldspec";
@@ -114,13 +114,6 @@ function _bridgeMsNodeStringValue(vm: RaiserVM): void {
 }
 
 
-// The table the next compile-time VM reads, with the runtime and node bridges in it and the build recording what it reads.
-export function ensureHostTableLoaded(): HostRoutines {
-	const routines = runtimeHostsActive();
-	loadCompileHosts(routines);
-	return routines;
-}
-
 // A table an interpreter owns from its creation, loaded before its first compile, so every compile of it sees the same routines,
 // with the bridges reaching `system` (the interpreter's sandbox, or null for the machine).
 export function compileHostRoutines(system: System | null): HostRoutines {
@@ -139,15 +132,13 @@ export function loadCompileHosts(routines: HostRoutines): void {
 	observeCompileTime(routines, { read: registerCompileTimeRead, env: registerCompileTimeEnv, process: registerCompileTimeProcess, capture: registerCompileTimeCapture });
 }
 
-test "ensureHostTableLoaded registers the runtime and node bridges, and again after a runtime-only load" {
-	setActiveHostRoutines(null);
-	ensureHostTableLoaded();
-	assert lookupHost("msFsExists") != null && lookupHost("msNodeIntValue") != null;
+test "loadCompileHosts registers the runtime and node bridges, and again after a runtime-only load" {
+	const fresh = createHostRoutines();
+	loadCompileHosts(fresh);
+	assert lookupHostIn(fresh, "msFsExists") != null && lookupHostIn(fresh, "msNodeIntValue") != null;
 	const runtimeOnly = createHostRoutines();
 	registerRuntimeHosts(runtimeOnly);
-	setActiveHostRoutines(runtimeOnly);
-	assert lookupHost("msFsExists") != null && lookupHost("msNodeIntValue") == null;
-	ensureHostTableLoaded();
-	assert lookupHost("msNodeIntValue") != null;
-	setActiveHostRoutines(null);
+	assert lookupHostIn(runtimeOnly, "msFsExists") != null && lookupHostIn(runtimeOnly, "msNodeIntValue") == null;
+	loadCompileHosts(runtimeOnly);
+	assert lookupHostIn(runtimeOnly, "msNodeIntValue") != null;
 }

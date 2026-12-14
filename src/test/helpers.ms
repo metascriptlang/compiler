@@ -7,7 +7,7 @@
 import { parseSource } from "../parser/statements/validation";
 import "../parser/statements/core";
 import { resetBuildState } from "../compiler/buildSession";
-import { checkModuleGraph, loadStdGlobalImportModules, loadExtraGlobalImportModules } from "../checker/orchestrator";
+import { CheckSession, checkModuleGraph, loadStdGlobalImportModules, loadExtraGlobalImportModules } from "../checker/orchestrator";
 import { hasExtraGlobalImports } from "../checker/prelude";
 import { TargetInfo, hostTargetInfo, duVariantMark, instantiatedBodyCount, setConcurrentTypeQueries } from "../checker/types";
 import { computeAliveSet, collectModuleTypeInfoDemands } from "../checker/reachability";
@@ -221,7 +221,7 @@ export function builtModuleC(dir: string, name: string, source: string, flags: s
 // Like compileToC but with std/ library resolution enabled (stdPath from the
 // repo root), so sources may `import { Node } from "std/meta"` etc. The plain
 // compileToC keeps stdPath empty — std imports resolve only via prelude there.
-export function compileToCWithStd(source: string): CompileResult {
+export function compileToCWithStd(source: string, session: CheckSession | null = null): CompileResult {
 	resetBuildState();
 	const modPath = canonicalModulePath(null, "test/e2e.ms");
 	const entries: MapEntry[] = [{ entryPath: modPath, entrySource: source }];
@@ -240,7 +240,7 @@ export function compileToCWithStd(source: string): CompileResult {
 	const loadErr = loadFailure(mod);
 	if (loadErr != "") return Result.err(loadErr);
 
-	checkModuleGraph(graph, stdPath, ".cms", platform, hostTargetInfo(), GcMode.Drc, config);
+	checkModuleGraph(graph, stdPath, ".cms", platform, hostTargetInfo(), GcMode.Drc, config, session);
 
 	const unit = checkedUnit(modPath);
 	if (unit == null) return Result.err(uncheckedError(mod));

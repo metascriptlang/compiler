@@ -33,7 +33,7 @@ import {
 } from "./vm";
 import { copyBytes } from "./memory";
 import {
-	RaiserHostFn, HostCapability, HostRoutines, HostSlots, CompileTimeObserver, addRuntimeHost, registerHostFn, routeHostIn, createHostRoutines, activeHostRoutines, setActiveHostRoutines, raiseFromHost,
+	RaiserHostFn, HostCapability, HostRoutines, HostSlots, CompileTimeObserver, addRuntimeHost, registerHostFn, routeHostIn, createHostRoutines, raiseFromHost,
 } from "./hostRegistry";
 import {
 	unboxString, unboxInt, unboxFloat, unboxBool,
@@ -1923,15 +1923,11 @@ const SYSTEM_ROUTED: readonly string[] = [
 	"std/process/host.currentDirectory", "std/process/host.getEnv", "std/process/host.executablePath",
 ];
 
-// The table the next VM reads, with the runtime bridges in it: the active one, or a fresh one made active when none is.
-export function runtimeHostsActive(): HostRoutines {
-	let routines = activeHostRoutines();
-	if (routines == null) {
-		routines = createHostRoutines();
-		setActiveHostRoutines(routines);
-	}
-	registerRuntimeHosts(routines!);
-	return routines!;
+// A fresh table with the runtime bridges in it, for a run that compiles nothing and is given no table.
+export function runtimeHostRoutines(): HostRoutines {
+	const routines = createHostRoutines();
+	registerRuntimeHosts(routines);
+	return routines;
 }
 
 export function registerRuntimeHosts(routines: HostRoutines): void {
@@ -2172,24 +2168,21 @@ export function registerRuntimeHosts(routines: HostRoutines): void {
 // --- Tests ---
 
 import { raiserInt, raiserFloat, raiserConstString, RaiserValueKind } from "./value";
-import { lookupHost, _resetHostRegistryForTests, takeHostRaise, addHostRoutine } from "./hostRegistry";
+import { lookupHostIn, _resetHostRegistryForTests, takeHostRaise, addHostRoutine } from "./hostRegistry";
 import { int64Bits } from "../utils/stdBackport";
 import { mulOverflowsI64, execModule, createVM } from "./vm";
 import { RaiserOpcode, RaiserInstruction, raiserABC, raiserABx } from "./bytecode";
 import { makeTestModule, createRaiserModule } from "./module";
 
 function testCall(): HostCall {
-	return createVM(createRaiserModule("host", [], -1));
+	return createVM(createRaiserModule("host", [], -1), null);
 }
 
 function runtimeHostsFresh(): HostRoutines {
-	const routines = createHostRoutines();
-	registerRuntimeHosts(routines);
-	setActiveHostRoutines(routines);
-	return routines;
+	return runtimeHostRoutines();
 }
 
-function callHost(name: string, args: RaiserValue[]): RaiserVM {
+function callHost(routines: HostRoutines, name: string, args: RaiserValue[]): RaiserVM {
 	const code: RaiserInstruction[] = [];
 	const consts: RaiserValue[] = [raiserConstString(name)];
 	for (let i = 0; i < args.length; i = i + 1) {
@@ -2198,80 +2191,80 @@ function callHost(name: string, args: RaiserValue[]): RaiserVM {
 	}
 	code.push(raiserABC(RaiserOpcode.CallHost, 0, 0, args.length));
 	code.push(raiserABC(RaiserOpcode.Halt, 0, 0, 0));
-	return execModule(makeTestModule(code, consts));
+	return execModule(makeTestModule(code, consts), routines);
 }
 
-function callHostText(name: string, args: RaiserValue[]): string {
-	const vm = callHost(name, args);
+function callHostText(routines: HostRoutines, name: string, args: RaiserValue[]): string {
+	const vm = callHost(routines, name, args);
 	if (vm.error != "") throw new Error(vm.error);
 	return heapStringText(vm.arrayHeap, vm.exitValue);
 }
 
 test "registerRuntimeHosts registers fs predicates" {
 	_resetHostRegistryForTests();
-	runtimeHostsFresh();
-	assert lookupHost("msFsExists") != null;
-	assert lookupHost("msFsRealPath") != null;
-	assert lookupHost("msFsIsFile") != null;
-	assert lookupHost("msFsIsDir") != null;
+	const routines = runtimeHostsFresh();
+	assert lookupHostIn(routines, "msFsExists") != null;
+	assert lookupHostIn(routines, "msFsRealPath") != null;
+	assert lookupHostIn(routines, "msFsIsFile") != null;
+	assert lookupHostIn(routines, "msFsIsDir") != null;
 }
 
 test "registerRuntimeHosts registers process accessors" {
 	_resetHostRegistryForTests();
-	runtimeHostsFresh();
-	assert lookupHost("msProcessCwd") != null;
-	assert lookupHost("msProcessPlatform") != null;
-	assert lookupHost("msProcessArch") != null;
-	assert lookupHost("msProcessGetEnv") != null;
+	const routines = runtimeHostsFresh();
+	assert lookupHostIn(routines, "msProcessCwd") != null;
+	assert lookupHostIn(routines, "msProcessPlatform") != null;
+	assert lookupHostIn(routines, "msProcessArch") != null;
+	assert lookupHostIn(routines, "msProcessGetEnv") != null;
 }
 
 test "string padding bridges preserve native semantics" {
-	runtimeHostsFresh();
-	assert lookupHost("msStringPadStart") != null;
-	assert lookupHost("msStringPadEnd") != null;
-	assert callHostText("msStringPadStart", [raiserConstString("42"), raiserInt(6), raiserConstString("0")]) == "000042";
-	assert callHostText("msStringPadEnd", [raiserConstString("42"), raiserInt(5), raiserConstString("ab")]) == "42aba";
-	assert callHostText("msStringPadStart", [raiserConstString("é"), raiserInt(3), raiserConstString("x")]) == "xxé";
-	assert callHostText("msStringPadEnd", [raiserConstString("same"), raiserInt(7), raiserConstString("")]) == "same";
+	const routines = runtimeHostsFresh();
+	assert lookupHostIn(routines, "msStringPadStart") != null;
+	assert lookupHostIn(routines, "msStringPadEnd") != null;
+	assert callHostText(routines, "msStringPadStart", [raiserConstString("42"), raiserInt(6), raiserConstString("0")]) == "000042";
+	assert callHostText(routines, "msStringPadEnd", [raiserConstString("42"), raiserInt(5), raiserConstString("ab")]) == "42aba";
+	assert callHostText(routines, "msStringPadStart", [raiserConstString("é"), raiserInt(3), raiserConstString("x")]) == "xxé";
+	assert callHostText(routines, "msStringPadEnd", [raiserConstString("same"), raiserInt(7), raiserConstString("")]) == "same";
 }
 
 test "the enum range bridge raises for a float outside the range without converting it" {
-	runtimeHostsFresh();
-	assert callHost("std/core/system.msCheckRangeI32", [raiserFloat(0.0 / 0.0), raiserInt(0), raiserInt(2)]).error == "value NaN not in range 0 .. 2";
-	assert callHost("std/core/system.msCheckRangeI32", [raiserFloat(1e300), raiserInt(0), raiserInt(2)]).error.endsWith(" not in range 0 .. 2");
-	const inRange = callHost("std/core/system.msCheckRangeI32", [raiserFloat(2.5), raiserInt(0), raiserInt(2)]);
+	const routines = runtimeHostsFresh();
+	assert callHost(routines, "std/core/system.msCheckRangeI32", [raiserFloat(0.0 / 0.0), raiserInt(0), raiserInt(2)]).error == "value NaN not in range 0 .. 2";
+	assert callHost(routines, "std/core/system.msCheckRangeI32", [raiserFloat(1e300), raiserInt(0), raiserInt(2)]).error.endsWith(" not in range 0 .. 2");
+	const inRange = callHost(routines, "std/core/system.msCheckRangeI32", [raiserFloat(2.5), raiserInt(0), raiserInt(2)]);
 	assert inRange.error == "", inRange.error;
 	assert inRange.exitValue.kind == RaiserValueKind.Int && inRange.exitValue.intVal == 2;
 }
 
 test "the index bridge stops a fractional, NaN or out-of-int64 number and passes a whole one as an int" {
-	runtimeHostsFresh();
-	assert callHost("std/core/system.msCheckIndexI64", [raiserFloat(1.5)]).error == "index 1.5 is not an integer";
-	assert callHost("std/core/system.msCheckIndexI64", [raiserFloat(0.0 / 0.0)]).error == "value NaN not in range -9223372036854775808 .. 9223372036854775807";
-	assert callHost("std/core/system.msCheckIndexI64", [raiserFloat(1e300)]).error.endsWith(" not in range -9223372036854775808 .. 9223372036854775807");
-	const whole = callHost("std/core/system.msCheckIndexI64", [raiserFloat(2.0)]);
+	const routines = runtimeHostsFresh();
+	assert callHost(routines, "std/core/system.msCheckIndexI64", [raiserFloat(1.5)]).error == "index 1.5 is not an integer";
+	assert callHost(routines, "std/core/system.msCheckIndexI64", [raiserFloat(0.0 / 0.0)]).error == "value NaN not in range -9223372036854775808 .. 9223372036854775807";
+	assert callHost(routines, "std/core/system.msCheckIndexI64", [raiserFloat(1e300)]).error.endsWith(" not in range -9223372036854775808 .. 9223372036854775807");
+	const whole = callHost(routines, "std/core/system.msCheckIndexI64", [raiserFloat(2.0)]);
 	assert whole.error == "", whole.error;
 	assert whole.exitValue.kind == RaiserValueKind.Int && whole.exitValue.intVal == 2;
 }
 
 test "the raise routines the std range checks call report as the C runtime does" {
 	const call = testCall();
-	runtimeHostsFresh();
-	assert callHost("msRaiseRangeErrorF", [raiserFloat(2.5), raiserInt(0), raiserInt(2)]).error == "value 2.5 not in range 0 .. 2";
-	assert callHost("msRaiseRangeErrorU64", [raiserInt(int64Bits(18446744073709551613)), raiserInt(-5), raiserInt(1)]).error == "value 18446744073709551613 not in range -5 .. 1";
-	assert callHost("msRaiseRangeErrorFToU64", [raiserFloat(-1.0)]).error == "value -1 not in range 0 .. 18446744073709551615";
-	assert callHost("msRaiseIndexNotInteger", [raiserFloat(1.5)]).error == "index 1.5 is not an integer";
-	assert callHost("msRaiseSliceError", [raiserInt(3), raiserInt(1), raiserInt(4)]).error == "slice 3..1 out of bounds (length 4)";
+	const routines = runtimeHostsFresh();
+	assert callHost(routines, "msRaiseRangeErrorF", [raiserFloat(2.5), raiserInt(0), raiserInt(2)]).error == "value 2.5 not in range 0 .. 2";
+	assert callHost(routines, "msRaiseRangeErrorU64", [raiserInt(int64Bits(18446744073709551613)), raiserInt(-5), raiserInt(1)]).error == "value 18446744073709551613 not in range -5 .. 1";
+	assert callHost(routines, "msRaiseRangeErrorFToU64", [raiserFloat(-1.0)]).error == "value -1 not in range 0 .. 18446744073709551615";
+	assert callHost(routines, "msRaiseIndexNotInteger", [raiserFloat(1.5)]).error == "index 1.5 is not an integer";
+	assert callHost(routines, "msRaiseSliceError", [raiserInt(3), raiserInt(1), raiserInt(4)]).error == "slice 3..1 out of bounds (length 4)";
 }
 
 test "the enum range bridge for a uint64 source reports a value past int64 unsigned and refuses it" {
-	runtimeHostsFresh();
-	assert callHost("msCheckRangeI32FromU64", [raiserInt(int64Bits(9223372036854775808)), raiserInt(0), raiserInt(2)]).error == "value 9223372036854775808 not in range 0 .. 2";
-	assert callHost("msCheckRangeI32FromU64", [raiserInt(int64Bits(18446744073709551613)), raiserInt(-5), raiserInt(1)]).error == "value 18446744073709551613 not in range -5 .. 1";
-	const inRange = callHost("msCheckRangeI32FromU64", [raiserInt(1), raiserInt(-5), raiserInt(1)]);
+	const routines = runtimeHostsFresh();
+	assert callHost(routines, "msCheckRangeI32FromU64", [raiserInt(int64Bits(9223372036854775808)), raiserInt(0), raiserInt(2)]).error == "value 9223372036854775808 not in range 0 .. 2";
+	assert callHost(routines, "msCheckRangeI32FromU64", [raiserInt(int64Bits(18446744073709551613)), raiserInt(-5), raiserInt(1)]).error == "value 18446744073709551613 not in range -5 .. 1";
+	const inRange = callHost(routines, "msCheckRangeI32FromU64", [raiserInt(1), raiserInt(-5), raiserInt(1)]);
 	assert inRange.error == "", inRange.error;
 	assert inRange.exitValue.intVal == 1;
-	assert callHost("msCheckRangeI32FromU64", [raiserInt(2), raiserInt(-5), raiserInt(1)]).error == "value 2 not in range -5 .. 1";
+	assert callHost(routines, "msCheckRangeI32FromU64", [raiserInt(2), raiserInt(-5), raiserInt(1)]).error == "value 2 not in range -5 .. 1";
 }
 
 test "registerRuntimeHosts fills a table once, and keeps a routine its embedder put there first" {
@@ -2301,8 +2294,8 @@ test "two tables keep their own errno, so a failed read in one leaves the other'
 test "bridgeMsFsRealPath resolves the working directory to itself" {
 	const call = testCall();
 	_resetHostRegistryForTests();
-	runtimeHostsFresh();
-	const fn = lookupHost("msFsRealPath")!.fn;
+	const routines = runtimeHostsFresh();
+	const fn = lookupHostIn(routines, "msFsRealPath")!.fn;
 	assert fn != null;
 	const result = fn(call, [raiserConstString(".")]);
 	assert result.kind == RaiserValueKind.String;
@@ -2312,8 +2305,8 @@ test "bridgeMsFsRealPath resolves the working directory to itself" {
 test "bridgeMsFsRealPath returns empty for a missing path" {
 	const call = testCall();
 	_resetHostRegistryForTests();
-	runtimeHostsFresh();
-	const fn = lookupHost("msFsRealPath")!.fn;
+	const routines = runtimeHostsFresh();
+	const fn = lookupHostIn(routines, "msFsRealPath")!.fn;
 	assert fn != null;
 	const result = fn(call, [raiserConstString("/tmp/__nope_xyz__")]);
 	assert result.kind == RaiserValueKind.String;
@@ -2323,8 +2316,8 @@ test "bridgeMsFsRealPath returns empty for a missing path" {
 test "bridgeMsFsExists returns 1 for present file" {
 	const call = testCall();
 	_resetHostRegistryForTests();
-	runtimeHostsFresh();
-	const fn = lookupHost("msFsExists")!.fn;
+	const routines = runtimeHostsFresh();
+	const fn = lookupHostIn(routines, "msFsExists")!.fn;
 	assert fn != null;
 	// README.md is in the project root, where tests run from.
 	const result = fn(call, [raiserConstString("README.md")]);
@@ -2335,8 +2328,8 @@ test "bridgeMsFsExists returns 1 for present file" {
 test "bridgeMsFsExists returns 0 for missing file" {
 	const call = testCall();
 	_resetHostRegistryForTests();
-	runtimeHostsFresh();
-	const fn = lookupHost("msFsExists")!.fn;
+	const routines = runtimeHostsFresh();
+	const fn = lookupHostIn(routines, "msFsExists")!.fn;
 	const result = fn(call, [raiserConstString("/tmp/__definitely_does_not_exist_xyz123__")]);
 	assert result.kind == RaiserValueKind.Int;
 	assert result.intVal == 0;
@@ -2345,8 +2338,8 @@ test "bridgeMsFsExists returns 0 for missing file" {
 test "bridgeMsProcessCwd returns non-empty string" {
 	const call = testCall();
 	_resetHostRegistryForTests();
-	runtimeHostsFresh();
-	const fn = lookupHost("msProcessCwd")!.fn;
+	const routines = runtimeHostsFresh();
+	const fn = lookupHostIn(routines, "msProcessCwd")!.fn;
 	const result = fn(call, []);
 	assert result.kind == RaiserValueKind.String;
 	assert unboxString(call, result).length > 0;
@@ -2355,8 +2348,8 @@ test "bridgeMsProcessCwd returns non-empty string" {
 test "bridgeMsProcessPlatform returns known platform" {
 	const call = testCall();
 	_resetHostRegistryForTests();
-	runtimeHostsFresh();
-	const fn = lookupHost("msProcessPlatform")!.fn;
+	const routines = runtimeHostsFresh();
+	const fn = lookupHostIn(routines, "msProcessPlatform")!.fn;
 	const result = fn(call, []);
 	assert result.kind == RaiserValueKind.String;
 	// Platform is one of darwin/linux/windows in practice.
@@ -2366,8 +2359,8 @@ test "bridgeMsProcessPlatform returns known platform" {
 test "bridgeMsProcessGetEnv missing var returns empty" {
 	const call = testCall();
 	_resetHostRegistryForTests();
-	runtimeHostsFresh();
-	const fn = lookupHost("msProcessGetEnv")!.fn;
+	const routines = runtimeHostsFresh();
+	const fn = lookupHostIn(routines, "msProcessGetEnv")!.fn;
 	const result = fn(call, [raiserConstString("__NEVER_SET_VAR_QWXTY__")]);
 	assert result.kind == RaiserValueKind.String;
 	assert unboxString(call, result) == "";
@@ -2378,9 +2371,9 @@ test "bridgeMsProcessGetEnv missing var returns empty" {
 test "bridgeMsFsReadFile present file + errno 0" {
 	const call = testCall();
 	_resetHostRegistryForTests();
-	runtimeHostsFresh();
-	const read = lookupHost("msFsReadFile")!.fn;
-	const errno = lookupHost("msFsLastErrno")!.fn;
+	const routines = runtimeHostsFresh();
+	const read = lookupHostIn(routines, "msFsReadFile")!.fn;
+	const errno = lookupHostIn(routines, "msFsLastErrno")!.fn;
 	const r = read(call, [raiserConstString("README.md")]);
 	assert r.kind == RaiserValueKind.String;
 	assert unboxString(call, r).length > 0;
@@ -2391,9 +2384,9 @@ test "bridgeMsFsReadFile present file + errno 0" {
 test "bridgeMsFsReadFile missing file + non-zero errno" {
 	const call = testCall();
 	_resetHostRegistryForTests();
-	runtimeHostsFresh();
-	const read = lookupHost("msFsReadFile")!.fn;
-	const errno = lookupHost("msFsLastErrno")!.fn;
+	const routines = runtimeHostsFresh();
+	const read = lookupHostIn(routines, "msFsReadFile")!.fn;
+	const errno = lookupHostIn(routines, "msFsLastErrno")!.fn;
 	const r = read(call, [raiserConstString("/tmp/__missing_xyz__")]);
 	assert unboxString(call, r) == "";
 	const e = errno(call, []);
@@ -2403,8 +2396,8 @@ test "bridgeMsFsReadFile missing file + non-zero errno" {
 test "bridgeMsFsReadDirEntries returns newline-separated entries" {
 	const call = testCall();
 	_resetHostRegistryForTests();
-	runtimeHostsFresh();
-	const fn = lookupHost("msFsReadDirEntries")!.fn;
+	const routines = runtimeHostsFresh();
+	const fn = lookupHostIn(routines, "msFsReadDirEntries")!.fn;
 	const r = fn(call, [raiserConstString(".")]);
 	assert r.kind == RaiserValueKind.String;
 	assert unboxString(call, r).length > 0;
@@ -2412,21 +2405,21 @@ test "bridgeMsFsReadDirEntries returns newline-separated entries" {
 
 test "bridgeMsProcessSpawnSync registered" {
 	_resetHostRegistryForTests();
-	runtimeHostsFresh();
+	const routines = runtimeHostsFresh();
 	// Just verify registration. Actual subprocess invocation is brittle inside
 	// the test harness — covered by end-to-end @comptime smoke tests in
 	// src/compiler/meta/comptime.ms where the bridge is exercised via the VM.
-	assert lookupHost("msProcessSpawnSync") != null;
+	assert lookupHostIn(routines, "msProcessSpawnSync") != null;
 }
 
 test "bridgeMsProcSpawnGet* state slots registered" {
 	_resetHostRegistryForTests();
-	runtimeHostsFresh();
-	assert lookupHost("msProcSpawnGetOk") != null;
-	assert lookupHost("msProcSpawnGetPipeOk") != null;
-	assert lookupHost("msProcSpawnGetExitCode") != null;
-	assert lookupHost("msProcSpawnGetSignal") != null;
-	assert lookupHost("msProcSpawnGetStderr") != null;
+	const routines = runtimeHostsFresh();
+	assert lookupHostIn(routines, "msProcSpawnGetOk") != null;
+	assert lookupHostIn(routines, "msProcSpawnGetPipeOk") != null;
+	assert lookupHostIn(routines, "msProcSpawnGetExitCode") != null;
+	assert lookupHostIn(routines, "msProcSpawnGetSignal") != null;
+	assert lookupHostIn(routines, "msProcSpawnGetStderr") != null;
 }
 
 // --- Audit-driven regression tests ---
@@ -2434,10 +2427,9 @@ test "bridgeMsProcSpawnGet* state slots registered" {
 test "I4 regression: msFsReadDirEntries missing path sets errno" {
 	const call = testCall();
 	_resetHostRegistryForTests();
-	_resetBridgeStateForTests(activeHostRoutines()!);
-	runtimeHostsFresh();
-	const readDirFn = lookupHost("msFsReadDirEntries")!.fn;
-	const errno = lookupHost("msFsLastErrno")!.fn;
+	const routines = runtimeHostsFresh();
+	const readDirFn = lookupHostIn(routines, "msFsReadDirEntries")!.fn;
+	const errno = lookupHostIn(routines, "msFsLastErrno")!.fn;
 	const r = readDirFn(call, [raiserConstString("/tmp/__never_exists_qpqp__")]);
 	assert r.kind == RaiserValueKind.String;
 	assert unboxString(call, r) == "";
@@ -2448,10 +2440,9 @@ test "I4 regression: msFsReadDirEntries missing path sets errno" {
 test "I4 regression: msFsReadDirEntries on file (not dir) sets errno" {
 	const call = testCall();
 	_resetHostRegistryForTests();
-	_resetBridgeStateForTests(activeHostRoutines()!);
-	runtimeHostsFresh();
-	const readDirFn = lookupHost("msFsReadDirEntries")!.fn;
-	const errno = lookupHost("msFsLastErrno")!.fn;
+	const routines = runtimeHostsFresh();
+	const readDirFn = lookupHostIn(routines, "msFsReadDirEntries")!.fn;
+	const errno = lookupHostIn(routines, "msFsLastErrno")!.fn;
 	readDirFn(call, [raiserConstString("README.md")]);  // path exists but is a file
 	assert errno(call, []).intVal != 0;
 }
@@ -2459,22 +2450,21 @@ test "I4 regression: msFsReadDirEntries on file (not dir) sets errno" {
 test "I5 regression: bridge state reset clears errno" {
 	const call = testCall();
 	_resetHostRegistryForTests();
-	runtimeHostsFresh();
-	const read = lookupHost("msFsReadFile")!.fn;
-	const errno = lookupHost("msFsLastErrno")!.fn;
+	const routines = runtimeHostsFresh();
+	const read = lookupHostIn(routines, "msFsReadFile")!.fn;
+	const errno = lookupHostIn(routines, "msFsLastErrno")!.fn;
 	read(call, [raiserConstString("/tmp/__missing_yyy__")]);
 	assert errno(call, []).intVal != 0;
-	_resetBridgeStateForTests(activeHostRoutines()!);
+	_resetBridgeStateForTests(routines);
 	assert errno(call, []).intVal == 0;
 }
 
 test "errno cleared after successful read following failed read" {
 	const call = testCall();
 	_resetHostRegistryForTests();
-	_resetBridgeStateForTests(activeHostRoutines()!);
-	runtimeHostsFresh();
-	const read = lookupHost("msFsReadFile")!.fn;
-	const errno = lookupHost("msFsLastErrno")!.fn;
+	const routines = runtimeHostsFresh();
+	const read = lookupHostIn(routines, "msFsReadFile")!.fn;
+	const errno = lookupHostIn(routines, "msFsLastErrno")!.fn;
 	read(call, [raiserConstString("/tmp/__missing_first__")]);
 	assert errno(call, []).intVal != 0;
 	read(call, [raiserConstString("README.md")]);  // success — should clear errno
@@ -2484,13 +2474,12 @@ test "errno cleared after successful read following failed read" {
 test "spawn state preserved across getter calls" {
 	const call = testCall();
 	_resetHostRegistryForTests();
-	_resetBridgeStateForTests(activeHostRoutines()!);
-	runtimeHostsFresh();
+	const routines = runtimeHostsFresh();
 	// Multi-getter sequence should return consistent state (no clobbering
 	// between getOk → getExitCode → getStderr).
-	const okFn = lookupHost("msProcSpawnGetOk")!.fn;
-	const exitFn = lookupHost("msProcSpawnGetExitCode")!.fn;
-	const stderrFn = lookupHost("msProcSpawnGetStderr")!.fn;
+	const okFn = lookupHostIn(routines, "msProcSpawnGetOk")!.fn;
+	const exitFn = lookupHostIn(routines, "msProcSpawnGetExitCode")!.fn;
+	const stderrFn = lookupHostIn(routines, "msProcSpawnGetStderr")!.fn;
 	// Initial state after reset
 	assert okFn(call, []).intVal == 0;
 	assert exitFn(call, []).intVal == 0;
@@ -2500,20 +2489,20 @@ test "spawn state preserved across getter calls" {
 test "closeHostChildren ends every child left open and the table refuses handles it did not issue" {
 	const call = testCall();
 	_resetHostRegistryForTests();
-	runtimeHostsFresh();
-	const spawnFn = lookupHost("msProcChildSpawn")!.fn;
-	const pidFn = lookupHost("msProcChildPid")!.fn;
+	const routines = runtimeHostsFresh();
+	const spawnFn = lookupHostIn(routines, "msProcChildSpawn")!.fn;
+	const pidFn = lookupHostIn(routines, "msProcChildPid")!.fn;
 	const heap = call.arrayHeap;
 	const argv = heapAllocArray(heap);
 	heapArrayPush(heap, argv, heapAllocStoredString(heap, "1000"));
 	const id = spawnFn(call, [raiserConstString(platform == "windows" ? "sleep" : "/bin/sleep"), raiserArray(argv), raiserConstString(""), raiserInt(0)]);
-	assert id.intVal == activeHostRoutines()!.slots.children.length;
+	assert id.intVal == routines.slots.children.length;
 	const pid = pidFn(call, [id]).intVal;
 	assert pid > 0;
 	assert takeHostRaise(call) == null;
 	pidFn(call, [raiserInt(id.intVal + 1)]);
 	assert takeHostRaise(call)!.contains("is not a live child");
-	closeHostChildren(activeHostRoutines());
+	closeHostChildren(routines);
 	const listing = platform == "windows"
 		? execFileResult("tasklist", ["/FI", `PID eq ${pid}`, "/NH", "/FO", "CSV"]).output.contains(`","${pid}",`) ? "running" : ""
 		: execFileResult("/bin/ps", ["-o", "stat=", "-p", `${pid}`]).output.trim();
@@ -2583,7 +2572,7 @@ test "rms extern closure: declared externs are bridged, intercepted, or listed d
 		"msStringFromCodePoint",                          // needs a codepoint-to-UTF8 encoder
 	];
 	_resetHostRegistryForTests();
-	runtimeHostsFresh();
+	const routines = runtimeHostsFresh();
 	let checked = 0;
 	for (const f of rmsFiles) {
 		const r = readFile(null, f);
@@ -2591,7 +2580,7 @@ test "rms extern closure: declared externs are bridged, intercepted, or listed d
 		if (!r.ok) continue;
 		for (const name of scanRmsExternNames(r.value)) {
 			checked = checked + 1;
-			const covered = lookupHost(name) != null
+			const covered = lookupHostIn(routines, name) != null
 				|| nameListed(intercepted, name)
 				|| nameListed(knownDead, name);
 			assert covered, `${f}: ${name}`;
@@ -2631,7 +2620,7 @@ test "cms extern closure: declared externs are bridged, intercepted, or listed u
 		"msStringNewUninit", "msMemCopyTo", "memcpy",
 	];
 	_resetHostRegistryForTests();
-	runtimeHostsFresh();
+	const routines = runtimeHostsFresh();
 	let checked = 0;
 	for (const f of cmsFiles) {
 		const r = readFile(null, f);
@@ -2639,9 +2628,9 @@ test "cms extern closure: declared externs are bridged, intercepted, or listed u
 		if (!r.ok) continue;
 		for (const name of scanRmsExternNames(r.value)) {
 			checked = checked + 1;
-			const served = lookupHost(name) != null || nameListed(intercepted, name);
+			const served = lookupHostIn(routines, name) != null || nameListed(intercepted, name);
 			assert served || nameListed(unserved, name), `${f}: ${name}`;
-			if (nameListed(unserved, name)) assert lookupHost(name) == null, `${f}: ${name} is bridged now, drop it from the unserved list`;
+			if (nameListed(unserved, name)) assert lookupHostIn(routines, name) == null, `${f}: ${name} is bridged now, drop it from the unserved list`;
 		}
 	}
 	assert checked >= 60;

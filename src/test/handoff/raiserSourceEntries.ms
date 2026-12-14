@@ -1,7 +1,7 @@
 import { compileToCWithStd } from "../helpers";
 import { parseSource } from "../../parser/statements/validation";
 import { checkProgram } from "../../checker/checkPass";
-import { collectExports, hasErrors } from "../../checker/context";
+import { collectExports, hasErrors, createDispatchRegistry } from "../../checker/context";
 import { Node } from "../../ast/node";
 import { DynamicModulePlan } from "../../module/graph";
 import {
@@ -31,11 +31,11 @@ test "packed source entries: exported boxed entry returns the complete source re
 	assert !hasErrors(ctx);
 	const exports = collectExports(ctx, ctx.modulePath);
 	const mod = generateRaiserProject([{ modulePath: ctx.modulePath,
-		program: lowerForRaiser(parsed.value, ctx) }], ctx.dispatchRegistry, new DynamicModulePlan(), exports);
+		program: lowerForRaiser(parsed.value, ctx) }], ctx.dispatchRegistry, null, new DynamicModulePlan(), exports);
 	assert mod.exports.length == 1;
 	const entry = mod.exports[0];
 	assert mod.functions[entry.funcIdx].callShape == null;
-	const vm = createVM(mod);
+	const vm = createVM(mod, null);
 	const value = vmCallFunction(vm, entry.funcIdx, [raiserInt(7)]);
 	assert vm.error == "", vm.error;
 	assert heapObjectGetField(vm.arrayHeap, vm.objectHeap, value.intVal, "x").intVal == 7;
@@ -46,7 +46,7 @@ test "packed source entries: exported boxed entry returns the complete source re
 test "packed source entries: append returns a direct body but keeps a separate legacy entry" {
 	const halt = createRaiserFunction("halt", [raiserABC(RaiserOpcode.Halt, 0, 0, 0)], [], 0, 0, 1, [RaiserRegClass.Word]);
 	const image = createRaiserModule("sourceEntries", [halt], 0);
-	const map = createFuncMap();
+	const map = createFuncMap(createDispatchRegistry(), null);
 	const first = appendProgramToImage(image, map, lowered(`
 		struct Pair { x: int64; y: int64; }
 		@noinline function make(n: int64): Pair { return { x: n, y: n + 1 }; }
@@ -60,7 +60,7 @@ test "packed source entries: append returns a direct body but keeps a separate l
 		@noinline function later(n: int64): Other { return { a: n, b: n + 2, c: n + 3 }; }
 	`), "later");
 	assert second > packed.entryIdx;
-	const vm = createVM(image);
+	const vm = createVM(image, null);
 	const old = vmCallFunction(vm, packed.entryIdx, [raiserInt(11)]);
 	assert vm.error == "", vm.error;
 	assert heapObjectGetField(vm.arrayHeap, vm.objectHeap, old.intVal, "y").intVal == 12;

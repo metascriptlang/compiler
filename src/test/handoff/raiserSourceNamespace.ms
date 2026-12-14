@@ -30,8 +30,8 @@ test "packed source: a namespace producer supplies its actual body result to pac
 		assert !hasErrors(ctx);
 		modules.push({ modulePath: path, program: lowerForRaiser(program, ctx) });
 	}
-	const ctx = createContext();
-	load(ctx, generateRaiserProject(modules, graph.dispatchRegistry));
+	const ctx = createContext(null);
+	load(ctx, generateRaiserProject(modules, graph.dispatchRegistry, null));
 	execute(ctx);
 	assert ctx.lastError == "", ctx.lastError;
 	assert ctx.lastResult.intVal == 45;

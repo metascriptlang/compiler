@@ -2,6 +2,7 @@ import { compileRaiser } from "../../compiler/compile";
 import { newCliOptions } from "../../compiler/options";
 import { RaiserModule } from "../../raiser/module";
 import { execModule } from "../../raiser/vm";
+import { runtimeHostRoutines } from "../../raiser/hostTable";
 import { mkdirExclusive, removeAll, writeFile } from "std/fs";
 import { tmpDir } from "std/os";
 
@@ -46,31 +47,31 @@ function compiled(source: string): RaiserModule {
 
 
 test "runaway recursion ends the program with the named depth error, a catch does not run" {
-	const vm = execModule(compiled(RECURSION), false);
+	const vm = execModule(compiled(RECURSION), runtimeHostRoutines(), false);
 	assert vm.output == "before\n", vm.output;
 	assert vm.error.includes("call stack overflow (depth 32768)"), vm.error;
 }
 
 test "runaway recursion through a closure ends the program with the named depth error" {
-	const vm = execModule(compiled(CLOSURE), false);
+	const vm = execModule(compiled(CLOSURE), runtimeHostRoutines(), false);
 	assert vm.output == "before\n", vm.output;
 	assert vm.error.includes("call stack overflow (depth 32768)"), vm.error;
 }
 
 test "an async chain past the depth ends the program with the named depth error" {
-	const vm = execModule(compiled(ASYNC_PAST), false);
+	const vm = execModule(compiled(ASYNC_PAST), runtimeHostRoutines(), false);
 	assert vm.output == "before\n", vm.output;
 	assert vm.error.includes("call stack overflow (depth 32768)"), vm.error;
 }
 
 test "a comptime run past the depth ends with the named depth error" {
-	const vm = execModule(compiled(RECURSION), true);
+	const vm = execModule(compiled(RECURSION), runtimeHostRoutines(), true);
 	assert vm.output == "before\n", vm.output;
 	assert vm.error.includes("call stack overflow (depth 32768)"), vm.error;
 }
 
 test "a 3000-link await chain stays within the depth" {
-	const vm = execModule(compiled(ASYNC_WITHIN), false);
+	const vm = execModule(compiled(ASYNC_WITHIN), runtimeHostRoutines(), false);
 	assert vm.error == "", vm.error;
 	assert vm.output == "3001\n", vm.output;
 }

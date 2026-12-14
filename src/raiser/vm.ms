@@ -29,7 +29,7 @@ import { orcRegisterCandidate, orcUnregister, orcCollect } from "./orc";
 import { ledgerAudit } from "./ledger";
 import { RaiserCopyKind, RaiserCopyPlan, copyTypedValue, elementPlanAt } from "./valueCopy";
 import { parseIntStr } from "../utils/string";
-import { HostCapability, HostEntry, HostRoutines, declaredOnlyMessage, activeHostRoutines, createHostRoutines, setActiveHostRoutines, hostRoutinesStamp, hostRoutinesSandboxed, addHostRoutine, storeHostIn, placeHostEntryInPlace, lookupHostIn, setHostEntryInPlace, inPlaceHostName, hostEntryAllowedInRestrictedMode, hostEntryAllowedInSandbox, hostEntrySpawnsChild, registerHostFn, _resetHostRegistryForTests, takeHostRaise, hostRaiseIsFatal, raiseFromHost } from "./hostRegistry";
+import { HostCapability, HostEntry, HostRoutines, declaredOnlyMessage, createHostRoutines, hostRoutinesStamp, hostRoutinesSandboxed, addHostRoutine, storeHostIn, placeHostEntryInPlace, lookupHostIn, setHostEntryInPlace, inPlaceHostName, hostEntryAllowedInRestrictedMode, hostEntryAllowedInSandbox, hostEntrySpawnsChild, registerHostFn, _resetHostRegistryForTests, takeHostRaise, hostRaiseIsFatal, raiseFromHost } from "./hostRegistry";
 import { RaiserHostFn, RaiserHostValue, RaiserPrintSink, boxString, unboxFloat, copyToVm } from "./marshal";
 import { int64Bits } from "../utils/stdBackport";
 import { noteComptimeHostCall } from "./hostRegistry";
@@ -453,7 +453,7 @@ export function setDefaultLoopLimit(n: int64): void {
 	}
 }
 
-export function createVM(mod: RaiserModule, comptime: boolean = true): RaiserVM {
+export function createVM(mod: RaiserModule, routines: HostRoutines | null, comptime: boolean = true): RaiserVM {
 	const arrayHeap = createArrayHeap();
 	const regs = createRegFile(mod.entry >= 0 && mod.entry < mod.functions.length ? mod.functions[mod.entry].frameSize : 0);
 	const nilVal = raiserNil();
@@ -476,7 +476,6 @@ export function createVM(mod: RaiserModule, comptime: boolean = true): RaiserVM 
 	const thenRuns: RaiserThen[] = [];
 	const sched: RaiserSched = { strands, futures, timers, hostHeld: [] as int64[], hostAnswered: [] as RaiserHostAnswer[], nextStrandId: 1, modules: createModuleEval(mod), thenRuns, readyOrder: [] as number[], idleWait: false, ticked: [] as number[], freeStrands: [] as number[], spareRegs: [] as RaiserRegFile[] };
 	const safePoints: number[] = [];
-	const routines = activeHostRoutines();
 	const vm: RaiserVM = { mod, globals, regs, ip: 0, halted: false, exitValue: nilVal, output: "", printSink: null, sinkOnly: false, funcIdx: mod.entry as int32, base: 0, callStack, arrayHeap, objectHeap, loopCount: 0, loopLimit: comptime || vmLoopLimitChosen ? vmLoopLimitDefault : NO_LOOP_LIMIT, error: "", errorTrace: "", comptime, auditLedger: true, hostTurns: false, disposing: [], dropped: [], dropNest: 0, dropMark: -1, finishHeld: new HashMap<int64, int64>(), sched, current: 0, yielded: false, safePoints, currentException: raiserNil(), diagMessage: "", diagLine: 0, diagColumn: 0, diagEndLine: 0, diagEndColumn: 0, hostCallsRestricted: false, hostPolicySource: "", sandboxed: hostRoutinesSandboxed(routines), routines, nowHost: null, nowHostBy: 0, restrictedReads: 0, programArgv: null, selfCommand: null, floor: 0, suspendedRuns: [], unsettled: false, hostArgsAt: 0, hostResult: 0, hostResultWords: 1, floorPending: false, inPlaceHost: -1, hostRaise: null, hostRaiseFatal: false, hostRaised: false, hostCalling: false };
 	return vm;
 }
@@ -936,8 +935,8 @@ const MAX_ARRAY_COUNT = 2147483647;
 
 // --- Execute ---
 
-export function execModule(mod: RaiserModule, comptime: boolean = true): RaiserVM {
-	const vm = createVM(mod, comptime);
+export function execModule(mod: RaiserModule, routines: HostRoutines | null, comptime: boolean = true): RaiserVM {
+	const vm = createVM(mod, routines, comptime);
 	execLoop(vm);
 	return vm;
 }
@@ -7318,7 +7317,7 @@ function execBinOp(op: RaiserOpcode, a: number, b: number): RaiserVM {
 			raiserABC(RaiserOpcode.Halt, 2, 0, 0),
 		],
 		[raiserInt(a as int64), raiserInt(b as int64)]
-	));
+	), null);
 }
 
 // --- Tests ---
@@ -7344,7 +7343,7 @@ test "a fresh register file holds its first slots, and a frame that does not fit
 }
 
 test "a register address held across a segment switch still reaches its register" {
-	const vm = createVM(classedModule([raiserABC(RaiserOpcode.Halt, 0, 0, 0)], [], [RaiserRegClass.Word]));
+	const vm = createVM(classedModule([raiserABC(RaiserOpcode.Halt, 0, 0, 0)], [], [RaiserRegClass.Word]), null);
 	vm.regs.slots[9] = 41;
 	const address = (vm.regs.slots as int64) + 9 * 8;
 	crossInto(vm.regs, 2000);
@@ -7372,8 +7371,8 @@ function wordClasses(n: number): RaiserRegClass[] {
 
 test "a VM whose entry frame is wider than the first segment starts with a segment that holds it" {
 	const mod = classedModule([raiserABC(RaiserOpcode.LoadInt, 1999, immField(7), 0), raiserABC(RaiserOpcode.Halt, 1999, 0, 0)], [], wordClasses(2000));
-	assert createVM(mod).regs.cap >= 2000, `${createVM(mod).regs.cap}`;
-	const vm = execModule(mod);
+	assert createVM(mod, null).regs.cap >= 2000, `${createVM(mod, null).regs.cap}`;
+	const vm = execModule(mod, null);
 	assert vm.error == "" && vm.exitValue.intVal == 7, vm.error;
 }
 
@@ -7387,7 +7386,7 @@ test "an open-class operand names a register past 8191, up to the last register 
 			raiserABC(RaiserOpcode.Box, top, top - 1, 0),
 			raiserABC(RaiserOpcode.Halt, top, 0, 0),
 		];
-		const vm = execModule(classedModule(code, [raiserInt(7)], classes));
+		const vm = execModule(classedModule(code, [raiserInt(7)], classes), null);
 		assert vm.error == "" && vm.exitValue.intVal == 7, `R${top}: ${vm.error} ${vm.exitValue.intVal}`;
 	}
 	let message = "";
@@ -7404,7 +7403,7 @@ test "a call through the slow path whose callee starts the next segment returns 
 	const classes = wordClasses(1020);
 	classes[1019] = RaiserRegClass.Dyn;
 	const entry = createRaiserFunction("entry", [raiserABC(RaiserOpcode.LoadInt, 1017, immField(3), 0), raiserABC(RaiserOpcode.Box, 1019, 1017, 0), raiserABC(RaiserOpcode.Call, 1018, 1, 1), raiserABC(RaiserOpcode.Halt, 1018, 0, 0)], [], 0, 0, 1020, classes);
-	const vm = execModule(createRaiserModule("cross", [entry, callee], 0));
+	const vm = execModule(createRaiserModule("cross", [entry, callee], 0), null);
 	const held = slotsAt(vm.regs, 1018)[1018];
 	assert vm.error == "" && vm.regs.segs.length == 2 && held == 3 && vm.exitValue.intVal == 3, `${vm.error} ${vm.regs.segs.length} ${held} ${vm.exitValue.intVal}`;
 }
@@ -7431,7 +7430,7 @@ test "halt returns constant" {
 			raiserABC(RaiserOpcode.Halt, 0, 0, 0),
 		],
 		[raiserInt(42)]
-	));
+	), null);
 	assert vm.exitValue.intVal == 42;
 }
 
@@ -7445,13 +7444,13 @@ test "a register write of a kind its class does not hold names the register, its
 		[raiserABC(RaiserOpcode.LoadNil, 0, 0, 0), raiserABC(RaiserOpcode.Halt, 0, 0, 0)],
 		[],
 		[RaiserRegClass.Word, RaiserRegClass.Dyn]
-	));
+	), null);
 	assert word.error.indexOf("internal: register R0 of classed is Word, got Nil") >= 0, word.error;
 	const boxed = execModule(classedModule(
 		[raiserABx(RaiserOpcode.LoadConst, 0, 0), raiserABC(RaiserOpcode.Box, 1, 0, 0), raiserABC(RaiserOpcode.LoadNil, 2, 0, 0), raiserABC(RaiserOpcode.Halt, 1, 0, 0)],
 		[raiserInt(3)],
 		[RaiserRegClass.Word, RaiserRegClass.Dyn, RaiserRegClass.Dyn]
-	));
+	), null);
 	assert boxed.error == "", boxed.error;
 	assert boxed.exitValue.kind == RaiserValueKind.Int && boxed.exitValue.intVal == 3;
 }
@@ -7463,7 +7462,7 @@ test "an argument of a kind its parameter class does not hold is refused at the 
 		raiserABC(RaiserOpcode.Call, 0, 1, 1),
 		raiserABC(RaiserOpcode.Halt, 0, 0, 0),
 	], [raiserInt(3)], 0, 0, 2, [RaiserRegClass.Dyn, RaiserRegClass.Word]);
-	const vm = execModule(createRaiserModule("call", [entry, callee], 0));
+	const vm = execModule(createRaiserModule("call", [entry, callee], 0), null);
 	assert vm.error.indexOf("internal: register R0 of callee is Ref, got Int") >= 0, vm.error;
 }
 
@@ -7475,7 +7474,7 @@ test "an address boxed into a Ref register is passed to a Ref parameter as it is
 		raiserABC(RaiserOpcode.Call, 0, 1, 1),
 		raiserABC(RaiserOpcode.Halt, 0, 0, 0),
 	], [raiserInt(4096)], 0, 0, 3, [RaiserRegClass.Word, RaiserRegClass.Ref, RaiserRegClass.Word]);
-	const vm = execModule(createRaiserModule("addressArgument", [entry, callee], 0));
+	const vm = execModule(createRaiserModule("addressArgument", [entry, callee], 0), null);
 	assert vm.error == "" && vm.exitValue.intVal == 4096, `${vm.error} ${vm.exitValue.intVal}`;
 }
 
@@ -7484,14 +7483,14 @@ test "Unbox reads a box into a word register and Box leaves nil and a box as the
 		[raiserABx(RaiserOpcode.LoadConst, 0, 0), raiserABC(RaiserOpcode.Box, 1, 0, 0), raiserABC(RaiserOpcode.Unbox, 2, 1, 0), raiserABC(RaiserOpcode.Halt, 2, 0, 0)],
 		[raiserInt(9)],
 		[RaiserRegClass.Word, RaiserRegClass.Dyn, RaiserRegClass.Word]
-	));
+	), null);
 	assert round.error == "", round.error;
 	assert round.exitValue.kind == RaiserValueKind.Int && round.exitValue.intVal == 9;
 	const again = execModule(classedModule(
 		[raiserABx(RaiserOpcode.LoadConst, 0, 0), raiserABC(RaiserOpcode.Box, 1, 0, 0), raiserABC(RaiserOpcode.Box, 2, 1, 0), raiserABC(RaiserOpcode.LoadNil, 3, 0, 0), raiserABC(RaiserOpcode.Box, 3, 3, 0), raiserABC(RaiserOpcode.Halt, 2, 0, 0)],
 		[raiserInt(4)],
 		[RaiserRegClass.Word, RaiserRegClass.Dyn, RaiserRegClass.Dyn, RaiserRegClass.Dyn]
-	));
+	), null);
 	assert again.error == "", again.error;
 	assert again.exitValue.intVal == 4;
 	assert heapBoxLive(again.arrayHeap) == 0, `${heapBoxLive(again.arrayHeap)}`;
@@ -7502,7 +7501,7 @@ test "Unbox of nil into a word register names the register" {
 		[raiserABC(RaiserOpcode.LoadNil, 0, 0, 0), raiserABC(RaiserOpcode.Unbox, 1, 0, 0), raiserABC(RaiserOpcode.Halt, 1, 0, 0)],
 		[],
 		[RaiserRegClass.Dyn, RaiserRegClass.Word]
-	));
+	), null);
 	assert vm.error.indexOf("internal: unbox of nil into the word register R1 of classed") >= 0, vm.error;
 }
 
@@ -7514,7 +7513,7 @@ test "Unbox into a ref register reads a boxed run-time string back" {
 		],
 		[raiserConstString("ab")],
 		[RaiserRegClass.Ref, RaiserRegClass.Ref, RaiserRegClass.Ref, RaiserRegClass.Dyn, RaiserRegClass.Ref, RaiserRegClass.Word]
-	));
+	), null);
 	assert vm.error == "", vm.error;
 	assert vm.exitValue.intVal == 4;
 }
@@ -7527,7 +7526,7 @@ test "a global declared a word before its initializer ran reads as its typed zer
 	);
 	mod.globalCount = 1;
 	mod.globalInit = [raiserInt(0)];
-	const vm = execModule(mod);
+	const vm = execModule(mod, null);
 	assert vm.error == "", vm.error;
 	assert vm.exitValue.kind == RaiserValueKind.Int && vm.exitValue.intVal == 0;
 }
@@ -7540,7 +7539,7 @@ function execConv(value: RaiserValue, cls: RaiserConvClass, from: int32 = -1): R
 			raiserABC(RaiserOpcode.Halt, 1, 0, 0),
 		],
 		[value]
-	));
+	), null);
 }
 
 test "a word, bool or float constant loads as its raw word, and a ref constant stays a LoadConst" {
@@ -7550,7 +7549,7 @@ test "a word, bool or float constant loads as its raw word, and a ref constant s
 		raiserABC(RaiserOpcode.Halt, 1, 0, 0),
 	], [raiserInt(-7), raiserFloat(2.5), raiserBool(true), raiserConstString("s")], 0, 0, 4, [word, RaiserRegClass.Float, RaiserRegClass.Bool, RaiserRegClass.Ref]);
 	assert f.code[0].op == RaiserOpcode.LoadConstW && f.code[1].op == RaiserOpcode.LoadConstW && f.code[2].op == RaiserOpcode.LoadConstW && f.code[3].op == RaiserOpcode.LoadConst;
-	const vm = execModule(createRaiserModule("consts", [f], 0));
+	const vm = execModule(createRaiserModule("consts", [f], 0), null);
 	assert vm.error == "" && vm.exitValue.floatVal == 2.5, `${vm.error} ${vm.exitValue.floatVal}`;
 	assert vm.regs.slots[0] == -7 && vm.regs.slots[2] == 1, `${vm.regs.slots[0]} ${vm.regs.slots[2]}`;
 }
@@ -7679,7 +7678,7 @@ function execFloatDiv(a: float64, b: float64): float64 {
 			raiserABC(RaiserOpcode.Halt, 2, 0, 0),
 		],
 		[raiserFloat(a), raiserFloat(b)]
-	)).exitValue.floatVal;
+	), null).exitValue.floatVal;
 }
 
 test "a float divided by zero is an infinity or NaN, as on C and JS" {
@@ -7699,7 +7698,7 @@ function execFloatNeg(a: float64): float64 {
 			raiserABC(RaiserOpcode.Halt, 1, 0, 0),
 		],
 		[raiserFloat(a)]
-	)).exitValue.floatVal;
+	), null).exitValue.floatVal;
 }
 
 test "a negated float zero keeps its sign, as on C and JS" {
@@ -7720,7 +7719,7 @@ test "neg: -(7) = -7" {
 			raiserABC(RaiserOpcode.Halt, 1, 0, 0),
 		],
 		[raiserInt(7)]
-	));
+	), null);
 	assert vm.exitValue.intVal == -7;
 }
 
@@ -7733,7 +7732,7 @@ function execBinOpI64(op: RaiserOpcode, a: int64, b: int64): RaiserVM {
 			raiserABC(RaiserOpcode.Halt, 2, 0, 0),
 		],
 		[raiserInt(a), raiserInt(b)]
-	));
+	), null);
 }
 
 function execUnary(op: RaiserOpcode, a: int64, b: int32, c: int32 = 0): RaiserVM {
@@ -7744,7 +7743,7 @@ function execUnary(op: RaiserOpcode, a: int64, b: int32, c: int32 = 0): RaiserVM
 			raiserABC(RaiserOpcode.Halt, op == RaiserOpcode.NarrowS ? 0 : 1, 0, 0),
 		],
 		[raiserInt(a)]
-	));
+	), null);
 }
 
 test "int64 + - * unary minus and MIN / -1 stop on overflow and keep the boundary values" {
@@ -7791,7 +7790,7 @@ function execIsKind(value: RaiserValue, kind: RaiserValueKind): RaiserValue {
 			raiserABC(RaiserOpcode.Halt, 1, 0, 0),
 		],
 		[value]
-	)).exitValue;
+	), null).exitValue;
 }
 
 test "IsKind answers a boolean for the value kind named by C" {
@@ -7815,7 +7814,7 @@ test "chained: (2 + 3) * 4 = 20" {
 			raiserABC(RaiserOpcode.Halt, 4, 0, 0),
 		],
 		[raiserInt(2), raiserInt(3), raiserInt(4)]
-	));
+	), null);
 	assert vm.exitValue.intVal == 20;
 }
 
@@ -7827,7 +7826,7 @@ test "print captures output" {
 			raiserABC(RaiserOpcode.Halt, 0, 0, 0),
 		],
 		[raiserInt(42)]
-	));
+	), null);
 	assert vm.output == "42\n";
 }
 
@@ -7843,7 +7842,7 @@ test "print reaches an installed sink as each line is produced" {
 		],
 		[raiserInt(42), raiserInt(7)]
 	);
-	const vm = createVM(mod);
+	const vm = createVM(mod, null);
 	vm.printSink = (text: string): void => { seen.push(text); };
 	execLoop(vm);
 	assert seen.length == 2;
@@ -7860,7 +7859,7 @@ test "print without a sink still captures output" {
 			raiserABC(RaiserOpcode.Halt, 0, 0, 0),
 		],
 		[raiserInt(5)]
-	));
+	), null);
 	assert vm.printSink == null;
 	assert vm.output == "5\n";
 }
@@ -7878,7 +7877,7 @@ test "bgt: 10 > 5 → true branch" {
 			raiserABC(RaiserOpcode.Halt, 2, 0, 0),
 		],
 		[raiserInt(10), raiserInt(5), raiserInt(1), raiserInt(0)]
-	));
+	), null);
 	assert vm.exitValue.intVal == 1;
 }
 
@@ -7895,7 +7894,7 @@ test "bgt: 3 > 5 → false branch" {
 			raiserABC(RaiserOpcode.Halt, 2, 0, 0),
 		],
 		[raiserInt(3), raiserInt(5), raiserInt(1), raiserInt(0)]
-	));
+	), null);
 	assert vm.exitValue.intVal == 0;
 }
 
@@ -7913,7 +7912,7 @@ test "loop: sum 1..5 = 15" {
 			raiserABC(RaiserOpcode.Halt, 0, 0, 0),       // 8: halt
 		],
 		[raiserInt(0), raiserInt(1), raiserInt(5)]
-	));
+	), null);
 	assert vm.exitValue.intVal == 15;
 }
 
@@ -7928,7 +7927,7 @@ test "beq: equal values" {
 			raiserABC(RaiserOpcode.Halt, 2, 0, 0),
 		],
 		[raiserInt(7), raiserInt(1)]
-	));
+	), null);
 	assert vm.exitValue.intVal == 1;
 }
 
@@ -7939,7 +7938,7 @@ test "NewArray empty" {
 			raiserABC(RaiserOpcode.Halt, 0, 0, 0),
 		],
 		[]
-	));
+	), null);
 	assert vm.exitValue.kind == RaiserValueKind.Array;
 }
 
@@ -7954,7 +7953,7 @@ test "NewArray with elements + LoadIndex" {
 			raiserABC(RaiserOpcode.Halt, 4, 0, 0),
 		],
 		[raiserInt(10), raiserInt(20), raiserInt(1)]
-	));
+	), null);
 	assert vm.exitValue.intVal == 20;
 }
 
@@ -7969,7 +7968,7 @@ test "ArrayLen" {
 			raiserABC(RaiserOpcode.Halt, 4, 0, 0),
 		],
 		[raiserInt(1), raiserInt(2), raiserInt(3)]
-	));
+	), null);
 	assert vm.exitValue.intVal == 3;
 }
 
@@ -7983,7 +7982,7 @@ test "ArrayPush + ArrayLen" {
 			raiserABC(RaiserOpcode.Halt, 2, 0, 0),
 		],
 		[raiserInt(42)]
-	));
+	), null);
 	assert vm.exitValue.intVal == 1;
 }
 
@@ -8001,7 +8000,7 @@ test "ArraySetLen truncates" {
 			raiserABC(RaiserOpcode.Halt, 3, 0, 0),
 		],
 		[raiserInt(7), raiserInt(1)]
-	));
+	), null);
 	assert vm.exitValue.intVal == 1;
 }
 
@@ -8014,7 +8013,7 @@ test "ArraySetLen with C = 1 refuses a negative count" {
 			raiserABC(RaiserOpcode.Halt, 1, 0, 0),
 		],
 		[raiserInt(-1)]
-	));
+	), null);
 	assert vm.halted;
 	assert vm.error == "value -1 not in range 0 .. 2147483647";
 }
@@ -8028,7 +8027,7 @@ test "ArraySetLen with C = 1 refuses a count past 2^31 - 1" {
 			raiserABC(RaiserOpcode.Halt, 1, 0, 0),
 		],
 		[raiserInt(2147483648)]
-	));
+	), null);
 	assert vm.error == "value 2147483648 not in range 0 .. 2147483647";
 }
 
@@ -8042,7 +8041,7 @@ test "ArraySetLen with C = 1 accepts a valid count without growing" {
 			raiserABC(RaiserOpcode.Halt, 2, 0, 0),
 		],
 		[raiserInt(3)]
-	));
+	), null);
 	assert vm.error == "", vm.error;
 	assert vm.exitValue.intVal == 0;
 }
@@ -8057,7 +8056,7 @@ test "ArraySetLen nil-extends" {
 			raiserABC(RaiserOpcode.Halt, 2, 0, 0),
 		],
 		[raiserInt(3)]
-	));
+	), null);
 	assert vm.exitValue.intVal == 3;
 	// the extended slot reads as nil
 	const vm2 = execModule(makeTestModule(
@@ -8070,7 +8069,7 @@ test "ArraySetLen nil-extends" {
 			raiserABC(RaiserOpcode.Halt, 4, 0, 0),
 		],
 		[raiserInt(3), raiserInt(2)]
-	));
+	), null);
 	assert vm2.exitValue.kind == RaiserValueKind.Nil;
 }
 
@@ -8086,7 +8085,7 @@ test "StoreIndex" {
 			raiserABC(RaiserOpcode.Halt, 4, 0, 0),
 		],
 		[raiserInt(0), raiserInt(0), raiserInt(99)]
-	));
+	), null);
 	assert vm.exitValue.intVal == 99;
 }
 
@@ -8100,7 +8099,7 @@ test "NewObject + StoreField + LoadField" {
 			raiserABC(RaiserOpcode.Halt, 2, 0, 0),
 		],
 		[raiserInt(42), raiserConstString("x")]
-	));
+	), null);
 	assert vm.exitValue.intVal == 42;
 }
 
@@ -8116,7 +8115,7 @@ test "multiple fields" {
 			raiserABC(RaiserOpcode.Halt, 2, 0, 0),
 		],
 		[raiserInt(10), raiserInt(20), raiserConstString("x"), raiserConstString("y")]
-	));
+	), null);
 	assert vm.exitValue.intVal == 20;
 }
 
@@ -8132,7 +8131,7 @@ test "field update" {
 			raiserABC(RaiserOpcode.Halt, 2, 0, 0),
 		],
 		[raiserInt(1), raiserInt(99), raiserConstString("x")]
-	));
+	), null);
 	assert vm.exitValue.intVal == 99;
 }
 
@@ -8145,7 +8144,7 @@ test "ConcatStr: two strings" {
 			raiserABC(RaiserOpcode.Halt, 2, 0, 0),
 		],
 		[raiserConstString("hello"), raiserConstString(" world")]
-	));
+	), null);
 	assert vmText(vm, vm.exitValue) == "hello world";
 }
 
@@ -8158,7 +8157,7 @@ test "ConcatStr: int + string coercion" {
 			raiserABC(RaiserOpcode.Halt, 2, 0, 0),
 		],
 		[raiserConstString("val: "), raiserInt(42)]
-	));
+	), null);
 	assert vmText(vm, vm.exitValue) == "val: 42";
 }
 
@@ -8173,7 +8172,7 @@ test "EqStr: equal strings skip" {
 			raiserABC(RaiserOpcode.Halt, 2, 0, 0),
 		],
 		[raiserConstString("abc"), raiserInt(1), raiserInt(0)]
-	));
+	), null);
 	assert vm.exitValue.intVal == 1;
 }
 
@@ -8188,7 +8187,7 @@ test "EqStr: unequal strings no skip" {
 			raiserABC(RaiserOpcode.Halt, 2, 0, 0),
 		],
 		[raiserConstString("abc"), raiserConstString("def"), raiserInt(1), raiserInt(0)]
-	));
+	), null);
 	assert vm.exitValue.intVal == 0;
 }
 
@@ -8203,7 +8202,7 @@ test "NeStr: unequal strings skip" {
 			raiserABC(RaiserOpcode.Halt, 2, 0, 0),
 		],
 		[raiserConstString("abc"), raiserConstString("def"), raiserInt(1), raiserInt(0)]
-	));
+	), null);
 	assert vm.exitValue.intVal == 1;
 }
 
@@ -8218,7 +8217,7 @@ function eqValSkips(op: RaiserOpcode, a: RaiserValue, b: RaiserValue): boolean {
 			raiserABC(RaiserOpcode.Halt, 2, 0, 0),
 		],
 		[a, b, raiserInt(1), raiserInt(0)]
-	));
+	), null);
 	return vm.exitValue.intVal == 1;
 }
 
@@ -8240,7 +8239,7 @@ test "StrLen: string length" {
 			raiserABC(RaiserOpcode.Halt, 1, 0, 0),
 		],
 		[raiserConstString("hello")]
-	));
+	), null);
 	assert vm.exitValue.intVal == 5;
 }
 
@@ -8253,7 +8252,7 @@ test "StrCharAt: get character" {
 			raiserABC(RaiserOpcode.Halt, 2, 0, 0),
 		],
 		[raiserConstString("hello"), raiserInt(1)]
-	));
+	), null);
 	assert vmText(vm, vm.exitValue) == "e";
 }
 
@@ -8267,7 +8266,7 @@ test "StrSlice: substring" {
 			raiserABC(RaiserOpcode.Halt, 3, 0, 0),
 		],
 		[raiserConstString("hello world"), raiserInt(0), raiserInt(5)]
-	));
+	), null);
 	assert vmText(vm, vm.exitValue) == "hello";
 }
 
@@ -8280,7 +8279,7 @@ test "releasing the heaps leaves no register or global holding a string of the c
 			raiserABC(RaiserOpcode.Halt, 2, 0, 0),
 		],
 		[raiserConstString("ab"), raiserConstString("cd")]
-	));
+	), null);
 	execLoop(vm);
 	assert vm.error == "", vm.error;
 	assert vm.regs.slots[2] != 0 && handleHeapKind(vm.regs.slots[2]) == RaiserHeapKind.String;
@@ -8303,7 +8302,7 @@ test "StrLen: empty string" {
 			raiserABC(RaiserOpcode.Halt, 1, 0, 0),
 		],
 		[raiserConstString("")]
-	));
+	), null);
 	assert vm.exitValue.intVal == 0;
 }
 
@@ -8313,7 +8312,7 @@ test "a function whose code grew after creation is refused at entry" {
 	func.code.push(raiserABC(RaiserOpcode.Halt, 0, 0, 0));
 	let message = "";
 	try {
-		execModule(createRaiserModule("test", [func], 0));
+		execModule(createRaiserModule("test", [func], 0), null);
 	} catch (e) {
 		message = (e as Error).message;
 	}
@@ -8340,7 +8339,7 @@ test "CallIndirect basic" {
 
 	const funcs: RaiserFunction[] = [f0, entry];
 	const mod = createRaiserModule("test", funcs, 1);
-	const vm = execModule(mod);
+	const vm = execModule(mod, null);
 	assert vm.exitValue.intVal == 42;
 }
 
@@ -8366,7 +8365,7 @@ test "CallIndirect with args" {
 
 	const funcs: RaiserFunction[] = [f0, entry];
 	const mod = createRaiserModule("test", funcs, 1);
-	const vm = execModule(mod);
+	const vm = execModule(mod, null);
 	assert vm.exitValue.intVal == 30;
 }
 
@@ -8392,7 +8391,7 @@ test "CallIndirect return value" {
 
 	const funcs: RaiserFunction[] = [f0, entry];
 	const mod = createRaiserModule("test", funcs, 1);
-	const vm = execModule(mod);
+	const vm = execModule(mod, null);
 	assert vm.exitValue.intVal == 42;
 }
 
@@ -8422,7 +8421,7 @@ test "two objects bidirectional link in function" {
 
 	const funcs: RaiserFunction[] = [mk, entry];
 	const mod = createRaiserModule("test", funcs, 1);
-	const vm = execModule(mod);
+	const vm = execModule(mod, null);
 	assert vm.exitValue.intVal == 5;
 }
 
@@ -8440,7 +8439,7 @@ test "iteration budget counts loop back-edges, not instructions" {
 	const func = createRaiserFunction("loop", code, consts, 0, 0, 1);
 	const funcs: RaiserFunction[] = [func];
 	const mod = createRaiserModule("test", funcs, 0);
-	const vm = createVM(mod);
+	const vm = createVM(mod, null);
 	vm.loopLimit = 100;  // low budget for a fast test
 	execLoop(vm);        // custom budget applies — no manual dispatch needed
 	assert vm.halted;
@@ -8456,7 +8455,7 @@ test "the budget carries across an opcode that leaves the dispatch loop's fast p
 		raiserAx(RaiserOpcode.Jump, -2),
 		raiserABC(RaiserOpcode.Halt, 0, 0, 0),
 	];
-	const vm = createVM(makeTestModule(code, []));
+	const vm = createVM(makeTestModule(code, []), null);
 	vm.loopLimit = 5;
 	execLoop(vm);
 	assert vm.error.indexOf("too many iterations (limit 5)") >= 0, vm.error;
@@ -8482,7 +8481,7 @@ test "forward jumps are free; only back-edges consume the budget" {
 	const func = createRaiserFunction("countdown", code, consts, 0, 0, 3);
 	const funcs: RaiserFunction[] = [func];
 	const mod = createRaiserModule("test", funcs, 0);
-	const vm = execModule(mod);
+	const vm = execModule(mod, null);
 	assert vm.error == "", vm.error;
 	assert vm.loopCount == 3;
 	assert vm.exitValue.intVal == 0;
@@ -8504,7 +8503,7 @@ test "every opcode reaches a branch of the dispatch" {
 		}
 		mod.globalCount = 1;
 		mod.functions[0].copyPlans.push({ kind: RaiserCopyKind.Preserve, names: [], children: [], discriminants: [], laid: RAISER_NO_CLASS, laidChildren: [] });
-		const vm = execModule(mod);
+		const vm = execModule(mod, null);
 		assert !vm.error.startsWith("Unknown opcode"), vm.error;
 	}
 }
@@ -8527,7 +8526,7 @@ test "stack trace with function calls" {
 
 	const funcs: RaiserFunction[] = [inner, main];
 	const mod = createRaiserModule("test", funcs, 1);
-	const vm = execModule(mod);
+	const vm = execModule(mod, null);
 	assert vm.exitValue.intVal == 42;
 	// The VM halted inside inner — stack trace should show the call chain
 	const trace = vmDumpStack(vm);
@@ -8554,7 +8553,7 @@ test "CallHost echo string roundtrip" {
 		raiserABC(RaiserOpcode.Halt, 0, 0, 0),
 	];
 	const consts: RaiserValue[] = [raiserConstString("echo"), raiserConstString("hello")];
-	const vm = execModule(makeTestModule(code, consts));
+	const vm = execModule(makeTestModule(code, consts), null);
 	assert vm.error == "", vm.error;
 	assert vm.exitValue.kind == RaiserValueKind.String;
 	assert vmText(vm, vm.exitValue) == "hello";
@@ -8574,7 +8573,7 @@ test "CallHost two-arg native" {
 		raiserABC(RaiserOpcode.Halt, 0, 0, 0),
 	];
 	const consts: RaiserValue[] = [raiserConstString("add"), raiserInt(10), raiserInt(32)];
-	const vm = execModule(makeTestModule(code, consts));
+	const vm = execModule(makeTestModule(code, consts), null);
 	assert vm.error == "", vm.error;
 	assert vm.exitValue.intVal == 42;
 }
@@ -8589,7 +8588,7 @@ test "an in-place host call reads its arguments in the caller's registers and wr
 		raiserABC(RaiserOpcode.CallHost, 0, 0, 2),
 		raiserABC(RaiserOpcode.Halt, 0, 0, 0),
 	];
-	const sum = execModule(makeTestModule(add, [raiserConstString("add"), raiserInt(10), raiserInt(32)]));
+	const sum = execModule(makeTestModule(add, [raiserConstString("add"), raiserInt(10), raiserInt(32)]), null);
 	assert sum.error == "", sum.error;
 	assert sum.exitValue.intVal == 42;
 	const root: RaiserInstruction[] = [
@@ -8597,7 +8596,7 @@ test "an in-place host call reads its arguments in the caller's registers and wr
 		raiserABC(RaiserOpcode.CallHost, 0, 0, 1),
 		raiserABC(RaiserOpcode.Halt, 0, 0, 0),
 	];
-	const r = execModule(makeTestModule(root, [raiserConstString("sqrt"), raiserFloat(2.25)]));
+	const r = execModule(makeTestModule(root, [raiserConstString("sqrt"), raiserFloat(2.25)]), null);
 	assert r.error == "", r.error;
 	assert r.exitValue.floatVal == 1.5;
 }
@@ -8612,7 +8611,7 @@ test "an in-place host call reads an argument as the word its register holds and
 				raiserABx(RaiserOpcode.LoadConst, 1, 1),
 				raiserABC(RaiserOpcode.CallHost, 0, 0, 1),
 				raiserABC(RaiserOpcode.Halt, 0, 0, 0),
-			], [raiserConstString(name), arg]));
+			], [raiserConstString(name), arg]), null);
 			assert vm.error == "", vm.error;
 			if (name == "bits") assert vm.exitValue.intVal == (arg.kind == RaiserValueKind.Float ? msFloat64Bits(arg.floatVal) : arg.intVal), `bits of kind ${arg.kind as int32}`;
 			else assert (vm.exitValue.intVal != 0) == (arg.kind == RaiserValueKind.Float), `isFloat of kind ${arg.kind as int32}`;
@@ -8633,7 +8632,7 @@ test "a boxed host routine is handed the VM that calls it, and one a nested VM c
 	});
 	registerHostFn("peek", (call: HostCall, args: RaiserValue[]): RaiserValue => {
 		seen.push(call);
-		const nested = execModule(inner);
+		const nested = execModule(inner, null);
 		seen.push(nested);
 		seen.push(call);
 		return raiserInt(1);
@@ -8641,7 +8640,7 @@ test "a boxed host routine is handed the VM that calls it, and one a nested VM c
 	const vm = execModule(makeTestModule([
 		raiserABC(RaiserOpcode.CallHost, 0, 0, 0),
 		raiserABC(RaiserOpcode.Halt, 0, 0, 0),
-	], [raiserConstString("peek")]));
+	], [raiserConstString("peek")]), null);
 	assert vm.error == "", vm.error;
 	assert vm.exitValue.intVal == 1;
 	assert seen.length == 4;
@@ -8661,7 +8660,7 @@ test "CallHost zero-arg native" {
 		raiserABC(RaiserOpcode.Halt, 0, 0, 0),
 	];
 	const consts: RaiserValue[] = [raiserConstString("seven")];
-	const vm = execModule(makeTestModule(code, consts));
+	const vm = execModule(makeTestModule(code, consts), null);
 	assert vm.error == "", vm.error;
 	assert vm.exitValue.intVal == 7;
 }
@@ -8673,7 +8672,7 @@ test "CallHost unknown name errors" {
 		raiserABC(RaiserOpcode.Halt, 0, 0, 0),
 	];
 	const consts: RaiserValue[] = [raiserConstString("missingFn")];
-	const vm = execModule(makeTestModule(code, consts));
+	const vm = execModule(makeTestModule(code, consts), null);
 	assert vm.error.length > 0;
 	assert vm.halted;
 }
@@ -8683,7 +8682,7 @@ function execHostRaiseInCatch(fatal: boolean): RaiserVM {
 		raiseFromHost(call, "host failure", fatal);
 		return raiserNil();
 	});
-	return execModule(hostRaiseInCatchModule());
+	return execModule(hostRaiseInCatchModule(), null);
 }
 
 function hostRaiseInCatchModule(): RaiserModule {
@@ -8711,7 +8710,7 @@ test "a pure in-place host error ends the same on a site's cached call as on its
 	registerInPlaceHostFn("raise", (call: HostCall): void => { raiseFromHost(call, "host failure", false); }, HostCapability.Pure);
 	const caught = hostRaiseInCatchModule();
 	for (const run of [0, 1]) {
-		const vm = execModule(caught);
+		const vm = execModule(caught, null);
 		assert vm.error == "", vm.error;
 		assert vm.output == "host failure\nfinally\n", vm.output;
 		assert vm.safePoints.length == 0;
@@ -8719,7 +8718,7 @@ test "a pure in-place host error ends the same on a site's cached call as on its
 	registerInPlaceHostFn("raise", (call: HostCall): void => { raiseFromHost(call, "host failure", true); }, HostCapability.Pure);
 	const fatal = hostRaiseInCatchModule();
 	for (const run of [0, 1]) {
-		const vm = execModule(fatal);
+		const vm = execModule(fatal, null);
 		assert vm.error == "host failure", vm.error;
 		assert vm.output == "", vm.output;
 	}
@@ -8767,7 +8766,7 @@ test "a recoverable host error with a new message each run adds nothing to the c
 	const before = constStringCount();
 	let last = "";
 	for (let i = 0; i < 100000; i++) {
-		const vm = execModule(mod);
+		const vm = execModule(mod, null);
 		last = vmText(vm, vm.exitValue);
 	}
 	assert last == "host failure 100000", last;
@@ -8788,7 +8787,7 @@ test "a host function returning a new string each run adds nothing to the consta
 	const before = constStringCount();
 	let last = "";
 	for (let i = 0; i < 50000; i++) {
-		const vm = execModule(mod);
+		const vm = execModule(mod, null);
 		last = vmText(vm, vm.exitValue);
 	}
 	assert last.startsWith("minted "), last;
@@ -8803,7 +8802,7 @@ test "restricted CallHost rejects an unclassified host" {
 		raiserABC(RaiserOpcode.CallHost, 0, 0, 0),
 		raiserABC(RaiserOpcode.Halt, 0, 0, 0),
 	];
-	const vm = createVM(makeTestModule(code, [raiserConstString("unsafe")]));
+	const vm = createVM(makeTestModule(code, [raiserConstString("unsafe")]), null);
 	vm.hostCallsRestricted = true;
 	vm.hostPolicySource = "/cache/evil.ms";
 	execLoop(vm);
@@ -8819,7 +8818,7 @@ test "restricted CallHost allows a classified pure host" {
 		raiserABC(RaiserOpcode.CallHost, 0, 0, 0),
 		raiserABC(RaiserOpcode.Halt, 0, 0, 0),
 	];
-	const vm = createVM(makeTestModule(code, [raiserConstString("pure")]));
+	const vm = createVM(makeTestModule(code, [raiserConstString("pure")]), null);
 	vm.hostCallsRestricted = true;
 	vm.hostPolicySource = "/cache/good.ms";
 	execLoop(vm);
@@ -8839,22 +8838,22 @@ test "CallHost site resolves its entry once and follows re-registration and rese
 	], [raiserConstString("swap")]);
 	const func = getModuleFunc(mod, 0);
 	assert func.hostCache[0] == null;
-	const first = createVM(mod);
+	const first = createVM(mod, null);
 	execLoop(first);
 	assert first.exitValue.intVal == 1;
 	const cached = func.hostCache[0];
 	assert cached != null;
 	registerHostFn("swap", fnB);
-	const second = createVM(mod);
+	const second = createVM(mod, null);
 	execLoop(second);
 	assert second.exitValue.intVal == 2;
 	assert func.hostCache[0] == cached;
 	_resetHostRegistryForTests();
-	const gone = createVM(mod);
+	const gone = createVM(mod, null);
 	execLoop(gone);
 	assert gone.error.indexOf("Unknown host function: swap", 0) >= 0, gone.error;
 	registerHostFn("swap", fnC);
-	const third = createVM(mod);
+	const third = createVM(mod, null);
 	execLoop(third);
 	assert third.exitValue.intVal == 3;
 	assert func.hostCache[0] != cached;
@@ -8876,9 +8875,7 @@ test "a CallHost site run by two interpreters' VMs calls each one's own routine,
 		], [raiserConstString(name)]));
 	}
 	const ran = (mod: RaiserModule, routines: HostRoutines | null): int64 => {
-		setActiveHostRoutines(routines);
-		const vm = createVM(mod);
-		setActiveHostRoutines(null);
+		const vm = createVM(mod, routines);
 		execLoop(vm);
 		assert vm.error == "", vm.error;
 		return vm.exitValue.intVal;
@@ -8909,11 +8906,11 @@ test "restricted CallHost refuses at a site an unrestricted run already cached" 
 		raiserABC(RaiserOpcode.CallHost, 0, 0, 0),
 		raiserABC(RaiserOpcode.Halt, 0, 0, 0),
 	], [raiserConstString("unsafe")]);
-	const open = createVM(mod);
+	const open = createVM(mod, null);
 	execLoop(open);
 	assert open.error == "", open.error;
 	assert getModuleFunc(mod, 0).hostCache[0] != null;
-	const restricted = createVM(mod);
+	const restricted = createVM(mod, null);
 	restricted.hostCallsRestricted = true;
 	restricted.hostPolicySource = "/cache/evil.ms";
 	execLoop(restricted);
@@ -8951,7 +8948,7 @@ test "array index out of bounds" {
 			raiserABC(RaiserOpcode.Halt, 3, 0, 0),
 		],
 		[raiserInt(10), raiserInt(5)]
-	));
+	), null);
 	assert vm.error.length > 0;
 	assert vm.halted;
 }
@@ -8966,7 +8963,7 @@ test "array negative index" {
 			raiserABC(RaiserOpcode.Halt, 3, 0, 0),
 		],
 		[raiserInt(10), raiserInt(-1)]
-	));
+	), null);
 	assert vm.error.length > 0;
 	assert vm.halted;
 }
@@ -8982,7 +8979,7 @@ test "a field read through nil is a nil access, not a read of a live object" {
 			raiserABC(RaiserOpcode.Halt, 3, 0, 0),
 		],
 		[raiserConstString("kind"), raiserInt(7)]
-	));
+	), null);
 	assert vm.halted;
 	assert vm.error == "attempt to access a nil address";
 }
@@ -8997,7 +8994,7 @@ test "a field write through nil is a nil access" {
 			raiserABC(RaiserOpcode.Halt, 2, 0, 0),
 		],
 		[raiserConstString("kind"), raiserInt(7)]
-	));
+	), null);
 	assert vm.halted;
 	assert vm.error == "attempt to access a nil address";
 }
@@ -9013,7 +9010,7 @@ test "an element read through nil is a nil access, not a read of a live array" {
 			raiserABC(RaiserOpcode.Halt, 4, 0, 0),
 		],
 		[raiserInt(10), raiserInt(0)]
-	));
+	), null);
 	assert vm.halted;
 	assert vm.error == "attempt to access a nil address";
 }
@@ -9029,7 +9026,7 @@ test "an element write through nil is a nil access" {
 			raiserABC(RaiserOpcode.Halt, 1, 0, 0),
 		],
 		[raiserInt(10), raiserInt(0)]
-	));
+	), null);
 	assert vm.halted;
 	assert vm.error == "attempt to access a nil address";
 }
@@ -9043,7 +9040,7 @@ test "length of nil is a nil access" {
 			raiserABC(RaiserOpcode.Halt, 2, 0, 0),
 		],
 		[raiserInt(0)]
-	));
+	), null);
 	assert vm.halted;
 	assert vm.error == "attempt to access a nil address";
 }
@@ -9058,7 +9055,7 @@ test "push onto nil is a nil access" {
 			raiserABC(RaiserOpcode.Halt, 2, 0, 0),
 		],
 		[raiserInt(5)]
-	));
+	), null);
 	assert vm.halted;
 	assert vm.error == "attempt to access a nil address";
 }
@@ -9073,7 +9070,7 @@ test "setLength on nil is a nil access" {
 			raiserABC(RaiserOpcode.Halt, 2, 0, 0),
 		],
 		[raiserInt(3)]
-	));
+	), null);
 	assert vm.halted;
 	assert vm.error == "attempt to access a nil address";
 }
@@ -9103,7 +9100,7 @@ test "call depth overflow" {
 	const funcs: RaiserFunction[] = [f0];
 	const mod = createRaiserModule("test", funcs, 0);
 	assert f0.code[0].op == RaiserOpcode.CallDirect;
-	const vm = execModule(mod);
+	const vm = execModule(mod, null);
 	assert vm.error.length > 0;
 	assert vm.halted;
 }
@@ -9117,7 +9114,7 @@ test "vmCallFunction: trampoline call with scalar args" {
 	const addFn = createRaiserFunction("add", code, consts, 2, 0, 4);
 	const funcs: RaiserFunction[] = [addFn];
 	const mod = createRaiserModule("t", funcs, 0);
-	const vm = createVM(mod);
+	const vm = createVM(mod, null);
 	const a1 = raiserInt(3);
 	const a2 = raiserInt(4);
 	const args: RaiserValue[] = [a1, a2];
@@ -9134,7 +9131,7 @@ test "vmCallFunction: reusable VM, different args, no recompile" {
 	const addFn = createRaiserFunction("add", code, consts, 2, 0, 4);
 	const funcs: RaiserFunction[] = [addFn];
 	const mod = createRaiserModule("t", funcs, 0);
-	const vm = createVM(mod);
+	const vm = createVM(mod, null);
 	const x1 = raiserInt(10);
 	const x2 = raiserInt(20);
 	const argsA: RaiserValue[] = [x1, x2];
@@ -9156,7 +9153,7 @@ test "vmCallFunction: a failed invocation does not return the previous heap resu
 	const empty: RaiserValue[] = [];
 	const first = createRaiserFunction("first", successful, empty, 0, 0, 2);
 	const second = createRaiserFunction("second", failed, [raiserConstString("failed invocation")], 0, 0, 2);
-	const vm = createVM(createRaiserModule("reuse", [first, second], 0));
+	const vm = createVM(createRaiserModule("reuse", [first, second], 0), null);
 	const before = vmCallFunction(vm, 0, empty);
 	assert before.kind == RaiserValueKind.Object;
 	const after = vmCallFunction(vm, 1, empty);
@@ -9185,7 +9182,7 @@ test "vmCallFunction: nested Call/Ret through trampoline" {
 	const f1 = createRaiserFunction("addTwo", f1Code, f1Consts, 1, 0, 8);
 	const funcs: RaiserFunction[] = [f0, f1];
 	const mod = createRaiserModule("t", funcs, 0);
-	const vm = createVM(mod);
+	const vm = createVM(mod, null);
 	const a = raiserInt(5);
 	const args: RaiserValue[] = [a];
 	const r = vmCallFunction(vm, 1, args);
@@ -9211,7 +9208,7 @@ test "vmCallFunction: a host call that runs the VM again resumes the run that ma
 	const outerConsts: RaiserValue[] = [raiserConstString("reenter"), raiserInt(7)];
 	const outer = createRaiserFunction("outer", outerCode, outerConsts, 1, 0, 8);
 	const funcs: RaiserFunction[] = [inner, outer];
-	const vm = createVM(createRaiserModule("t", funcs, 0));
+	const vm = createVM(createRaiserModule("t", funcs, 0), null);
 	registerHostFn("reenter", (call: HostCall, args: RaiserValue[]): RaiserValue => {
 		const first = vmCallFunction(vm, 0, [raiserInt(args[0].intVal)]);
 		const second = vmCallFunction(vm, 0, [raiserInt(args[0].intVal + 1)]);
@@ -9235,7 +9232,7 @@ test "a pure in-place host call that tries to run the VM again is refused on a s
 	const mod = createRaiserModule("t", [inner, outer], 0);
 	registerInPlaceHostFn("reenter", (call: HostCall): void => { hostReturnInt(call, vmCallFunction(call, 0, [raiserInt(1)]).intVal); }, HostCapability.Pure);
 	for (const run of [0, 1]) {
-		const vm = createVM(mod);
+		const vm = createVM(mod, null);
 		vmCallFunction(vm, 1, [raiserInt(5)]);
 		assert vm.output == "", vm.output;
 		assert vm.error.startsWith("internal: the in-place host function 'reenter' tried to run the VM again"), vm.error;
@@ -9252,7 +9249,7 @@ test "an in-place host call that tries to run the VM again is refused before any
 	];
 	const outer = createRaiserFunction("outer", outerCode, [raiserConstString("reenter"), raiserInt(7)], 1, 0, 8);
 	const funcs: RaiserFunction[] = [inner, outer];
-	const vm = createVM(createRaiserModule("t", funcs, 0));
+	const vm = createVM(createRaiserModule("t", funcs, 0), null);
 	registerInPlaceHostFn("reenter", (call: HostCall): void => { hostReturnInt(call, vmCallFunction(call, 0, [raiserInt(1)]).intVal); });
 	vmCallFunction(vm, 1, [raiserInt(5)]);
 	assert vm.output == "", vm.output;
@@ -9265,7 +9262,7 @@ function hostCallVM(name: string, fill: (vm: RaiserVM) => RaiserValue): RaiserVM
 		raiserABC(RaiserOpcode.CallHost, 2, 0, 1),
 		raiserABC(RaiserOpcode.Ret, 2, 0, 0),
 	], [raiserConstString(name)], 1, 0, 8);
-	const vm = createVM(createRaiserModule("t", [outer], 0));
+	const vm = createVM(createRaiserModule("t", [outer], 0), null);
 	vmCallFunction(vm, 0, [fill(vm)]);
 	return vm;
 }
@@ -9358,7 +9355,7 @@ test "vmCallFunction: a host call made two frames deep returns through the frame
 		raiserABC(RaiserOpcode.Call, 1, 0, 1),
 		raiserABC(RaiserOpcode.Ret, 1, 0, 0),
 	], [], 1, 0, 8);
-	const vm = createVM(createRaiserModule("t", [addOne, addTwo, hosted, top], 0));
+	const vm = createVM(createRaiserModule("t", [addOne, addTwo, hosted, top], 0), null);
 	registerHostFn("reenter", (call: HostCall, args: RaiserValue[]): RaiserValue => {
 		const first = vmCallFunction(vm, 1, [raiserInt(args[0].intVal)]);
 		const second = vmCallFunction(vm, 1, [raiserInt(args[0].intVal + 1)]);
@@ -9387,7 +9384,7 @@ test "a global a spawned strand writes is what its parent reads next" {
 	], [raiserInt(9)], 0, 0, 1);
 	const mod = createRaiserModule("globals", [main, worker], 0);
 	mod.globalCount = 1;
-	const vm = createVM(mod);
+	const vm = createVM(mod, null);
 	vm.globals[0] = raiserInt(3);
 	vmSpawnStrand(vm, 1);
 	execLoop(vm);
@@ -9413,7 +9410,7 @@ test "an array a parent stores in a global after spawn is the one its strand rea
 	], [], 0, 0, 2);
 	const mod = createRaiserModule("globals", [main, worker], 0);
 	mod.globalCount = 2;
-	const vm = createVM(mod);
+	const vm = createVM(mod, null);
 	vmSpawnStrand(vm, 1);
 	execLoop(vm);
 	assert vm.error == "", vm.error;
@@ -9424,7 +9421,7 @@ test "single strand: no scheduler involvement" {
 	const vm = execModule(makeTestModule(
 		[raiserABx(RaiserOpcode.LoadConst, 0, 0), raiserABC(RaiserOpcode.Halt, 0, 0, 0)],
 		[raiserInt(42)]
-	));
+	), null);
 	assert vm.exitValue.intVal == 42;
 	assert vm.sched.strands.items.length == 1;
 	assert vm.sched.strands.items[0].status == RaiserStrandStatus.Done;
@@ -9453,12 +9450,12 @@ test "two strands interleave at Yield" {
 	const fWorker = createRaiserFunction("worker", workerCode, workerConsts, 0, 0, 4);
 	const funcs: RaiserFunction[] = [fMain, fWorker];
 	const mod = createRaiserModule("t", funcs, 0);
-	const vm = createVM(mod);
+	const vm = createVM(mod, null);
 	vmSpawnStrand(vm, 1);
 	execLoop(vm);
 
 	// Control: the same main with no strand to switch to yields to itself.
-	const vmAlone = createVM(mod);
+	const vmAlone = createVM(mod, null);
 	execLoop(vmAlone);
 	assert vmAlone.output == "1\n3\n";
 
@@ -9487,7 +9484,7 @@ test "spawned strand finishes and hands the turn back" {
 	const fWorker = createRaiserFunction("worker", workerCode, workerConsts, 0, 0, 4);
 	const funcs: RaiserFunction[] = [fMain, fWorker];
 	const mod = createRaiserModule("t", funcs, 0);
-	const vm = createVM(mod);
+	const vm = createVM(mod, null);
 	vmSpawnStrand(vm, 1);
 	execLoop(vm);
 	assert vm.output.length == 4;
@@ -9513,7 +9510,7 @@ test "each strand keeps its own registers" {
 	const fWorker = createRaiserFunction("worker", workerCode, workerConsts, 0, 0, 4);
 	const funcs: RaiserFunction[] = [fMain, fWorker];
 	const mod = createRaiserModule("t", funcs, 0);
-	const vm = createVM(mod);
+	const vm = createVM(mod, null);
 	vmSpawnStrand(vm, 1);
 	execLoop(vm);
 	assert vm.exitValue.intVal == 11;
@@ -9572,7 +9569,7 @@ test "a closure pair built by name is called through CallClosure with and withou
 	const fMain = createRaiserFunction("main", mainCode, mainConsts, 0, 0, 11, [ref, ref, word, ref, word, word, ref, ref, word, word, ref]);
 	const fPlusOne = createRaiserFunction("plusOne", plusOne, [], 1, 1, 2, [word, word]);
 	const fViaEnv = createRaiserFunction("viaEnv", viaEnv, [raiserConstString("fn")], 2, 2, 4, [word, ref, word, word]);
-	const vm = execModule(createRaiserModule("t", [fMain, fPlusOne, fViaEnv], 0));
+	const vm = execModule(createRaiserModule("t", [fMain, fPlusOne, fViaEnv], 0), null);
 	assert vm.error == "", vm.error;
 	assert vm.output == "42\n43\n", vm.output;
 }
@@ -9592,7 +9589,7 @@ test "spawn returns a future the strand completes, await reads it" {
 	const fWorker = createRaiserFunction("worker", workerCode, workerConsts, 0, 0, 4);
 	const funcs: RaiserFunction[] = [fMain, fWorker];
 	const mod = createRaiserModule("t", funcs, 0);
-	const vm = execModule(mod);
+	const vm = execModule(mod, null);
 	assert vm.error == "", vm.error;
 	assert vm.output == "7\n";
 	assert vm.exitValue.intVal == 7;
@@ -9620,7 +9617,7 @@ test "a ref result crosses three heaps: producer, future, reader" {
 	const fWorker = createRaiserFunction("worker", workerCode, workerConsts, 0, 0, 4);
 	const funcs: RaiserFunction[] = [fMain, fWorker];
 	const mod = createRaiserModule("t", funcs, 0);
-	const vm = execModule(mod);
+	const vm = execModule(mod, null);
 	assert vm.error == "", vm.error;
 	// The value survives being materialized twice — out of the strand that
 	// built it, then out of the future's own storage into the reader.
@@ -9650,7 +9647,7 @@ test "a spawned strand reads its parent's captured env, not a copy" {
 	];
 	const fMain = createRaiserFunction("main", mainCode, mainConsts, 0, 0, 8);
 	const fWorker = createRaiserFunction("worker", workerCode, [raiserConstString("n")], 0, 0, 4);
-	const vm = execModule(createRaiserModule("t", [fMain, fWorker], 0));
+	const vm = execModule(createRaiserModule("t", [fMain, fWorker], 0), null);
 	assert vm.error == "", vm.error;
 	assert vm.output == "7\n", vm.output;
 }
@@ -9682,7 +9679,7 @@ test "await parks the reader until the future completes" {
 	const fWorker = createRaiserFunction("worker", workerCode, workerConsts, 0, 0, 4);
 	const funcs: RaiserFunction[] = [fMain, fWorker];
 	const mod = createRaiserModule("t", funcs, 0);
-	const vm = execModule(mod);
+	const vm = execModule(mod, null);
 	assert vm.error == "", vm.error;
 	assert vm.output == "1\n2\n3\n";
 }
@@ -9704,7 +9701,7 @@ test "a finished future can be read again" {
 	const fWorker = createRaiserFunction("worker", workerCode, workerConsts, 0, 0, 4);
 	const funcs: RaiserFunction[] = [fMain, fWorker];
 	const mod = createRaiserModule("t", funcs, 0);
-	const vm = execModule(mod);
+	const vm = execModule(mod, null);
 	assert vm.error == "", vm.error;
 	assert vm.output == "7\n7\n";
 }
@@ -9729,7 +9726,7 @@ test "main ending drains the strands it left running" {
 	const fWorker = createRaiserFunction("worker", workerCode, workerConsts, 0, 0, 4);
 	const funcs: RaiserFunction[] = [fMain, fWorker];
 	const mod = createRaiserModule("t", funcs, 0);
-	const vm = execModule(mod);
+	const vm = execModule(mod, null);
 	assert vm.error == "", vm.error;
 	assert vm.output.length == 4;
 	assert vm.sched.strands.items[1].status == RaiserStrandStatus.Done;
@@ -9756,7 +9753,7 @@ test "process.exit skips the drain" {
 	const fWorker = createRaiserFunction("worker", workerCode, workerConsts, 0, 0, 4);
 	const funcs: RaiserFunction[] = [fMain, fWorker];
 	const mod = createRaiserModule("t", funcs, 0);
-	const vm = execModule(mod);
+	const vm = execModule(mod, null);
 	assert vm.output == "1\n";
 	assert vm.sched.strands.items[1].status == RaiserStrandStatus.Ready;
 }
@@ -9790,7 +9787,7 @@ function yieldingMain(abrupt: int32): RaiserFunction {
 test "main ending waits for a strand parked on a pending timer" {
 	const funcs: RaiserFunction[] = [yieldingMain(0), sleepingWorker(20)];
 	const before = msMonoTimeMs();
-	const vm = execModule(createRaiserModule("t", funcs, 0), false);
+	const vm = execModule(createRaiserModule("t", funcs, 0), null, false);
 	assert vm.error == "", vm.error;
 	assert vm.output == "1\n2\n";
 	assert msMonoTimeMs() - before >= 20;
@@ -9798,7 +9795,7 @@ test "main ending waits for a strand parked on a pending timer" {
 
 test "process.exit drops a pending timer" {
 	const funcs: RaiserFunction[] = [yieldingMain(1), sleepingWorker(20)];
-	const vm = execModule(createRaiserModule("t", funcs, 0), false);
+	const vm = execModule(createRaiserModule("t", funcs, 0), null, false);
 	assert vm.error == "", vm.error;
 	assert vm.output == "1\n";
 	assert vm.sched.timers.items.length == 1;
@@ -9824,7 +9821,7 @@ test "a strand parked on a timer is not a deadlock, one parked on a future nobod
 		createRaiserFunction("main", mainCode, closurePairConsts(1), 0, 0, 8),
 		createRaiserFunction("worker", workerCode, workerConsts, 0, 0, 6),
 	];
-	const vm = execModule(createRaiserModule("t", funcs, 0), false);
+	const vm = execModule(createRaiserModule("t", funcs, 0), null, false);
 	assert vm.output == "2\n";
 	assert vm.error == "";
 	assert vm.unsettled;
@@ -9855,7 +9852,7 @@ test "throw lands in the enclosing catch, then the finally runs" {
 			raiserABC(RaiserOpcode.Halt, 1, 0, 0),
 		],
 		[raiserInt(5), raiserInt(9)]
-	));
+	), null);
 	assert vm.error == "", vm.error;
 	assert vm.output == "5\n9\n";
 	assert vm.exitValue.intVal == 5;
@@ -9880,7 +9877,7 @@ test "no throw skips the catch and still runs the finally" {
 			raiserABC(RaiserOpcode.Halt, 0, 0, 0),
 		],
 		[raiserInt(7), raiserInt(9)]
-	));
+	), null);
 	assert vm.error == "", vm.error;
 	assert vm.output == "7\n9\n";
 	assert vm.safePoints.length == 0;
@@ -9894,7 +9891,7 @@ test "an uncaught throw on the main strand is a VM error" {
 			raiserABC(RaiserOpcode.Halt, 0, 0, 0),
 		],
 		[raiserConstString("boom")]
-	));
+	), null);
 	assert vm.output == "";
 	assert vm.error.length > 0;
 }
@@ -9921,7 +9918,7 @@ test "a throw unwinds out of the callee into the caller's catch" {
 	const fMain = createRaiserFunction("main", mainCode, [raiserInt(0)], 0, 0, 8);
 	const fBoom = createRaiserFunction("boom", boomCode, [raiserInt(42)], 0, 0, 4);
 	const funcs: RaiserFunction[] = [fMain, fBoom];
-	const vm = execModule(createRaiserModule("t", funcs, 0));
+	const vm = execModule(createRaiserModule("t", funcs, 0), null);
 	assert vm.error == "", vm.error;
 	// The statement after the throwing call must not run.
 	assert vm.output == "42\n";
@@ -9947,7 +9944,7 @@ test "a returning callee leaves no handler behind and its frame record is reused
 	const fMain = createRaiserFunction("main", mainCode, [], 0, 0, 4);
 	const fGuarded = createRaiserFunction("guarded", guardedCode, [raiserInt(7)], 0, 0, 4);
 	const funcs: RaiserFunction[] = [fMain, fGuarded];
-	const vm = execModule(createRaiserModule("t", funcs, 0));
+	const vm = execModule(createRaiserModule("t", funcs, 0), null);
 	assert vm.error == "", vm.error;
 	assert vm.exitValue.intVal == 7;
 	assert vm.safePoints.length == 0;
@@ -9985,7 +9982,7 @@ test "a finally on the way out runs before the outer catch sees the throw" {
 	const fMain = createRaiserFunction("main", mainCode, [raiserInt(0)], 0, 0, 8);
 	const fInner = createRaiserFunction("inner", innerCode, [raiserInt(8), raiserInt(6)], 0, 0, 4);
 	const funcs: RaiserFunction[] = [fMain, fInner];
-	const vm = execModule(createRaiserModule("t", funcs, 0));
+	const vm = execModule(createRaiserModule("t", funcs, 0), null);
 	assert vm.error == "", vm.error;
 	assert vm.output == "6\n8\n";
 }
@@ -10016,7 +10013,7 @@ test "a throw in a spawned strand fails its future and re-raises in the reader" 
 	const fMain = createRaiserFunction("main", mainCode, mainConsts, 0, 0, 12);
 	const fWorker = createRaiserFunction("worker", workerCode, [raiserConstString("boom")], 0, 0, 4);
 	const funcs: RaiserFunction[] = [fMain, fWorker];
-	const vm = execModule(createRaiserModule("t", funcs, 0));
+	const vm = execModule(createRaiserModule("t", funcs, 0), null);
 	assert vm.error == "", vm.error;
 	assert vm.output == "boom\n", vm.output;
 	assert vm.sched.futures.items[0].failed;
@@ -10036,7 +10033,7 @@ test "a failed future nobody read is an orphan rejection" {
 	const fMain = createRaiserFunction("main", mainCode, closurePairConsts(1), 0, 0, 8);
 	const fWorker = createRaiserFunction("worker", workerCode, [raiserConstString("dropped")], 0, 0, 4);
 	const funcs: RaiserFunction[] = [fMain, fWorker];
-	const vm = execModule(createRaiserModule("t", funcs, 0));
+	const vm = execModule(createRaiserModule("t", funcs, 0), null);
 	assert vm.error == "", vm.error;
 	const orphans = vmOrphanFailures(vm);
 	assert orphans.length == 1;
@@ -10051,7 +10048,7 @@ test "awaiting a plain value is the identity" {
 			raiserABC(RaiserOpcode.Halt, 1, 0, 0),
 		],
 		[raiserInt(5)]
-	));
+	), null);
 	assert vm.error == "", vm.error;
 	assert vm.exitValue.intVal == 5;
 }
@@ -10065,7 +10062,7 @@ test "trap opcode fails the VM with its message" {
 	const f = createRaiserFunction("main", code, consts, 0, 0, 4);
 	const funcs: RaiserFunction[] = [f];
 	const mod = createRaiserModule("t", funcs, 0);
-	const vm = execModule(mod);
+	const vm = execModule(mod, null);
 	assert vm.error == "compile-time-known-bad site";
 	assert vm.halted;
 }
@@ -10080,7 +10077,7 @@ test "an indirect call through an index outside the module fails loud" {
 	const f = createRaiserFunction("main", code, consts, 0, 0, 8);
 	const funcs: RaiserFunction[] = [f];
 	const mod = createRaiserModule("t", funcs, 0);
-	const vm = execModule(mod);
+	const vm = execModule(mod, null);
 	assert vm.error == "function index out of bounds: -1", vm.error;
 }
 
@@ -10098,7 +10095,7 @@ test "a runtime error after a loop reports the line of the instruction that rais
 	code[3].line = 5;
 	code[5].line = 6;
 	code[6].line = 9;
-	const vm = execModule(makeTestModule(code, [raiserInt(0), raiserInt(3), raiserInt(1)]));
+	const vm = execModule(makeTestModule(code, [raiserInt(0), raiserInt(3), raiserInt(1)]), null);
 	assert vm.error == "division by zero";
 	assert vm.loopCount == 2;
 	assert vmDumpStack(vm).endsWith("line 9 in test (current)");
@@ -10119,7 +10116,7 @@ test "a runtime error after a call reports the caller's line and the caller's re
 	mainCode[2].line = 12;
 	const main = createRaiserFunction("main", mainCode, [raiserInt(1)], 0, 0, 6);
 	const funcs: RaiserFunction[] = [callee, main];
-	const vm = execModule(createRaiserModule("test", funcs, 1));
+	const vm = execModule(createRaiserModule("test", funcs, 1), null);
 	assert vm.error == "division by zero";
 	assert vmDumpStack(vm).endsWith("line 12 in main (current)");
 }
@@ -10140,7 +10137,7 @@ test "a runtime error inside a direct callee reports the callee as the current f
 	const funcs: RaiserFunction[] = [callee, main];
 	const mod = createRaiserModule("test", funcs, 1);
 	assert main.code[0].op == RaiserOpcode.CallDirect;
-	const vm = execModule(mod);
+	const vm = execModule(mod, null);
 	assert vm.error.indexOf("division by zero") >= 0, vm.error;
 	assert vmDumpStack(vm).endsWith("line 7 in boom (current)"), vmDumpStack(vm);
 }
@@ -10153,7 +10150,7 @@ function execImmArith(op: RaiserOpcode, a: int64, imm: int64): RaiserVM {
 			raiserABC(RaiserOpcode.Halt, 2, 0, 0),
 		],
 		[raiserInt(a)]
-	));
+	), null);
 }
 
 function immCompareTaken(op: RaiserOpcode, a: int64, imm: int64): boolean {
@@ -10166,7 +10163,7 @@ function immCompareTaken(op: RaiserOpcode, a: int64, imm: int64): boolean {
 			raiserABC(RaiserOpcode.Halt, 2, 0, 0),
 		],
 		[raiserInt(a)]
-	));
+	), null);
 	return vm.exitValue.intVal == 1;
 }
 
@@ -10179,7 +10176,7 @@ test "LoadInt loads its immediate across the field, negatives included" {
 			raiserABC(RaiserOpcode.Halt, 2, 0, 0),
 		],
 		[raiserInt(0)]
-	));
+	), null);
 	assert vm.exitValue.intVal == -1;
 }
 
@@ -10214,7 +10211,7 @@ function branchTaken(op: RaiserOpcode, a: int64, b: int64, immediate: boolean): 
 			raiserABC(RaiserOpcode.Halt, 2, 0, 0),
 		],
 		[raiserInt(a), raiserInt(b)]
-	));
+	), null);
 	return vm.exitValue.intVal == 1;
 }
 
@@ -10254,7 +10251,7 @@ function runInstanceBranch(fill: RaiserInstruction[], types: RaiserClassType[], 
 	code.push(raiserABC(RaiserOpcode.Halt, 1, 0, 0));
 	const main = createRaiserFunction("main", code, [raiserInt(keys), raiserConstString("text")], 0, 0, 2, [RaiserRegClass.Ref, RaiserRegClass.Word]);
 	main.classTypes = types;
-	return execModule(createRaiserModule("test", [main], 0));
+	return execModule(createRaiserModule("test", [main], 0), null);
 }
 
 test "BrNotInstance falls through exactly where InstanceOf answers true, for every kind of handle" {
@@ -10288,7 +10285,7 @@ test "a compare-and-branch that jumps backward spends the loop budget and a forw
 		raiserABC(RaiserOpcode.Halt, 0, 0, 0),
 	];
 	const mod = createRaiserModule("test", [createRaiserFunction("loop", code, [], 0, 0, 1)], 0);
-	const vm = createVM(mod);
+	const vm = createVM(mod, null);
 	vm.loopLimit = 100;
 	execLoop(vm);
 	assert vm.halted;
@@ -10344,7 +10341,7 @@ test "Unbox with the payload flag reads the word of any boxed kind" {
 		],
 		[raiserConstString("ab")],
 		[RaiserRegClass.Ref, RaiserRegClass.Ref, RaiserRegClass.Ref, RaiserRegClass.Dyn, RaiserRegClass.Word, RaiserRegClass.Dyn, RaiserRegClass.Word]
-	));
+	), null);
 	assert vm.error == "", vm.error;
 	assert vm.exitValue.kind == RaiserValueKind.Int && vm.exitValue.intVal == vm.regs.slots[2];
 	assert vm.regs.slots[6] == 0;
@@ -10411,7 +10408,7 @@ test "word and ref arguments in every order reach their parameters through Call 
 		for (let pattern = 0; pattern < (1 << argc); pattern += 1) {
 			for (const indirect of [false, true]) {
 				const funcs: RaiserFunction[] = [windowCaller(pattern, argc, indirect), windowCallee(pattern, argc)];
-				const vm = execModule(createRaiserModule("window", funcs, 0));
+				const vm = execModule(createRaiserModule("window", funcs, 0), null);
 				assert vm.error == "", `argc ${argc} pattern ${pattern} indirect ${indirect}: ${vm.error}`;
 				assert vm.exitValue.intVal == windowExpected(pattern, argc), `argc ${argc} pattern ${pattern} indirect ${indirect}: ${vm.exitValue.intVal}`;
 			}
@@ -10424,7 +10421,7 @@ test "a callee's frame starts at its caller's frame end, so its words never land
 	const main = createRaiserFunction("main", [raiserABC(RaiserOpcode.Call, 0, 1, 0), raiserABC(RaiserOpcode.Halt, 0, 0, 0)], [], 0, 0, 2, [word, word]);
 	const mid = createRaiserFunction("mid", [raiserABC(RaiserOpcode.Call, 0, 2, 0), raiserABC(RaiserOpcode.LoadInt, 3, immField(5), 0), raiserABC(RaiserOpcode.Ret, 3, 0, 0)], [], 0, 0, 4, [word, RaiserRegClass.Ref, word, word]);
 	const leaf = createRaiserFunction("leaf", [raiserABC(RaiserOpcode.LoadInt, 0, immField(30), 0), raiserABC(RaiserOpcode.LoadInt, 1, immField(31), 0), raiserABC(RaiserOpcode.Ret, 0, 0, 0)], [], 0, 0, 2, [word, word]);
-	const vm = execModule(createRaiserModule("leftover", [main, mid, leaf], 0));
+	const vm = execModule(createRaiserModule("leftover", [main, mid, leaf], 0), null);
 	assert vm.error == "" && vm.exitValue.intVal == 5, vm.error;
 	assert vm.regs.slots[3] == 0, `mid keeps ${vm.regs.slots[3]} in its Ref register`;
 	assert vm.regs.slots[6] == 30 && vm.regs.slots[7] == 31, `leaf ran at ${vm.regs.slots[6]} ${vm.regs.slots[7]}, not at mid's frame end`;
@@ -10440,7 +10437,7 @@ test "a callee that overwrites a boxed parameter leaves the caller's box alive" 
 	const callee = createRaiserFunction("overwrite", [
 		raiserABC(RaiserOpcode.LoadInt, 1, immField(90), 0), raiserABC(RaiserOpcode.Box, 2, 1, 0), raiserABC(RaiserOpcode.Move, 0, 2, 0), raiserABC(RaiserOpcode.Ret, 0, 0, 0),
 	], [], 1, 0, 3, [dyn, word, dyn]);
-	const vm = execModule(createRaiserModule("param", [main, callee], 0));
+	const vm = execModule(createRaiserModule("param", [main, callee], 0), null);
 	assert vm.error == "" && vm.exitValue.intVal == 97, `${vm.error} ${vm.exitValue.intVal}`;
 }
 
@@ -10486,7 +10483,7 @@ test "a spawned strand keeps its word and ref registers apart in every order" {
 			mainCode.push(raiserABC(RaiserOpcode.Halt, 4, 0, 0));
 			const mainFn = createRaiserFunction("main", mainCode, closurePairConsts(1), 0, 0, 8);
 			const funcs: RaiserFunction[] = [mainFn, worker];
-			const vm = execModule(createRaiserModule("spawnWindow", funcs, 0));
+			const vm = execModule(createRaiserModule("spawnWindow", funcs, 0), null);
 			assert vm.error == "", `argc ${argc} pattern ${pattern}: ${vm.error}`;
 			assert vm.exitValue.intVal == expected, `argc ${argc} pattern ${pattern}: ${vm.exitValue.intVal}`;
 		}
@@ -10538,7 +10535,7 @@ test "placed: RcInc and RcDec that balance free a nested object chain and leave 
 		raiserABC(RaiserOpcode.RcDec, 0, 0, 0),
 		raiserABC(RaiserOpcode.Halt, 0, 0, 0),
 	], [RaiserRegClass.Ref, RaiserRegClass.Ref], [node], ["next"]);
-	const vm = execModule(createRaiserModule("placed", [main], 0));
+	const vm = execModule(createRaiserModule("placed", [main], 0), null);
 	assert vm.error == "", vm.error;
 	assert vmLiveCount(vm) == 0, `${vmLiveCount(vm)}`;
 	assert ledgerAudit(vm.arrayHeap, vm.objectHeap, [], "program") == "";
@@ -10551,11 +10548,11 @@ test "placed: a program that allocates and halts without its RcDec fails the led
 		raiserABC(RaiserOpcode.NewObject, 0, 1, 0),
 		raiserABC(RaiserOpcode.Halt, 0, 0, 0),
 	], [RaiserRegClass.Ref], [node], ["next"]);
-	const audited = execModule(createRaiserModule("placed", [main], 0), false);
+	const audited = execModule(createRaiserModule("placed", [main], 0), null, false);
 	assert audited.error.indexOf("object items live after program end") >= 0, audited.error;
-	const unaudited = execModule(createRaiserModule("placed", [main], 0), true);
+	const unaudited = execModule(createRaiserModule("placed", [main], 0), null, true);
 	assert unaudited.error == "", unaudited.error;
-	const declined = createVM(createRaiserModule("placed", [main], 0), false);
+	const declined = createVM(createRaiserModule("placed", [main], 0), null, false);
 	declined.auditLedger = false;
 	execLoop(declined);
 	assert declined.error == "", declined.error;
@@ -10572,7 +10569,7 @@ test "placed: the last RcDec of an array releases its elements and frees the arr
 		raiserABC(RaiserOpcode.RcDec, 0, 0, 0),
 		raiserABC(RaiserOpcode.Halt, 0, 0, 0),
 	], [RaiserRegClass.Ref, RaiserRegClass.Ref], [leaf], []);
-	const vm = execModule(createRaiserModule("placed", [main], 0));
+	const vm = execModule(createRaiserModule("placed", [main], 0), null);
 	assert vm.error == "", vm.error;
 	assert vmLiveCount(vm) == 0, `${vmLiveCount(vm)}`;
 }
@@ -10586,7 +10583,7 @@ test "placed: the last RcDec of an array of uncounted elements leaves the elemen
 		raiserABC(RaiserOpcode.RcDec, 0, 0, 0),
 		raiserABC(RaiserOpcode.Halt, 0, 0, 0),
 	], [RaiserRegClass.Ref, RaiserRegClass.Ref], [leaf], []);
-	const vm = execModule(createRaiserModule("placed", [main], 0));
+	const vm = execModule(createRaiserModule("placed", [main], 0), null);
 	assert vm.error == "", vm.error;
 	assert objectRcAt(vm, 0) == 1 && vmLiveCount(vm) == 1, `${objectRcAt(vm, 0)} ${vmLiveCount(vm)}`;
 }
@@ -10613,7 +10610,7 @@ test "placed: a class's destroy routine runs once on the last RcDec, sees the ce
 		raiserABC(RaiserOpcode.RcDec, 2, 0, 0),
 		raiserABC(RaiserOpcode.Ret, 0, 0, 0),
 	], fieldNames(["n", "child"]), 1, 1, 3, [RaiserRegClass.Ref, RaiserRegClass.Word, RaiserRegClass.Ref]);
-	const vm = execModule(createRaiserModule("placed", [main, destroy], 0));
+	const vm = execModule(createRaiserModule("placed", [main, destroy], 0), null);
 	assert vm.error == "", vm.error;
 	assert vm.output == "7\n", vm.output;
 	assert vmLiveCount(vm) == 0 && vm.disposing.length == 0 && vm.dropped.length == 0, `${vmLiveCount(vm)}`;
@@ -10641,14 +10638,14 @@ test "placed: a chain longer than the frame stack destroys through routine frame
 		raiserABC(RaiserOpcode.RcDec, 1, 0, 0),
 		raiserABC(RaiserOpcode.Ret, 0, 0, 0),
 	], fieldNames(["next"]), 1, 1, 2, [RaiserRegClass.Ref, RaiserRegClass.Ref]);
-	const vm = execModule(createRaiserModule("placed", [chainMain(node), destroy], 0));
+	const vm = execModule(createRaiserModule("placed", [chainMain(node), destroy], 0), null);
 	assert vm.error == "", vm.error;
 	assert vmLiveCount(vm) == 0, `${vmLiveCount(vm)}`;
 }
 
 test "placed: a chain of classes without a routine is walked past the host-stack bound and freed" {
 	const node = createClassType("Node", -1, [], ["next"], nodeClass);
-	const vm = execModule(createRaiserModule("placed", [chainMain(node)], 0));
+	const vm = execModule(createRaiserModule("placed", [chainMain(node)], 0), null);
 	assert vm.error == "", vm.error;
 	assert vmLiveCount(vm) == 0 && vm.dropped.length == 0, `${vmLiveCount(vm)}`;
 }
@@ -10670,7 +10667,7 @@ function storeSequence(viaArray: boolean): RaiserVM {
 			raiserABC(RaiserOpcode.Halt, 0, 0, 0),
 		];
 	const main = mainWithClasses(code, [RaiserRegClass.Ref, RaiserRegClass.Ref, RaiserRegClass.Ref], [pair], ["a"]);
-	const vm = createVM(createRaiserModule("placed", [main], 0));
+	const vm = createVM(createRaiserModule("placed", [main], 0), null);
 	execLoop(vm);
 	return vm;
 }
@@ -10705,7 +10702,7 @@ test "placed: DestroyValue by plan frees an owned nested aggregate and releases 
 		raiserABC(RaiserOpcode.Halt, 0, 0, 0),
 	], [RaiserRegClass.Ref, RaiserRegClass.Ref, RaiserRegClass.Ref], [leaf, inner, outer], ["leaf", "inner"]);
 	main.copyPlans = [copyPlan(RaiserCopyKind.Object, ["inner"], [1]), copyPlan(RaiserCopyKind.Object, [], [])];
-	const vm = execModule(createRaiserModule("placed", [main], 0));
+	const vm = execModule(createRaiserModule("placed", [main], 0), null);
 	assert vm.error == "", vm.error;
 	assert vmLiveCount(vm) == 1 && objectRcAt(vm, 0) == 1 && vm.regs.slots[0] == 0, `${vmLiveCount(vm)} ${objectRcAt(vm, 0)}`;
 }
@@ -10721,7 +10718,7 @@ test "placed: DestroyValue by an array plan frees the array and every aggregate 
 		raiserABC(RaiserOpcode.Halt, 0, 0, 0),
 	], [RaiserRegClass.Ref, RaiserRegClass.Ref], [leaf], []);
 	main.copyPlans = [copyPlan(RaiserCopyKind.Array, [], [1]), copyPlan(RaiserCopyKind.Object, [], [])];
-	const vm = execModule(createRaiserModule("placed", [main], 0));
+	const vm = execModule(createRaiserModule("placed", [main], 0), null);
 	assert vm.error == "", vm.error;
 	assert vmLiveCount(vm) == 0, `${vmLiveCount(vm)}`;
 }
@@ -10736,7 +10733,7 @@ test "placed: SinkValue destroys the old aggregate and takes the source, and a d
 		raiserABC(RaiserOpcode.Halt, 0, 0, 0),
 	], [RaiserRegClass.Ref, RaiserRegClass.Ref], [leaf], []);
 	main.copyPlans = [copyPlan(RaiserCopyKind.Object, [], [])];
-	const vm = execModule(createRaiserModule("placed", [main], 0));
+	const vm = execModule(createRaiserModule("placed", [main], 0), null);
 	assert vm.error == "", vm.error;
 	assert vm.regs.slots[0] == vm.regs.slots[1] && vmLiveCount(vm) == 1 && rcCountOf(vm.arrayHeap, vm.objectHeap, vm.regs.slots[0]) == 1, `${vmLiveCount(vm)}`;
 }
@@ -10750,7 +10747,7 @@ test "placed: CopyValue counts an alias and leaves a fresh copy with its allocat
 		raiserABC(RaiserOpcode.Halt, 0, 0, 0),
 	], [RaiserRegClass.Ref, RaiserRegClass.Ref, RaiserRegClass.Ref], [leaf], []);
 	main.copyPlans = [copyPlan(RaiserCopyKind.Preserve, [], []), copyPlan(RaiserCopyKind.Object, [], [])];
-	const vm = execModule(createRaiserModule("placed", [main], 0));
+	const vm = execModule(createRaiserModule("placed", [main], 0), null);
 	assert vm.error == "", vm.error;
 	assert vm.regs.slots[1] == vm.regs.slots[0] && vm.regs.slots[2] != vm.regs.slots[0], `${vm.regs.slots[0]} ${vm.regs.slots[2]}`;
 	assert objectRcAt(vm, 0) == 2 && objectRcAt(vm, 1) == 1, `${objectRcAt(vm, 0)} ${objectRcAt(vm, 1)}`;
@@ -10770,7 +10767,7 @@ function cyclicRelease(cyclic: boolean, viaRcDec: boolean): RaiserVM {
 		...release,
 		raiserABC(RaiserOpcode.Halt, 0, 0, 0),
 	], [RaiserRegClass.Ref, RaiserRegClass.Ref], [node], ["next"]);
-	return execModule(createRaiserModule("placed", [main], 0));
+	return execModule(createRaiserModule("placed", [main], 0), null);
 }
 
 function cyclicRoots(cyclic: boolean, viaRcDec: boolean): number {
@@ -10804,7 +10801,7 @@ function garbageCycle(): RaiserVM {
 		raiserABC(RaiserOpcode.Print, 1, 0, 0),
 		raiserABC(RaiserOpcode.Ret, 0, 0, 0),
 	], [], 1, 1, 2, [RaiserRegClass.Ref, RaiserRegClass.Word]);
-	const vm = createVM(createRaiserModule("placed", [main, destroy], 0));
+	const vm = createVM(createRaiserModule("placed", [main, destroy], 0), null);
 	vm.arrayHeap.orcThreshold = -ORC_DEFAULT_THRESHOLD;
 	execLoop(vm);
 	return vm;
@@ -10832,7 +10829,7 @@ function garbageCycleBelowThreshold(comptime: boolean): RaiserVM {
 		raiserABC(RaiserOpcode.RcDec, 0, 1, 0),
 		raiserABC(RaiserOpcode.Halt, 0, 0, 0),
 	], [RaiserRegClass.Ref, RaiserRegClass.Ref], [node], ["next"]);
-	return execModule(createRaiserModule("placed", [main], 0), comptime);
+	return execModule(createRaiserModule("placed", [main], 0), null, comptime);
 }
 
 test "placed: a garbage cycle below the threshold is collected only by the ledger build's exit collect" {
@@ -10863,7 +10860,7 @@ function garbageCycleHeld(): RaiserVM {
 		raiserABC(RaiserOpcode.RcDec, 1, 1, 0),
 		raiserABC(RaiserOpcode.Halt, 0, 0, 0),
 	], [RaiserRegClass.Ref, RaiserRegClass.Ref], [node], ["next"]);
-	const vm = createVM(createRaiserModule("placed", [main], 0));
+	const vm = createVM(createRaiserModule("placed", [main], 0), null);
 	vm.arrayHeap.orcThreshold = -ORC_DEFAULT_THRESHOLD;
 	execLoop(vm);
 	return vm;
@@ -10879,7 +10876,7 @@ test "placed: 300 registered candidates trip the threshold once, then keep count
 	}
 	code.push(raiserABC(RaiserOpcode.Halt, 0, 0, 0));
 	const main = mainWithClasses(code, [RaiserRegClass.Ref], [leaf], []);
-	const vm = execModule(createRaiserModule("placed", [main], 0));
+	const vm = execModule(createRaiserModule("placed", [main], 0), null);
 	assert vm.error == "", vm.error;
 	assert vm.arrayHeap.orcRoots.length == 300 - 2 * ORC_DEFAULT_THRESHOLD, `${vm.arrayHeap.orcRoots.length}`;
 }
@@ -10897,7 +10894,7 @@ function keptRoutine(keep: boolean): RaiserVM {
 	body.push(raiserABC(RaiserOpcode.RcKeptCheck, 0, 1, 0));
 	body.push(raiserABC(RaiserOpcode.Ret, 0, 0, 0));
 	const destroy = createRaiserFunction("destroy", body, [], 1, 1, 2, [RaiserRegClass.Ref, RaiserRegClass.Word]);
-	return execModule(createRaiserModule("placed", [main, destroy], 0));
+	return execModule(createRaiserModule("placed", [main, destroy], 0), null);
 }
 
 test "placed: RcKeptCheck passes a destroy routine that kept nothing and fails one that kept its own cell" {
@@ -10926,7 +10923,7 @@ test "an RcDec of a shared cell only counts down, and the last one runs the dest
 		raiserABC(RaiserOpcode.Print, 1, 0, 0),
 		raiserABC(RaiserOpcode.Ret, 0, 0, 0),
 	], [], 1, 1, 2, [RaiserRegClass.Ref, RaiserRegClass.Word]);
-	const vm = execModule(createRaiserModule("placed", [main, destroy], 0));
+	const vm = execModule(createRaiserModule("placed", [main, destroy], 0), null);
 	assert vm.error == "", vm.error;
 	assert vm.output == "7\n99\n8\n", vm.output;
 	assert vm.exitValue.intVal == 8;
@@ -10942,7 +10939,7 @@ test "WasMoved clears a word register to 0 and a ref register to nil without tou
 		raiserABC(RaiserOpcode.WasMoved, 0, 0, 0),
 		raiserABC(RaiserOpcode.Halt, 0, 0, 0),
 	], [RaiserRegClass.Ref, RaiserRegClass.Word], [leaf], []);
-	const vm = execModule(createRaiserModule("placed", [main], 0));
+	const vm = execModule(createRaiserModule("placed", [main], 0), null);
 	assert vm.error == "", vm.error;
 	assert vm.regs.slots[0] == 0 && vm.regs.slots[1] == 0 && objectRcAt(vm, 0) == 1;
 }
@@ -10960,7 +10957,7 @@ function throwingDestroy(): RaiserVM {
 		raiserABC(RaiserOpcode.Throw, 1, 0, 0),
 		raiserABC(RaiserOpcode.Ret, 0, 0, 0),
 	], fieldNames(["boom"]), 1, 1, 2, [RaiserRegClass.Ref, RaiserRegClass.Ref]);
-	return execModule(createRaiserModule("placed", [main, destroy], 0));
+	return execModule(createRaiserModule("placed", [main, destroy], 0), null);
 }
 
 test "placed: an exception thrown by a destroy routine unwinds its frame and still frees the cell" {
@@ -10977,7 +10974,7 @@ test "placed: an exception thrown by a destroy routine unwinds its frame and sti
 
 function kernelVM(classes: RaiserRegClass[], code: RaiserInstruction[], consts: RaiserValue[]): RaiserVM {
 	const main = createRaiserFunction("main", code, consts, 0, 0, classes.length, classes);
-	return createVM(createRaiserModule("placed", [main], 0));
+	return createVM(createRaiserModule("placed", [main], 0), null);
 }
 
 function heldText(vm: RaiserVM, handle: int64): string {
@@ -11275,12 +11272,12 @@ function returnThroughFinally(): RaiserVM {
 	];
 	const fMain = createRaiserFunction("main", mainCode, [], 0, 0, 2, [RaiserRegClass.Word, RaiserRegClass.Word]);
 	const fGuarded = createRaiserFunction("guarded", guardedCode, [raiserInt(7)], 0, 0, 4, [RaiserRegClass.Word, RaiserRegClass.Dyn, RaiserRegClass.Word, RaiserRegClass.Dyn]);
-	return execModule(createRaiserModule("placed", [fMain, fGuarded], 0));
+	return execModule(createRaiserModule("placed", [fMain, fGuarded], 0), null);
 }
 
 test "a value written into a Dyn register that alone holds its box goes into that box" {
 	const main = createRaiserFunction("main", [raiserABC(RaiserOpcode.Halt, 0, 0, 0)], [], 0, 0, 2, [RaiserRegClass.Dyn, RaiserRegClass.Dyn]);
-	const vm = createVM(createRaiserModule("reuse", [main], 0));
+	const vm = createVM(createRaiserModule("reuse", [main], 0), null);
 	const at = vm.base as number;
 	writeAbs(vm, CLS_DYN, at, raiserInt(1));
 	const first = vm.regs.slots[at];
@@ -11319,7 +11316,7 @@ test "placed: AssignInPlace gives an array behind a pointer the source's element
 		raiserABC(RaiserOpcode.Halt, 0, 0, 0),
 	], [RaiserRegClass.Ref, RaiserRegClass.Ref, RaiserRegClass.Ref, RaiserRegClass.Ref, RaiserRegClass.Ref], [leaf], []);
 	main.copyPlans = [copyPlan(RaiserCopyKind.Array, [], [1]), copyPlan(RaiserCopyKind.Object, [], [])];
-	const vm = execModule(createRaiserModule("placed", [main], 0));
+	const vm = execModule(createRaiserModule("placed", [main], 0), null);
 	assert vm.error == "", vm.error;
 	assert vm.regs.slots[0] == vm.regs.slots[2] && vm.regs.slots[3] == 0, `${vm.regs.slots[0]} ${vm.regs.slots[2]} ${vm.regs.slots[3]}`;
 	const dest = vm.regs.slots[0];
@@ -11347,7 +11344,7 @@ test "placed: AssignInPlace gives a union behind a pointer the source's tag and 
 	const arm = copyPlan(RaiserCopyKind.Object, ["v0"], [2]);
 	const whole: RaiserCopyPlan = { kind: RaiserCopyKind.Union, names: ["_tag"], children: [1], discriminants: [0], laid: RAISER_NO_CLASS, laidChildren: [] };
 	main.copyPlans = [whole, arm, copyPlan(RaiserCopyKind.Object, [], [])];
-	const vm = execModule(createRaiserModule("placed", [main], 0));
+	const vm = execModule(createRaiserModule("placed", [main], 0), null);
 	assert vm.error == "", vm.error;
 	assert vm.regs.slots[0] == vm.regs.slots[2] && vm.regs.slots[3] == 0, `${vm.regs.slots[0]} ${vm.regs.slots[2]} ${vm.regs.slots[3]}`;
 	const dest = vm.regs.slots[0];
@@ -11380,7 +11377,7 @@ function throwFromFinallyBody(): RaiserVM {
 	];
 	const fMain = createRaiserFunction("main", mainCode, [], 0, 0, 2, [RaiserRegClass.Word, RaiserRegClass.Word]);
 	const fGuarded = createRaiserFunction("guarded", guardedCode, [raiserInt(7), raiserInt(8), raiserInt(9)], 0, 0, 6, pendingClasses);
-	return execModule(createRaiserModule("placed", [fMain, fGuarded], 0));
+	return execModule(createRaiserModule("placed", [fMain, fGuarded], 0), null);
 }
 
 function frameUnwoundWhilePending(): RaiserVM {
@@ -11404,7 +11401,7 @@ function frameUnwoundWhilePending(): RaiserVM {
 	];
 	const fMain = createRaiserFunction("main", mainCode, [], 0, 0, 3, [RaiserRegClass.Word, RaiserRegClass.Word, RaiserRegClass.Word]);
 	const fGuarded = createRaiserFunction("guarded", guardedCode, [raiserInt(7), raiserInt(8)], 0, 0, 6, pendingClasses);
-	return execModule(createRaiserModule("placed", [fMain, fGuarded], 0));
+	return execModule(createRaiserModule("placed", [fMain, fGuarded], 0), null);
 }
 
 test "a throw out of a finally body frees the box of the return it interrupted" {
@@ -11441,7 +11438,7 @@ test "placed: a tag read by LoadField into a Dyn register inside a destroy routi
 		raiserABC(RaiserOpcode.RcDec, 2, 0, 0),
 		raiserABC(RaiserOpcode.Ret, 0, 0, 0),
 	], fieldNames(["n", "child"]), 1, 1, 3, [RaiserRegClass.Ref, RaiserRegClass.Dyn, RaiserRegClass.Ref]);
-	const vm = execModule(createRaiserModule("placed", [main, destroy], 0));
+	const vm = execModule(createRaiserModule("placed", [main, destroy], 0), null);
 	assert vm.error == "", vm.error;
 	assert vm.output == "7\n", vm.output;
 	assert heapBoxLive(vm.arrayHeap) == 0 && vmLiveCount(vm) == 0, `${heapBoxLive(vm.arrayHeap)} ${vmLiveCount(vm)}`;
@@ -11458,7 +11455,7 @@ test "placed: a Dyn register overwritten again and again frees the box each over
 		raiserABC(RaiserOpcode.LoadNil, 1, 0, 0),
 		raiserABC(RaiserOpcode.Halt, 2, 0, 0),
 	], [raiserInt(5)], 0, 0, 3, [RaiserRegClass.Ref, RaiserRegClass.Dyn, RaiserRegClass.Word]);
-	const vm = execModule(createRaiserModule("placed", [main], 0));
+	const vm = execModule(createRaiserModule("placed", [main], 0), null);
 	assert vm.error == "", vm.error;
 	assert vm.exitValue.intVal == 5, `${vm.exitValue.intVal}`;
 	assert heapBoxLive(vm.arrayHeap) == 0, `${heapBoxLive(vm.arrayHeap)}`;
@@ -11474,7 +11471,7 @@ test "placed: a Dyn move holds the box shell it copies, so the shell outlives th
 		raiserABC(RaiserOpcode.Halt, 3, 0, 0),
 	], [raiserInt(9)], [RaiserRegClass.Word, RaiserRegClass.Dyn, RaiserRegClass.Dyn, RaiserRegClass.Word]);
 	assert mod.functions[0].code[2].op == RaiserOpcode.MoveD;
-	const vm = execModule(mod);
+	const vm = execModule(mod, null);
 	assert vm.error == "", vm.error;
 	assert vm.exitValue.kind == RaiserValueKind.Int && vm.exitValue.intVal == 9, `${vm.exitValue.kind} ${vm.exitValue.intVal}`;
 	assert heapBoxLive(vm.arrayHeap) == 0, `${heapBoxLive(vm.arrayHeap)}`;
@@ -11490,7 +11487,7 @@ test "placed: overwriting a Dyn register frees the shell around a string and lea
 		raiserABC(RaiserOpcode.RcDec, 2, 0, 0),
 		raiserABC(RaiserOpcode.Halt, 0, 0, 0),
 	], [raiserConstString("ab")], 0, 0, 4, [RaiserRegClass.Ref, RaiserRegClass.Ref, RaiserRegClass.Ref, RaiserRegClass.Dyn]);
-	const vm = execModule(createRaiserModule("placed", [main], 0));
+	const vm = execModule(createRaiserModule("placed", [main], 0), null);
 	assert vm.error == "", vm.error;
 	assert heapBoxLive(vm.arrayHeap) == 0 && heapStringLive(vm.arrayHeap) == 0, `${heapBoxLive(vm.arrayHeap)} ${heapStringLive(vm.arrayHeap)}`;
 }
@@ -11502,7 +11499,7 @@ test "placed: a store through an array cell names the function and instruction t
 		raiserABC(RaiserOpcode.StoreDeref, 0, 0, 1),
 		raiserABC(RaiserOpcode.Halt, 0, 0, 0),
 	], [RaiserRegClass.Ref, RaiserRegClass.Ref], [], []);
-	const vm = execModule(createRaiserModule("placed", [main], 0));
+	const vm = execModule(createRaiserModule("placed", [main], 0), null);
 	assert vm.error.startsWith("internal: cannot write through a value of kind Array") && vm.error.endsWith(" at instruction 2)"), vm.error;
 }
 
@@ -11512,7 +11509,7 @@ test "placed: an operand of the wrong kind names the function and instruction th
 		raiserABC(RaiserOpcode.LoadField, 1, 0, 0),
 		raiserABC(RaiserOpcode.Halt, 0, 0, 0),
 	], [RaiserRegClass.Ref, RaiserRegClass.Ref], [], ["f"]);
-	const vm = execModule(createRaiserModule("placed", [main], 0));
+	const vm = execModule(createRaiserModule("placed", [main], 0), null);
 	assert vm.error.startsWith("internal: expected an object, got value kind Array") && vm.error.endsWith(" at instruction 1)"), vm.error;
 }
 
@@ -11527,7 +11524,7 @@ test "placed: a nil stored through an array cell empties the cell in place and r
 		raiserABC(RaiserOpcode.StoreDeref, 0, 0, 1),
 		raiserABC(RaiserOpcode.Halt, 0, 0, 0),
 	], [RaiserRegClass.Ref, RaiserRegClass.Ref, RaiserRegClass.Ref], [leaf], []);
-	const vm = execModule(createRaiserModule("placed", [main], 0));
+	const vm = execModule(createRaiserModule("placed", [main], 0), null);
 	assert vm.error == "", vm.error;
 	assert heapArrayLen(vm.arrayHeap, vm.regs.slots[0]) == 0, `${heapArrayLen(vm.arrayHeap, vm.regs.slots[0])}`;
 }
@@ -11542,7 +11539,7 @@ test "placed: RcDec on a Dyn register frees the object it holds the last referen
 		raiserABC(RaiserOpcode.LoadNil, 1, 0, 0),
 		raiserABC(RaiserOpcode.Halt, 0, 0, 0),
 	], [RaiserRegClass.Ref, RaiserRegClass.Dyn], [leaf], []);
-	const vm = execModule(createRaiserModule("placed", [main], 0));
+	const vm = execModule(createRaiserModule("placed", [main], 0), null);
 	assert vm.error == "", vm.error;
 	assert heapBoxLive(vm.arrayHeap) == 0 && vmLiveCount(vm) == 0, `${heapBoxLive(vm.arrayHeap)} ${vmLiveCount(vm)}`;
 }
@@ -11556,7 +11553,7 @@ function frameField(op: RaiserOpcode, a: int32, b: int32, c: int32, kind: MemKin
 function execFrameData(code: RaiserInstruction[], constants: RaiserValue[], classes: RaiserRegClass[], inferred: boolean): RaiserVM {
 	const func = createRaiserFunction("frameData", code, constants, 0, 0,
 		classes.length, inferred ? null : classes);
-	return execModule(createRaiserModule("frameData", [func], 0));
+	return execModule(createRaiserModule("frameData", [func], 0), null);
 }
 
 test "MoveN copies overlapping opaque Word ranges in both directions" {
@@ -11783,7 +11780,7 @@ function spanCallVM(words: int32, indirect: boolean = false,
 		raiserABC(RaiserOpcode.Halt, 0, 0, 0),
 	], [], 0, 0, mainClasses.length, mainClasses,
 		[{ name: "spanInlined", parent: 0, callLine: 17 }]);
-	const vm = createVM(createRaiserModule("span", [entry, callee, leaf], 0));
+	const vm = createVM(createRaiserModule("span", [entry, callee, leaf], 0), null);
 	vm.regs.slots[0] = 1;
 	for (let i = 0; i < words; i += 1) vm.regs.slots[1 + words + i] = (i as int64) * 8 + 7;
 	vm.regs.slots[words * 3 + 4] = 999;
@@ -11812,7 +11809,7 @@ function reboundBlockVM(words: int32): RaiserVM {
 	const block = createRaiserFunction("replacementBlock", [
 		raiserABC(RaiserOpcode.RetN, 0, words, 0),
 	], [], 1, 0, words, classes, [], shape);
-	return createVM(createRaiserModule("rebound", [caller, block], 0));
+	return createVM(createRaiserModule("rebound", [caller, block], 0), null);
 }
 
 test "span ABI reusing a bound caller rejects a one Word block target" {
@@ -11902,7 +11899,7 @@ test "span ABI mixed logical args preserve the borrowed Ref beyond logical arity
 		raiserABC(RaiserOpcode.Halt, 0, 0, 0),
 	], [raiserConstString("abc")], 0, 0, 5,
 		[word, word, word, word, refClass]);
-	const vm = createVM(createRaiserModule("mixed", [entry, callee], 0));
+	const vm = createVM(createRaiserModule("mixed", [entry, callee], 0), null);
 	vm.regs.slots[3] = 40;
 	execLoop(vm);
 	assert vm.error == "" && vm.exitValue.intVal == 43, vm.error;
@@ -11934,7 +11931,7 @@ test "span ABI closure and typed closure boundaries reject block signatures" {
 			raiserABC(op, 1, 0, 1),
 			raiserABC(RaiserOpcode.Halt, 1, 0, 0),
 		], [], 0, 0, 3, [RaiserRegClass.Ref, RaiserRegClass.Word, RaiserRegClass.Ref]);
-		const vm = createVM(createRaiserModule("closure", [entry, target], 0));
+		const vm = createVM(createRaiserModule("closure", [entry, target], 0), null);
 		const pair = heapAllocObject(vm.objectHeap);
 		layOutObject(vm.objectHeap.objects[handleIndex(pair)],
 			createClassType(CLOSURE_LAYOUT, -1, [], ["fn", "env"],
@@ -11962,7 +11959,7 @@ test "frame data uses the active physical frame base rather than entry storage" 
 		raiserABC(RaiserOpcode.Call, 0, 1, 0),
 		raiserABC(RaiserOpcode.Halt, 0, 0, 0),
 	], [raiserInt(77)], 0, 0, 6, [word, word, word, word, word, word]);
-	const vm = execModule(createRaiserModule("frameBase", [entry, callee], 0));
+	const vm = execModule(createRaiserModule("frameBase", [entry, callee], 0), null);
 	assert vm.error == "", vm.error;
 	assert vm.exitValue.intVal == 123 && vm.regs.slots[5] == 77;
 }
@@ -12008,7 +12005,7 @@ test "a callee writes through the address of its caller's frame block and the ca
 		frameField(RaiserOpcode.StoreAt, 0, 8, 1, MemKind.I64),
 		raiserABC(RaiserOpcode.Ret, 0, 0, 0),
 	], [], 1, 0, 2, [word, word]);
-	const vm = execModule(createRaiserModule("setsThroughAddress", [entry, callee], 0));
+	const vm = execModule(createRaiserModule("setsThroughAddress", [entry, callee], 0), null);
 	assert vm.error == "" && vm.exitValue.intVal == 42, `${vm.error} ${vm.exitValue.intVal}`;
 }
 
@@ -12026,7 +12023,7 @@ test "AddrCell gives the memory of an object cell, which StoreAt writes where Lo
 		raiserABC(RaiserOpcode.AddI64, 3, 3, 4),
 		raiserABC(RaiserOpcode.Halt, 3, 0, 0),
 	], [RaiserRegClass.Ref, word, word, word, word], [pt], ["x", "y"]);
-	const vm = execModule(createRaiserModule("addrCell", [main], 0));
+	const vm = execModule(createRaiserModule("addrCell", [main], 0), null);
 	assert vm.error == "" && vm.exitValue.intVal == 18, `${vm.error} ${vm.exitValue.intVal}`;
 	assert vmLiveCount(vm) == 0, `${vmLiveCount(vm)}`;
 }
@@ -12043,7 +12040,7 @@ function sameLocationOfCellAndAddressAt(offset: int32, cellFirst: boolean): stri
 		raiserABC(RaiserOpcode.RcDec, 0, 0, 0),
 		raiserABC(RaiserOpcode.Halt, 4, 0, 0),
 	], [RaiserRegClass.Ref, word, word, RaiserRegClass.Ref, RaiserRegClass.Bool], [pt], ["x", "y"]);
-	const vm = execModule(createRaiserModule("sameLocation", [main], 0));
+	const vm = execModule(createRaiserModule("sameLocation", [main], 0), null);
 	return vm.error != "" ? vm.error : `${vm.exitValue.intVal}`;
 }
 
@@ -12070,7 +12067,7 @@ test "a typed address is a location LoadDeref reads and StoreDeref writes with t
 		raiserABC(RaiserOpcode.AddI64, 6, 6, 7),
 		raiserABC(RaiserOpcode.Halt, 6, 0, 0),
 	], [RaiserRegClass.Ref, word, word, word, RaiserRegClass.Dyn, word, word, word], [pt], ["x", "y"]);
-	const vm = execModule(createRaiserModule("typedAddress", [main], 0));
+	const vm = execModule(createRaiserModule("typedAddress", [main], 0), null);
 	assert vm.error == "" && vm.exitValue.intVal == -14, `${vm.error} ${vm.exitValue.intVal}`;
 	assert vmLiveCount(vm) == 0, `${vmLiveCount(vm)}`;
 }
@@ -12095,7 +12092,7 @@ test "AssignInPlace swaps the bytes of an inline field with its source's and fre
 		raiserABC(RaiserOpcode.Halt, 7, 0, 0),
 	], [RaiserRegClass.Ref, RaiserRegClass.Ref, word, word, word, word, word, word], [holder], ["a", "p"]);
 	main.copyPlans = [copyPlan(RaiserCopyKind.Object, [], [])];
-	const vm = execModule(createRaiserModule("assignsInline", [main], 0));
+	const vm = execModule(createRaiserModule("assignsInline", [main], 0), null);
 	assert vm.error == "" && vm.exitValue.intVal == 9 && vm.regs.slots[6] == 0, `${vm.error} ${vm.exitValue.intVal} ${vm.regs.slots[6]}`;
 	assert vmLiveCount(vm) == 0, `${vmLiveCount(vm)}`;
 }
@@ -12128,7 +12125,7 @@ test "an address into a cell that was freed stops the VM at the opcode that goes
 		frameField(RaiserOpcode.LoadAt, 2, 1, 0, MemKind.I64),
 		raiserABC(RaiserOpcode.Halt, 2, 0, 0),
 	], [RaiserRegClass.Ref, word, word], [pt], ["x", "y"]);
-	const vm = execModule(createRaiserModule("staleCell", [main], 0));
+	const vm = execModule(createRaiserModule("staleCell", [main], 0), null);
 	assert vm.error.includes("LoadAt") && vm.error.includes("freed"), vm.error;
 }
 
@@ -12138,7 +12135,7 @@ test "AddrCell of a handle that is no object cell stops the VM naming the opcode
 		raiserABC(RaiserOpcode.AddrCell, 1, 0, 0),
 		raiserABC(RaiserOpcode.Halt, 1, 0, 0),
 	], [RaiserRegClass.Ref, RaiserRegClass.Word], [], []);
-	const vm = execModule(createRaiserModule("notACell", [main], 0));
+	const vm = execModule(createRaiserModule("notACell", [main], 0), null);
 	assert vm.error.includes("AddrCell") && vm.error.includes("no object cell"), vm.error;
 }
 
@@ -12154,7 +12151,7 @@ test "AddrCell of a Dyn that holds an address copied from a Ref gives that addre
 		raiserABC(RaiserOpcode.AddI64Imm, 6, 6, immField(7)),
 		raiserABC(RaiserOpcode.Halt, 6, 0, 0),
 	], [word, word, word, RaiserRegClass.Ref, RaiserRegClass.Dyn, word, word], [], []);
-	const vm = execModule(createRaiserModule("addrOfAddress", [main], 0));
+	const vm = execModule(createRaiserModule("addrOfAddress", [main], 0), null);
 	assert vm.error == "" && vm.exitValue.intVal == 7, `${vm.error} ${vm.exitValue.intVal}`;
 }
 
@@ -12169,7 +12166,7 @@ test "Box puts an address in a Ref register, and AddrCell reads it back" {
 		raiserABC(RaiserOpcode.AddI64Imm, 5, 5, immField(7)),
 		raiserABC(RaiserOpcode.Halt, 5, 0, 0),
 	], [word, word, word, RaiserRegClass.Ref, word, word], [], []);
-	const vm = execModule(createRaiserModule("addrInRef", [main], 0));
+	const vm = execModule(createRaiserModule("addrInRef", [main], 0), null);
 	assert vm.error == "" && vm.exitValue.intVal == 7, `${vm.error} ${vm.exitValue.intVal}`;
 }
 
@@ -12180,7 +12177,7 @@ test "AddrCell of null gives 0 in a Word register" {
 		raiserABC(RaiserOpcode.AddI64Imm, 1, 1, immField(5)),
 		raiserABC(RaiserOpcode.Halt, 1, 0, 0),
 	], [RaiserRegClass.Dyn, RaiserRegClass.Word], [], []);
-	const vm = execModule(createRaiserModule("addrOfNull", [main], 0));
+	const vm = execModule(createRaiserModule("addrOfNull", [main], 0), null);
 	assert vm.error == "" && vm.exitValue.intVal == 5, `${vm.error} ${vm.exitValue.intVal}`;
 }
 
@@ -12189,7 +12186,7 @@ test "Box of a Float register into a Ref register is refused naming Box" {
 		raiserABC(RaiserOpcode.Box, 1, 0, 0),
 		raiserABC(RaiserOpcode.Halt, 1, 0, 0),
 	], [RaiserRegClass.Float, RaiserRegClass.Ref], [], []);
-	const vm = execModule(createRaiserModule("boxFloatIntoRef", [main], 0));
+	const vm = execModule(createRaiserModule("boxFloatIntoRef", [main], 0), null);
 	assert vm.error.includes("Box") && vm.error.includes("Word or Dyn register"), vm.error;
 }
 
@@ -12201,7 +12198,7 @@ test "AddrCell of an integer held in a Dyn register is refused, as an integer is
 		raiserABC(RaiserOpcode.AddrCell, 2, 1, 0),
 		raiserABC(RaiserOpcode.Halt, 2, 0, 0),
 	], [word, RaiserRegClass.Dyn, word], [], []);
-	const vm = execModule(createRaiserModule("addrOfInt", [main], 0));
+	const vm = execModule(createRaiserModule("addrOfInt", [main], 0), null);
 	assert vm.error.includes("AddrCell") && vm.error.includes("no object cell"), vm.error;
 }
 
@@ -12214,7 +12211,7 @@ test "a field read through an address held in a Ref register names the Ptr<void>
 		raiserABC(RaiserOpcode.LoadField, 4, 3, 0),
 		raiserABC(RaiserOpcode.Halt, 0, 0, 0),
 	], [word, word, word, RaiserRegClass.Ref, RaiserRegClass.Ref], [], ["f"]);
-	const vm = execModule(createRaiserModule("fieldOfAddress", [main], 0));
+	const vm = execModule(createRaiserModule("fieldOfAddress", [main], 0), null);
 	assert vm.error.startsWith("a Ptr<void> that holds the address of a struct is not an object"), vm.error;
 }
 

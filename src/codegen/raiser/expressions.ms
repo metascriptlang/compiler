@@ -21,7 +21,7 @@ import {
 	createNodeAt, BuiltinKind } from "../../ast/node";
 import { RaiserOpcode, RaiserInstruction, RaiserSlotShape, ElemWidth, arrayClassSlot, RaiserConvClass, RaiserRegClass, RaiserCombine, raiserABC, raiserABx, raiserAx, convOperand, convClassBits, convClassSigned, fitsImm, immField, branchField, inRefFile, MAX_SLOT, MAX_PLACE_OFFSET, UNOWNED_LIVE, regClassLetter, slotPlace as partPlace, placeOffset } from "../../raiser/bytecode";
 import { RaiserValueKind, createClassType, setClassPlacement, raiserInt, raiserFloat, raiserNil, raiserBool, raiserConstString } from "../../raiser/value";
-import { lookupHost } from "../../raiser/hostRegistry";
+import { HostRoutines, lookupHostIn } from "../../raiser/hostRegistry";
 import { MAP_SET_KERNEL, MAP_HAS_KERNEL, MAP_GET_KERNEL } from "../../raiser/nativeMap";
 import { declaringSymOf } from "../../checker/visibility";
 import { opName } from "../../raiser/disasm";
@@ -62,8 +62,8 @@ import { isNamespaceRef } from "../../transform/lowering/namespaceValueLower";
 // (transformForEngine), so resolve the bridge NOW and report a missing one
 // at the call site with a span — the procIsCallback-resolved-at-codegen
 // shape, one phase earlier than the reference needs it.
-function checkHostBridgeCoverage(sym: Symbol, callee: Node): string {
-	if (lookupHost(sym.nativeName) != null) return "";
+function checkHostBridgeCoverage(routines: HostRoutines | null, sym: Symbol, callee: Node): string {
+	if (lookupHostIn(routines, sym.nativeName) != null) return "";
 	const native = demandNativeBridge(sym);
 	if (native == "") return "";
 	const reason = native ?? `no host bridge for '${sym.nativeName}'`;
@@ -73,9 +73,9 @@ function checkHostBridgeCoverage(sym: Symbol, callee: Node): string {
 	return msg;
 }
 
-export function hasHostCallback(sym: Symbol): boolean {
+export function hasHostCallback(routines: HostRoutines | null, sym: Symbol): boolean {
 	const key = hostRoutineKey(sym);
-	return key != "" && lookupHost(key) != null;
+	return key != "" && lookupHostIn(routines, key) != null;
 }
 
 function holdsValue(sym: Symbol): boolean {
@@ -96,7 +96,7 @@ export function compileHostForward(s: RaiserCompState, hostName: string, params:
 export function noteHostSignature(s: RaiserCompState, sym: Symbol, hostName: string): void {
 	if (stdModuleName(sym.modulePath) != "" || sym.symbolType == null || sym.symbolType.kind != TypeKind.Function) return;
 	if (isNativeExtern(sym)) return;
-	const entry = lookupHost(hostName);
+	const entry = lookupHostIn(s.funcMap.routines, hostName);
 	if (entry != null && entry.runtime) return;
 	const signature = hostSignatureText(sym.symbolType);
 	if (entry != null && entry.declared && entry.signature != "" && entry.signature != signature) {
@@ -114,12 +114,12 @@ export function hostSignatureText(fnType: Type): string {
 	return `(${params.join(", ")}) => ${typeDisplayName(fnType.typeReturn)}`;
 }
 
-export function runtimeHostName(sym: Symbol): string {
+export function runtimeHostName(routines: HostRoutines | null, sym: Symbol): string {
 	if (holdsValue(sym)) return "";
-	if (hasHostCallback(sym)) return hostRoutineKey(sym);
+	if (hasHostCallback(routines, sym)) return hostRoutineKey(sym);
 	if (sym.nativeName != "") return sym.nativeName;
 	if (sym.declNode != null || !sym.symFlags.has(SymbolFlag.ImportC)) return "";
-	return lookupHost(sym.name) != null ? sym.name : "";
+	return lookupHostIn(routines, sym.name) != null ? sym.name : "";
 }
 
 // --- Operator → Opcode mapping ---
@@ -813,13 +813,13 @@ function mapKernelCall(node: Node): MapKernelCall | null {
 	return { name, params };
 }
 
-function hostCallSite(node: Node): HostCallSite | null {
+function hostCallSite(routines: HostRoutines | null, node: Node): HostCallSite | null {
 	if (node.kind != NodeKind.CallExpr) return null;
 	const d = node.data as CallExprData;
 	const sym = d.callee.resolvedSym;
 	if (sym == null || (d.callee.kind != NodeKind.Identifier && d.callee.kind != NodeKind.MemberExpr)) return null;
 	const kernel = mapKernelCall(node);
-	const name = kernel != null ? kernel.name : runtimeHostName(sym);
+	const name = kernel != null ? kernel.name : runtimeHostName(routines, sym);
 	if (name == "") return null;
 	const all: Node[] = [];
 	if (d.callee.kind == NodeKind.MemberExpr && !node.flags.has(NodeFlag.ExtStatic)) all.push((d.callee.data as MemberExprData).object);
@@ -828,7 +828,7 @@ function hostCallSite(node: Node): HostCallSite | null {
 }
 
 function emitHostCall(s: RaiserCompState, node: Node, site: HostCallSite): int32 {
-	if (site.name == site.sym.nativeName) checkHostBridgeCoverage(site.sym, site.callee);
+	if (site.name == site.sym.nativeName) checkHostBridgeCoverage(s.funcMap.routines, site.sym, site.callee);
 	const closures = reserveClosureArgs(s, node, site.args);
 	const block = hostBlockShape(s, node.nodeType) != null;
 	let dest = -1;
@@ -860,7 +860,7 @@ function hostLegacyResult(s: RaiserCompState, node: Node, dest: int32): int32 {
 
 function hostBlockCall(s: RaiserCompState, node: Node): int32 {
 	const shape = hostBlockShape(s, node.nodeType);
-	const site = shape != null ? hostCallSite(node) : null;
+	const site = shape != null ? hostCallSite(s.funcMap.routines, node) : null;
 	if (shape == null || site == null) return -1;
 	return emitHostCall(s, node, site);
 }
@@ -869,7 +869,7 @@ export function staticCalleeIndex(s: RaiserCompState, d: CallExprData): int32 {
 	if (d.callee.kind != NodeKind.Identifier || resolveLocal(s, d.callee.resolvedSym) >= 0 || resolveGlobal(s, d.callee.resolvedSym) >= 0) return -1;
 	let sym = d.callee.resolvedSym;
 	if (sym != null && sym.overloads.length > 0) sym = overloadAt(sym, resolveOverloadWinner(sym, d.resolvedOverloadIdx));
-	if (sym == null || runtimeHostName(sym) != "") return -1;
+	if (sym == null || runtimeHostName(s.funcMap.routines, sym) != "") return -1;
 	return knownRoutineIndex(s, sym);
 }
 
@@ -915,7 +915,7 @@ function shapedSourceCall(s: RaiserCompState, node: Node): int32 {
 	if (d.callee.kind != NodeKind.Identifier || resolveLocal(s, d.callee.resolvedSym) >= 0 || resolveGlobal(s, d.callee.resolvedSym) >= 0) return -1;
 	let sym = d.callee.resolvedSym;
 	if (sym != null && sym.overloads.length > 0) sym = overloadAt(sym, resolveOverloadWinner(sym, d.resolvedOverloadIdx));
-	if (sym == null || runtimeHostName(sym) != "" || mapKernelCall(node) != null) return -1;
+	if (sym == null || runtimeHostName(s.funcMap.routines, sym) != "" || mapKernelCall(node) != null) return -1;
 	const idx = routineIndex(s, sym);
 	const packed = s.funcMap.packed.get(idx);
 	if (packed == null) return -1;
@@ -1607,7 +1607,7 @@ function compileExprRaw(s: RaiserCompState, node: Node): int32 {
 			}
 			const funcIdx = resolveRoutine(s, node.resolvedSym);
 			if (funcIdx >= 0) {
-				const missing = node.resolvedSym!.nativeName != "" ? checkHostBridgeCoverage(node.resolvedSym!, node) : "";
+				const missing = node.resolvedSym!.nativeName != "" ? checkHostBridgeCoverage(s.funcMap.routines, node.resolvedSym!, node) : "";
 				if (missing != "") return emitTrapValue(s, missing, node.nodeType);
 				const r = allocWord(s);
 				emitLoadRoutine(s, r, legacyRoutineIndex(s, funcIdx));
@@ -3620,7 +3620,7 @@ function compileCallExprBody(s: RaiserCompState, node: Node): int32 {
 		return dest;
 	}
 
-	if (mapKernelCall(node) != null) return hostLegacyResult(s, node, emitHostCall(s, node, hostCallSite(node)!));
+	if (mapKernelCall(node) != null) return hostLegacyResult(s, node, emitHostCall(s, node, hostCallSite(s.funcMap.routines, node)!));
 
 	// Generic native call: any callee resolved to a Symbol with nativeName
 	// (extern decl) becomes a CallHost lookup at the registered name. New
@@ -3630,9 +3630,9 @@ function compileCallExprBody(s: RaiserCompState, node: Node): int32 {
 	// function") — catch it here, at the call site, with a span.
 	if (d.callee.kind == NodeKind.Identifier && d.callee.resolvedSym != null) {
 		const sym = d.callee.resolvedSym;
-		const hostName = runtimeHostName(sym);
+		const hostName = runtimeHostName(s.funcMap.routines, sym);
 		if (hostName != "") {
-			return hostLegacyResult(s, node, emitHostCall(s, node, hostCallSite(node)!));
+			return hostLegacyResult(s, node, emitHostCall(s, node, hostCallSite(s.funcMap.routines, node)!));
 		}
 		refuseUnknownRuntimeProc(sym);
 	}
@@ -3649,9 +3649,9 @@ function compileCallExprBody(s: RaiserCompState, node: Node): int32 {
 		if (isStrIndexReadCall(node)) {
 			return compileStrIndexRead(s, node, sym.nativeName == "msStringByteAt" ? RaiserOpcode.StrByteAt : RaiserOpcode.StrCharCodeAt);
 		}
-		const hostName = runtimeHostName(sym);
+		const hostName = runtimeHostName(s.funcMap.routines, sym);
 		if (hostName != "") {
-			return hostLegacyResult(s, node, emitHostCall(s, node, hostCallSite(node)!));
+			return hostLegacyResult(s, node, emitHostCall(s, node, hostCallSite(s.funcMap.routines, node)!));
 		}
 	}
 
@@ -4679,8 +4679,8 @@ export function unservedCallReason(s: RaiserCompState, node: Node): string {
 	const sym = d.callee.resolvedSym;
 	if (sym == null || (d.callee.kind != NodeKind.Identifier && d.callee.kind != NodeKind.MemberExpr)) return "";
 	if (ownershipRow(sym) != 0) return "";
-	const hostName = runtimeHostName(sym);
-	if (hostName != "" && hostName == sym.nativeName && lookupHost(sym.nativeName) == null) return `extern ${sym.nativeName}`;
+	const hostName = runtimeHostName(s.funcMap.routines, sym);
+	if (hostName != "" && hostName == sym.nativeName && lookupHostIn(s.funcMap.routines, sym.nativeName) == null) return `extern ${sym.nativeName}`;
 	return "";
 }
 

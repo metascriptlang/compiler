@@ -2,6 +2,7 @@ import { compileRaiser } from "../../compiler/compile";
 import { newCliOptions } from "../../compiler/options";
 import { RaiserModule } from "../../raiser/module";
 import { execModule } from "../../raiser/vm";
+import { runtimeHostRoutines } from "../../raiser/hostTable";
 import { disasmFunc } from "../../raiser/disasm";
 import { RaiserOpcode } from "../../raiser/bytecode";
 import { nativeMapHostCalls, resetNativeMapHostCalls } from "../../raiser/nativeMap";
@@ -122,7 +123,7 @@ function everyKeyThenGets(): Ran {
 	if (ran != null) return ran;
 	const mod = compiled(everyKey() + GETS);
 	resetNativeMapHostCalls();
-	const vm = execModule(mod, false);
+	const vm = execModule(mod, runtimeHostRoutines(), false);
 	if (vm.error != "") throw new Error(vm.error);
 	ran = { mod, hostCalls: nativeMapHostCalls() };
 	return ran!;
@@ -162,7 +163,7 @@ test "a Map call of a scalar key and value is a kernel at the call site, with no
 	assert !text.includes("CallDirect") && !text.includes("Call "), `ops still calls VM code:\n${text}`;
 	for (const name of namesOf(mod)) assert !((name.startsWith("Map_set") || name.startsWith("Map_get") || name.startsWith("Map_has")) && name.endsWith("int64_int64")), `${name} was compiled for a call the kernel serves`;
 	resetNativeMapHostCalls();
-	const vm = execModule(mod, false);
+	const vm = execModule(mod, runtimeHostRoutines(), false);
 	assert vm.error == "" && vm.output == "11 true\n", vm.error + vm.output;
 	assert nativeMapHostCalls() == 4, `${nativeMapHostCalls()} kernel calls for two sets, a get and a has`;
 }
@@ -171,14 +172,14 @@ test "a Map call of a string key keeps the std wrapper" {
 	const mod = compiled(STRING_OPS);
 	const names = namesOf(mod).join(",");
 	assert names.includes("Map_set") && names.includes("Map_get") && names.includes("Map_has"), names;
-	const vm = execModule(mod, false);
+	const vm = execModule(mod, runtimeHostRoutines(), false);
 	assert vm.error == "" && vm.output == "11 true\n", vm.error + vm.output;
 }
 
 test "a Map of a scalar key and a scalar value of each class finds, overwrites and misses through the native kernels" {
 	const mod = compiled(SELF_CHECK);
 	resetNativeMapHostCalls();
-	const vm = execModule(mod, false);
+	const vm = execModule(mod, runtimeHostRoutines(), false);
 	assert vm.error == "", vm.error;
 	assert vm.output == "0\n0\n0\n0\n0\n0\n0\n0\n", vm.output;
 	assert nativeMapHostCalls() > 0, "the native kernels were not reached";
@@ -187,7 +188,7 @@ test "a Map of a scalar key and a scalar value of each class finds, overwrites a
 test "a Map of each key and value class agrees with a model through insert, growth past capacity, overwrite, delete and reinsert" {
 	const mod = compiled(CHURN);
 	resetNativeMapHostCalls();
-	const vm = execModule(mod, false);
+	const vm = execModule(mod, runtimeHostRoutines(), false);
 	assert vm.error == "", vm.error;
 	assert vm.output == "0\n0\n0\n0\n0\n0\n0\n0\n", vm.output;
 	assert nativeMapHostCalls() > 5000, `${nativeMapHostCalls()} host calls: the kernels were not reached`;

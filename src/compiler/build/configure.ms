@@ -11,8 +11,8 @@ import { RaiserContext } from "../../raiser/context";
 import { RaiserValueKind } from "../../raiser/value";
 import { RaiserHostValue, RaiserHostFn, field, length, at, text, boxString, unboxString, unboxFloat } from "../../raiser/marshal";
 import { RaiserValue } from "../../raiser/value";
-import { storeHostIn, HostCapability, unrecordedHostCallCount } from "../../raiser/hostRegistry";
-import { ensureHostTableLoaded } from "../meta/hostTable";
+import { storeHostIn, HostCapability, HostRoutines, unrecordedHostCallCount } from "../../raiser/hostRegistry";
+import { createBuildSession, sessionRoutines } from "../buildSession";
 import { MODE_RELEASE, MODE_DANGER } from "../options";
 import { resolve, join, dirname, basename, isAbsolute } from "std/fs/path";
 import { exists, readFile, readFileBytes, readDir, realpath, rename, writeFileBytes } from "std/fs";
@@ -577,7 +577,7 @@ function configurerFiles(buildFile: string): { record: string; artifact: string 
 	return { record: join(dir, "configurer.json"), artifact: join(dir, "configurer.bin") };
 }
 
-function savedConfigurer(buildFile: string, raiser: CliOptions, loaded: string[]): RaiserModule | null {
+function savedConfigurer(buildFile: string, raiser: CliOptions, loaded: string[], routines: HostRoutines): RaiserModule | null {
 	const files = configurerFiles(buildFile);
 	if (!exists(files.record) || !exists(files.artifact)) return null;
 	const parsed = parseJson(try readFile(files.record) catch "");
@@ -592,7 +592,7 @@ function savedConfigurer(buildFile: string, raiser: CliOptions, loaded: string[]
 	if (!bytes.ok) return null;
 	const artifact: uint8[] = [];
 	for (let i = 0; i < bytes.value.length; i += 1) artifact.push(bytes.value[i]);
-	const module = loadRaiserArtifact(artifact, RAISER_RUNTIME_FINGERPRINT, definedValue(raiser.defines, "os"));
+	const module = loadRaiserArtifact(artifact, RAISER_RUNTIME_FINGERPRINT, definedValue(raiser.defines, "os"), routines);
 	if (!module.ok) return null;
 	for (const source of s.sources) loaded.push(source);
 	return module.value;
@@ -621,7 +621,8 @@ export function configure(buildFile: string, opts: CliOptions, loaded: string[] 
 	searchPrefixes = opts.graphSearchPrefixes;
 	globsListed = [];
 	exeRead = false;
-	const routines = ensureHostTableLoaded();
+	const session = createBuildSession(false);
+	const routines = sessionRoutines(session);
 	for (const h of HOST_FUNCTIONS) storeHostIn(routines, h.name, h.fn, h.capability, false);
 	setParserDefines(raiser.defines);
 	defer setParserDefines(opts.defines);
@@ -630,12 +631,12 @@ export function configure(buildFile: string, opts: CliOptions, loaded: string[] 
 		problems.push({ file: file == "" ? buildFile : file, line: e.line, message: e.message });
 	};
 	raiser.recoverable = true;
-	let compiled = savedConfigurer(buildFile, raiser, loaded);
+	let compiled = savedConfigurer(buildFile, raiser, loaded, routines);
 	if (compiled == null) {
 		const artifact: uint8[][] = [];
 		const unrecordedBefore = unrecordedHostCallCount();
 		try {
-			compiled = compileRaiser(buildFile, raiser, null, true, false, loaded, artifact);
+			compiled = compileRaiser(buildFile, raiser, session, true, false, loaded, artifact);
 		} catch (e) {
 			if (e.message != BUILD_STOPPED) problems.push({ file: buildFile, line: 0, message: `internal: ${e.message}` });
 		}
@@ -643,7 +644,7 @@ export function configure(buildFile: string, opts: CliOptions, loaded: string[] 
 		if (compiled != null && artifact.length == 1 && !foldsReadTheCommandLine) saveConfigurer(buildFile, raiser, loaded, artifact[0]);
 	}
 	if (compiled == null) return Result.err(problems);
-	const run = runRaiser(compiled, [buildFile], (line: string): void => { console.log(line); }, false, buildFile);
+	const run = runRaiser(compiled, [buildFile], (line: string): void => { console.log(line); }, false, buildFile, false, null, false, routines);
 	if (run.lastError != "") return Result.err([{ file: buildFile, line: 0, message: run.lastError }]);
 	const unused = unusedOptions(buildFile);
 	if (unused.length > 0) return Result.err(unused);

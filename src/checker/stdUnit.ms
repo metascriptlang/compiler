@@ -216,6 +216,7 @@ export const CHECKER_CONTEXT_FIELD_ROLES: { [K in keyof CheckerContext]-?: Field
 	preludeExports: encodedAs("row C"),
 	preludeModuleScopes: encodedAs("rows D/d"),
 	ownModules: encodedAs("row E"),
+	session: notWritten("the check session the module was checked for: a restored context serves whichever session restores it, and a compile-time run it starts uses its engine's own host table"),
 };
 
 export const SYMBOL_TABLE_FIELD_ROLES: { [K in keyof SymbolTable]-?: FieldRole } = {

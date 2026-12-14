@@ -53,8 +53,8 @@ import { RAISER_RUNTIME_FINGERPRINT } from "../raiser/fingerprint";
 import { takeRaiserCompileErrors } from "../codegen/raiser/context";
 import { collectNativeDemands, takeNativeDemands, bridgeSource, isProgramModule } from "../codegen/raiser/nativeBridge";
 import { loadBridgeLibrary } from "../raiser/nativeBridge";
-import { registerNetworkHosts } from "../raiser/hostTable";
-import { activeHostRoutines } from "../raiser/hostRegistry";
+import { registerNetworkHosts, runtimeHostRoutines } from "../raiser/hostTable";
+import { HostRoutines } from "../raiser/hostRegistry";
 import { createContext as createRaiserContext, load as raiserLoad, execute as raiserExecute, RaiserContext } from "../raiser/context";
 import { RaiserModule } from "../raiser/module";
 import { RaiserPrintSink } from "../raiser/marshal";
@@ -104,14 +104,14 @@ import { ResolverConfig, createDefaultConfig, Backend } from "../module/resolver
 import { readLockfile, entryName } from "./package/lockfile";
 import { SourceKind } from "./package/version";
 import { registrySrcPath, gitSrcPath, cacheRoot } from "./package/cache";
-import { BuildSession, CompileArena, BuildStatus, DirectiveHit, LowerClaims, RaiserUnitMemo, DispatchFamilyRead, createBuildSession, startSessionBuild, startSessionlessBuild, enterNameRoot, instancesFingerprint, instanceIsKeyable, hcrTypeLayouts, sameClaims, beginLoweringGeneration, readsGeneration } from "./buildSession";
+import { BuildSession, CompileArena, BuildStatus, DirectiveHit, LowerClaims, RaiserUnitMemo, DispatchFamilyRead, createBuildSession, sessionRoutines, startSessionBuild, startSessionlessBuild, enterNameRoot, instancesFingerprint, instanceIsKeyable, hcrTypeLayouts, sameClaims, beginLoweringGeneration, readsGeneration } from "./buildSession";
 import { dbAnalyzeLowered, dbLower, dbStoreLowered } from "./transam/index";
 import { logInferredCursors } from "../analyzer/cursors";
 import { cloneNodeKeepSem, cloneNodeKeepSemInto } from "../monomorphize/clone";
 import { DepsSection, defaultDepsSection, loadBuildConfig, targetMemoryMode } from "./buildConfig";
 import { evaluateComptimeBlocks } from "./meta/comptime";
 import { expandMacros } from "./meta/expand";
-import { ensureHostTableLoaded, closeHostChildren } from "./meta/hostTable";
+import { compileHostRoutines, closeHostChildren } from "./meta/hostTable";
 import { CliOptions, Target, CC_PREPARED, MODE_DANGER, MODE_RELEASE, MODE_DEBUG } from "./options";
 import { emitDeclarations, DeclarationModule } from "./declarations";
 import { callsWasmWrapper, wasmFunctionNames, wasmFunctionOf, withoutWasmFunctions } from "./wasmBoundary/placement";
@@ -8585,6 +8585,7 @@ interface RaiserUnits {
 	exported: ExportedSymInfo[];
 	clonedFrom: HashMap<Symbol, Symbol>;
 	reuse: RaiserReuse | null;
+	routines: HostRoutines;   // the host routine table the lowered code calls
 	restore: () => void;   // puts back the state the check left, which the lowering and codegen of these units wrote a copy of
 }
 
@@ -8820,6 +8821,7 @@ function lowerRaiserUnits(filePath: string, opts: CliOptions, session: BuildSess
 		enterNameRoot(session, moduleNameProjectRoot(opts.system, filePath, opts.projectRoot));
 		startSessionBuild(session);
 	} else startSessionlessBuild();
+	const routines = session != null ? sessionRoutines(session) : compileHostRoutines(opts.system);
 	const config = buildResolverConfig(Target.Raiser, opts, loaded);
 	const fCheck = flowStart();
 	const graph = loadAndCheckGraph(filePath, config, opts, hostTargetInfo(), GcMode.Drc, session != null ? session.check : null);
@@ -8886,7 +8888,7 @@ function lowerRaiserUnits(filePath: string, opts: CliOptions, session: BuildSess
 		const unitPrograms: Node[] = [];
 		for (let i = 0; i < unitPaths.length; i += 1) unitPrograms.push(kept == null || (reuse != null && reuse.clean[i]) ? checkedPrograms[i] : relowered(i as int32));
 		const moved: string[] = [];
-		const units = lowerRaiserUnitsOnce(graph, opts, exportRoutines, entryCanonical, config.stdPath, reloadable, unitPaths, unitPrograms, unitCtxs, kept != null, reuse, byOwner, moved, session != null ? session.check : null, relowered);
+		const units = lowerRaiserUnitsOnce(graph, opts, exportRoutines, entryCanonical, config.stdPath, reloadable, unitPaths, unitPrograms, unitCtxs, kept != null, reuse, byOwner, moved, session != null ? session.check : null, relowered, routines);
 		if (moved.length == 0) return units;
 		flowTally("r.moved", moved.length);
 		units.restore();
@@ -8894,18 +8896,17 @@ function lowerRaiserUnits(filePath: string, opts: CliOptions, session: BuildSess
 	}
 }
 
-function lowerRaiserUnitsOnce(graph: ModuleGraph, opts: CliOptions, exportRoutines: boolean, entryCanonical: string, stdPath: string, reloadable: string[], unitPaths: string[], unitPrograms: Node[], unitCtxs: CheckerContext[], kept: boolean, reuse: RaiserReuse | null, byOwner: HashMap<string, Node[]> | null, moved: string[], check: CheckSession | null, relowered: (i: int32) => Node): RaiserUnits {
+function lowerRaiserUnitsOnce(graph: ModuleGraph, opts: CliOptions, exportRoutines: boolean, entryCanonical: string, stdPath: string, reloadable: string[], unitPaths: string[], unitPrograms: Node[], unitCtxs: CheckerContext[], kept: boolean, reuse: RaiserReuse | null, byOwner: HashMap<string, Node[]> | null, moved: string[], check: CheckSession | null, relowered: (i: int32) => Node, routines: HostRoutines): RaiserUnits {
 	const restore = lowerFromCheck(unitCtxs, kept, reuse != null ? reuse.session.lowering : null);
 	try {
 		const writeTables = createWriteSummaries(createRoutineDecls(), [], graph.dispatchRegistry);
 		const liftTables = createWriteSummaries(createRoutineDecls(), [], graph.dispatchRegistry);
 		liftTables.unloweredWritesAnything = true;
-		ensureHostTableLoaded();
-		const inlining = new CallInlining(reloadable);
+		const inlining = new CallInlining(reloadable, routines);
 		inlining.keepsCarriedBodies = opts.viaChunks;
 		const lowered: Node[] = [];
 		const fLower = flowStart();
-		const relowering = (): RaiserUnits => ({ graph, modules: [], unitPaths, unitCtxs, plan: new DynamicModulePlan(), exported: [], clonedFrom: new HashMap<Symbol, Symbol>(), reuse, restore });
+		const relowering = (): RaiserUnits => ({ graph, modules: [], unitPaths, unitCtxs, plan: new DynamicModulePlan(), exported: [], clonedFrom: new HashMap<Symbol, Symbol>(), reuse, routines, restore });
 		if (reuse != null) for (let i = 0; i < unitPaths.length; i += 1) if (!reuse.clean[i]) reuse.lowered[i] = null;
 		for (let i = 0; i < unitPrograms.length; i += 1) {
 			stopIfRequested(check);
@@ -9039,13 +9040,9 @@ function lowerRaiserUnitsOnce(graph: ModuleGraph, opts: CliOptions, exportRoutin
 			for (let i = 0; i < unitPaths.length; i += 1) if (reuse.clean[i] && !readsHold(reuse, reuse.memos[i]!, true)) moved.push(unitPaths[i]);
 			if (moved.length > 0) return relowering();
 		}
-		// Before bytecodegen: the coverage check inside generateRaiserProject
-		// resolves every extern's bridge at the call site, and execution dispatches
-		// through the same registry — load it first or both see an empty table.
-		ensureHostTableLoaded();
 		const clonedFrom = new HashMap<Symbol, Symbol>();
 		for (const [clone, contract] of writeTables.cloneContracts) clonedFrom.set(clone, contract.fn);
-		return { graph, modules, unitPaths, unitCtxs, plan: planDynamicModules(graph, entryCanonical, unitPaths, stdPath), exported: exportRoutines ? entryExports(unitCtxs, unitPaths, entryCanonical) : [], clonedFrom, reuse, restore };
+		return { graph, modules, unitPaths, unitCtxs, plan: planDynamicModules(graph, entryCanonical, unitPaths, stdPath), exported: exportRoutines ? entryExports(unitCtxs, unitPaths, entryCanonical) : [], clonedFrom, reuse, routines, restore };
 	} catch (e) {
 		dropReusedOps();
 		restore();
@@ -9117,7 +9114,7 @@ export function compileRaiserChunks(filePath: string, opts: CliOptions, session:
 	opts.viaChunks = true;
 	const units = lowerRaiserUnits(filePath, opts, session, exportRoutines, loaded);
 	try {
-		const built = generateRaiserChunks(units.modules, units.graph.dispatchRegistry, units.clonedFrom, units.plan, units.exported, exportRoutines, raiserChunkReuse(units));
+		const built = generateRaiserChunks(units.modules, units.graph.dispatchRegistry, units.routines, units.clonedFrom, units.plan, units.exported, exportRoutines, raiserChunkReuse(units));
 		const fKeep = flowStart();
 		keepRaiserUnits(units, built);
 		flowStop("r.keep", fKeep);
@@ -9142,7 +9139,7 @@ export function compileRaiser(filePath: string, opts: CliOptions, session: Build
 	let queued: CheckerError[] = [];
 	try {
 		if (opts.viaChunks) {
-			const built = generateRaiserChunks(modules, graph.dispatchRegistry, units.clonedFrom, plan, exported, exportRoutines, raiserChunkReuse(units));
+			const built = generateRaiserChunks(modules, graph.dispatchRegistry, units.routines, units.clonedFrom, plan, exported, exportRoutines, raiserChunkReuse(units));
 			keepRaiserUnits(units, built);
 			collectNativeDemands(false);
 			dumpRaiserChunks(built.set);
@@ -9151,9 +9148,9 @@ export function compileRaiser(filePath: string, opts: CliOptions, session: Build
 			demands = linked.nativeDemands;
 			queued = linked.diagnostics;
 			for (const e of takeRaiserCompileErrors()) queued.push(e);
-			if (opts.viaArtifact && !queued.some((e: CheckerError): boolean => e.fatal)) raiserMod = throughArtifact(built.set, opts, demands.length == 0 ? savedArtifact : null);
+			if (opts.viaArtifact && !queued.some((e: CheckerError): boolean => e.fatal)) raiserMod = throughArtifact(built.set, opts, units.routines, demands.length == 0 ? savedArtifact : null);
 		} else {
-			raiserMod = generateRaiserProject(modules, graph.dispatchRegistry, plan, exported, exportRoutines);
+			raiserMod = generateRaiserProject(modules, graph.dispatchRegistry, units.routines, plan, exported, exportRoutines);
 			collectNativeDemands(false);
 			demands = takeNativeDemands();
 			queued = takeRaiserCompileErrors();
@@ -9177,7 +9174,7 @@ export function compileRaiser(filePath: string, opts: CliOptions, session: Build
 }
 
 // --via-artifact: the module the run gets is the one the saved bytes load back as.
-function throughArtifact(set: RaiserChunkSet, opts: CliOptions, savedArtifact: uint8[][] | null): RaiserModule {
+function throughArtifact(set: RaiserChunkSet, opts: CliOptions, routines: HostRoutines, savedArtifact: uint8[][] | null): RaiserModule {
 	const os = definedValue(opts.defines, "os");
 	const bytes = encodeRaiserArtifact(set, RAISER_RUNTIME_FINGERPRINT, os, defineIdentity(opts.defines));
 	if (savedArtifact != null) savedArtifact.push(bytes);
@@ -9186,7 +9183,7 @@ function throughArtifact(set: RaiserChunkSet, opts: CliOptions, savedArtifact: u
 		const written = writeFileBytes(dump, bytes);
 		if (!written.ok) throw new Error(`cannot write the artifact to ${dump}: ${written.error.message}`);
 	}
-	const loaded = loadRaiserArtifact(bytes, RAISER_RUNTIME_FINGERPRINT, os);
+	const loaded = loadRaiserArtifact(bytes, RAISER_RUNTIME_FINGERPRINT, os, routines);
 	if (!loaded.ok) throw new Error(`internal: the saved program does not load: ${loaded.error.message}`);
 	return loaded.value;
 }
@@ -9325,8 +9322,8 @@ function linkStorable(opts: CliOptions, outBinary: string, hcr: boolean): boolea
 	return pdbLinkArg(opts.mode, opts.targetOs, opts.ccCompiler, outBinary) == "" && dsymutilArgv(opts.mode, opts.targetOs, opts.ccCompiler, "", outBinary).length == 0;
 }
 
-export function runRaiser(mod: RaiserModule, programArgv: string[], printSink: RaiserPrintSink, auditLedger: boolean = true, restrictedSource: string = "", hostTurns: boolean = false, selfCommand: string[] | null = null, sinkOnly: boolean = false): RaiserContext {
-	const ctx = createRaiserContext(false);
+export function runRaiser(mod: RaiserModule, programArgv: string[], printSink: RaiserPrintSink, auditLedger: boolean = true, restrictedSource: string = "", hostTurns: boolean = false, selfCommand: string[] | null = null, sinkOnly: boolean = false, routines: HostRoutines = runtimeHostRoutines()): RaiserContext {
+	const ctx = createRaiserContext(routines, false);
 	ctx.sinkOnly = sinkOnly;
 	ctx.auditLedger = auditLedger;
 	ctx.hostTurns = hostTurns;
@@ -9336,7 +9333,7 @@ export function runRaiser(mod: RaiserModule, programArgv: string[], printSink: R
 	ctx.printSink = printSink;
 	raiserLoad(ctx, mod);
 	raiserExecute(ctx);
-	closeHostChildren(activeHostRoutines());
+	closeHostChildren(routines);
 	return ctx;
 }
 
@@ -9362,12 +9359,13 @@ function raiserSelfCommand(opts: CliOptions, filePath: string, commandSpec: stri
 export function cmdRunRaiser(filePath: string, opts: CliOptions, argv0: string = "", commandSpec: string = ""): void {
 	const t0 = performance.now();
 	registerNetworkHosts();
-	const raiserMod = compileRaiser(filePath, opts, null, false, true);
+	const session = createBuildSession(false);
+	const raiserMod = compileRaiser(filePath, opts, session, false, true);
 	if (opts.showTime) printTiming("compiled", t0);
 
 	const programArgv: string[] = [argv0 != "" ? argv0 : filePath];
 	for (const a of opts.extraArgs) programArgv.push(a);
-	const ctx = runRaiser(raiserMod, programArgv, (text: string): void => { console.log(text); }, opts.mode != MODE_DANGER, "", false, raiserSelfCommand(opts, filePath, commandSpec));
+	const ctx = runRaiser(raiserMod, programArgv, (text: string): void => { console.log(text); }, opts.mode != MODE_DANGER, "", false, raiserSelfCommand(opts, filePath, commandSpec), false, sessionRoutines(session));
 
 	if (ctx.lastError != "") {
 		const vm = ctx.vm;

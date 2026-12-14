@@ -2,6 +2,7 @@
 // Reference parallel implementation
 
 import { platform } from "std/process";
+import { HostRoutines, createHostRoutines } from "../raiser/hostRegistry";
 import { Node, NodeKind, VariableDeclData, Symbol, ClassDeclData, Type, TypeKind } from "../ast/node";
 import { CheckerContext, Severity, GcMode, ExportRegistry, collectExports, isStaticExtensionSym, moduleItemId, findExportedSymbol, extensionsOf } from "./context";
 import { forEachChild } from "../ast/visitor";
@@ -47,9 +48,10 @@ export class CheckSession {
 	vmOnlyReferences: HashMap<string, KeptReferences>;
 	stopRequested: (() => boolean) | null;  // the host's stop request, read at each module boundary of a build
 	stopped: boolean;                   // the last build ended at that request, so the next one adds to rechecked and heldChanged
+	routines: HostRoutines;             // the host routine table this session's compiles and compile-time runs call
 }
 
-export function createCheckSession(keep: boolean): CheckSession {
+export function createCheckSession(keep: boolean, routines: HostRoutines = createHostRoutines()): CheckSession {
 	return {
 		keep,
 		db: null,
@@ -66,6 +68,7 @@ export function createCheckSession(keep: boolean): CheckSession {
 		vmOnlyReferences: new HashMap<string, KeptReferences>(),
 		stopRequested: null,
 		stopped: false,
+		routines,
 	};
 }
 
@@ -186,6 +189,7 @@ export function checkModuleGraph(graph: ModuleGraph, stdPath: string, backendExt
 	noteGraphCheck();
 	const kept: TransAmDb | null = session != null ? session.db : null;
 	const db = kept != null ? kept : createTransAmDb(session != null && session.keep);
+	db.session = session;
 	graph.dispatchRegistry = db.dispatchRegistry;
 	const _tpre0 = performance.now();
 	const resolverConfig = config != null ? config : createDefaultConfig(backendOfExtension(backendExt), stdPath);

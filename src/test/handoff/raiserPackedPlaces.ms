@@ -287,7 +287,7 @@ test "raiserPackedPlaces: scalar local and result defaults retain retargeting" {
 	emitRet(s, target);
 	emitImplicitReturn(s);
 	assert s.code.length == 2 && s.code[1].op == RaiserOpcode.Ret;
-	const vm = execModule(createRaiserModule("scalarDefault", [built(s)], 0));
+	const vm = execModule(createRaiserModule("scalarDefault", [built(s)], 0), null);
 	assert vm.error == "", vm.error;
 	assert vm.exitValue.intVal == 37;
 }
@@ -303,7 +303,7 @@ test "raiserPackedPlaces: packed result landing does not retarget a scalar produ
 	landResult(s, target, 0, value, target, block(1));
 	assert s.code.length == 2;
 	emitRet(s, target);
-	const vm = execModule(createRaiserModule("oneWordLanding", [built(s)], 0));
+	const vm = execModule(createRaiserModule("oneWordLanding", [built(s)], 0), null);
 	assert vm.error == "", vm.error;
 	assert vm.exitValue.intVal == 41;
 }
@@ -318,7 +318,7 @@ test "raiserPackedPlaces: overlapping result landing copies every word both ways
 		landResult(s, target, 0, base, source, block(4));
 		assert s.code[s.code.length - 1].op == RaiserOpcode.MoveN;
 		emitInst(s, raiserABC(RaiserOpcode.Halt, 0, 0, 0));
-		const vm = execModule(createRaiserModule("overlapLanding", [built(s)], 0));
+		const vm = execModule(createRaiserModule("overlapLanding", [built(s)], 0), null);
 		assert vm.error == "", vm.error;
 		for (let i = 0; i < 4; i += 1) {
 			assert vm.regs.slots[target + i] == i + (backwards ? 11 : 10);
@@ -367,7 +367,7 @@ test "raiserPackedPlaces: block return survives finally temporary reuse" {
 	const entry = createRaiserFunction("entry", [call,
 		raiserABC(RaiserOpcode.Halt, 0, 0, 0)], [], 0, 0, 3,
 		[RaiserRegClass.Word, RaiserRegClass.Word, RaiserRegClass.Word]);
-	const vm = execModule(createRaiserModule("finallyPacked", [entry, callee], 0));
+	const vm = execModule(createRaiserModule("finallyPacked", [entry, callee], 0), null);
 	assert vm.error == "", vm.error;
 	for (let i = 0; i < 3; i += 1) assert vm.regs.slots[i] == i + 70;
 }

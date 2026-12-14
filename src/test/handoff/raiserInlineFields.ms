@@ -4,6 +4,7 @@ import { RaiserModule, RaiserFunction } from "../../raiser/module";
 import { RaiserOpcode, isSlotLoad, isSlotStore } from "../../raiser/bytecode";
 import { disasmFunc } from "../../raiser/disasm";
 import { execModule } from "../../raiser/vm";
+import { runtimeHostRoutines } from "../../raiser/hostTable";
 import { mkdirExclusive, removeAll, writeFile } from "std/fs";
 import { tmpDir } from "std/os";
 
@@ -141,7 +142,7 @@ console.log(\`\${viaFinally.edge.at.z} \${kept} \${l.name} \${l.edge.at.y}\`);
 
 function ranOutput(source: string): string {
 	try {
-		const vm = execModule(compiled(source), false);
+		const vm = execModule(compiled(source), runtimeHostRoutines(), false);
 		return `${vm.error}|${vm.output.trim()}`;
 	} catch (e) {
 		return e.message;
@@ -222,7 +223,7 @@ test "a part of a nested scalar struct field of a class is one slot opcode at th
 }
 
 test "a scalar struct field of a generic class instance is stored by its constructor, a method, an assignment and a decoded value, and read back" {
-	const vm = execModule(compiled(GENERIC), false);
+	const vm = execModule(compiled(GENERIC), runtimeHostRoutines(), false);
 	assert vm.error == "" && vm.output.trim() == "1 4 7 2.5 7 1.5", `${vm.error}\n${vm.output}`;
 }
 
@@ -254,6 +255,6 @@ test "a part of a struct with a string part in a class field is one slot opcode 
 }
 
 test "a struct with a string part read from a class field into a local and passed by value runs and leaves no string uncounted" {
-	const vm = execModule(compiled(COUNTED), false);
+	const vm = execModule(compiled(COUNTED), runtimeHostRoutines(), false);
 	assert vm.error == "" && vm.output.trim() == "20 10 6 8 pp6", `${vm.error}\n${vm.output}`;
 }

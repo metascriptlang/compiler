@@ -74,7 +74,7 @@ import { CallInlining, lowerCallInline } from "./lowering/iterInline";
 import { flowAddMs } from "../compiler/flows";
 import { collectFacts } from "./moduleFacts";
 
-export function transformForRaiser(program: Node, checkerCtx: CheckerContext, placed: boolean = false, namesEnums: boolean = true, liftTables: WriteSummaries | null = null, rangeChecks: boolean = true, inlining: CallInlining = new CallInlining([])): Node {
+export function transformForRaiser(program: Node, checkerCtx: CheckerContext, placed: boolean = false, namesEnums: boolean = true, liftTables: WriteSummaries | null = null, rangeChecks: boolean = true, inlining: CallInlining = new CallInlining([], null)): Node {
 	const outer = enterCompilerFuncs(checkerCtx.compilerFuncs, checkerCtx.table.identCache);
 	try {
 		const ctx = createTransformContextWithChecker(checkerCtx);

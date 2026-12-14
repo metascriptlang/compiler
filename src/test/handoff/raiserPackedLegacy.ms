@@ -49,7 +49,7 @@ function run(s: RaiserCompState): RaiserVM {
 	const f = createRaiserFunction("packedLegacy", s.code, s.constants,
 		0, 0, s.regClasses.length, s.regClasses);
 	f.classTypes = s.classTypes;
-	return execModule(createRaiserModule("packedLegacy", [f], 0));
+	return execModule(createRaiserModule("packedLegacy", [f], 0), null);
 }
 
 function value(s: RaiserCompState, v: RaiserValue): int32 {

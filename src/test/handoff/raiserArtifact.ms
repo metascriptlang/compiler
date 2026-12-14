@@ -88,7 +88,7 @@ function sameBytes(a: uint8[], b: uint8[]): boolean {
 }
 
 function refusal(bytes: uint8[], fingerprint: string = RAISER_RUNTIME_FINGERPRINT): string {
-	const loaded = loadRaiserArtifact(bytes, fingerprint, RAISER_RUNTIME_OS);
+	const loaded = loadRaiserArtifact(bytes, fingerprint, RAISER_RUNTIME_OS, null);
 	return loaded.ok ? "" : loaded.error.message;
 }
 
@@ -97,7 +97,7 @@ test "a saved program loads back and prints what the direct compile prints" {
 	const dir = project(MAIN);
 	try {
 		const direct = printed(compileRaiser(`${dir}/main.ms`, newCliOptions()));
-		const loaded = loadRaiserArtifact(saved(dir), RAISER_RUNTIME_FINGERPRINT, RAISER_RUNTIME_OS);
+		const loaded = loadRaiserArtifact(saved(dir), RAISER_RUNTIME_FINGERPRINT, RAISER_RUNTIME_OS, null);
 		assert loaded.ok, loaded.ok ? "" : loaded.error.message;
 		const back = printed(loaded.value);
 		assert back == direct, `direct:\n${direct}loaded:\n${back}`;
@@ -114,7 +114,7 @@ test "the bytes are the same from two fresh compiles, and saving what loaded giv
 		const first = saved(dir);
 		const second = saved(dir);
 		assert sameBytes(first, second);
-		const read = readRaiserArtifact(first, RAISER_RUNTIME_FINGERPRINT, RAISER_RUNTIME_OS);
+		const read = readRaiserArtifact(first, RAISER_RUNTIME_FINGERPRINT, RAISER_RUNTIME_OS, null);
 		assert read.ok, read.ok ? "" : read.error.message;
 		assert sameBytes(encodeRaiserArtifact(read.value, RAISER_RUNTIME_FINGERPRINT, RAISER_RUNTIME_OS, ""), first);
 	} finally {
@@ -166,7 +166,7 @@ test "every checked operand out of its range is refused at load" {
 	const dir = project(MAIN);
 	try {
 		const bytes = saved(dir);
-		const read = readRaiserArtifact(bytes, RAISER_RUNTIME_FINGERPRINT, RAISER_RUNTIME_OS);
+		const read = readRaiserArtifact(bytes, RAISER_RUNTIME_FINGERPRINT, RAISER_RUNTIME_OS, null);
 		assert read.ok;
 		const set: RaiserChunkSet = read.value;
 		const all = set.chunks.slice(0);

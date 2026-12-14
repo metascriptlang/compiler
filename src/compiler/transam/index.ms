@@ -16,6 +16,7 @@ import { TaAbsentProbes, createAbsentProbes, enterCheckProbes, leaveCheckProbes,
 import { ResolverConfig, createDefaultConfig, resolveImportWithConfig, Backend, backendName } from "../../module/resolver";
 import { parseAsBuildOf, getParserDefines, setParserDefines } from "../../parser/context";
 import { CheckerContext, CheckerError, CancelCtx, createContext, createContextWithCache, nextDisamb, extensionsOf, isCancelled } from "../../checker/context";
+import { CheckSession } from "../../checker/orchestrator";
 import { lookupLocal, lookupSymbol, defineSymbolAs, builtinKindName, openScope, ScopeKind, forgetImmutableModuleConst, markImmutableModuleConst } from "../../checker/symbol";
 import { intrinsicBuiltins } from "../../checker/decoratorHelpers";
 import {
@@ -194,6 +195,7 @@ export class TransAmDb {
 	stdPath: string;
 	resolverConfig: ResolverConfig;
 	preludeCtx: CheckerContext | null;
+	session: CheckSession | null;              // the check session whose compiles this database serves; each context it makes reaches it
 	absent: TaAbsentProbes;
 	externalReads: TaExternalReads;            // files a compile-time evaluation read, re-read at every bind
 	externalValues: TaExternalReads;
@@ -288,6 +290,7 @@ export function createTransAmDb(kept: boolean = true): TransAmDb {
 		resolverConfig: createDefaultConfig(Backend.C, ""),
 		identityProvider: createFileSystemProvider(),
 		preludeCtx: null,
+		session: null,
 		absent: createAbsentProbes(),
 		externalReads: createExternalReads(),
 		externalValues: createExternalReads(),
@@ -1338,6 +1341,7 @@ function createTempCollectContext(db: TransAmDb, modulePath: string): CheckerCon
 	if (prelude.preludeModuleScopes.has(modulePath)) return preludeModuleCollectContext(db, prelude, modulePath);
 	const ctx = createContextWithCache(prelude.table.identCache, db.dispatchRegistry);
 	ctx.modulePath = modulePath;
+	ctx.session = db.session;
 	openModuleScope(ctx, prelude, globalImportsLayer(db, checkGlobalImports(db, modulePath, [])));
 	return ctx;
 }
@@ -1347,6 +1351,7 @@ function createTempCollectContext(db: TransAmDb, modulePath: string): CheckerCon
 function preludeModuleCollectContext(db: TransAmDb, prelude: CheckerContext, modulePath: string): CheckerContext {
 	const ctx = createContext(db.dispatchRegistry);
 	ctx.modulePath = modulePath;
+	ctx.session = db.session;
 	for (const kind of intrinsicBuiltins) {
 		const name = builtinKindName(kind);
 		const sym = lookupSymbol(prelude.table, name);
@@ -1588,7 +1593,9 @@ function dbBindModule(db: TransAmDb, filePath: string, program: Node, imports: I
 			adoption.decls,
 			(stmt: Node): void => adoptStmt(adoption, stmt),
 			true,
-			globalImportsLayer(db, globals)
+			globalImportsLayer(db, globals),
+			null,
+			db.session,
 		);
 	} finally {
 		leaveModuleOwner(owner);

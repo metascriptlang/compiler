@@ -13,6 +13,7 @@ import { RaiserCopyPlan } from "../../raiser/valueCopy";
 import { RaiserInlineSite, RaiserFunction, createRaiserFunction, adoptClassTypes } from "../../raiser/module";
 import { CHUNK_IMPORT_BASE, RaiserFunctionSource, classIdOf } from "../../raiser/chunk";
 import { CheckerError, Severity, DispatchRegistry, createDispatchRegistry } from "../../checker/context";
+import { HostRoutines } from "../../raiser/hostRegistry";
 import { placedCtorBody, placedInstanceOf, placedInstances } from "../../checker/instantiate";
 import { ctorBodyPosition } from "../../checker/ctorRoutine";
 import { raiserRefusal, stdModuleName, tiersDeclaring } from "../../module/tiers";
@@ -131,10 +132,11 @@ export interface RaiserFuncMap {
 	ctorIndices: HashMap<Symbol, int32>;
 	initIndices: HashMap<Symbol, int32>;
 	packed: HashMap<int32, RaiserPackedRoutine>;
+	routines: HostRoutines | null;  // the host routine table the compiled code calls into
 }
 
-export function createFuncMap(dispatchRegistry: DispatchRegistry = createDispatchRegistry()): RaiserFuncMap {
-	return { dispatchRegistry, symbolIndices: new HashMap<Symbol, int32>(), ctorIndices: new HashMap<Symbol, int32>(), initIndices: new HashMap<Symbol, int32>(), packed: new HashMap<int32, RaiserPackedRoutine>() };
+export function createFuncMap(dispatchRegistry: DispatchRegistry, routines: HostRoutines | null): RaiserFuncMap {
+	return { dispatchRegistry, symbolIndices: new HashMap<Symbol, int32>(), ctorIndices: new HashMap<Symbol, int32>(), initIndices: new HashMap<Symbol, int32>(), packed: new HashMap<int32, RaiserPackedRoutine>(), routines };
 }
 
 export interface RaiserGlobalEntry {
@@ -209,7 +211,7 @@ export function createCompState(): RaiserCompState {
 	const loopItems: RaiserLoopInfo[] = [];
 	const loopStack: RaiserLoopStack = { items: loopItems };
 	return { code, constants, nextReg: 0, regClasses: [], layouts: createVmLayouts(), legacyRoots: new HashSet<Symbol>(), countedLocals: new HashSet<Symbol>(), resultType: null, resultShape: null, lentParam: null, locals, loopStack,
-		funcMap: createFuncMap(), copyTypes: [], copyPlans: [], classTypes: [], globals: { items: [] }, receiverReg: -1, hookMovedAt: -1, hookMovedReg: -1, moveTempAt: -1, moveTempReg: -1, moveTempSource: null, packedMoveAt: -1, packedMoveSource: null, tries: [], cellNodes: [], cellRegs: [], loopReadNodes: [], loopReadRegs: [], argSlices: [], argViews: [], site: 0, inlineSites: [], siteIds: new HashMap<InlineFrame, int32>(), defaultResult: -1, routineRefs: [], hostSignatures: [], refusalMark: _refusalsQueued, nilDyn: -1, nilRef: -1, effectAssign: null };
+		funcMap: createFuncMap(createDispatchRegistry(), null), copyTypes: [], copyPlans: [], classTypes: [], globals: { items: [] }, receiverReg: -1, hookMovedAt: -1, hookMovedReg: -1, moveTempAt: -1, moveTempReg: -1, moveTempSource: null, packedMoveAt: -1, packedMoveSource: null, tries: [], cellNodes: [], cellRegs: [], loopReadNodes: [], loopReadRegs: [], argSlices: [], argViews: [], site: 0, inlineSites: [], siteIds: new HashMap<InlineFrame, int32>(), defaultResult: -1, routineRefs: [], hostSignatures: [], refusalMark: _refusalsQueued, nilDyn: -1, nilRef: -1, effectAssign: null };
 }
 
 export function enterSite(s: RaiserCompState, node: Node): void {

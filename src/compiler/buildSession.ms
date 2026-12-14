@@ -35,6 +35,8 @@ import { HeldBody } from "../raiser/artifact";
 import { RaiserFunctionNote, ChunkDeclRows } from "../codegen/raiser/chunks";
 import { CheckedDecl } from "../transform/context";
 import { PublishedOffers } from "../transform/lowering/iterInline";
+import { HostRoutines, createHostRoutines } from "../raiser/hostRegistry";
+import { loadCompileHosts } from "./meta/hostTable";
 
 export enum BuildStatus {
 	Built,
@@ -238,12 +240,12 @@ export class BuildSession {
 	nameRoot: string; // the project root its builds spelled module names from, "" before the first
 }
 
-export function createBuildSession(keep: boolean): BuildSession {
+export function createBuildSession(keep: boolean, routines: HostRoutines = createHostRoutines()): BuildSession {
 	return {
 		keep,
 		arena: new CompileArena(),
 		lowering: null,
-		check: createCheckSession(keep),
+		check: createCheckSession(keep, routines),
 		lowerFingerprints: new HashMap<string, string>(),
 		lowerDiagnostics: new HashMap<string, ModuleError[]>(),
 		lowerClaims: new HashMap<string, LowerClaims>(),
@@ -273,6 +275,12 @@ export function createBuildSession(keep: boolean): BuildSession {
 		setAside: null,
 		nameRoot: "",
 	};
+}
+
+// The session's host routine table, with the runtime and compile-time bridges in it.
+export function sessionRoutines(session: BuildSession): HostRoutines {
+	loadCompileHosts(session.check.routines);
+	return session.check.routines;
 }
 
 export class BuildState {

@@ -8,8 +8,8 @@ import { RaiserPrintSink } from "../raiser/marshal";
 import { RaiserRegistry, registryOf, runningTables, changedCalls, commitLink, rollbackLink } from "../raiser/registry";
 import { RaiserVM, RaiserModuleStatus, vmCallHeld, vmReleaseRun } from "../raiser/vm";
 import { RAISER_RUNTIME_FINGERPRINT, RAISER_RUNTIME_OS } from "../raiser/fingerprint";
-import { runtimeHostsActive, closeHostChildren } from "../raiser/hostTable";
-import { activeHostRoutines } from "../raiser/hostRegistry";
+import { closeHostChildren } from "../raiser/hostTable";
+import { HostRoutines } from "../raiser/hostRegistry";
 
 export { LoadError, LoadErrorKind, LoadedArtifact } from "../raiser/artifact";
 
@@ -40,7 +40,7 @@ export function loadsPrograms(): boolean {
 }
 
 // `print` takes each line the program prints; the VM keeps none of them.
-function runRead(read: Result<LoadedArtifact, LoadError>, argv: string[], print: RaiserPrintSink): Result<LoadedRun, LoadError> {
+function runRead(read: Result<LoadedArtifact, LoadError>, argv: string[], print: RaiserPrintSink, routines: HostRoutines): Result<LoadedRun, LoadError> {
 	if (!read.ok) return Result.err(read.error);
 	let ls: RaiserChunkLink | null = null;
 	try {
@@ -48,47 +48,46 @@ function runRead(read: Result<LoadedArtifact, LoadError>, argv: string[], print:
 	} catch (e) {
 		return Result.err({ kind: LoadErrorKind.Malformed, message: `the chunks do not link: ${e.message}` });
 	}
-	return Result.ok(started(ls!.module, registryOf(ls!, read.value), argv, print));
+	return Result.ok(started(ls!.module, registryOf(ls!, read.value), argv, print, routines));
 }
 
-function started(mod: RaiserModule, reg: RaiserRegistry, argv: string[], print: RaiserPrintSink): LoadedRun {
-	const ctx = createContext(false);
+function started(mod: RaiserModule, reg: RaiserRegistry, argv: string[], print: RaiserPrintSink, routines: HostRoutines): LoadedRun {
+	const ctx = createContext(routines, false);
 	ctx.programArgv = argv;
 	ctx.hostTurns = true;
 	ctx.printSink = print;
 	ctx.sinkOnly = true;
 	load(ctx, mod);
 	execute(ctx);
-	closeHostChildren(activeHostRoutines());
+	closeHostChildren(routines);
 	if (ctx.vm != null) reg.vms.push(ctx.vm!);
 	return { run: ctx, artifact: reg.artifact, registry: reg };
 }
 
 function refusedHere(): LoadError | null {
 	if (!loadsPrograms()) return { kind: LoadErrorKind.DangerBuild, message: "this runtime is a --danger build, which loads no saved program" };
-	runtimeHostsActive();
 	return null;
 }
 
-export function runSavedProgram(bytes: uint8[], argv: string[], print: RaiserPrintSink): Result<LoadedRun, LoadError> {
+export function runSavedProgram(bytes: uint8[], argv: string[], print: RaiserPrintSink, routines: HostRoutines): Result<LoadedRun, LoadError> {
 	const refused = refusedHere();
 	if (refused != null) return Result.err(refused!);
-	return runRead(readArtifactOver(bytes, RAISER_RUNTIME_FINGERPRINT, runtimeOs, null), argv, print);
+	return runRead(readArtifactOver(bytes, RAISER_RUNTIME_FINGERPRINT, runtimeOs, null, routines), argv, print, routines);
 }
 
 // A changed program for `running` in a fresh VM: only the chunks it changed are read and checked, and its module bodies run anew.
-export function rerunSavedProgram(bytes: uint8[], argv: string[], running: LoadedArtifact, print: RaiserPrintSink): Result<LoadedRun, LoadError> {
+export function rerunSavedProgram(bytes: uint8[], argv: string[], running: LoadedArtifact, print: RaiserPrintSink, routines: HostRoutines): Result<LoadedRun, LoadError> {
 	const refused = refusedHere();
 	if (refused != null) return Result.err(refused!);
-	return runRead(reloadRaiserArtifact(bytes, RAISER_RUNTIME_FINGERPRINT, runtimeOs, running), argv, print);
+	return runRead(reloadRaiserArtifact(bytes, RAISER_RUNTIME_FINGERPRINT, runtimeOs, running, routines), argv, print, routines);
 }
 
-export function spawnSavedRun(from: LoadedRun, argv: string[], print: RaiserPrintSink): Result<LoadedRun, LoadError> {
+export function spawnSavedRun(from: LoadedRun, argv: string[], print: RaiserPrintSink, routines: HostRoutines): Result<LoadedRun, LoadError> {
 	const refused = refusedHere();
 	if (refused != null) return Result.err(refused!);
 	const vm = from.run.vm;
 	if (vm == null || !from.registry.vms.includes(vm!)) return Result.err({ kind: LoadErrorKind.Init, message: "the program has no running VM to share" });
-	return Result.ok(started(vm!.mod, from.registry, argv, print));
+	return Result.ok(started(vm!.mod, from.registry, argv, print, routines));
 }
 
 export function leaveSavedProgram(reg: RaiserRegistry, run: RaiserContext): void {
@@ -223,7 +222,7 @@ export function swapSavedProgram(bytes: uint8[], running: LoadedRun, print: Rais
 	const vm = running.run.vm;
 	const reg = running.registry;
 	if (vm == null || !reg.vms.includes(vm!)) return refusal(LoadErrorKind.Init, "the running program has no VM to reload into");
-	const read = reloadRaiserArtifact(bytes, RAISER_RUNTIME_FINGERPRINT, runtimeOs, reg.artifact);
+	const read = reloadRaiserArtifact(bytes, RAISER_RUNTIME_FINGERPRINT, runtimeOs, reg.artifact, vm!.routines);
 	if (!read.ok) return Result.err(read.error);
 	const next = read.value;
 	const before = reg.artifact.set;

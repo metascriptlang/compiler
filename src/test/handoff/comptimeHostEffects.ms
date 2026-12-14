@@ -1,5 +1,5 @@
-import { ensureHostTableLoaded, _resetBridgeStateForTests } from "../../compiler/meta/hostTable";
-import { lookupHost, _resetHostRegistryForTests } from "../../raiser/hostRegistry";
+import { compileHostRoutines } from "../../compiler/meta/hostTable";
+import { HostRoutines, lookupHostIn, _resetHostRegistryForTests } from "../../raiser/hostRegistry";
 import { raiserConstString, raiserInt, RaiserValueKind } from "../../raiser/value";
 import { exists, isDir, readFile, writeFile, removeAll, join } from "std/fs";
 import { env } from "std/process";
@@ -7,7 +7,7 @@ import { HostCall, createVM } from "../../raiser/vm";
 import { createRaiserModule } from "../../raiser/module";
 
 function testCall(): HostCall {
-	return createVM(createRaiserModule("host", [], -1));
+	return createVM(createRaiserModule("host", [], -1), null);
 }
 
 function comptimeTempDir(): string {
@@ -28,17 +28,17 @@ function freshComptimePath(name: string): string {
 	return p;
 }
 
-function prepareComptimeHost(): void {
+function prepareComptimeHost(): HostRoutines {
 	_resetHostRegistryForTests();
-	_resetBridgeStateForTests(ensureHostTableLoaded());
+	return compileHostRoutines(null);
 }
 
 test "comptime host effects: mkdir return code agrees with filesystem and errno" {
 	const call = testCall();
-	prepareComptimeHost();
+	const routines = prepareComptimeHost();
 	const path = freshComptimePath("msc-comptime-mkdir-contract");
-	const mkdirFn = lookupHost("msFsMkdir")!.fn;
-	const errno = lookupHost("msFsLastErrno")!.fn;
+	const mkdirFn = lookupHostIn(routines, "msFsMkdir")!.fn;
+	const errno = lookupHostIn(routines, "msFsLastErrno")!.fn;
 	const result = mkdirFn(call, [raiserConstString(path)]);
 	assert result.kind == RaiserValueKind.Int;
 	assert result.intVal == 1;
@@ -55,10 +55,10 @@ test "comptime host effects: mkdir return code agrees with filesystem and errno"
 
 test "comptime host effects: append and replace modes produce their promised bytes" {
 	const call = testCall();
-	prepareComptimeHost();
+	const routines = prepareComptimeHost();
 	const path = freshComptimePath("msc-comptime-write-contract.txt");
-	const writeFn = lookupHost("msFsWriteFileMode")!.fn;
-	const errno = lookupHost("msFsLastErrno")!.fn;
+	const writeFn = lookupHostIn(routines, "msFsWriteFileMode")!.fn;
+	const errno = lookupHostIn(routines, "msFsLastErrno")!.fn;
 	const cases = [
 		{ mode: "wb", input: "aa", expected: "aa" },
 		{ mode: "ab", input: "bb", expected: "aabb" },
@@ -73,13 +73,13 @@ test "comptime host effects: append and replace modes produce their promised byt
 		assert back.ok;
 		assert back.value == item.expected, item.mode;
 	}
-	const chmodFn = lookupHost("msFsChmod")!.fn;
+	const chmodFn = lookupHostIn(routines, "msFsChmod")!.fn;
 	assert chmodFn != null;
 	const changed = chmodFn(call, [raiserConstString(path), raiserInt(420)]);
 	assert changed.kind == RaiserValueKind.Int;
 	assert changed.intVal == 1;
 	removeAll(path);
-	const executable = lookupHost("msFsIsExecutable")!.fn;
+	const executable = lookupHostIn(routines, "msFsIsExecutable")!.fn;
 	assert executable != null;
 	const missing = executable(call, [raiserConstString(path)]);
 	assert missing.kind == RaiserValueKind.Int;

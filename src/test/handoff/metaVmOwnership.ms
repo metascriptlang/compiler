@@ -47,7 +47,7 @@ test "a nested run on a VM with a floor held keeps the heap until the outer run 
 	const outer: RaiserInstruction[] = [raiserABC(RaiserOpcode.CallHost, 0, 0, 0), raiserABC(RaiserOpcode.Halt, 0, 0, 0)];
 	const inner: RaiserInstruction[] = [raiserABC(RaiserOpcode.Halt, 0, 0, 0)];
 	const fns = [createRaiserFunction("outer", outer, [raiserConstString("floorProbe")], 0, 0, 16), createRaiserFunction("inner", inner, [], 0, 0, 16)];
-	const vm = createVM(createRaiserModule("floor", fns, 0));
+	const vm = createVM(createRaiserModule("floor", fns, 0), null);
 	let seen = "";
 	const probe: RaiserHostFn = (call: HostCall, args: RaiserValue[]): RaiserValue => {
 		heapAllocObject(vm.objectHeap);

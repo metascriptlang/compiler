@@ -9,6 +9,7 @@ import { RaiserModule, makeTestModule } from "./module";
 import { RaiserOpcode, RaiserInstruction, raiserABC, raiserABx } from "./bytecode";
 import { RaiserVM, createVM, execLoop, vmDumpStack, vmOrphanFailures } from "./vm";
 import { RaiserPrintSink } from "./marshal";
+import { HostRoutines } from "./hostRegistry";
 
 // --- Context ---
 
@@ -30,9 +31,10 @@ export interface RaiserContext {
 	vm: RaiserVM | null;   // the VM of the last execute, kept so a host can call into it
 	restrictedSource: string;   // non-empty: the whole run may call only pure and file-read hosts, and errors name this source
 	hostTurns: boolean;   // the embedding host drives the event loop (vm.ms `hostTurns`)
+	routines: HostRoutines | null;   // the host routine table the VM reads
 }
 
-export function createContext(comptime: boolean = true): RaiserContext {
+export function createContext(routines: HostRoutines | null, comptime: boolean = true): RaiserContext {
 	const haltCode: RaiserInstruction[] = [raiserABC(RaiserOpcode.Halt, 0, 0, 0)];
 	const haltConsts: RaiserValue[] = [raiserNil()];
 	const emptyMod = makeTestModule(haltCode, haltConsts);
@@ -40,7 +42,7 @@ export function createContext(comptime: boolean = true): RaiserContext {
 	const arrayHeap = createArrayHeap();
 	const objectHeap = createStructHeap();
 	const orphanFailures: string[] = [];
-	return { mod: emptyMod, hasModule: false, lastResult: nilResult, lastOutput: "", arrayHeap, objectHeap, lastError: "", comptime, auditLedger: true, orphanFailures, programArgv: null, selfCommand: null, printSink: null, sinkOnly: false, vm: null, restrictedSource: "", hostTurns: false };
+	return { mod: emptyMod, hasModule: false, lastResult: nilResult, lastOutput: "", arrayHeap, objectHeap, lastError: "", comptime, auditLedger: true, orphanFailures, programArgv: null, selfCommand: null, printSink: null, sinkOnly: false, vm: null, restrictedSource: "", hostTurns: false, routines };
 }
 
 export function load(ctx: RaiserContext, mod: RaiserModule): void {
@@ -50,7 +52,7 @@ export function load(ctx: RaiserContext, mod: RaiserModule): void {
 
 export function execute(ctx: RaiserContext): boolean {
 	if (!ctx.hasModule) return false;
-	const vm = createVM(ctx.mod, ctx.comptime);
+	const vm = createVM(ctx.mod, ctx.routines, ctx.comptime);
 	vm.auditLedger = ctx.auditLedger;
 	vm.programArgv = ctx.programArgv;
 	vm.selfCommand = ctx.selfCommand;
@@ -76,7 +78,7 @@ export function execute(ctx: RaiserContext): boolean {
 
 // --- Tests ---
 test "create + load + execute" {
-	const ctx = createContext();
+	const ctx = createContext(null);
 	const mod = makeTestModule(
 		[raiserABx(RaiserOpcode.LoadConst, 0, 0), raiserABC(RaiserOpcode.Halt, 0, 0, 0)],
 		[raiserInt(42)]
@@ -87,13 +89,13 @@ test "create + load + execute" {
 }
 
 test "execute without load returns false" {
-	const ctx = createContext();
+	const ctx = createContext(null);
 	const ok = execute(ctx);
 	assert !ok;
 }
 
 test "load replaces module" {
-	const ctx = createContext();
+	const ctx = createContext(null);
 	const mod1 = makeTestModule(
 		[raiserABx(RaiserOpcode.LoadConst, 0, 0), raiserABC(RaiserOpcode.Halt, 0, 0, 0)],
 		[raiserInt(10)]
@@ -112,7 +114,7 @@ test "load replaces module" {
 }
 
 test "output captured" {
-	const ctx = createContext();
+	const ctx = createContext(null);
 	const mod = makeTestModule(
 		[
 			raiserABx(RaiserOpcode.LoadConst, 0, 0),
@@ -127,7 +129,7 @@ test "output captured" {
 }
 
 test "error propagates with stack trace" {
-	const ctx = createContext();
+	const ctx = createContext(null);
 	const mod = makeTestModule(
 		[
 			raiserABx(RaiserOpcode.LoadConst, 0, 0),

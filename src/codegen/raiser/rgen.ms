@@ -23,6 +23,7 @@ import {
 import { DynamicModulePlan, evaluationPositions } from "../../module/graph";
 import { mangleModuleName, buildModuleNameRoots } from "../c/names";
 import { RaiserContext, createContext, load, execute } from "../../raiser/context";
+import { HostRoutines } from "../../raiser/hostRegistry";
 import {
 	RaiserFuncMap, RaiserGlobalMap, createFuncMap,
 	createCompState, allocPackedBlock, allocReg, emitInst, emitLoadConst, emitRet, emitImplicitReturn, allocRef, allocDyn,
@@ -111,7 +112,7 @@ export function underLiftedOps<T>(lifted: LiftedOpsState | null, body: () => T):
 	}
 }
 
-export function lowerForRaiser(program: Node, ctx: CheckerContext, lifted: LiftedOpsState | null = null, inlining: CallInlining = new CallInlining([])): Node {
+export function lowerForRaiser(program: Node, ctx: CheckerContext, lifted: LiftedOpsState | null = null, inlining: CallInlining = new CallInlining([], null)): Node {
 	const lowered = underLiftedOps(lifted, (): Node => analyzeForRaiser(transformForRaiser(program, ctx, true, false, null, true, inlining), ctx, createWriteSummaries(createRoutineDecls(), [], ctx.dispatchRegistry)));
 	keepLiftedOpBodies(lowered);
 	return lowered;
@@ -125,11 +126,11 @@ function keepLiftedOpBodies(program: Node): void {
 	}
 }
 
-export function generateRaiser(program: Node, dispatchRegistry: DispatchRegistry = createDispatchRegistry()): RaiserModule {
+export function generateRaiser(program: Node, dispatchRegistry: DispatchRegistry, routines: HostRoutines | null): RaiserModule {
 	const input: RaiserModuleInput = { modulePath: "main", program: program };
 	const modules: RaiserModuleInput[] = [];
 	modules.push(input);
-	return generateRaiserProject(modules, dispatchRegistry);
+	return generateRaiserProject(modules, dispatchRegistry, routines);
 }
 
 // --- Expression-body detection ---
@@ -423,7 +424,7 @@ function countedFieldType(t: Type, at: int32): Type {
 }
 
 export function planPackedRoutine(funcMap: RaiserFuncMap, idx: int32, params: Symbol[], body: Node, routine: Symbol | null, entryIdx: int32): boolean {
-	if (routine == null || routine.symbolType == null || runtimeHostName(routine) != "" || routine.symFlags.has(SymbolFlag.GeneratedOp) || dispatchEntryFor(funcMap.dispatchRegistry, routine) != null) return false;
+	if (routine == null || routine.symbolType == null || runtimeHostName(funcMap.routines, routine) != "" || routine.symFlags.has(SymbolFlag.GeneratedOp) || dispatchEntryFor(funcMap.dispatchRegistry, routine) != null) return false;
 	const resultType = routine.symbolType.typeReturn;
 	const s = createCompState();
 	if (locationResult(s, resultType, new TypeVisitSet())) return false;
@@ -483,7 +484,7 @@ export function compileFuncBody(funcMap: RaiserFuncMap, fnName: string, paramSym
 		declareLocal(s, param, reg, false, shape);
 	}
 
-	const hostName = routine != null ? runtimeHostName(routine) : "";
+	const hostName = routine != null ? runtimeHostName(s.funcMap.routines, routine) : "";
 	if (hostName != "") {
 		emitRet(s, compileHostForward(s, hostName, paramSyms, routine!.symbolType != null ? routine!.symbolType.typeReturn : null));
 		noteHostSignature(s, routine!, hostName);
@@ -933,16 +934,16 @@ export function compileModuleBody(program: Node, funcMap: RaiserFuncMap, globals
 	return { init: createCompiledFunction(s, "__init" + suffix, 0), deinit: deinitFunc };
 }
 
-export function generateRaiserProject(modules: RaiserModuleInput[], dispatchRegistry: DispatchRegistry, plan: DynamicModulePlan = new DynamicModulePlan(), exported: ExportedSymInfo[] = [], keepGlobals: boolean = false): RaiserModule {
+export function generateRaiserProject(modules: RaiserModuleInput[], dispatchRegistry: DispatchRegistry, routines: HostRoutines | null, plan: DynamicModulePlan = new DynamicModulePlan(), exported: ExportedSymInfo[] = [], keepGlobals: boolean = false): RaiserModule {
 	const outer = swapLoopWrites(projectLoopWrites(modules.map((m: RaiserModuleInput): string => m.modulePath), modules.map((m: RaiserModuleInput): Node => m.program), dispatchRegistry, []));
 	try {
-		return generateProjectCode(modules, dispatchRegistry, plan, exported, keepGlobals);
+		return generateProjectCode(modules, dispatchRegistry, routines, plan, exported, keepGlobals);
 	} finally {
 		swapLoopWrites(outer);
 	}
 }
 
-function generateProjectCode(modules: RaiserModuleInput[], dispatchRegistry: DispatchRegistry, plan: DynamicModulePlan, exported: ExportedSymInfo[], keepGlobals: boolean): RaiserModule {
+function generateProjectCode(modules: RaiserModuleInput[], dispatchRegistry: DispatchRegistry, routines: HostRoutines | null, plan: DynamicModulePlan, exported: ExportedSymInfo[], keepGlobals: boolean): RaiserModule {
 	queueRaiserDiagnostics(linkExternsToExports(modules.map((m: RaiserModuleInput): Node => m.program)));
 	const functions: RaiserFunction[] = [];
 	const globals: RaiserGlobalMap = { items: [] };
@@ -952,7 +953,7 @@ function generateProjectCode(modules: RaiserModuleInput[], dispatchRegistry: Dis
 	}
 
 	// --- Pass 1: Global declaration collection ---
-	const globalFuncMap = createFuncMap(dispatchRegistry);
+	const globalFuncMap = createFuncMap(dispatchRegistry, routines);
 	let funcIdx = 0;
 	const projectDecls: RaiserProjectDecl[] = [];
 	const exports: RaiserExport[] = [];
@@ -1170,8 +1171,8 @@ export const ACTOR_EXIT_STOP = "msActorStopLive";
 export const ACTOR_RUNTIME_MODULE = "std/core/promise/index.rms";
 
 function runProgram(program: Node, dispatchRegistry: DispatchRegistry): RaiserContext {
-	const mod = generateRaiser(program, dispatchRegistry);
-	const ctx = createContext();
+	const mod = generateRaiser(program, dispatchRegistry, null);
+	const ctx = createContext(null);
 	load(ctx, mod);
 	execute(ctx);
 	return ctx;
@@ -1183,7 +1184,7 @@ function evalRaiser(code: string): RaiserContext {
 	const parseResult = parseSource(code);
 	if (!parseResult.ok) {
 		unreachable;
-		return createContext();
+		return createContext(null);
 	}
 	const checkerCtx = checkProgram(parseResult.value);
 	return runProgram(lowerForRaiser(parseResult.value, checkerCtx), checkerCtx.dispatchRegistry);
@@ -1193,7 +1194,7 @@ function evalLowered(code: string): RaiserContext {
 	const parseResult = parseSource(code);
 	if (!parseResult.ok) {
 		unreachable;
-		return createContext();
+		return createContext(null);
 	}
 	const program = parseResult.value;
 	const checkerCtx = checkProgram(program);
@@ -2316,7 +2317,7 @@ function directCallReturnMismatches(code: string): int32 {
 		return -1;
 	}
 	const checkerCtx = checkProgram(parseResult.value);
-	const mod = generateRaiser(parseResult.value, checkerCtx.dispatchRegistry);
+	const mod = generateRaiser(parseResult.value, checkerCtx.dispatchRegistry, null);
 	let mismatches: int32 = 0;
 	for (const func of mod.functions) {
 		for (const call of func.code) {

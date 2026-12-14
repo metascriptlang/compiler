@@ -3,7 +3,7 @@
 import { RaiserOpcode, RaiserInstruction, branchOffset, getSignedAx, isBranchI64 } from "./bytecode";
 import { RaiserValueKind, constStringText } from "./value";
 import { RaiserModule } from "./module";
-import { lookupHost, declaredOnlyMessage } from "./hostRegistry";
+import { HostRoutines, lookupHostIn, declaredOnlyMessage } from "./hostRegistry";
 import {
 	RaiserChunk, RaiserChunkSet, RaiserChunkRef, RaiserFunctionSource, ChunkReader, CHUNK_IMPORT_BASE,
 	encodeRaiserChunk, encodeProgramPart, readChunk, readProgramPart, readFailure, getByte, getText, getCount, getInt,
@@ -148,8 +148,8 @@ function hashText(hash: uint8[]): string {
 }
 
 // Reads, checks and links an artifact; a refusal names what was wrong and where, and nothing reached the VM.
-export function loadRaiserArtifact(bytes: uint8[], fingerprint: string, os: string): Result<RaiserModule, LoadError> {
-	const read = readRaiserArtifact(bytes, fingerprint, os);
+export function loadRaiserArtifact(bytes: uint8[], fingerprint: string, os: string, routines: HostRoutines | null): Result<RaiserModule, LoadError> {
+	const read = readRaiserArtifact(bytes, fingerprint, os, routines);
 	if (!read.ok) return Result.err(read.error);
 	try {
 		return Result.ok(linkChunks(read.value).module);
@@ -212,15 +212,15 @@ export function chunkBodyRanges(bytes: uint8[]): int32[] {
 	return out;
 }
 
-export function readRaiserArtifact(bytes: uint8[], fingerprint: string, os: string): Result<RaiserChunkSet, LoadError> {
-	const read = readArtifactOver(bytes, fingerprint, os, null);
+export function readRaiserArtifact(bytes: uint8[], fingerprint: string, os: string, routines: HostRoutines | null): Result<RaiserChunkSet, LoadError> {
+	const read = readArtifactOver(bytes, fingerprint, os, null, routines);
 	return read.ok ? Result.ok(read.value.set) : Result.err(read.error);
 }
 
 // A changed program for a running one: chunks whose id and hash the running program already holds are taken from it unread;
 // a changed, added or removed library chunk needs a restart; the rest is checked as a first load is, links included.
-export function reloadRaiserArtifact(bytes: uint8[], fingerprint: string, os: string, running: LoadedArtifact): Result<LoadedArtifact, LoadError> {
-	const read = readArtifactOver(bytes, fingerprint, os, running);
+export function reloadRaiserArtifact(bytes: uint8[], fingerprint: string, os: string, running: LoadedArtifact, routines: HostRoutines | null): Result<LoadedArtifact, LoadError> {
+	const read = readArtifactOver(bytes, fingerprint, os, running, routines);
 	if (!read.ok) return read;
 	const next = read.value;
 	const all = next.set.chunks.slice(0);
@@ -247,7 +247,7 @@ function definesOnlyIn(identity: string, other: string): string[] {
 	return identity.split(" ").filter((d: string): boolean => d != "" && !others.includes(d));
 }
 
-export function readArtifactOver(bytes: uint8[], fingerprint: string, os: string, running: LoadedArtifact | null): Result<LoadedArtifact, LoadError> {
+export function readArtifactOver(bytes: uint8[], fingerprint: string, os: string, running: LoadedArtifact | null, routines: HostRoutines | null): Result<LoadedArtifact, LoadError> {
 	const r = new ChunkReader(bytes, 0, bytes.length as int32);
 	let set: RaiserChunkSet | null = null;
 	let savedFor = "";
@@ -330,7 +330,7 @@ export function readArtifactOver(bytes: uint8[], fingerprint: string, os: string
 		const programChunk = chunks.pop()!;
 		set = { chunks, program: programChunk, entry: program.entry, records: program.records, exports: program.exports };
 		for (const h of hosts) {
-			const entry = lookupHost(h.name);
+			const entry = lookupHostIn(routines, h.name);
 			if (entry != null && entry.declared) return refuse(LoadErrorKind.UnknownHost, declaredOnlyMessage(h.name));
 			if (h.signature == "") continue;
 			if (entry == null) return refuse(LoadErrorKind.UnknownHost, `the program calls host routine '${h.name}'${h.signature != "" ? ` ${h.signature}` : ""}, which this runtime does not register`);

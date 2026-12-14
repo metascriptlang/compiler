@@ -12,6 +12,7 @@ import { InitTracker, createInitTracker } from "./initTracker";
 import { AffineTracker, createAffineTracker } from "./spawnAffinity";
 import { mangle } from "../codegen/c/names";
 import { lowerReadsOn, recordLowerRead, lowerSymKey } from "../compiler/transam/lowerReads";
+import { CheckSession } from "./orchestrator";
 
 // ===== Export Registry (cross-module type propagation) =====
 // Lives only during checkModuleGraph execution — NOT on Module/ModuleGraph (DRC constraint).
@@ -1933,6 +1934,7 @@ export class CheckerContext {
 	preludeExports: HashSet<Symbol>;
 	preludeModuleScopes: HashMap<string, Symbol[]>;
 	ownModules: HashSet<string>;
+	session: CheckSession | null;    // the check session this module is checked for; null outside one
 }
 
 // ===== Constructors =====
@@ -2052,6 +2054,7 @@ export function createContext(dispatchRegistry: DispatchRegistry = createDispatc
 		preludeExports: new HashSet<Symbol>(),
 		preludeModuleScopes: new HashMap<string, Symbol[]>(),
 		ownModules: new HashSet<string>(),
+		session: null,
 	};
 }
 

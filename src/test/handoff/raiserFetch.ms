@@ -2,7 +2,6 @@ import { compileRaiser, runRaiser } from "../../compiler/compile";
 import { BUILD_STOPPED } from "../../compiler/io";
 import { ModuleError } from "../../module/graph";
 import { newCliOptions } from "../../compiler/options";
-import { ensureHostTableLoaded } from "../../compiler/meta/hostTable";
 import { registerNetworkHosts, stdFetchRequest, eachNetworkRoutine } from "../../raiser/hostTable";
 import { _resetHostRegistryForTests, RaiserHostFn } from "../../raiser/hostRegistry";
 import { Interpreter, createInterpreter, evalModule, implementRoutine, runDueTimers, selectRoutine, callRoutine, hostString } from "../../embed/index";
@@ -216,7 +215,6 @@ test "a sandboxed interpreter refuses fetch by the name of its host routine" {
 
 test "an interpreter whose host registers no network refuses fetch by the routine it lacks" {
 	_resetHostRegistryForTests();
-	ensureHostTableLoaded();
 	const refused = guestError(false);
 	registerNetworkHosts();
 	assert refused.includes("no host bridge for 'std/core/fetch.request'"), refused;
@@ -237,7 +235,6 @@ function sandboxed(): Interpreter {
 
 test "an embedder's fetch routine serves its own interpreter's guest, and an interpreter it was not given is refused by its name" {
 	_resetHostRegistryForTests();
-	ensureHostTableLoaded();
 	const listenFd = createSocket();
 	const port = bindFreePort(listenFd);
 	listen(listenFd, 8);

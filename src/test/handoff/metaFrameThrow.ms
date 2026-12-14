@@ -2,17 +2,18 @@
 // Siblings: macroExpansionBoundary.ms, hostCallbackBeforeBody.ms.
 import { compileToCWithStd } from "../helpers";
 import { activeMetaCtx } from "../../compiler/meta/callbacks";
-import { ensureHostTableLoaded } from "../../compiler/meta/hostTable";
-import { storeHostIn, HostCapability, RaiserHostFn, setActiveHostRoutines } from "../../raiser/hostRegistry";
+import { compileHostRoutines } from "../../compiler/meta/hostTable";
+import { createCheckSession } from "../../checker/orchestrator";
+import { storeHostIn, HostCapability, RaiserHostFn } from "../../raiser/hostRegistry";
 import { RaiserValue } from "../../raiser/value";
 import { HostCall } from "../../raiser/vm";
 
 const THROWN = "internal: test host call refused";
 
 function compileMacroWithThrowingHost(): string {
-	setActiveHostRoutines(null);
+	const routines = compileHostRoutines(null);
 	const refuse: RaiserHostFn = (call: HostCall, args: RaiserValue[]): RaiserValue => { throw new Error(THROWN); };
-	storeHostIn(ensureHostTableLoaded(), "std/core/string/caseText.trim", refuse, HostCapability.Pure, true);
+	storeHostIn(routines, "std/core/string/caseText.trim", refuse, HostCapability.Pure, true);
 	const result = compileToCWithStd(`
 import { Node, NodeKind } from "std/meta";
 
@@ -22,8 +23,7 @@ export macro trimmed(node: Node): Node {
 }
 
 console.log(trimmed(0));
-`);
-	setActiveHostRoutines(null);
+`, createCheckSession(false, routines));
 	return result.ok ? "" : result.error;
 }
 

@@ -42,7 +42,7 @@ function readField(
 	const fn = createRaiserFunction("requiredField", code, constants, 0, 0,
 		classes.length, classes);
 	if (laid) fn.classTypes.push(createClassType("", -1, [], fields, kinds));
-	return execModule(createRaiserModule("requiredField", [fn], 0));
+	return execModule(createRaiserModule("requiredField", [fn], 0), null);
 }
 
 test "required field: a missing nullable member errors for laid and unlaid objects" {
@@ -116,7 +116,7 @@ test "required field: a cached name follows reordered laid fields" {
 		[RaiserRegClass.Word, RaiserRegClass.Word]));
 	entry.classTypes.push(createClassType("", -1, [], ["other", "value"],
 		[RaiserRegClass.Word, RaiserRegClass.Word]));
-	const vm = execModule(createRaiserModule("reordered", [entry, reader], 0));
+	const vm = execModule(createRaiserModule("reordered", [entry, reader], 0), null);
 	assert vm.error == "", vm.error;
 	assert vm.exitValue.intVal == 29;
 	assert reader.fieldCache[0] == 1;
@@ -150,7 +150,7 @@ test "required field: a nil receiver is refused before field lookup" {
 		raiserABC(RaiserOpcode.Halt, 1, 0, 0),
 	], [raiserConstString("value")], 0, 0, 2,
 		[RaiserRegClass.Ref, RaiserRegClass.Dyn]);
-	const vm = execModule(createRaiserModule("nilReceiver", [fn], 0));
+	const vm = execModule(createRaiserModule("nilReceiver", [fn], 0), null);
 	assert vm.error == "attempt to access a nil address", vm.error;
 }
 

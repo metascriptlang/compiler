@@ -1,4 +1,4 @@
-import { ensureHostTableLoaded, _resetBridgeStateForTests } from "../../compiler/meta/hostTable";
+import { runtimeHostRoutines } from "../../raiser/hostTable";
 import { _resetHostRegistryForTests } from "../../raiser/hostRegistry";
 import { RaiserValueKind, raiserConstString, heapArrayLen, heapArrayGet, heapStringText } from "../../raiser/value";
 import { RaiserModule, makeTestModule } from "../../raiser/module";
@@ -8,7 +8,6 @@ import { argv } from "std/process";
 
 function prepareProgramArgvHost(): void {
 	_resetHostRegistryForTests();
-	_resetBridgeStateForTests(ensureHostTableLoaded());
 }
 
 function processArgvModule(): RaiserModule {
@@ -20,7 +19,7 @@ function processArgvModule(): RaiserModule {
 }
 
 function argvSeenBy(programArgv: string[] | null): string[] {
-	const ctx = createContext();
+	const ctx = createContext(runtimeHostRoutines());
 	ctx.programArgv = programArgv;
 	load(ctx, processArgvModule());
 	const out: string[] = [];

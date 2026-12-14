@@ -233,7 +233,7 @@ import { createVM } from "./vm";
 import { createRaiserModule } from "./module";
 
 function testCall(): HostCall {
-	return createVM(createRaiserModule("host", [], -1));
+	return createVM(createRaiserModule("host", [], -1), null);
 }
 
 test "unboxString from string value" {

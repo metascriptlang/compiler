@@ -15,7 +15,7 @@ import { CallInlining } from "../../transform/lowering/iterInline";
 // codes[0] is the entry `a.ms`, codes[i] is `<b, c, …>.ms`; a module reaches another
 // through `import … from "./b"`.
 function runProjectImage(codes: string[]): RaiserContext {
-	const ctx = createContext();
+	const ctx = createContext(null);
 	load(ctx, projectImage(codes, []));
 	execute(ctx);
 	return ctx;
@@ -31,14 +31,14 @@ function projectImage(codes: string[], reloadable: string[]): RaiserModule {
 	const graph = loadModuleGraph(entries[0].entryPath, createMapProvider(entries));
 	checkModuleGraph(graph, "");
 	const modules: RaiserModuleInput[] = [];
-	const inlining = new CallInlining(reloadable);
+	const inlining = new CallInlining(reloadable, null);
 	for (const path of graph.loadOrder) {
 		const program = lookupModuleProgram(path);
 		const modCtx = lookupModuleCtx(path);
 		if (program == null || modCtx == null || hasErrors(modCtx)) throw new Error(`module ${path} did not check`);
 		modules.push({ modulePath: path, program: lowerForRaiser(program, modCtx, null, inlining) });
 	}
-	return generateRaiserProject(modules, graph.dispatchRegistry);
+	return generateRaiserProject(modules, graph.dispatchRegistry, null);
 }
 
 function callsIn(mod: RaiserModule, name: string): int32 {
@@ -62,7 +62,7 @@ test "raiserProject: a leaf routine of another module is inlined unless that mod
 	assert callsIn(projectImage(codes, []), "run") == 0;
 	const reloading = projectImage(codes, [canonicalModulePath(null, "/raiserProject/c.ms")]);
 	assert callsIn(reloading, "run") == 1;
-	const ctx = createContext();
+	const ctx = createContext(null);
 	load(ctx, reloading);
 	execute(ctx);
 	assert ctx.lastResult.intVal == 9;

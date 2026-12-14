@@ -12,6 +12,7 @@ import { DynamicModulePlan, evaluationPositions } from "../../module/graph";
 import { stdModuleName } from "../../module/tiers";
 import { ctorBodyPosition, isCtorSignature } from "../../checker/ctorRoutine";
 import { CheckerError, Severity, DispatchRegistry, ExportedSymInfo } from "../../checker/context";
+import { HostRoutines } from "../../raiser/hostRegistry";
 import { mangleModuleName, buildModuleNameRoots, rootedModuleKey } from "../c/names";
 import { hcrSignatureKey, hcrVariableKey, hcrLayoutKey } from "../../compiler/hcrAbi";
 import { declaredTypeLayout } from "../../transform/native/hcrIndirect";
@@ -113,6 +114,7 @@ interface ChunkDecls {
 	copyStmts: HashSet<Node>;
 	notes: RaiserFunctionNote[][];
 	registry: DispatchRegistry;
+	hosts: HostRoutines | null;             // the host routine table the chunks call into
 	rows: ChunkDeclRows[];
 }
 
@@ -310,8 +312,8 @@ function placed(decl: ChunkDecl, mi: int32): ChunkDecl {
 	return { kind: decl.kind, module: mi, sym: decl.sym, fnName: decl.fnName, paramSyms: decl.paramSyms, body: decl.body, className: decl.className, classBody: decl.classBody, ctorBody: decl.ctorBody, routine: decl.routine, classSym: decl.classSym, node: decl.node, symbol: decl.symbol, key: decl.key, copyKey: decl.copyKey };
 }
 
-function collectDecls(modules: RaiserModuleInput[], registry: DispatchRegistry, clonedFrom: HashMap<Symbol, Symbol>, heldRows: (mi: int32) => ChunkDeclRows | null): ChunkDecls {
-	const table: ChunkDecls = { modules, moduleIds: [], decls: [], routines: new HashMap<Symbol, int32>(), ctors: new HashMap<Symbol, int32>(), inits: new HashMap<Symbol, int32>(), globals: new HashMap<Symbol, int32>(), copyGlobals: new HashMap<Symbol, int32>(), copyStmts: new HashSet<Node>(), notes: [], registry, rows: [] };
+function collectDecls(modules: RaiserModuleInput[], registry: DispatchRegistry, hosts: HostRoutines | null, clonedFrom: HashMap<Symbol, Symbol>, heldRows: (mi: int32) => ChunkDeclRows | null): ChunkDecls {
+	const table: ChunkDecls = { modules, moduleIds: [], decls: [], routines: new HashMap<Symbol, int32>(), ctors: new HashMap<Symbol, int32>(), inits: new HashMap<Symbol, int32>(), globals: new HashMap<Symbol, int32>(), copyGlobals: new HashMap<Symbol, int32>(), copyStmts: new HashSet<Node>(), notes: [], registry, hosts, rows: [] };
 	for (const m of modules) table.moduleIds.push(chunkModuleId(m.modulePath));
 	const keys = new HashMap<string, int32>();
 	for (let mi: int32 = 0; mi < modules.length; mi += 1) table.rows.push(heldRows(mi) ?? moduleDeclRows(modules[mi].program, clonedFrom));
@@ -635,7 +637,7 @@ function compileDecl(st: ChunkState, at: int32): void {
 
 function newChunkState(table: ChunkDecls, id: string, inStd: boolean, library: boolean): ChunkState {
 	const chunk: RaiserChunk = { id, library, functions: [], imports: [], globals: [], globalImports: [], classes: [], exports: [], init: -1, deinit: -1, layouts: [], beforeReload: [], afterReload: [] };
-	return { table, chunk, funcMap: createFuncMap(table.registry), slots: [], inStd, own: new HashMap<int32, int32>(), imports: new HashMap<string, int32>(), globalSlots: new HashMap<Symbol, ChunkGlobalSlot>(), globalImports: new HashMap<string, int32>(), classes: new HashMap<string, int32>(), pending: [], compilingInStd: false, stdCalls: [], laidOut: new HashSet<Node>() };
+	return { table, chunk, funcMap: createFuncMap(table.registry, table.hosts), slots: [], inStd, own: new HashMap<int32, int32>(), imports: new HashMap<string, int32>(), globalSlots: new HashMap<Symbol, ChunkGlobalSlot>(), globalImports: new HashMap<string, int32>(), classes: new HashMap<string, int32>(), pending: [], compilingInStd: false, stdCalls: [], laidOut: new HashSet<Node>() };
 }
 
 function drainCarried(st: ChunkState): void {
@@ -841,10 +843,10 @@ export interface ChunkReuse {
 	compiling: (mi: int32, compile: () => RaiserChunk) => RaiserChunk;
 }
 
-export function generateRaiserChunks(modules: RaiserModuleInput[], dispatchRegistry: DispatchRegistry, clonedFrom: HashMap<Symbol, Symbol>, plan: DynamicModulePlan = new DynamicModulePlan(), exported: ExportedSymInfo[] = [], keepGlobals: boolean = false, reuse: ChunkReuse | null = null): RaiserBuiltChunks {
+export function generateRaiserChunks(modules: RaiserModuleInput[], dispatchRegistry: DispatchRegistry, routines: HostRoutines | null, clonedFrom: HashMap<Symbol, Symbol>, plan: DynamicModulePlan = new DynamicModulePlan(), exported: ExportedSymInfo[] = [], keepGlobals: boolean = false, reuse: ChunkReuse | null = null): RaiserBuiltChunks {
 	const fDecls = flowStart();
 	const linkDiagnostics = linkExternsToExports(modules.map((m: RaiserModuleInput): Node => m.program));
-	const table = collectDecls(modules, dispatchRegistry, clonedFrom, (mi: int32): ChunkDeclRows | null => {
+	const table = collectDecls(modules, dispatchRegistry, routines, clonedFrom, (mi: int32): ChunkDeclRows | null => {
 		const held = reuse != null ? reuse.held(mi) : null;
 		return held != null ? held.rows : null;
 	});

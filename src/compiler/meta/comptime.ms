@@ -27,7 +27,7 @@ import {
 import { RaiserContext } from "../../raiser/context";
 import { unboxFloat } from "../../raiser/marshal";
 import { valueToTypedNode, synthToken } from "./bridge";
-import { ensureHostTableLoaded } from "./hostTable";
+import { compileHostRoutines } from "./hostTable";
 import { CheckerContext, addError, isGenericFn } from "../../checker/context";
 import { pushActiveMetaCtx, popActiveMetaCtx } from "./callbacks";
 
@@ -41,10 +41,6 @@ import { pushActiveMetaCtx, popActiveMetaCtx } from "./callbacks";
 // introduced by transforms after checking.
 
 export function evalComptimeBlock(node: Node, checkerCtx: CheckerContext): Node {
-	// Populate the host-call registry on first use. Idempotent — subsequent
-	// @comptime blocks reuse the same registry without re-registering.
-	ensureHostTableLoaded();
-
 	const d = node.data as ComptimeBlockData;
 	const body = d.comptimeBody;
 	const loc = node.location;
@@ -95,7 +91,7 @@ export function evalComptimeBlock(node: Node, checkerCtx: CheckerContext): Node 
 		staticType = comptimeFn.nodeType != null ? comptimeFn.nodeType.typeReturn : null;
 	} else {
 		const program = createNode(NodeKind.Program, { programStmts: finalStmts }, synthToken(loc));
-		ctx = evalASTFull(program);
+		ctx = evalASTFull(program, compileHostRoutines(null));
 	}
 
 	// Loud-error propagation: if the VM halted with an error (e.g. unknown
@@ -374,13 +370,12 @@ test "Phase 8b: cross-module unresolved in single-file mode (no registry)" {
 // registered bridge → MS host fn.
 
 function _smokeCallHost(src: string): RaiserContext {
-	ensureHostTableLoaded();
 	const pr = parseSource(src);
 	if (!pr.ok) {
 		unreachable;
 		return null as unknown as RaiserContext;
 	}
-	return evalASTFull(pr.value);
+	return evalASTFull(pr.value, compileHostRoutines(null));
 }
 
 test "comptime CallHost msProcessPlatform" {

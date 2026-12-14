@@ -54,7 +54,7 @@ function identity(t: Type): RaiserFunction {
 }
 function adapted(body: RaiserFunction, params: Type[], result: Type): RaiserVM {
 	const entry = createLegacyEntry(2, body, params, result);
-	return createVM(createRaiserModule("packedCalls", [halt(), entry, body], 0));
+	return createVM(createRaiserModule("packedCalls", [halt(), entry, body], 0), null);
 }
 function object(vm: RaiserVM, names: string[], values: RaiserValue[]): RaiserValue {
 	const handle = heapAllocObject(vm.objectHeap);
@@ -190,7 +190,7 @@ test "raiserPackedCalls: legacy bytecode caller releases returned aggregate" {
 	emitInst(s, raiserABC(RaiserOpcode.Halt, x, 0, 0));
 	const caller = createRaiserFunction("legacyOwner", s.code, s.constants,
 		0, 0, s.regClasses.length, s.regClasses);
-	const vm = createVM(createRaiserModule("legacyOwner", [caller, entry, body], 0));
+	const vm = createVM(createRaiserModule("legacyOwner", [caller, entry, body], 0), null);
 	execLoop(vm);
 	assert vm.error == "" && vm.exitValue.intVal == 42, vm.error;
 	assert heapObjectCellHandles(vm.arrayHeap).length == 0;
@@ -314,7 +314,7 @@ test "raiserPackedCalls: caller rooted by-ref argument stays legacy beside a blo
 		raiserABC(RaiserOpcode.Call, 1, 1, 2),
 		raiserABC(RaiserOpcode.Halt, 1, 0, 0),
 	], [], 0, 0, 4, [w, w, RaiserRegClass.Ref, d]);
-	const vm = createVM(createRaiserModule("rooted", [caller, entry, body], 0));
+	const vm = createVM(createRaiserModule("rooted", [caller, entry, body], 0), null);
 	const input = object(vm, ["x", "y"], [raiserInt(5), raiserInt(6)]);
 	vm.regs.slots[0] = 77;
 	vm.regs.slots[2] = input.intVal;
@@ -361,7 +361,7 @@ test "raiserPackedCalls: context entry executes legacy adapter and refuses shape
 	], [], 0, 0, 2, [RaiserRegClass.Word, RaiserRegClass.Word], [], {
 		params: [], result: block(2),
 	});
-	const ctx = createContext();
+	const ctx = createContext(null);
 	load(ctx, createRaiserModule("directEntry", [body], 0));
 	assert !execute(ctx) && ctx.lastError.includes("entry/strand RaiserValue return"), ctx.lastError;
 	const entry = createLegacyEntry(1, body, [], pair);
@@ -386,7 +386,7 @@ test "raiserPackedCalls: ordinary closure calls the adapter not the shaped body"
 	emitInst(s, raiserABC(RaiserOpcode.Halt, result, 0, 0));
 	const caller = createRaiserFunction("closureCaller", s.code, s.constants,
 		0, 0, s.regClasses.length, s.regClasses);
-	const vm = createVM(createRaiserModule("closureAdapter", [caller, entry, body], 0));
+	const vm = createVM(createRaiserModule("closureAdapter", [caller, entry, body], 0), null);
 	const pair = object(vm, ["fn", "env"], [raiserInt(1), raiserNil()]);
 	vm.regs.slots[closure] = pair.intVal;
 	execLoop(vm);
@@ -415,7 +415,7 @@ function shapedCaller(actual: RaiserCallShape, result: Type): RaiserFunction {
 
 test "raiserPackedCalls: a call whose site matches the shaped callee binds as CallDirect and runs" {
 	const caller = shapedCaller({ params: [scalar()], result: block(2) }, pairType());
-	const vm = createVM(createRaiserModule("direct", [caller, pairMaker()], 0));
+	const vm = createVM(createRaiserModule("direct", [caller, pairMaker()], 0), null);
 	assert caller.code.filter((i) => i.op == RaiserOpcode.CallDirect).length == 1;
 	assert caller.code.filter((i) => i.op == RaiserOpcode.Call).length == 0;
 	execLoop(vm);
@@ -424,7 +424,7 @@ test "raiserPackedCalls: a call whose site matches the shaped callee binds as Ca
 
 test "raiserPackedCalls: a site whose shape differs from the callee stays Call and is refused" {
 	const caller = shapedCaller({ params: [scalar()], result: scalar() }, wordType());
-	const vm = createVM(createRaiserModule("mismatch", [caller, pairMaker()], 0));
+	const vm = createVM(createRaiserModule("mismatch", [caller, pairMaker()], 0), null);
 	assert caller.code.filter((i) => i.op == RaiserOpcode.CallDirect).length == 0;
 	assert caller.code.filter((i) => i.op == RaiserOpcode.Call).length == 1;
 	execLoop(vm);
@@ -440,7 +440,7 @@ test "raiserPackedCalls: a reloaded body of the same shape is followed from a Ca
 		raiserABC(RaiserOpcode.RetN, 0, 2, 0),
 	], [], 1, 0, 2, [w, w], [], { params: [scalar()], result: block(2) });
 	const original = pairMaker();
-	const vm = createVM(createRaiserModule("reload", [caller, original, reloaded], 0));
+	const vm = createVM(createRaiserModule("reload", [caller, original, reloaded], 0), null);
 	assert caller.code.filter((i) => i.op == RaiserOpcode.CallDirect).length == 1;
 	original.forward = 2;
 	execLoop(vm);
