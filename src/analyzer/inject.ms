@@ -556,7 +556,13 @@ function processCall(node: Node, dctx: DrcContext, mode: DrcMode): Node {
 		cd.arguments[i] = processNode(cd.arguments[i], dctx, argMode);
 		dctx.handOverInto = outerHandOver;
 		const cellField = dctx.ctx.raiserBackend && !byAddress[i] && raiserCellFieldCounted(skipConvDfa(cd.arguments[i]));
-		if (argMode == DrcMode.Normal && (keepAlive[i] || cellField)) cd.arguments[i] = wholeView ? keepWholeViewAlive(cd.arguments[i], dctx, node) : keepArgumentAlive(cd.arguments[i], dctx, node);
+		if (argMode == DrcMode.Normal && cellField && cd.arguments[i].kind == NodeKind.HiddenDeref) {
+			const copied = passCopyToSink(cd.arguments[i], dctx, false);
+			if (copied !== cd.arguments[i] && copied.resolvedSym != null) {
+				registerVar(dctx, classifyRc(cd.arguments[i].nodeType, dctx), false, copied.resolvedSym);
+				cd.arguments[i] = copied;
+			}
+		} else if (argMode == DrcMode.Normal && (keepAlive[i] || cellField)) cd.arguments[i] = wholeView ? keepWholeViewAlive(cd.arguments[i], dctx, node) : keepArgumentAlive(cd.arguments[i], dctx, node);
 		if (keepHolder[i]) keepHolderAlive(cd.arguments[i], dctx, node);
 		marks.push(markOperandEnd(dctx, node.location));
 	}
