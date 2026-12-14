@@ -28,13 +28,15 @@ function setEndWrite<T>(s: Set<T>): void { if (!s.writing) { msMapFatal("concurr
 // Return type for function* generators. Matches generatorLower's output shape.
 // Users write: function* range(): Iterator<int32> { yield 1; }
 
-import { Iterator, IteratorResult } from "./array/iteratorBase";
-export { Iterator, IteratorResult, ZipMode, ZipOptions, peekable, toItems, Peekable, min, max, RangeOptions } from "./array/iteratorBase";
+import { Iterator, IteratorResult, IteratorYieldResult, IteratorReturnResult, ReturningIterator, SendingReturningIterator } from "./array/iteratorBase";
+export { Iterator, IteratorResult, IteratorYieldResult, IteratorReturnResult, ReturningIterator, SendingReturningIterator, ZipMode, ZipOptions, peekable, toItems, Peekable, min, max, RangeOptions } from "./array/iteratorBase";
 export struct SendingIterator<T, TNext> {
 	next: (value: TNext) => IteratorResult<T>;
 	return: (() => IteratorResult<T>) | null;
 }
-export type Generator<T, TReturn = unknown, TNext = unknown> = unknown extends TNext ? Iterator<T> : [TNext] extends [void] ? Iterator<T> : [TNext] extends [null] ? Iterator<T> : SendingIterator<T, TNext>;
+type ValuelessGenerator<T, TNext> = unknown extends TNext ? Iterator<T> : [TNext] extends [void] ? Iterator<T> : [TNext] extends [null] ? Iterator<T> : SendingIterator<T, TNext>;
+type ReturningGenerator<T, R, TNext> = unknown extends TNext ? ReturningIterator<T, R> : [TNext] extends [void] ? ReturningIterator<T, R> : [TNext] extends [null] ? ReturningIterator<T, R> : SendingReturningIterator<T, R, TNext>;
+export type Generator<T, TReturn = unknown, TNext = unknown> = unknown extends TReturn ? ValuelessGenerator<T, TNext> : [TReturn] extends [void] ? ValuelessGenerator<T, TNext> : ReturningGenerator<T, TReturn, TNext>;
 export type IterableIterator<T, TReturn = unknown, TNext = unknown> = Iterator<T>;
 export type IteratorObject<T, TReturn = unknown, TNext = unknown> = Iterator<T>;
 export struct AsyncIterator<T> {

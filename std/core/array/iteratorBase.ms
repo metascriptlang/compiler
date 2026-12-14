@@ -17,6 +17,23 @@ export struct Iterator<T> {
 	return: (() => IteratorResult<T>) | null;
 }
 
+export struct IteratorYieldResult<T> {
+	done: false;
+	value: T;
+}
+export struct IteratorReturnResult<R> {
+	done: true;
+	value: R;
+}
+export struct ReturningIterator<T, R> {
+	next: () => IteratorYieldResult<T> | IteratorReturnResult<R>;
+	return: (() => IteratorYieldResult<T> | IteratorReturnResult<R>) | null;
+}
+export struct SendingReturningIterator<T, R, TNext> {
+	next: (value: TNext) => IteratorYieldResult<T> | IteratorReturnResult<R>;
+	return: (() => IteratorYieldResult<T> | IteratorReturnResult<R>) | null;
+}
+
 export function* concat<T>(this typeof Iterator, ...items: Iterator<T>[]): Iterator<T> {
 	for (const it of items) {
 		for (const x of it) yield x;
