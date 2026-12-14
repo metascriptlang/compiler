@@ -3513,7 +3513,7 @@ function dispatch(vm: RaiserVM, slots: Ptr<int64>, objects: RaiserObjectData[]):
 				_inPlaceHostFns[entry.inPlace](vm);
 				vm.inPlaceHost = outerInPlace;
 				slots = vm.regs.slots;
-				if (hostRaised() || vm.halted) slow = true;
+				if (hostRaised()) slow = true;
 				break;
 			}
 			case RaiserOpcode.CallClosureTyped: {
@@ -4594,7 +4594,7 @@ function dispatch(vm: RaiserVM, slots: Ptr<int64>, objects: RaiserObjectData[]):
 			const ta = retag(OPERAND_KINDS[k], ((word >> 8) & 65535) as int32, func.regOps);
 			const tb = placed ? retag(laidOutKind(OPERAND_KINDS[k + 1]), func.code[pc].b as int32, func.regOps) : retag(OPERAND_KINDS[k + 1], ((word >> 24) & 65535) as int32, func.regOps);
 			const tc = placed ? retag(laidOutKind(OPERAND_KINDS[k + 2]), func.code[pc].c as int32, func.regOps) : retag(OPERAND_KINDS[k + 2], ((word >> 40) & 65535) as int32, func.regOps);
-			if (op == RaiserOpcode.CallHost && (hostRaised() || vm.halted)) {
+			if (op == RaiserOpcode.CallHost && hostRaised()) {
 				vmFinishHostRaise(vm);
 				if (vm.halted) { vmNoteSite(vm, func, pc); break; }
 			} else if (vmStepHeap(vm, op, ta, tb, tc, func, pc)) {
@@ -6891,6 +6891,10 @@ function vmHandleCallHost(vm: RaiserVM, ia: int32, ib: int32, ic: int32): void {
 }
 
 function vmFinishHostRaise(vm: RaiserVM): void {
+	if (vm.halted) {
+		takeHostRaise();
+		return;
+	}
 	const fatal = hostRaiseIsFatal();
 	const raised = takeHostRaise();
 	if (raised != null) {
@@ -7081,6 +7085,7 @@ export function hostClassType(vm: RaiserVM, i: int32): RaiserClassType {
 export function hostFatalExit(vm: RaiserVM, message: string): void {
 	writeStderr(`fatal error: ${message}\n`);
 	finishProgram(vm, raiserInt(2), true);
+	raiseFromHost(message, false);
 }
 
 export function hostArgIsFloat(vm: RaiserVM, i: int32): boolean {
