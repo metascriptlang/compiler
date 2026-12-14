@@ -1340,15 +1340,18 @@ triage_eligible() {
   done
 }
 
-# names main slice runs: the names that are not the slice's, each with its evidence
+# lane names main slice main-finished slice-finished: a red is main's when one finished rerun of main shows it, and not the
+# slice's when fewer than two finished reruns of the slice show it
 triage_judge() {
-  local name m s
+  local name s m sl fm fs
   while IFS= read -r name; do
-    m=$(grep -cxF -- "$name" "$2"); s=$(grep -cxF -- "$name" "$3")
-    if [ "$m" -gt 0 ]; then printf '%s\tred on main %s/%s\n' "$name" "$m" "$4"
-    elif [ "$s" -lt 2 ]; then printf '%s\tred %s/%s on this candidate, 0/%s on main\n' "$name" "$s" "$4" "$4"
+    s=$(triage_subject "$1" "$name")
+    m=$(grep -cxF -- "$name" "$3"); sl=$(grep -cxF -- "$name" "$4")
+    fm=$(grep -cxF -- "$s" "$5"); fs=$(grep -cxF -- "$s" "$6")
+    if [ "$m" -gt 0 ]; then printf '%s\tred on main %s/%s\n' "$name" "$m" "$fm"
+    elif [ "$sl" -lt 2 ]; then printf '%s\tred %s/%s on this candidate, 0/%s on main\n' "$name" "$sl" "$fs" "$fm"
     fi
-  done <"$1"
+  done <"$2"
 }
 
 copy_vendor() {
@@ -1407,7 +1410,7 @@ reruns_through_graph() {
 triage_side() (
   local lane=$1 tree=$2 cmp=$3 bld=$4 runs=$6 out=$7 csv i log rc f graph=0 list="$7.tsanlist"
   csv=$(while IFS= read -r f; do triage_subject "$lane" "$f"; done <"$5" | sort -u | paste -sd, -)
-  : >"$out"; : >"$out.unran"
+  : >"$out"; : >"$out.finished"; : >"$out.timedout"
   if through_graph "$lane"; then
     graph=1
     if [ "$lane" = tsan ] && [ "$tree" != "$TOP" ]; then
@@ -1458,26 +1461,34 @@ triage_side() (
       esac
     ) >"$log" 2>&1; rc=$?
     fi
+    if grep -q '^TIMEOUT after ' "$log"; then
+      printf 'triage: run %s in %s timed out after %s\n' "$i" "$tree" "$(sed -n 's/^TIMEOUT after \([0-9]*s\).*/\1/p' "$log" | head -1)" | tee -a "$out.timedout"
+      continue
+    fi
     (TOP=$tree; reds_of "$lane" "$log" "$rc") >"$log.reds"
     if [ "$rc" -ne 0 ] && [ ! -s "$log.reds" ]; then printf 'triage: run %s in %s: exit %s with no named failure\n' "$i" "$tree" "$rc"; return 1; fi
     for f in ${csv//,/ }; do
-      grep -F -- "$f" "$log" >/dev/null || { printf 'triage: run %s in %s never ran %s\n' "$i" "$tree" "$f"; echo "$f" >>"$out.unran"; }
+      if grep -F -- "$f" "$log" >/dev/null; then echo "$f" >>"$out.finished"; else printf 'triage: run %s in %s never ran %s\n' "$i" "$tree" "$f"; fi
     done
     cat "$log.reds" >>"$out"
   done
 )
 
-# lane triage unran: the names of triage whose subject some rerun never ran; a name absent from both sides' reds would
-# otherwise be judged "red 0/N on this candidate" and leave the slice, while it never ran at all (q1127214452-rtx)
-triage_unran() {
-  local f
-  while IFS= read -r f; do triage_subject "$1" "$f" | grep -qxF -f "$3" && printf '%s\n' "$f"; done <"$2"
+# lane names main-finished slice-finished: the names whose subject ran in fewer than two finished reruns on a side, which
+# stay the slice's: a name absent from both sides' reds would otherwise be judged "red 0/N on this candidate" and leave the
+# slice while it never ran at all (q1127214452-rtx), and a run that timed out is no evidence (q1213231934-mac)
+triage_short() {
+  local name s
+  while IFS= read -r name; do
+    s=$(triage_subject "$1" "$name")
+    [ "$(grep -cxF -- "$s" "$3")" -ge 2 ] && [ "$(grep -cxF -- "$s" "$4")" -ge 2 ] || printf '%s\n' "$name"
+  done <"$2"
 }
 
 # lane: moves the new reds that are not the slice's from $OUT/<lane>.new to $OUT/<lane>.notyours
 triage_lane() {
   local lane=$1 n d slice main limit=$TRIAGE_LIMIT cache
-  : >"$OUT/$lane.notyours"; rm -f "$OUT/$lane.judged" "$OUT/$lane.unran" "$OUT/$lane.notyours.cached" "$OUT/$lane.tri.main" "$OUT/$lane.tri.slice"
+  : >"$OUT/$lane.notyours"; rm -f "$OUT/$lane.judged" "$OUT/$lane.unjudged" "$OUT/$lane.notyours.cached" "$OUT/$lane.tri.main" "$OUT/$lane.tri.slice"
   [ "$record" -eq 0 ] && [ "$release" -eq 0 ] && [ "${GATE_TRIAGE:-1}" != 0 ] || return 0
   case "$TRIAGE_LANES" in *" $lane "*) ;; *) return 0 ;; esac
   triage_eligible "$lane" <"$OUT/$lane.new" >"$OUT/$lane.triage"
@@ -1503,14 +1514,14 @@ triage_lane() {
   wait "$slice"; slice=$?; wait "$main"; main=$?
   rm -rf "$d/out/corpus" "$d/out/hcr" "$d.lock"
   if [ "$slice" -ne 0 ] || [ "$main" -ne 0 ]; then say "  triage: a rerun could not judge ($OUT/$lane.triage.log), so the new reds stay the slice's"; return 0; fi
-  sort -u "$OUT/$lane.tri.slice.unran" "$OUT/$lane.tri.main.unran" | grep . >"$OUT/$lane.unran"
-  if [ -s "$OUT/$lane.unran" ]; then
-    triage_unran "$lane" "$OUT/$lane.triage" "$OUT/$lane.unran" >"$OUT/$lane.unjudged"
-    say "  triage: a rerun never ran $(paste -sd' ' "$OUT/$lane.unran"), so $(grep -c . "$OUT/$lane.unjudged" | tr -d ' ') red(s) of it stay the slice's"
+  cat "$OUT/$lane.tri.slice.timedout" "$OUT/$lane.tri.main.timedout" | while IFS= read -r n; do say "  $n"; done
+  triage_short "$lane" "$OUT/$lane.triage" "$OUT/$lane.tri.main.finished" "$OUT/$lane.tri.slice.finished" >"$OUT/$lane.unjudged"
+  if [ -s "$OUT/$lane.unjudged" ]; then
+    say "  triage: $(while IFS= read -r n; do triage_subject "$lane" "$n"; done <"$OUT/$lane.unjudged" | sort -u | paste -sd' ' -) finished fewer than two reruns on a side, so $(grep -c . "$OUT/$lane.unjudged" | tr -d ' ') red(s) of it stay the slice's"
     grep -vxF -f "$OUT/$lane.unjudged" "$OUT/$lane.triage" >"$OUT/$lane.triage.next"; mv "$OUT/$lane.triage.next" "$OUT/$lane.triage"
   fi
   [ -z "$cache" ] || [ ! -f "$OUT/$lane.tri.main" ] || sort -u "$OUT/$lane.tri.main" >>"$cache"
-  triage_judge "$OUT/$lane.triage" "$OUT/$lane.tri.main" "$OUT/$lane.tri.slice" "$TRIAGE_RUNS" >>"$OUT/$lane.notyours"
+  triage_judge "$lane" "$OUT/$lane.triage" "$OUT/$lane.tri.main" "$OUT/$lane.tri.slice" "$OUT/$lane.tri.main.finished" "$OUT/$lane.tri.slice.finished" >>"$OUT/$lane.notyours"
   : >"$OUT/$lane.judged"
   cut -f1 "$OUT/$lane.notyours" | grep -vxF -f - "$OUT/$lane.new" >"$OUT/$lane.new.next"
   mv "$OUT/$lane.new.next" "$OUT/$lane.new"
@@ -1532,8 +1543,13 @@ triage_self_test() (
   printf '%s\n' 'onMain [c]' 'once [c]' 'twice [c]' 'never [c]' >"$d/names"
   printf '%s\n' 'onMain [c]' >"$d/main"
   printf '%s\n' 'once [c]' 'twice [c]' 'twice [c]' 'onMain [c]' >"$d/slice"
-  got=$(triage_judge "$d/names" "$d/main" "$d/slice" 3 | cut -f1 | paste -sd'|' -)
-  [ "$got" = 'onMain [c]|once [c]|never [c]' ] || { echo "FAIL triage: judged not the slice's '$got', want onMain, once, never"; bad=1; }
+  printf '%s\n' onMain once twice never onMain once twice never >"$d/finished"
+  got=$(triage_judge corpus "$d/names" "$d/main" "$d/slice" "$d/finished" "$d/finished" | paste -sd'|' -)
+  [ "$got" = $'onMain [c]\tred on main 1/2|once [c]\tred 1/2 on this candidate, 0/2 on main|never [c]\tred 0/2 on this candidate, 0/2 on main' ] \
+    || { echo "FAIL triage: judged not the slice's '$got', want onMain, once, never, each over its two finished runs"; bad=1; }
+  printf '%s\n' onMain once onMain once >"$d/once"
+  got=$(triage_short corpus "$d/names" "$d/finished" "$d/once" | paste -sd'|' -)
+  [ "$got" = 'twice [c]|never [c]' ] || { echo "FAIL triage: a name that finished fewer than two reruns on a side stays unjudged: '$got'"; bad=1; }
   mkdir -p "$d/tree/out/corpus"; echo 'only=' >"$d/tree/out/corpus/threaded.txt"; printf '%s\n' 'p1 [c]' >"$d/new"
   printf '#!/bin/bash\necho "only=$MSCORPUS_ONLY" >out/corpus/threaded.txt\necho "  ✗ FAIL p1 [c] exit 1"\nexit 1\n' >"$d/bld"; chmod +x "$d/bld"
   triage_side san "$d/tree" "$d/bld" "$d/bld" "$d/new" 1 "$d/tri" >/dev/null
@@ -1561,9 +1577,12 @@ triage_self_test() (
     || { echo "FAIL triage: an hcr rerun of two names, the first red, judged '$(cat "$d/hcrTri" 2>/dev/null)', want hcrFirst with hcrSecond run"; bad=1; }
   printf '%s\n' 'guardRed [drc]' 'inRunner' >"$d/guardNew"
   printf '#!/bin/bash\necho "FAIL guardRed [drc]: still red"\nexit 1\n' >"$d/guard"; chmod +x "$d/guard"
-  got=$(triage_side guard "$d/tree" "$d/guard" "$d/guard" "$d/guardNew" 1 "$d/guardTri" >/dev/null; echo "rc=$?|$(paste -sd, "$d/guardTri")|$(paste -sd, "$d/guardTri.unran")|$(triage_unran guard "$d/guardNew" "$d/guardTri.unran" | paste -sd, -)")
-  [ "$got" = 'rc=0|guardRed [drc]|inRunner|inRunner' ] \
-    || { echo "FAIL triage: a guard rerun that never runs one name still judges the others and keeps that one the slice's: $got"; bad=1; }
+  got=$(triage_side guard "$d/tree" "$d/guard" "$d/guard" "$d/guardNew" 1 "$d/guardTri" >/dev/null; echo "rc=$?|$(paste -sd, "$d/guardTri")|$(paste -sd, "$d/guardTri.finished")")
+  [ "$got" = 'rc=0|guardRed [drc]|guardRed' ] \
+    || { echo "FAIL triage: a guard rerun that never runs one name still judges the others and counts only what ran: $got"; bad=1; }
+  printf '#!/bin/bash\nmkdir -p out/reruns\nprintf "FAIL guardRed [drc]: red\\nTIMEOUT after 400s, process tree killed\\n\\nSECS=400\\nRC=137\\nEND\\n" >out/reruns/guard.1.log\nprintf "FAIL guardRed [drc]: red\\n\\nSECS=9\\nRC=1\\nEND\\n" >out/reruns/guard.2.log\n' >"$d/graphGuard"; chmod +x "$d/graphGuard"
+  got=$(GATE_GRAPH_LANES=guard GRAPH_RUN=7 TRIAGE_LIMIT=1200 triage_side guard "$d/tree" /cand "$d/graphGuard" "$d/guardNew" 2 "$d/timedTri" 2>&1 | grep -c 'triage: run 1 in .* timed out after 400s'; echo "|$(paste -sd, "$d/timedTri")|$(paste -sd, "$d/timedTri.finished")|$(grep -c . "$d/timedTri.timedout")")
+  [ "$got" = $'1\n|guardRed [drc]|guardRed|1' ] || { echo "FAIL triage: a rerun that timed out is named and counts for nothing: $got"; bad=1; }
   return $bad
 )
 
@@ -3929,7 +3948,7 @@ shadow_verdict() {
     cp "$OUT/$lane.log" "$d/" 2>/dev/null
     [ ! -f "$OUT/$lane.judged" ] || { cp "$OUT/$lane.tri.main" "$d/$lane.reruns.main"; cp "$OUT/$lane.tri.slice" "$d/$lane.reruns.slice"; } 2>/dev/null
     [ ! -s "$OUT/$lane.notyours.cached" ] || cut -f1 "$OUT/$lane.notyours.cached" >"$d/$lane.reruns.cached"
-    [ ! -s "$OUT/$lane.unran" ] || cp "$OUT/$lane.unran" "$d/$lane.reruns.unran"
+    [ ! -f "$OUT/$lane.judged" ] || { cp "$OUT/$lane.tri.main.finished" "$d/$lane.reruns.main.finished"; cp "$OUT/$lane.tri.slice.finished" "$d/$lane.reruns.slice.finished"; } 2>/dev/null
   done
   env -u NO_COLOR -u FORCE_COLOR "$CAND" build tools/gate.ms --output="$d/verdict$EXE_SUFFIX" >"$d/build.txt" 2>&1 \
     || { say "gate: shadow verdict: tools/gate.ms did not build ($d/build.txt)"; return 0; }

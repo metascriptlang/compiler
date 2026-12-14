@@ -6,7 +6,7 @@ import { Ended, Job, runJobs, TIMED_OUT } from "./jobs";
 import { blindToTiers, builtDirectory, joinedJobs, joinedTiers, fmtRoots, GRAPH_LANES_WINDOWS, compilerPath, graphArgs, hcrWantsIcOracle, laneLog, LaneLog, LaneRun, partName, solanaWantsReplays, scopeTiers, TestJob, testJobs, testNode, testMode, tierCompiles, TIERS, toolsNodes } from "./lanes";
 import { capJobs, freeCores, idleBetween, idleOfTop, owedKb, peakKbOf, ramRoom, roomKb, shareOfCores, TEST_JOB_KB } from "./host";
 import { busy, green, keptFrom, logEnded, opened, resumeKey, ResumeFacts } from "./resume";
-import { addLog, freshOf, judge, Judged, Lane, linesOf as fileLines, mainRedsPath, notRemembered, plain, readKnown, redOnMainBefore, rerunLanes, rerunReds, rerunSubjects, rerunsWholeLane, Scope, subjectOf, summary, mainRerunFailure } from "./verdict";
+import { addLog, Finished, freshOf, judge, Judged, shortSubjects, Lane, linesOf as fileLines, mainRedsPath, notRemembered, plain, readKnown, redOnMainBefore, rerunLanes, rerunReds, rerunSubjects, rerunsWholeLane, Scope, subjectOf, summary, mainRerunFailure } from "./verdict";
 import { formatKnown, heldRows, recordedKnown, unnotedRows } from "./known";
 import { acquire, liveGates as liveGatesIn, release } from "./queue";
 
@@ -846,7 +846,8 @@ function driven(top: string, asked: Asked, choice: Choice): number {
 			}
 			let onMain: string[] | null = null;
 			let onSlice: string[] | null = null;
-			let unran: string[] = [];
+			let finished: Finished | null = null;
+			let timedOut: string[] = [];
 			const remembered = triaging ? rememberedOf(lane.name) : [];
 			const subjects = wanting.length > 0 && unjudged == "" ? subjectsOf(lane) : [];
 			let cannot = unjudged;
@@ -858,17 +859,20 @@ function driven(top: string, asked: Asked, choice: Choice): number {
 				else {
 					onMain = main.value.names;
 					onSlice = slice.value.names;
-					unran = main.value.unran.concat(slice.value.unran.filter((subject: string): boolean => !main.value.unran.includes(subject))).sort();
+					finished = { main: main.value.finished, slice: slice.value.finished };
+					timedOut = slice.value.timedOut.concat(main.value.timedOut);
 					if (memoryOf(lane.name) != "") {
 						ensureDir(mainRedsDir);
 						appendFile(memoryOf(lane.name), onMain.filter((red: string, at: number): boolean => onMain!.indexOf(red) == at).sort().map((red: string): string => `${red}\n`).join(""));
 					}
 				}
 			}
-			const judged = judge(lane, rows, asked.paths, onMain, onSlice, scopeOf(lane.name), remembered, unran);
+			const judged = judge(lane, rows, asked.paths, onMain, onSlice, scopeOf(lane.name), remembered, finished);
+			for (const late of timedOut) say(`  triage: ${late}`);
+			const short = shortSubjects(lane.name, judged.owed, finished, asked.paths);
 			const fromMemory = judged.others.filter((other: string): boolean => other.endsWith(`(${redOnMainBefore})`)).length;
 			if (fromMemory > 0) say(`  triage: ${fromMemory} red(s) an earlier gate saw on this main stay off this slice without a rerun (${memoryOf(lane.name)})`);
-			if (unran.length > 0) say(`  triage: a rerun never ran ${unran.join(" ")}, so ${judged.owed.filter((red: string): boolean => unran.includes(subjectOf(lane.name, red))).length} red(s) of it stay the slice's`);
+			if (short.length > 0) say(`  triage: ${short.join(" ")} finished fewer than two reruns on a side, so ${judged.owed.filter((red: string): boolean => short.includes(subjectOf(lane.name, red))).length} red(s) of it stay the slice's`);
 			judgedOf.set(lane.name, judged);
 			const only = scopes.get(lane.name) ?? [];
 			const reused = `${asked.reuse ? "(reused log) " : kept.includes(lane.name) ? "(kept from the BUSY run) " : ""}${only.length > 0 ? `on ${only.length} program(s) ` : ""}`;

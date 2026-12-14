@@ -147,14 +147,17 @@ export function rerunSubjects(lane: string, fresh: string[], changed: string[]):
 	return subjects.sort();
 }
 
+// finished: a subject once for each rerun that ran it to the end; a rerun that timed out is named and counts for nothing
 export interface Reruns {
 	names: string[];
-	unran: string[];
+	finished: string[];
+	timedOut: string[];
 }
 
 export function rerunReds(lane: string, root: string, subjects: string[]): Result<Reruns, string> {
 	const names: string[] = [];
-	const unran: string[] = [];
+	const finished: string[] = [];
+	const timedOut: string[] = [];
 	for (let run = 1; run <= rerunCount; run++) {
 		const path = `${root}/out/reruns/${lane}.${run}.log`;
 		const text = readFile(path);
@@ -162,15 +165,38 @@ export function rerunReds(lane: string, root: string, subjects: string[]): Resul
 		const lines = plain(text.value).split("\n");
 		const rc = trailer(lines, "RC");
 		if (rc == null) return Result.err(`${path} has no RC trailer`);
-		if (lines.some((line: string): boolean => line.startsWith("TIMEOUT after "))) return Result.err(`${path} timed out`);
+		const late = lines.find((line: string): boolean => line.startsWith("TIMEOUT after "));
+		if (late != null) {
+			timedOut.push(`run ${run} in ${root} timed out after ${late.substring("TIMEOUT after ".length).split(",")[0]}`);
+			continue;
+		}
 		const reds = redsOf(lane, lines, `${root}/`);
 		if (rc != 0 && reds.length == 0) return Result.err(`${path}: exit ${rc} with no named failure`);
-		for (const subject of subjects) {
-			if (!text.value.includes(subject) && !unran.includes(subject)) unran.push(subject);
-		}
+		for (const subject of subjects) if (text.value.includes(subject)) finished.push(subject);
 		for (const red of reds) names.push(red);
 	}
-	return Result.ok({ names, unran: unran.sort() });
+	return Result.ok({ names, finished, timedOut });
+}
+
+export interface Finished {
+	main: string[];
+	slice: string[];
+}
+
+function finishedRuns(finished: string[] | null, subject: string): number {
+	return finished == null ? rerunCount : finished.filter((s: string): boolean => s == subject).length;
+}
+
+// the subjects of the rerun reds that ran in fewer than two finished reruns on a side, whose reds stay the slice's
+export function shortSubjects(lane: string, reds: string[], finished: Finished | null, changed: string[] | null): string[] {
+	const short: string[] = [];
+	if (finished == null) return short;
+	for (const red of reds) {
+		if (!rerunWanted(lane, red, changed)) continue;
+		const subject = subjectOf(lane, red);
+		if ((finishedRuns(finished.main, subject) < 2 || finishedRuns(finished.slice, subject) < 2) && !short.includes(subject)) short.push(subject);
+	}
+	return short.sort();
 }
 
 export const redOnMainBefore = "red on main in an earlier gate of this main";
@@ -187,11 +213,12 @@ export function notRemembered(lane: string, fresh: string[], changed: string[], 
 	return fresh.filter((red: string): boolean => !(remembered.includes(red) && rerunWanted(lane, red, changed)));
 }
 
-export function notTheSlices(red: string, onMain: string[], onSlice: string[]): string | null {
+// a red is main's when one finished rerun of main shows it, and not the slice's when fewer than two finished reruns of it do
+export function notTheSlices(red: string, onMain: string[], onSlice: string[], mainRuns: number = rerunCount, sliceRuns: number = rerunCount): string | null {
 	const main = onMain.filter((name: string): boolean => name == red).length;
 	const slice = onSlice.filter((name: string): boolean => name == red).length;
-	if (main > 0) return `red on main ${main}/${rerunCount}`;
-	return slice < 2 ? `red ${slice}/${rerunCount} on this candidate, 0/${rerunCount} on main` : null;
+	if (main > 0) return `red on main ${main}/${mainRuns}`;
+	return slice < 2 ? `red ${slice}/${sliceRuns} on this candidate, 0/${mainRuns} on main` : null;
 }
 
 export function digits(text: string): boolean {
@@ -358,7 +385,7 @@ export interface Judged {
 	slow: string[];
 }
 
-export function judge(lane: Lane, known: Map<string, string[]>, changed: string[] | null, onMain: string[] | null, onSlice: string[] | null, scope: Scope | null = null, remembered: string[] = [], unran: string[] = []): Judged {
+export function judge(lane: Lane, known: Map<string, string[]>, changed: string[] | null, onMain: string[] | null, onSlice: string[] | null, scope: Scope | null = null, remembered: string[] = [], finished: Finished | null = null): Judged {
 	const flaky = known.get("flaky") ?? [];
 	const listed = listedOf(lane, known, scope);
 	const reds = lane.reds.filter((red: string): boolean => steady(flaky, red)).sort();
@@ -371,7 +398,10 @@ export function judge(lane: Lane, known: Map<string, string[]>, changed: string[
 		let why: string | null = null;
 		const wanted = rerunWanted(lane.name, red, changed);
 		if (wanted && remembered.includes(red)) why = redOnMainBefore;
-		else if (wanted && onMain != null && onSlice != null && !unran.includes(subjectOf(lane.name, red))) why = notTheSlices(red, onMain, onSlice);
+		else if (wanted && onMain != null && onSlice != null && !shortSubjects(lane.name, [red], finished, changed).includes(subjectOf(lane.name, red))) {
+			const subject = subjectOf(lane.name, red);
+			why = notTheSlices(red, onMain, onSlice, finishedRuns(finished == null ? null : finished.main, subject), finishedRuns(finished == null ? null : finished.slice, subject));
+		}
 		if (why == null) owed.push(red);
 		else others.push(`${red} (${why})`);
 	}
