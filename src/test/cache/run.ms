@@ -505,6 +505,34 @@ function runCheckouts(): void {
 
 if (only.length == 0 || only.some((name) => CHECKOUTS.includes(name))) runCheckouts();
 
+const RENAMED = "two outputs of one program that differ only in name";
+
+function renamedBuild(dir: string, output: string): string {
+	removeAll(`${dir}/out`);
+	const built = execFileCapture(compiler, ["build", "main.ms", `--output=${output}`, "--trimpath", "--cc=clang", "--verbose"], dir);
+	if (!built.ok) return "build failed";
+	const image = built.value.includes("restored the linked image from the store") ? "restored" : "linked";
+	if (!macos) return image;
+	const signed = execFileCapture("bash", ["-c", "codesign -d -v \"$1\" 2>&1", "bash", `${dir}/${output}`]);
+	const line = signed.ok ? signed.value.split("\n").filter((l: string): boolean => l.startsWith("Identifier=")).join("") : "unsigned";
+	return `${image} ${line}`;
+}
+
+function runRenamed(): void {
+	if (windows) return;
+	const dir = `${root}/renamed`;
+	ensureDir(dir);
+	put(`${dir}/build.ms`, "const config = {};\nexport default config;\n");
+	put(`${dir}/main.ms`, "console.log(`${40 + 2}`);\n");
+	const first = renamedBuild(dir, "one");
+	const second = renamedBuild(dir, "two");
+	const again = renamedBuild(dir, "two");
+	const tail = (name: string): string => macos ? ` Identifier=${name}` : "";
+	results.push({ name: `store: ${RENAMED}: the second links its own image and the third restores it`, expected: `linked${tail("one")} linked${tail("two")} restored${tail("two")}`, actual: `${first} ${second} ${again}` });
+}
+
+if (only.length == 0 || only.some((name) => RENAMED.includes(name))) runRenamed();
+
 const LOST = "a store object lost beside its manifest";
 
 function runLostObject(): void {
