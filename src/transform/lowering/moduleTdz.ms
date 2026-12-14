@@ -8,7 +8,7 @@ import { forEachChild, anyChild } from "../../ast/visitor";
 import { isEagerAssignOp } from "../../ast/operators";
 import { booleanType } from "../../checker/types";
 import { setFlag } from "../../checker/symbol";
-import { ModuleGraph, findModuleIndex } from "../../module/graph";
+import { findModuleIndex, moduleCycleOf } from "../../module/graph";
 import { findExportedSymbol, findModuleExports, isExtensionRoutine, isLifecycleHookName } from "../../checker/context";
 import { TransformContext, mintSym, reportTransformError } from "../context";
 import { mapChildren, hasEffect } from "../walker";
@@ -36,7 +36,7 @@ export function planModuleTdz(program: Node, ctx: TransformContext): Node {
 	const deferred = new HashSet<Symbol>();
 	const deferredOrder: Symbol[] = [];
 	for (const stmt of stmts) collectDeferredUses(stmt, false, deferred, deferredOrder);
-	const cycle = cycleOf(ctx.checkerCtx.moduleGraph, modulePath);
+	const cycle = moduleCycleOf(ctx.checkerCtx.moduleGraph, modulePath);
 	const imported = cycleImportedBindings(ctx, cycle);
 	const sets: Node[][] = [];
 	for (let i = 0; i < stmts.length; i += 1) sets.push([]);
@@ -449,67 +449,4 @@ function cycleImportedBindings(ctx: TransformContext, cycle: HashSet<string>): H
 		}
 	}
 	return out;
-}
-
-let _cycleGraph: ModuleGraph | null = null;
-let _cycleModules = 0;
-let _cycles = new HashMap<string, HashSet<string>>();
-
-function cycleOf(graph: ModuleGraph | null, modulePath: string): HashSet<string> {
-	if (graph == null) return new HashSet<string>();
-	if (_cycleGraph != graph || _cycleModules != graph.modules.length) {
-		_cycleGraph = graph;
-		_cycleModules = graph.modules.length;
-		const walk: SccWalk = { graph, index: new HashMap<string, int32>(), low: new HashMap<string, int32>(), onStack: new HashSet<string>(), stack: [], counter: 0, cycles: new HashMap<string, HashSet<string>>() };
-		for (const path of graph.modulePaths) {
-			if (!walk.index.has(path)) visitScc(walk, path);
-		}
-		_cycles = walk.cycles;
-	}
-	return _cycles.get(modulePath) ?? new HashSet<string>();
-}
-
-interface SccWalk {
-	graph: ModuleGraph;
-	index: HashMap<string, int32>;
-	low: HashMap<string, int32>;
-	onStack: HashSet<string>;
-	stack: string[];
-	counter: int32;
-	cycles: HashMap<string, HashSet<string>>;
-}
-
-function visitScc(w: SccWalk, path: string): void {
-	const own = w.counter;
-	w.index.set(path, own);
-	w.counter += 1;
-	w.stack.push(path);
-	w.onStack.add(path);
-	let low = own;
-	const at = findModuleIndex(w.graph, path);
-	for (const entry of w.graph.modules[at].imports) {
-		const next = entry.sourcePath;
-		if (findModuleIndex(w.graph, next) < 0) continue;
-		if (!w.index.has(next)) {
-			visitScc(w, next);
-			const nextLow = w.low.get(next)!;
-			if (nextLow < low) low = nextLow;
-		} else if (w.onStack.has(next)) {
-			const nextIndex = w.index.get(next)!;
-			if (nextIndex < low) low = nextIndex;
-		}
-	}
-	w.low.set(path, low);
-	if (low != own) return;
-	const members: string[] = [];
-	while (true) {
-		const top = w.stack.pop()!;
-		w.onStack.delete(top);
-		members.push(top);
-		if (top == path) break;
-	}
-	if (members.length < 2) return;
-	const set = new HashSet<string>();
-	for (const m of members) set.add(m);
-	for (const m of members) w.cycles.set(m, set);
 }
