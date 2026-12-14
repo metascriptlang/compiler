@@ -612,6 +612,17 @@ test "coreTests runs the core indexes, tests none of them, and a core is a lane 
 	assert node.value.includes("src/test/handoff/core.ms --tests-in-dir") && !node.value.includes("--tests-shard") && !node.value.includes("src/test/handoff/index.ms");
 }
 
+test "the joined tier is one lane node that tests every member, or only the members it is given, each by its filter" {
+	const whole = dryRun(["-Dlanes=tests.core", "-DtestShards=3"]);
+	assert whole.ok, whole.ok ? "" : diagnostic(whole.error);
+	assert whole.value.includes("src/test/core.ms --tests-in-dir") && !whole.value.includes("--tests-filter"), whole.value;
+	const some = dryRun(["-Dlanes=tests.core", "-DtestShards=3", "-DjoinedTiers=src/test/js/core.ms,src/test/helpers.ms"]);
+	assert some.ok, some.ok ? "" : diagnostic(some.error);
+	assert some.value.includes("--tests-filter=/src/test/js/") && some.value.includes("--tests-filter=/src/test/helpers.ms > ") && !some.value.includes("/src/test/c/"), some.value;
+	const stranger = dryRun(["-Dlanes=tests.core", "-DjoinedTiers=src/test/cSlow/index.ms"]);
+	assert !stranger.ok && diagnostic(stranger.error).includes("is not a member of src/test/core.ms"), stranger.ok ? stranger.value : diagnostic(stranger.error);
+}
+
 test "the suite lane leaves out the tests of the file it is given, and the lane and the standalone suite run whole without one" {
 	const whole = dryRun(["-Dlanes=suite"]);
 	assert whole.ok, whole.ok ? "" : diagnostic(whole.error);

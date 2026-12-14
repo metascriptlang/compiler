@@ -2,7 +2,7 @@ import { argv, cwd, envPairs, execFileCapture, exit, findOnPath, pid, platform }
 import { tmpDir } from "std/os";
 import { ensureDir, exists, isDir, isFile, readDirNames, readFile, removeAll, writeFile } from "std/fs";
 import { resolve } from "std/fs/path";
-import { blindToTiers, compilerPath, CORE_TIERS, fmtRoots, fullTier, GRAPH_LANES_WINDOWS, laneLog, optionalTiers, partName, scopeTiers, SLOW_TIERS, testJobs, testNode, tierCompiles, toolsNodes } from "./gate/lanes";
+import { blindToTiers, compilerPath, CORE_TIERS, fmtRoots, fullTier, GRAPH_LANES_WINDOWS, joinedJobs, joinedTiers, laneLog, memberFilter, optionalTiers, partName, scopeTiers, SLOW_TIERS, TestJob, testJobs, testNode, tierCompiles, toolsNodes } from "./gate/lanes";
 import { capJobs, freeCores, idleBetween, owedKb, peakKbOf, ramRoom, shareOfCores } from "./gate/host";
 import { failedBuildLog, failureTail, laneNodesIn, liveTickets, rootBuilder, testPeakKb, Ticket } from "./gate/drive";
 import { rerunJudges, rerunLanes, scopeKnown } from "./gate/verdict";
@@ -531,6 +531,17 @@ const scopeByMs: string[] = [];
 for (const kept of keptSets) for (const whole of wholeSets) scopeByMs.push(scopeTiers(kept, whole).join(","));
 record("the tiers a land gate keeps, with a tier whole or only its core, are those of tools/gate.sh",
 	"9 rows|the same rows", `${scopeBySh.length - 1} rows|${firstDifference(scopeBySh, scopeByMs.concat([""]))}`);
+const joinedKeeps: string[][] = [scopeTiers(null, []), scopeTiers(null, ["src/test/c/index.ms", "src/test/cSlow/index.ms"]), scopeTiers(null, optionalTiers()), ["src/test/cSlow/index.ms"]];
+const joinedBySh = shFunctions(["TIERS", "SHARDED_TIERS", "CORE_TIERS", "JOINED_TIER", "JOINED_MEMBERS", "test_jobs", "joined_jobs", "joined_tiers", "member_filter", "joined_filter_args"],
+	`TEST_SHARDS=3; ` + joinedKeeps.map((keep: string[]): string => `printf '%s\\n' ${keep.join(" ")} >${root}/joined.keep; joined_csv=$(joined_tiers ${root}/joined.keep); `
+		+ `echo "$(test_jobs | awk -v k=${root}/joined.keep 'BEGIN { while ((getline l < k) > 0) w[l] = 1 } w[$1] { print }' | joined_jobs | paste -sd, -)|$joined_csv|$(joined_filter_args | paste -sd, -)"`).join("; "));
+const joinedByMs = joinedKeeps.map((keep: string[]): string => {
+	const csv = joinedTiers(keep);
+	const jobs = joinedJobs(testJobs(3).filter((job: TestJob): boolean => keep.includes(job.file))).map((job: TestJob): string => `${job.file} ${job.shard}`).join(",");
+	return `${jobs}|${csv}|${csv == "" ? "" : csv.split(",").map((tier: string): string => `--tests-filter=${memberFilter(tier)}`).join(",")}`;
+});
+record("the joined tier's job, the members it keeps and their filters are those of tools/gate.sh",
+	"4 rows|the same rows", `${joinedBySh.length - 1} rows|${firstDifference(joinedBySh, joinedByMs.concat([""]))}`);
 const fmtDiffs: string[][] = [["1", "src/utils/a.ms", "std/x/b.ms", "src/utils/gone.ms", "runtime/drc.h"], ["1", "src/utils/a.ms", "src/parser/x.ms"], ["1", "src/test/fmt/run.ms", "std/x/b.ms"], ["0", "src/utils/a.ms"]];
 const fmtBySh = shFunctions(["FMT_OWN", "fmt_roots"], `d=${root}/fmtRoots; mkdir -p $d/src/utils $d/std/x; touch $d/src/utils/a.ms $d/std/x/b.ms; cd $d; `
 	+ fmtDiffs.map((diff: string[]): string => `echo "[$(land=${diff[0]} paths=$'${diff.slice(1).join("\\n")}' fmt_roots)]"`).join("; "));
