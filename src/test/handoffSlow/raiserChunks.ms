@@ -610,6 +610,14 @@ test "an edit that leaves a module's lowered output as it was builds again only 
 	assert steps == "leaf.ms,mid.ms | leaf.ms,mid.ms", steps;
 }
 
+const CURSOR_MID = "import { leaf } from \"./leaf\";\n\nexport class Box {\n\tn: int32 = 0;\n}\n\nexport function counted(): int32 {\n\tlet n = leaf();\n\tfor (let i = 0; i < 3; i += 1) n += i;\n\treturn n;\n}\n\nexport function mid(b: Box): int32 {\n\tb.n = 2;\n\treturn b.n;\n}\n";
+const CURSOR_MAIN = "import { Box, mid } from \"./mid\";\n\nconst b = new Box();\nconsole.log(mid(b) + b.n);\n";
+
+test "a module lowered again after a fresh build gives the output it gave there, so the modules that read it stay as they were" {
+	const steps = rebuiltSteps([["main.ms", CURSOR_MAIN], ["mid.ms", CURSOR_MID], ["leaf.ms", CHAIN_LEAF]], "main.ms", [[["leaf.ms", CHAIN_LEAF + "const unused: int32 = 3;\n"]], [["leaf.ms", CHAIN_LEAF + "const unused: int32 = 4;\n"]]]);
+	assert steps == "leaf.ms,mid.ms | leaf.ms,mid.ms", steps;
+}
+
 const AWAITS = `export class Link {
 	next: Link | null = null;
 }
