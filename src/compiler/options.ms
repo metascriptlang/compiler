@@ -26,6 +26,7 @@ import { getParserDefines, setParserDefines } from "../parser/context";
 import { ProjectConfig, newProjectConfig, installProjectConfig, addGlobalImport, addModulePass, hasModulePass, extraGlobalImports, setExtraGlobalImports } from "../checker/prelude";
 import { setDefaultLoopLimit } from "../raiser/vm";
 import { TargetInfo, hostTargetInfo, floatInt64Align } from "../checker/types";
+import { ModuleError } from "../module/graph";
 
 // -- Types --
 
@@ -143,6 +144,7 @@ export interface CliOptions {
 	projectRoot: string;       // set by CLI main from findProjectRoot() — dir containing build.ms
 	resolve: ResolveSection;   // build.ms resolve section of projectRoot, set by applyProjectConfig
 	project: ProjectConfig;    // build.ms globalImports and module passes of projectRoot, with a host's overlay, set by applyProjectConfig
+	structuredErrorHook: ((file: string, e: ModuleError) => void) | null;  // a host that takes each diagnostic instead of the printed report
 	extraArgs: string[];       // remaining args passed through for package manager commands (add, remove, etc.)
 }
 
@@ -287,6 +289,7 @@ export function newCliOptions(): CliOptions {
 		projectRoot: "",
 		resolve: defaultResolveSection(),
 		project: newProjectConfig(),
+		structuredErrorHook: null,
 		extraArgs: [],
 	};
 }

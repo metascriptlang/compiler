@@ -1,4 +1,4 @@
-import { compileRaiser, runRaiser, setDiagnosticHook } from "../compile";
+import { compileRaiser, runRaiser } from "../compile";
 import { setRecoverableBuild, BUILD_STOPPED } from "../io";
 import { CliOptions, Target, newCliOptions, seedOptionDefines } from "../options";
 import { setParserDefines } from "../../parser/context";
@@ -625,9 +625,9 @@ export function configure(buildFile: string, opts: CliOptions, loaded: string[] 
 	setParserDefines(raiser.defines);
 	defer setParserDefines(opts.defines);
 	const problems: ConfigureProblem[] = [];
-	setDiagnosticHook((file: string, e: ModuleError): void => {
+	raiser.structuredErrorHook = (file: string, e: ModuleError): void => {
 		problems.push({ file: file == "" ? buildFile : file, line: e.line, message: e.message });
-	});
+	};
 	setRecoverableBuild(true);
 	let compiled = savedConfigurer(buildFile, raiser, loaded);
 	if (compiled == null) {
@@ -640,7 +640,6 @@ export function configure(buildFile: string, opts: CliOptions, loaded: string[] 
 		if (compiled != null && artifact.length == 1) saveConfigurer(buildFile, raiser, loaded, artifact[0]);
 	}
 	setRecoverableBuild(false);
-	setDiagnosticHook(null);
 	if (compiled == null) return Result.err(problems);
 	const run = runRaiser(compiled, [buildFile], (line: string): void => { console.log(line); }, false, buildFile);
 	if (run.lastError != "") return Result.err([{ file: buildFile, line: 0, message: run.lastError }]);

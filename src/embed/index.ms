@@ -1,4 +1,4 @@
-import { compileRaiser, compileRaiserChunks, runRaiser, setDiagnosticHook } from "../compiler/compile";
+import { compileRaiser, compileRaiserChunks, runRaiser } from "../compiler/compile";
 import { linkRaiserChunks } from "../codegen/raiser/chunks";
 import { flowStart, flowStop } from "../compiler/flows";
 import { encodeRaiserArtifact, readRaiserArtifact } from "../raiser/artifact";
@@ -331,9 +331,9 @@ export function evalModule(interp: Interpreter, path: string): Result<Evaluation
 
 function evaluate(interp: Interpreter, path: string): Result<Evaluation, Diagnostic[]> {
 	const diagnostics: Diagnostic[] = [];
-	setDiagnosticHook((file: string, e: ModuleError): void => {
+	interp.opts.structuredErrorHook = (file: string, e: ModuleError): void => {
 		diagnostics.push({ file, line: e.line, column: e.column, message: e.message, severity: e.severity });
-	});
+	};
 	setRecoverableBuild(true);
 	let compiled: RaiserModule | null = null;
 	const loaded: string[] = [];
@@ -345,7 +345,7 @@ function evaluate(interp: Interpreter, path: string): Result<Evaluation, Diagnos
 		endedBuild(interp, path, e, heard, diagnostics);
 	}
 	setRecoverableBuild(false);
-	setDiagnosticHook(null);
+	interp.opts.structuredErrorHook = null;
 	if (compiled == null) return Result.err(diagnostics);
 
 	const lines: string[] = [];
@@ -380,9 +380,9 @@ export function saveProgram(interp: Interpreter, entryPath: string, targetOs: st
 
 function saveFrom(interp: Interpreter, entryPath: string, stopRequested: (() => boolean) | null): Result<Uint8Array, Diagnostic[]> {
 	const diagnostics: Diagnostic[] = [];
-	setDiagnosticHook((file: string, e: ModuleError): void => {
+	interp.opts.structuredErrorHook = (file: string, e: ModuleError): void => {
 		diagnostics.push({ file, line: e.line, column: e.column, message: e.message, severity: e.severity });
-	});
+	};
 	setRecoverableBuild(true);
 	let bytes: uint8[] | null = null;
 	const viaChunks = interp.opts.viaChunks;
@@ -406,7 +406,7 @@ function saveFrom(interp: Interpreter, entryPath: string, stopRequested: (() => 
 	}
 	interp.opts.viaChunks = viaChunks;
 	setRecoverableBuild(false);
-	setDiagnosticHook(null);
+	interp.opts.structuredErrorHook = null;
 	if (bytes == null) return Result.err(diagnostics);
 	interp.inputs = buildInputs(interp, loaded, reads);
 	return Result.ok(new Uint8Array(bytes!));

@@ -1,7 +1,7 @@
-import { compileRaiser, setDiagnosticHook } from "../../compiler/compile";
+import { compileRaiser } from "../../compiler/compile";
 import { setRecoverableBuild, BUILD_STOPPED } from "../../compiler/io";
 import { ModuleError } from "../../module/graph";
-import { newCliOptions } from "../../compiler/options";
+import { CliOptions, newCliOptions } from "../../compiler/options";
 import { RaiserModule, RaiserFunction } from "../../raiser/module";
 import { RaiserOpcode } from "../../raiser/bytecode";
 import { disasmFunc } from "../../raiser/disasm";
@@ -136,13 +136,13 @@ function viaCell(): string {
 console.log(viaCell());
 `;
 
-function compiled(source: string): RaiserModule {
+function compiled(source: string, opts: CliOptions = newCliOptions()): RaiserModule {
 	const dir = tmpDir() + "/ms-structAddress-" + String(Math.floor(Math.random() * 1000000000));
 	if (!mkdirExclusive(dir).ok) throw new Error(`cannot create ${dir}`);
 	try {
 		const file = dir + "/main.ms";
 		if (!writeFile(file, source).ok) throw new Error(`cannot write ${file}`);
-		return compileRaiser(file, newCliOptions());
+		return compileRaiser(file, opts);
 	} finally {
 		removeAll(dir);
 	}
@@ -257,17 +257,17 @@ test "a Ptr of a struct with a string is the address of its frame block, read an
 
 function refusedWith(source: string): string {
 	const refusals: string[] = [];
-	setDiagnosticHook((path: string, e: ModuleError): void => { refusals.push(e.message); });
+	const opts = newCliOptions();
+	opts.structuredErrorHook = (path: string, e: ModuleError): void => { refusals.push(e.message); };
 	setRecoverableBuild(true);
 	try {
-		compiled(source);
+		compiled(source, opts);
 		return "compiled";
 	} catch (e) {
 		if (e.message != BUILD_STOPPED) throw e;
 		return refusals.join("; ");
 	} finally {
 		setRecoverableBuild(false);
-		setDiagnosticHook(null);
 	}
 }
 

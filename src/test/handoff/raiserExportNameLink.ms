@@ -1,14 +1,14 @@
-import { compileRaiser, compileRaiserChunks, runRaiser, setDiagnosticHook } from "../../compiler/compile";
+import { compileRaiser, compileRaiserChunks, runRaiser } from "../../compiler/compile";
 import { linkRaiserChunks } from "../../codegen/raiser/chunks";
 import { RaiserModule } from "../../raiser/module";
 import { setRecoverableBuild, BUILD_STOPPED } from "../../compiler/io";
 import { ModuleError } from "../../module/graph";
-import { newCliOptions } from "../../compiler/options";
+import { CliOptions, newCliOptions } from "../../compiler/options";
 import { mkdirExclusive, removeAll, writeFile } from "std/fs";
 import { tmpDir } from "std/os";
 
-function linkedChunks(file: string): RaiserModule {
-	const linked = linkRaiserChunks(compileRaiserChunks(file, newCliOptions()));
+function linkedChunks(file: string, opts: CliOptions): RaiserModule {
+	const linked = linkRaiserChunks(compileRaiserChunks(file, opts));
 	for (const e of linked.diagnostics) if (e.fatal) throw new Error(e.message);
 	return linked.module;
 }
@@ -24,11 +24,12 @@ function raiserPrintsFiles(source: string, defs: string, chunked: boolean): stri
 	if (!writeFile(file, source).ok) throw new Error(`cannot write ${file}`);
 	if (defs != "" && !writeFile(dir + "/defs.ms", defs).ok) throw new Error(`cannot write ${dir}/defs.ms`);
 	const refusals: string[] = [];
-	setDiagnosticHook((path: string, e: ModuleError): void => { refusals.push(e.message); });
+	const opts = newCliOptions();
+	opts.structuredErrorHook = (path: string, e: ModuleError): void => { refusals.push(e.message); };
 	setRecoverableBuild(true);
 	try {
 		const printed: string[] = [];
-		const mod: RaiserModule = chunked ? linkedChunks(file) : compileRaiser(file, newCliOptions());
+		const mod: RaiserModule = chunked ? linkedChunks(file, opts) : compileRaiser(file, opts);
 		const ctx = runRaiser(mod, [file], (text: string): void => { printed.push(text); }, false);
 		return ctx.lastError != "" ? ctx.lastError : printed.join("|");
 	} catch (e) {
@@ -36,7 +37,6 @@ function raiserPrintsFiles(source: string, defs: string, chunked: boolean): stri
 		return `compile refused: ${refusals.join("; ")}`;
 	} finally {
 		setRecoverableBuild(false);
-		setDiagnosticHook(null);
 		removeAll(dir);
 	}
 }

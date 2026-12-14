@@ -1,4 +1,4 @@
-import { compileRaiser, runRaiser, setDiagnosticHook } from "../../compiler/compile";
+import { compileRaiser, runRaiser } from "../../compiler/compile";
 import { setRecoverableBuild, BUILD_STOPPED } from "../../compiler/io";
 import { ModuleError } from "../../module/graph";
 import { newCliOptions } from "../../compiler/options";
@@ -91,18 +91,18 @@ function withProgram<T>(source: string, use: (file: string) => T): T {
 function raiserPrints(source: string): string {
 	return withProgram(source, (file: string): string => {
 		const refusals: string[] = [];
-		setDiagnosticHook((path: string, e: ModuleError): void => { refusals.push(e.message); });
+		const opts = newCliOptions();
+		opts.structuredErrorHook = (path: string, e: ModuleError): void => { refusals.push(e.message); };
 		setRecoverableBuild(true);
 		try {
 			const printed: string[] = [];
-			const ctx = runRaiser(compileRaiser(file, newCliOptions()), [file], (text: string): void => { printed.push(text); }, false);
+			const ctx = runRaiser(compileRaiser(file, opts), [file], (text: string): void => { printed.push(text); }, false);
 			return ctx.lastError != "" ? ctx.lastError : printed.join("|");
 		} catch (e) {
 			if (e.message != BUILD_STOPPED) throw e;
 			return `compile refused: ${refusals.join("; ")}`;
 		} finally {
 			setRecoverableBuild(false);
-			setDiagnosticHook(null);
 		}
 	});
 }

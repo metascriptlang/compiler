@@ -271,8 +271,8 @@ export function buildResolverConfig(
 }
 
 // Report graph-level errors (e.g., missing entry) and circular dep warnings.
-function reportGraphErrors(graph: ModuleGraph): void {
-	const hook = _diagnosticHook;
+function reportGraphErrors(opts: CliOptions, graph: ModuleGraph): void {
+	const hook = opts.structuredErrorHook;
 	for (const err of graph.errors) {
 		if (hook != null) hook("", { message: err, line: 0, column: 0, severity: ErrorSeverity.Error });
 		else {
@@ -384,16 +384,10 @@ function printErrorOut(message: string): void {
 	console.log(`${error("error")}: ${message}`);
 }
 
-let _diagnosticHook: ((file: string, e: ModuleError) => void) | null = null;
-
-export function setDiagnosticHook(hook: ((file: string, e: ModuleError) => void) | null): void {
-	_diagnosticHook = hook;
-}
-
 // Render a single structured error in Rust-style format
-function renderModuleError(modPath: string, source: string, e: ModuleError): void {
+function renderModuleError(opts: CliOptions, modPath: string, source: string, e: ModuleError): void {
 	recordDiagnostic(diagnosticJson(modPath, e.line, e.column, e.severity == ErrorSeverity.Warning ? "warning" : "error", e.message));
-	const hook = _diagnosticHook;
+	const hook = opts.structuredErrorHook;
 	if (hook != null) {
 		hook(modPath, e);
 		return;
@@ -448,13 +442,13 @@ function overErrorMax(rendered: int32): boolean {
 	return _renderErrorMax > 0 && rendered >= _renderErrorMax;
 }
 
-function reportModuleErrors(graph: ModuleGraph, prefix: string): void {
+function reportModuleErrors(opts: CliOptions, graph: ModuleGraph, prefix: string): void {
 	let rendered: int32 = 0;
 	for (const mod of graph.modules) {
 		if (mod.errors.length > 0) {
 			for (const e of mod.errors) {
 				if (overErrorMax(rendered)) return;
-				renderModuleError(mod.path, mod.rawSource, e);
+				renderModuleError(opts, mod.path, mod.rawSource, e);
 				rendered = rendered + 1;
 			}
 		}
@@ -463,11 +457,11 @@ function reportModuleErrors(graph: ModuleGraph, prefix: string): void {
 
 // Abort build if checker found fatal errors (e.g. assert outside test block).
 // Standard reference equivalent: globalError raises recoverable error.
-function exitOnFatalCheckerErrors(ctx: CheckerContext, modPath: string, source: string): void {
+function exitOnFatalCheckerErrors(opts: CliOptions, ctx: CheckerContext, modPath: string, source: string): void {
 	if (!hasFatalErrors(ctx)) return;
 	for (const e of ctx.errors) {
 		if (e.fatal) {
-			renderModuleError(modPath, source, {
+			renderModuleError(opts, modPath, source, {
 				message: e.message,
 				line: e.line,
 				column: e.column,
@@ -480,11 +474,11 @@ function exitOnFatalCheckerErrors(ctx: CheckerContext, modPath: string, source: 
 
 // Macro-machinery diagnostics (body compile failures, evaluator unavailable) are
 // severity-Error but never fatal — exitOnFatalCheckerErrors lets them through.
-function exitOnCheckerErrors(ctx: CheckerContext, modPath: string, source: string): void {
+function exitOnCheckerErrors(opts: CliOptions, ctx: CheckerContext, modPath: string, source: string): void {
 	if (!hasErrors(ctx)) return;
 	for (const e of ctx.errors) {
 		if (e.severity != Severity.Error) continue;
-		renderModuleError(modPath, source, {
+		renderModuleError(opts, modPath, source, {
 			message: e.message,
 			line: e.line,
 			column: e.column,
@@ -498,7 +492,7 @@ function exitOnCheckerErrors(ctx: CheckerContext, modPath: string, source: strin
 // (e.g. surfaced C-header diagnostics) are left for reportModuleErrors to
 // render once — rendering them here too would double-print, and exiting on
 // them would turn every warning fatal.
-function exitOnModuleErrors(graph: ModuleGraph, prefix: string): void {
+function exitOnModuleErrors(opts: CliOptions, graph: ModuleGraph, prefix: string): void {
 	let hasErr = false;
 	let rendered: int32 = 0;
 	for (const mod of graph.modules) {
@@ -506,7 +500,7 @@ function exitOnModuleErrors(graph: ModuleGraph, prefix: string): void {
 			if (e.severity != ErrorSeverity.Error) continue;
 			hasErr = true;
 			if (overErrorMax(rendered)) continue;
-			renderModuleError(mod.path, mod.rawSource, e);
+			renderModuleError(opts, mod.path, mod.rawSource, e);
 			rendered = rendered + 1;
 		}
 	}
@@ -672,9 +666,9 @@ function loadAndCheckGraph(entryPath: string, config: ResolverConfig, opts: CliO
 	}
 
 	const fLoadErrors = flowStart();
-	reportGraphErrors(graph);
+	reportGraphErrors(opts, graph);
 	if (graph.errors.length > 0) stopBuild();
-	exitOnModuleErrors(graph, "error");
+	exitOnModuleErrors(opts, graph, "error");
 	if (testBuild) dropUntestedTestDecls(graph, testedModules(graph.loadOrder, entryPath, config.stdPath, opts));
 	if (testBuild && opts.testsSkipFrom != "") dropListedTestDecls(graph, opts.testsSkipFrom);
 	if (testBuild && opts.testsFilters.length > 0) dropUnfilteredTestDecls(graph, opts.testsFilters);
@@ -691,7 +685,7 @@ function loadAndCheckGraph(entryPath: string, config: ResolverConfig, opts: CliO
 	if (session != null && session.preludeStale != "") return graph;
 	graphPreludeCtx = getPreludeContext();
 	const fErrors = flowStart();
-	reportModuleErrors(graph, "type error");
+	reportModuleErrors(opts, graph, "type error");
 	// Standard reference parity (main.nim: `if conf.errorCounter > 0: return` before
 	// cgenWriteModules): the gate lives in the shared funnel, so no command can reach
 	// codegen with type errors. reportModuleErrors already rendered them — count only.
@@ -702,7 +696,7 @@ function loadAndCheckGraph(entryPath: string, config: ResolverConfig, opts: CliO
 		}
 	}
 	if (graphErrors > 0) {
-		if (_diagnosticHook == null) printError(`${graphErrors} type error(s) found, stopping before codegen`);
+		if (opts.structuredErrorHook == null) printError(`${graphErrors} type error(s) found, stopping before codegen`);
 		stopBuild();
 	}
 	flowStop("graph.errors", fErrors);
@@ -838,12 +832,12 @@ function truncateErrors(ctx: CheckerContext, base: int32): void {
 	while (ctx.errors.length > base) ctx.errors.pop();
 }
 
-function exitOnCheckerErrorsFrom(ctx: CheckerContext, base: int32, modPath: string, source: string): void {
+function exitOnCheckerErrorsFrom(opts: CliOptions, ctx: CheckerContext, base: int32, modPath: string, source: string): void {
 	if (!hasErrorsFrom(ctx, base)) return;
 	for (let i = base; i < ctx.errors.length; i += 1) {
 		const e = ctx.errors[i];
 		if (e.severity != Severity.Error) continue;
-		renderModuleError(modPath, source, { message: e.message, line: e.line, column: e.column, severity: ErrorSeverity.Error });
+		renderModuleError(opts, modPath, source, { message: e.message, line: e.line, column: e.column, severity: ErrorSeverity.Error });
 	}
 	throw new Error(BUILD_STOPPED);
 }
@@ -1255,7 +1249,7 @@ function transformHeadA2(checked: Node, ctx: CheckerContext, job: A2Job): void {
 			const e = ctx.errors[i];
 			const shown: ModuleError = { message: e.message, line: e.line, column: e.column, severity: ErrorSeverity.Warning };
 			job.diagnostics.push(shown);
-			renderModuleError(modPath, job.source, shown);
+			renderModuleError(opts, modPath, job.source, shown);
 		}
 		truncateErrors(ctx, errBase);
 	}
@@ -1263,7 +1257,7 @@ function transformHeadA2(checked: Node, ctx: CheckerContext, job: A2Job): void {
 	const _tmc0 = performance.now();
 	const _fmc0 = flowStart();
 	const macroExpanded = expandMacros(program, ctx);
-	exitOnCheckerErrorsFrom(ctx, errBase, modPath, job.source);
+	exitOnCheckerErrorsFrom(opts, ctx, errBase, modPath, job.source);
 	const comptimeResolved = evaluateComptimeBlocks(macroExpanded);
 	job.timers.macro = job.timers.macro + (performance.now() - _tmc0);
 	flowStop("a2.macro", _fmc0);
@@ -1306,7 +1300,7 @@ function transformTailA2(ctx: CheckerContext, job: A2Job): Node {
 	const transformed = transformProgramTail(head!, job.asyncModuleBody);
 	job.timers.xform = job.timers.xform + (performance.now() - _tx0);
 	flowStop("a2.xform", _fx0);
-	exitOnCheckerErrorsFrom(ctx, errBase, modPath, job.source);
+	exitOnCheckerErrorsFrom(opts, ctx, errBase, modPath, job.source);
 	const nativeCtx = createTransformContextWithChecker(ctx);
 	nativeCtx.rangeChecks = opts.mode != MODE_DANGER;
 	nativeCtx.boundChecks = opts.mode != MODE_DANGER;
@@ -1317,7 +1311,7 @@ function transformTailA2(ctx: CheckerContext, job: A2Job): Node {
 	job.timers.native = job.timers.native + (performance.now() - _tn0);
 	flowStop("a2.native", _fn0);
 	const hcrLifted = hcrSlot >= 0 ? liftHcrState(nativeTransformed, nativeCtx, job.hcrModules[hcrSlot].moduleId) : nativeTransformed;
-	exitOnCheckerErrorsFrom(ctx, errBase, modPath, job.source);
+	exitOnCheckerErrorsFrom(opts, ctx, errBase, modPath, job.source);
 	job.nativeCtx = nativeCtx;
 	job.transformOps = opsFrom(job.opMarkAt);
 	leaveModuleOps();
@@ -1330,7 +1324,7 @@ function stopOnAnalysisErrors(ctx: CheckerContext, job: A2Job, from: int32): voi
 	if (ctx.errors.length <= from) return;
 	for (let ei = from; ei < ctx.errors.length; ei += 1) {
 		const e = ctx.errors[ei];
-		renderModuleError(job.modPath, job.source, { message: e.message, line: e.line, column: e.column, severity: ErrorSeverity.Error });
+		renderModuleError(job.opts, job.modPath, job.source, { message: e.message, line: e.line, column: e.column, severity: ErrorSeverity.Error });
 	}
 	throw new Error(BUILD_STOPPED);
 }
@@ -2292,7 +2286,7 @@ function graphCheckedModule(graph: ModuleGraph, modPath: string, mod: Module, op
 	setOuterProgramForComptime(program);
 	setOuterCheckContext(graphRegistry, graph, mod, graphPreludeCtx);
 	ctx.strictNullChecks = opts.strictNullChecks;
-	exitOnFatalCheckerErrors(ctx, modPath, mod.rawSource);
+	exitOnFatalCheckerErrors(opts, ctx, modPath, mod.rawSource);
 	return { program, ctx };
 }
 
@@ -2421,6 +2415,7 @@ function checkJsTreeOutputs(
 }
 
 function snapshotJsDeclarations(
+	opts: CliOptions,
 	graph: ModuleGraph, paths: string[], programs: Node[],
 	ctxs: CheckerContext[], layout: JsTreeLayout, entryPaths: string[],
 	sourceFamily: boolean = false,
@@ -2437,7 +2432,7 @@ function snapshotJsDeclarations(
 		}, entryPaths);
 	for (const diagnostic of result.diagnostics) {
 		const mod = findModule(graph, diagnostic.sourcePath);
-		renderModuleError(diagnostic.sourcePath, mod != null ? mod.rawSource : "", {
+		renderModuleError(opts, diagnostic.sourcePath, mod != null ? mod.rawSource : "", {
 			message: diagnostic.message, line: diagnostic.line,
 			column: diagnostic.column, severity: ErrorSeverity.Error,
 		});
@@ -2485,10 +2480,10 @@ function jsInputDependencies(graph: ModuleGraph, opts: CliOptions): string[] {
 	return dependencies;
 }
 
-function printBoundaryRefusal(graph: ModuleGraph, r: BoundaryRefusal): void {
+function printBoundaryRefusal(opts: CliOptions, graph: ModuleGraph, r: BoundaryRefusal): void {
 	const mod = findModule(graph, r.file);
 	if (mod == null) throw new Error(`internal: wasm boundary refusal '${r.code}' names '${r.file}', which is not in the module graph`);
-	renderModuleError(r.file, mod.rawSource, { message: r.message, line: r.line, column: r.column, severity: ErrorSeverity.Error });
+	renderModuleError(opts, r.file, mod.rawSource, { message: r.message, line: r.line, column: r.column, severity: ErrorSeverity.Error });
 }
 
 interface PlacedModules {
@@ -2739,7 +2734,7 @@ function placeWasmModules(
 		for (const e of placedObjectUses(heldClasses, r.path, r.inWasm)) errors.push(e);
 	}
 	if (errors.length > 0) {
-		for (const e of errors) printBoundaryRefusal(graph, e);
+		for (const e of errors) printBoundaryRefusal(opts, graph, e);
 		stopBuild();
 	}
 	const callsModule = jsCallsModulePath(outStem);
@@ -2879,7 +2874,7 @@ export function cmdBuildJS(entryPath: string, outputDir: string, opts: CliOption
 		for (const entry of ctx.jsImportRegistry) extImports.push(entry);
 
 		const macroExpanded = expandMacros(program, ctx);
-		exitOnCheckerErrors(ctx, modPath, mod.rawSource);
+		exitOnCheckerErrors(opts, ctx, modPath, mod.rawSource);
 		unitPaths.push(modPath);
 		unitPrograms.push(evaluateComptimeBlocks(macroExpanded));
 		unitCtxs.push(ctx);
@@ -2894,7 +2889,7 @@ export function cmdBuildJS(entryPath: string, outputDir: string, opts: CliOption
 			layout.outRelOf.set(path, path == entryPath ? entryName
 				: `${supportRoot}/${outRelForModule(path, moduleNameProjectRoot(entryPath, opts.projectRoot), config.stdPath)}`);
 		}
-		declarations = snapshotJsDeclarations(graph, unitPaths, unitPrograms,
+		declarations = snapshotJsDeclarations(opts, graph, unitPaths, unitPrograms,
 			unitCtxs, layout, [entryPath]);
 		const taken = new HashMap<string, string>();
 		reserveJsTreeOutput(taken, entryName);
@@ -2949,13 +2944,13 @@ export function cmdBuildJS(entryPath: string, outputDir: string, opts: CliOption
 		if (placed.paths.includes(modPath)) withoutWasmFunctions(unitPrograms[ui]);
 		if (!(config.stdPath != "" && modPath.startsWith(config.stdPath))) {
 			refuseSyncAwaitOnJs(unitCtxs[ui], unitPrograms[ui]);
-			exitOnCheckerErrors(unitCtxs[ui], modPath, mod.rawSource);
+			exitOnCheckerErrors(opts, unitCtxs[ui], modPath, mod.rawSource);
 		}
 		refusePointerOpsOnJs(unitCtxs[ui], unitPrograms[ui]);
 		if (modPath == entryPath && entryReexports == null) entryReexports = checkJsBundleExports(unitCtxs[ui], unitPrograms[ui]);
-		exitOnCheckerErrors(unitCtxs[ui], modPath, mod.rawSource);
+		exitOnCheckerErrors(opts, unitCtxs[ui], modPath, mod.rawSource);
 		const body = transformJsUnitBody(unitPrograms[ui], unitCtxs[ui], opts.mode != MODE_DANGER);
-		exitOnCheckerErrors(unitCtxs[ui], modPath, mod.rawSource);
+		exitOnCheckerErrors(opts, unitCtxs[ui], modPath, mod.rawSource);
 		loweredAt.push(ui);
 		lowered.push(body);
 	}
@@ -2963,7 +2958,7 @@ export function cmdBuildJS(entryPath: string, outputDir: string, opts: CliOption
 	for (let li = 0; li < lowered.length; li += 1) {
 		const modPath = unitPaths[loweredAt[li]];
 		const transformed = transformProgramFinish(lowered[li].program, lowered[li].ctx);
-		exitOnCheckerErrors(unitCtxs[loweredAt[li]], modPath, findModule(graph, modPath)!.rawSource);
+		exitOnCheckerErrors(opts, unitCtxs[loweredAt[li]], modPath, findModule(graph, modPath)!.rawSource);
 		let bound = "";
 		for (const m of wasmBindings.modules) {
 			if (m.modulePath == modPath) bound = m.code;
@@ -3940,7 +3935,7 @@ function refuseCoreCallsIntoImageOps(unit: ProcessedModule, imagePaths: string[]
 	}
 }
 
-function refuseCoreUsesOfImages(graph: ModuleGraph, modules: HcrIndirectModule[], processed: ProcessedModule[], imagePaths: string[], owners: HashMap<string, string>, aliveSet: Readonly<AliveSet>, session: BuildSession, sharedKey: string): void {
+function refuseCoreUsesOfImages(opts: CliOptions, graph: ModuleGraph, modules: HcrIndirectModule[], processed: ProcessedModule[], imagePaths: string[], owners: HashMap<string, string>, aliveSet: Readonly<AliveSet>, session: BuildSession, sharedKey: string): void {
 	let refused = false;
 	for (const unit of processed) {
 		if (imagePaths.includes(unit.modPath) || !aliveSetHasModule(aliveSet, unit.modPath)) continue;
@@ -3949,7 +3944,7 @@ function refuseCoreUsesOfImages(graph: ModuleGraph, modules: HcrIndirectModule[]
 		let usesImage = false;
 		for (const use of coreUsesOfImages(unit.program, unit.modPath, modules, owners, aliveSet)) {
 			const mod = findModule(graph, unit.modPath);
-			renderModuleError(unit.modPath, mod != null ? mod.rawSource : "", {
+			renderModuleError(opts, unit.modPath, mod != null ? mod.rawSource : "", {
 				message: `'${unit.modPath}' is outside the project, so --hcr builds it into the core image, which starts before every project module and cannot use '${use.name}' of '${use.imagePath}'; move '${unit.modPath}' into the project, or move '${use.name}' out of it`,
 				line: use.line, column: use.column, severity: ErrorSeverity.Error,
 			});
@@ -3961,7 +3956,7 @@ function refuseCoreUsesOfImages(graph: ModuleGraph, modules: HcrIndirectModule[]
 	if (refused) throw new Error(BUILD_STOPPED);
 }
 
-function bindHcrUnits(graph: ModuleGraph, modules: HcrIndirectModule[], processed: ProcessedModule[], aliveSet: Readonly<AliveSet>, facts: CEmissionFacts, counted: boolean, storage: HcrStorageTable, session: BuildSession, aliveKey: string): void {
+function bindHcrUnits(opts: CliOptions, graph: ModuleGraph, modules: HcrIndirectModule[], processed: ProcessedModule[], aliveSet: Readonly<AliveSet>, facts: CEmissionFacts, counted: boolean, storage: HcrStorageTable, session: BuildSession, aliveKey: string): void {
 	const imagePaths: string[] = [];
 	for (const module of modules) {
 		imagePaths.push(module.modulePath);
@@ -4003,7 +3998,7 @@ function bindHcrUnits(graph: ModuleGraph, modules: HcrIndirectModule[], processe
 		sharedKey = hashContent(`${aliveKey}\n${facts.trace}\n${ownerRows.join("\n")}\n${moduleRows.join("\n")}`);
 		foreignOps = hcrForeignOpsByModule(aliveSet);
 	}
-	refuseCoreUsesOfImages(graph, modules, processed, imagePaths, owners, aliveSet, session, sharedKey);
+	refuseCoreUsesOfImages(opts, graph, modules, processed, imagePaths, owners, aliveSet, session, sharedKey);
 	for (const module of modules) {
 		for (const unit of processed) {
 			if (unit.modPath != module.modulePath) continue;
@@ -5641,7 +5636,7 @@ resetLiftedOps();
 					restoreContracts(writeTables, claims.contracts);
 				}
 				const replay = session.lowerDiagnostics.get(modPath);
-				if (replay != null) for (const shown of replay) renderModuleError(modPath, cm.source, shown);
+				if (replay != null) for (const shown of replay) renderModuleError(opts, modPath, cm.source, shown);
 				loweredByPath.set(modPath, tree);
 				noteUnitDecls(liftTables, modPath, tree);
 			}
@@ -5661,7 +5656,7 @@ resetLiftedOps();
 					replayOps(pub.pub.ops.slice(0, pub.pub.headOps));
 					leaveModuleOps();
 					replayOffers(modPath, pub.pub.offers);
-					for (const shown of pub.pub.diagnostics) renderModuleError(modPath, cm.source, shown);
+					for (const shown of pub.pub.diagnostics) renderModuleError(opts, modPath, cm.source, shown);
 					for (let h = 0; h + 1 < pub.pub.asyncHits.length; h += 2) fsAsyncHits.push({ modPath, source: cm.source, line: pub.pub.asyncHits[h], column: pub.pub.asyncHits[h + 1] });
 					for (let f = 0; f < pub.pub.flagBindings.length; f += 1) replayModuleFlag(pub.pub.flagBindings[f], pub.pub.flagSyms[f]);
 					const unminted = replayMints(pub.pub.mints.slice(0, pub.pub.mintsHead), (path: string): CheckerContext | null => rwCtxOf.get(path) ?? null);
@@ -5770,7 +5765,7 @@ resetLiftedOps();
 			replayOps(pub.ops);
 			leaveModuleOps();
 			replayOffers(modPath, pub.offers);
-			for (const shown of pub.diagnostics) renderModuleError(modPath, cm.source, shown);
+			for (const shown of pub.diagnostics) renderModuleError(opts, modPath, cm.source, shown);
 			for (let h = 0; h + 1 < pub.asyncHits.length; h += 2) fsAsyncHits.push({ modPath, source: cm.source, line: pub.asyncHits[h], column: pub.asyncHits[h + 1] });
 			bindCompilerFuncs(cm.ctx.compilerFuncs, cm.ctx.table.identCache);
 			applyLoweredCtxTexts(cm.ctx, pub.ctxTexts);
@@ -6157,7 +6152,7 @@ resetLiftedOps();
 	if (opts.targetOs == "solana" && !isDefined(opts.defines, "testBuild")) {
 		for (const m of checkedMods) {
 			if (m.modPath != entryPath || topLevelCallsAnything(m.program)) continue;
-			renderModuleError(m.modPath, m.source, { message: emptyTopLevelMessage(basename(m.modPath)), line: 1, column: 1, severity: ErrorSeverity.Error });
+			renderModuleError(opts, m.modPath, m.source, { message: emptyTopLevelMessage(basename(m.modPath)), line: 1, column: 1, severity: ErrorSeverity.Error });
 			throw new Error(BUILD_STOPPED);
 		}
 	}
@@ -6467,7 +6462,7 @@ resetLiftedOps();
 		let fsReported = 0;
 		for (const h of fsAsyncHits) {
 			if (!aliveSetHasModule(aliveSet, h.modPath)) continue;
-			renderModuleError(h.modPath, h.source, {
+			renderModuleError(opts, h.modPath, h.source, {
 				message: FREESTANDING_ASYNC_MSG,
 				line: h.line,
 				column: h.column,
@@ -6481,7 +6476,7 @@ resetLiftedOps();
 		let fsReported = 0;
 		for (const h of fsWritableHits) {
 			if (!aliveSetHasDecl(aliveSet, h.sym, h.name)) continue;
-			renderModuleError(h.modPath, h.source, {
+			renderModuleError(opts, h.modPath, h.source, {
 				message: h.message,
 				line: h.line,
 				column: h.column,
@@ -6650,7 +6645,7 @@ resetLiftedOps();
 		}
 		flowStop("c.prepare", fPrepare);
 		const fBind = flowStart();
-		if (opts.isHcr) bindHcrUnits(graph, hcrModules, processed, aliveSet, emissionFacts, gcModeOf(opts.gcMode) == GcMode.Drc, hcrStorage, session, aliveKey);
+		if (opts.isHcr) bindHcrUnits(opts, graph, hcrModules, processed, aliveSet, emissionFacts, gcModeOf(opts.gcMode) == GcMode.Drc, hcrStorage, session, aliveKey);
 		flowStop("c.bind", fBind);
 	} catch (e) {
 		setConcurrentTypeQueries(false);
@@ -7412,17 +7407,17 @@ resetLiftedOps();
 		ctx.errors = [];
 
 		const macroExpanded = expandMacros(program, ctx);
-		exitOnCheckerErrors(ctx, modPath, cm.source);
+		exitOnCheckerErrors(opts, ctx, modPath, cm.source);
 		const comptimeResolved = evaluateComptimeBlocks(macroExpanded);
 		const transformed = transformProgram(comptimeResolved, ctx, false, opts.isHcr && modPath == filePath ? [filePath] : [], false, liftTables);
-		exitOnCheckerErrors(ctx, modPath, cm.source);
+		exitOnCheckerErrors(opts, ctx, modPath, cm.source);
 		const nativeCtx = createTransformContextWithChecker(ctx);
 		nativeCtx.rangeChecks = opts.mode != MODE_DANGER;
 		nativeCtx.boundChecks = opts.mode != MODE_DANGER;
 		nativeCtx.objChecks = opts.mode != MODE_DANGER;
 		const nativeTransformed = transformForNative(transformed, nativeCtx);
 		const hcrResult = opts.isHcr && modPath == filePath ? liftHcrState(nativeTransformed, nativeCtx, replaceExt(entryName(filePath), "")) : nativeTransformed;
-		exitOnCheckerErrors(ctx, modPath, cm.source);
+		exitOnCheckerErrors(opts, ctx, modPath, cm.source);
 		stagedTests.push({ cm, nativeCtx, tree: hcrResult });
 		noteUnitDecls(liftTables, modPath, hcrResult);
 	}
@@ -7459,7 +7454,7 @@ resetLiftedOps();
 		if (ctx.errors.length > preAnErrors) {
 			for (let ei = preAnErrors; ei < ctx.errors.length; ei += 1) {
 				const e = ctx.errors[ei];
-				renderModuleError(modPath, cm.source, { message: e.message, line: e.line, column: e.column, severity: ErrorSeverity.Error });
+				renderModuleError(opts, modPath, cm.source, { message: e.message, line: e.line, column: e.column, severity: ErrorSeverity.Error });
 			}
 			exit(1);
 		}
@@ -8082,7 +8077,7 @@ function emitJSModuleTree(filePath: string, opts: CliOptions, isTestBuild: boole
 
 		notePlacedFunctions(placed, modPath, checked.program, opts);
 		const macroExpanded = expandMacros(checked.program, ctx);
-		exitOnCheckerErrors(ctx, modPath, mod.rawSource);
+		exitOnCheckerErrors(opts, ctx, modPath, mod.rawSource);
 
 		unitPaths.push(modPath);
 		unitPrograms.push(evaluateComptimeBlocks(macroExpanded));
@@ -8090,7 +8085,7 @@ function emitJSModuleTree(filePath: string, opts: CliOptions, isTestBuild: boole
 	}
 
 	const declarations = opts.declaration
-		? snapshotJsDeclarations(graph, unitPaths, unitPrograms, unitCtxs,
+		? snapshotJsDeclarations(opts, graph, unitPaths, unitPrograms, unitCtxs,
 			layout, entries) : [];
 	const sourceLayout = createJsTreeLayout();
 	if (sourceRoot != "") {
@@ -8101,7 +8096,7 @@ function emitJSModuleTree(filePath: string, opts: CliOptions, isTestBuild: boole
 		}
 	}
 	const sourceDeclarations = sourceRoot != ""
-		? snapshotJsDeclarations(graph, unitPaths, unitPrograms, unitCtxs,
+		? snapshotJsDeclarations(opts, graph, unitPaths, unitPrograms, unitCtxs,
 			sourceLayout, entries, true) : [];
 	const sourceDeclarationRoot = sourceRoot != "" ? "_source_declarations" : "";
 	const sourceDeclarationPackage = sourceRoot != "" ? "_source_declarations/package.json" : "";
@@ -8218,10 +8213,10 @@ function emitJSModuleTree(filePath: string, opts: CliOptions, isTestBuild: boole
 		const mod = findModule(graph, modPath);
 		if (!(stdRoot != "" && modPath.startsWith(stdRoot))) {
 			refuseSyncAwaitOnJs(ctx, unitPrograms[ui]);
-			exitOnCheckerErrors(ctx, modPath, mod != null ? mod.rawSource : "");
+			exitOnCheckerErrors(opts, ctx, modPath, mod != null ? mod.rawSource : "");
 		}
 		refusePointerOpsOnJs(ctx, unitPrograms[ui]);
-		exitOnCheckerErrors(ctx, modPath, mod != null ? mod.rawSource : "");
+		exitOnCheckerErrors(opts, ctx, modPath, mod != null ? mod.rawSource : "");
 		if (placed.paths.includes(modPath)) withoutWasmFunctions(unitPrograms[ui]);
 		const written = new HashSet<Symbol>();
 		const writtenUnresolved = new HashSet<string>();
@@ -8232,7 +8227,7 @@ function emitJSModuleTree(filePath: string, opts: CliOptions, isTestBuild: boole
 			else writtenUnresolved.add((fn.data as FunctionDeclData).fnName);
 		}
 		lowered.push(transformJsUnitBody(unitPrograms[ui], ctx, opts.mode != MODE_DANGER));
-		exitOnCheckerErrors(ctx, modPath, mod != null ? mod.rawSource : "");
+		exitOnCheckerErrors(opts, ctx, modPath, mod != null ? mod.rawSource : "");
 		writtenOf.push(written);
 		writtenUnresolvedOf.push(writtenUnresolved);
 	}
@@ -8242,7 +8237,7 @@ function emitJSModuleTree(filePath: string, opts: CliOptions, isTestBuild: boole
 		const ctx = unitCtxs[ui];
 		const mod = findModule(graph, modPath);
 		const transformed = transformProgramFinish(lowered[ui].program, lowered[ui].ctx);
-		exitOnCheckerErrors(ctx, modPath, mod != null ? mod.rawSource : "");
+		exitOnCheckerErrors(opts, ctx, modPath, mod != null ? mod.rawSource : "");
 		const written = writtenOf[ui];
 		const writtenUnresolved = writtenUnresolvedOf[ui];
 		const own: Node[] = [];
@@ -8822,7 +8817,7 @@ function lowerRaiserUnits(filePath: string, opts: CliOptions, session: BuildSess
 		const checked = graphCheckedModule(graph, modPath, mod, opts);
 		checked.ctx.errors = [];
 		if (!(config.stdPath != "" && modPath.startsWith(config.stdPath))) {
-			exitOnCheckerErrors(checked.ctx, modPath, mod.rawSource);
+			exitOnCheckerErrors(opts, checked.ctx, modPath, mod.rawSource);
 		}
 		unitPaths.push(modPath);
 		checkedPrograms.push(checked.program);
@@ -8933,12 +8928,12 @@ function lowerRaiserUnitsOnce(graph: ModuleGraph, opts: CliOptions, exportRoutin
 			if (earlier != null) reuseOps(earlier.ops);
 			const transformed = noticingCompileTimeReads(reuse != null ? externalReads : null, (): Node => readingBodies(reuse != null ? reuse.reads[i] : null, unitPaths[i], (): Node => {
 				const macroExpanded = expandMacros(unitPrograms[i], modCtx);
-				if (mod != null) exitOnCheckerErrors(modCtx, unitPaths[i], mod.rawSource);
+				if (mod != null) exitOnCheckerErrors(opts, modCtx, unitPaths[i], mod.rawSource);
 				const comptimeResolved = evaluateComptimeBlocks(macroExpanded);
 				return readingFamilies(graph.dispatchRegistry, reuse != null ? reuse.families[i] : null, (): Node => transformForRaiser(comptimeResolved, modCtx, true, true, liftTables, opts.mode != MODE_DANGER, inlining));
 			}));
 			dropReusedOps();
-			if (mod != null) exitOnCheckerErrors(modCtx, unitPaths[i], mod.rawSource);
+			if (mod != null) exitOnCheckerErrors(opts, modCtx, unitPaths[i], mod.rawSource);
 			noteUnitDecls(liftTables, unitPaths[i], transformed);
 			lowered.push(transformed);
 			if (reuse == null) continue;
@@ -9007,7 +9002,7 @@ function lowerRaiserUnitsOnce(graph: ModuleGraph, opts: CliOptions, exportRoutin
 			}
 			const analyze = (): Node => readingBodies(reuse != null ? reuse.reads[i] : null, unitPaths[i], (): Node => readingFamilies(graph.dispatchRegistry, reuse != null ? reuse.families[i] : null, (): Node => analyzeForRaiser(lowered[i], modCtx, writeTables)));
 			const analyzed = reuse != null ? analyzeKept(reuse.session, unitPaths[i], analyze) : analyze();
-			if (mod != null) exitOnCheckerErrors(modCtx, unitPaths[i], mod.rawSource);
+			if (mod != null) exitOnCheckerErrors(opts, modCtx, unitPaths[i], mod.rawSource);
 			if (reuse != null) {
 				const fresh = reuse.lowered[i]!;
 				fresh.analyzed = analyzed;
@@ -9147,7 +9142,7 @@ export function compileRaiser(filePath: string, opts: CliOptions, session: Build
 	}
 	// A site the Raiser cannot compile in the program's own code stops the build; one in a
 	// std body stays a warning, because a demanded body can hold a site the run never reaches.
-	const hook = _diagnosticHook;
+	const hook = opts.structuredErrorHook;
 	let refused = 0;
 	for (const e of queued) {
 		if (e.fatal) refused += 1;
