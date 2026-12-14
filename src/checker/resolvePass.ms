@@ -2495,6 +2495,11 @@ function findPredicateInfix(text: string): int32 {
 }
 
 
+function interfaceFieldLocation(node: Node, index: int32): SourceLocation {
+	const locs = node.paramLocations;
+	return locs != null && index < locs.length ? locs[index] : node.location;
+}
+
 // "ambiguous" when the parameters match and the written returns differ, "redefinition" when the
 // parameters match and both declarations have a body, "" otherwise.
 function overloadDeclConflict(existing: Symbol, fnType: Type, returnWritten: boolean, hasBody: boolean): string {
@@ -2991,16 +2996,21 @@ export function resolveInterface(ctx: CheckerContext, node: Node): void {
 			}
 		}
 	}
-	// Append own fields with collision check against accumulated parent fields.
+	const inheritedCount = mergedNames.length;
 	for (let oi = 0; oi < d.interfaceFields.length; oi += 1) {
 		const fname = d.interfaceFields[oi];
 		let collided = false;
-		for (const existingName of mergedNames) {
-			if (existingName == fname) {
+		for (let ei = 0; ei < mergedNames.length; ei += 1) {
+			if (mergedNames[ei] != fname) continue;
+			if (ei < inheritedCount) {
 				addError(ctx, "field '" + fname + "' redefines inherited field", node.location.line, node.location.column);
-				collided = true;
-				break;
+			} else {
+				const at = interfaceFieldLocation(node, oi);
+				const kind = node.kind == NodeKind.StructDecl ? "struct" : "interface";
+				addError(ctx, `Duplicate identifier '${fname}': ${kind} '${d.interfaceName}' already declares field '${fname}' at line ${interfaceFieldLocation(node, d.interfaceFields.indexOf(fname) as int32).line}`, at.line, at.column);
 			}
+			collided = true;
+			break;
 		}
 		if (!collided && oi < fieldTypes.length) {
 			mergedNames.push(fname);
@@ -3742,11 +3752,12 @@ export function resolveClass(ctx: CheckerContext, node: Node): void {
 				const newNames: string[] = [];
 				const newTypes: Unowned<Type>[] = [];
 				appendStructFields(parentStruct, parentExpr, newNames, newTypes, ctx, node.location.line, node.location.column, optionalFields);
+				const inheritedCount = newNames.length;
 				for (let oi = 0; oi < memberNames.length; oi += 1) {
 					const fname = memberNames[oi];
 					let collided = false;
-					for (const existingName of newNames) {
-						if (existingName == fname) {
+					for (let ei = 0; ei < inheritedCount; ei += 1) {
+						if (newNames[ei] == fname) {
 							addError(ctx, "field '" + fname + "' redefines inherited field", node.location.line, node.location.column);
 							collided = true;
 							break;
