@@ -1,7 +1,7 @@
 import { Node, NodeKind, CallExprData, NumberLiteralData, MemberExprData, ArrayAccessData, HiddenDerefData, HiddenStdConvData, TypeAssertionData, SymbolFlag, AttachedOp, Symbol, Type, TypeKind, TypeFlag } from "../../ast/node";
 import { hasFlag } from "../../checker/symbol";
 import { declaresUserHook } from "../../checker/instantiate";
-import { isMaybeType, isStructType, isIterator, isIteratorResult, needsValueCopy, isPlainDataType, valueCopyRepr, distinctBody, skipModifier, matchUnionBehindInstance, unwrapRefNullUnion } from "../../checker/types";
+import { peelToStructOrUnion, isMaybeType, isStructType, isIterator, isIteratorResult, needsValueCopy, isPlainDataType, valueCopyRepr, distinctBody, skipModifier, matchUnionBehindInstance, unwrapRefNullUnion } from "../../checker/types";
 import { RaiserOpcode, RaiserRegClass, inRefFile, raiserABC } from "../../raiser/bytecode";
 import { raiserConstString, raiserNil, RaiserValueKind } from "../../raiser/value";
 import { RaiserCompState, emitInst, allocBlock, allocDyn, allocRef, allocWord, emitLoadConst, emitBranchIfFalsy, emitJumpPlaceholder, patchJumpTo, codeLen, allocBool, allocReg, classOfReg, resolveLocal, resolveGlobal, addConst, getRaiserModulePath } from "./context";
@@ -183,10 +183,17 @@ function emitAssignInPlace(s: RaiserCompState, name: string, dest: Node, incomin
 	patchJumpTo(s, toEnd, codeLen(s));
 }
 
+// A union's arms are cells of different shapes, so a named place takes the incoming arm's cell; a place behind a
+// pointer keeps the in-place write every holder of the pointer sees.
+function unionRebindsAt(place: Node): boolean {
+	const t = peelToStructOrUnion(valueCopyRepr(place.nodeType));
+	return place.kind != NodeKind.HiddenDeref && t != null && t.kind == TypeKind.Union;
+}
+
 function emitStoreInto(s: RaiserCompState, name: string, dest: Node, incoming: int32): void {
 	const oldSource = refRegister(s, name, dest);
 	const plan = aggregateAssignPlan(s, placeOf(dest).nodeType);
-	if (plan >= 0) {
+	if (plan >= 0 && !unionRebindsAt(placeOf(dest))) {
 		emitAssignInPlace(s, name, dest, incoming, oldSource, plan);
 		return;
 	}
