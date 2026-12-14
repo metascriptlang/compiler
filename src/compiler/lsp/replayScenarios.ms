@@ -2636,6 +2636,32 @@ function hoverShowsTheTypeAnotherModuleReturns(): LspScenario {
 	};
 }
 
+const GENERIC_ALIAS_LIB =
+	"type Wrap<T> = T;\nexport function wrap<T>(o: T): Wrap<T> {\n\treturn o;\n}\nexport function unwrap<T>(w: Wrap<T>): T {\n\treturn w;\n}\n";
+const GENERIC_ALIAS_USER =
+	"import { wrap, unwrap } from \"./lib\";\n\nconst w = wrap(1);\nconst u: int32 = unwrap(2);\nconsole.log(w, u);\n";
+
+function openOverAModulesGenericAlias(): LspScenario {
+	const uri = PROJECT_URI + "main.ms";
+	return {
+		name: "a module whose exported signatures name its own generic alias checks and answers hover in its importer",
+		batching: "any",
+		drains: [
+			initializeDrain(),
+			frames([notification("textDocument/didOpen", openParams(uri, GENERIC_ALIAS_USER))]),
+			frames([request("10", "textDocument/hover", positionParams(uri, 2, 6))]),
+		],
+		check: (r: LspReplay) =>
+			firstFailure([
+				sameText("diagnostics", "[]", publishedAt(r, uri, 0)),
+				containsText("hover on a const an aliased return sets", "const w", hoverSummary(r, "n:10")),
+			]),
+		checkAnyBatching: null,
+		checkpoints: null,
+		project: [{ path: "lib.ms", text: GENERIC_ALIAS_LIB }],
+	};
+}
+
 const SHADOWED_DOC_SOURCE =
 	"function f(): int32 {\n\tconst JSON: int32 = 3;\n\treturn JSON;\n}\nconst s = JSON.stringify(1);\n";
 
@@ -4675,6 +4701,7 @@ export function lspScenarios(): LspScenario[] {
 		hoverShowsTheFieldDocAtItsUses(),
 		positionsBuiltByAMacroAnswerNothing(),
 		hoverShowsTheTypeAnotherModuleReturns(),
+		openOverAModulesGenericAlias(),
 		hoverDocFollowsTheSymbol(),
 		signatureHelpFollowsTheCalleeSymbol(),
 		referencesFollowTheImportedSymbol(),

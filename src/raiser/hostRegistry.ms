@@ -5,7 +5,8 @@
 // auto-generated host table (codegen/raiser/hostTable.ms emits MS source
 // that calls registerHostFn for every reachable extern).
 //
-import { RaiserValue, RaiserObjectHeap, RaiserArrayHeap, createStructHeap, createArrayHeap } from "./value";
+import { RaiserValue, RaiserObjectHeap, RaiserArrayHeap, createStructHeap, createArrayHeap, raiserNil } from "./value";
+import { Atomic } from "std/atomic";
 
 // Every registered host call has this shape. Wrappers handle per-native
 // type-specific marshalling internally.
@@ -30,6 +31,7 @@ export interface HostEntry {
 	viaSystem: boolean;
 	signature: string;  // what the registering host declared the routine takes and returns; "" when it declared nothing
 	runtime: boolean;   // a bridge the runtime itself registers, which the runtime fingerprint covers instead of a signature
+	declared: boolean;  // declared for compiling only: the interpreter that runs the program implements it
 }
 
 interface HostRegistry {
@@ -51,12 +53,15 @@ export interface HostRoutines {
 	stamp: int32;
 }
 
-let _routineStamps: int32 = 0;
+let _routineStamps = Atomic.create<int32>(0);
 let _activeRoutines: HostRoutines | null = null;
 
+function nextRoutineStamp(): int32 {
+	return _routineStamps.fetchAdd(1 as int32) + 1;
+}
+
 export function createHostRoutines(): HostRoutines {
-	_routineStamps += 1;
-	return { entries: new Map<string, HostEntry>(), stamp: _routineStamps };
+	return { entries: new Map<string, HostEntry>(), stamp: nextRoutineStamp() };
 }
 
 export function setActiveHostRoutines(routines: HostRoutines | null): void {
@@ -84,9 +89,10 @@ function storeHostEntry(entries: Map<string, HostEntry>, name: string, fn: Raise
 		entry.viaSystem = false;
 		entry.signature = signature;
 		entry.runtime = runtime;
+		entry.declared = false;
 		return entry;
 	}
-	const newEntry: HostEntry = { name, fn, inPlace: -1, capability, leaf: false, live: true, viaSystem: false, signature, runtime };
+	const newEntry: HostEntry = { name, fn, inPlace: -1, capability, leaf: false, live: true, viaSystem: false, signature, runtime, declared: false };
 	entries.set(name, newEntry);
 	return newEntry;
 }
@@ -101,12 +107,20 @@ export function registerHostFn(
 }
 
 export function addHostRoutine(routines: HostRoutines, name: string, fn: RaiserHostFn, signature: string): HostEntry {
-	if (!routines.entries.has(name)) {
-		_routineStamps += 1;
-		routines.stamp = _routineStamps;
-	}
+	if (!routines.entries.has(name)) routines.stamp = nextRoutineStamp();
 	const entry = storeHostEntry(routines.entries, name, fn, HostCapability.Unsafe, signature, false);
 	entry.viaSystem = true;
+	return entry;
+}
+
+export function declaredOnlyMessage(name: string): string {
+	return `host routine '${name}' is declared for compile only; the interpreter that runs the program implements it`;
+}
+
+// A name and signature a compile may call without the routine: the call compiles and records its signature; the VM refuses to run it by name.
+export function declareHostRoutine(routines: HostRoutines, name: string, signature: string): HostEntry {
+	const entry = addHostRoutine(routines, name, (args: RaiserValue[]): RaiserValue => raiserNil(), signature);
+	entry.declared = true;
 	return entry;
 }
 

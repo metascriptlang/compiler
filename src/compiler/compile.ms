@@ -18,7 +18,7 @@ import { isAssignOp } from "../ast/operators";
 import { exportedFunctionOf } from "../checker/decoratorHelpers";
 import { duVariantMark, duVariantsFrom, replayDuVariants, heldNotesFrom, replayHeldNotes } from "../checker/types";
 import { CheckerContext, CheckerError, stdSymbol, mintJournalOpen, mintJournalTake, replayMints, ExportedSymInfo, GcMode, dispatchOverridesFor, dispatchRegistryEntries, dispatchDeclaredEntry, installDispatchReadSink, DispatchRegistry, DispatchReadSink, DispMethodEntry, dispatchRegistryVersion, routineFlagTextMark, routineFlagTextKeysFrom, prewarmRoutineFlagTexts, hasErrors, hasFatalErrors, errorCount, findModuleExports, isGenericFn, isOutsideResolvedStd, isStaticExtensionSym, Severity, ExportRegistry, JsImportEntry, moduleItemPaths } from "../checker/context";
-import { checkModuleGraph, getPreludeContext, setGraphCheckTiming, loadStdGlobalImportModules, loadExtraGlobalImportModules, CheckSession } from "../checker/orchestrator";
+import { checkModuleGraph, getPreludeContext, setGraphCheckTiming, loadStdGlobalImportModules, loadExtraGlobalImportModules, CheckSession, stopIfRequested } from "../checker/orchestrator";
 import { validateTypedAST } from "../checker/validate";
 import { transformProgram, transformProgramHead, transformProgramTail, transformJsUnitBody, transformProgramMiddle, transformProgramFinish, TransformHead } from "../transform/index";
 import { snapshotJsValueParams } from "../transform/lowering/valueParamSnapshot";
@@ -8757,14 +8757,14 @@ function lowerRaiserUnits(filePath: string, opts: CliOptions, session: BuildSess
 			unitPrograms.push(program);
 		}
 		const moved: string[] = [];
-		const units = lowerRaiserUnitsOnce(graph, opts, exportRoutines, entryCanonical, config.stdPath, reloadable, unitPaths, unitPrograms, unitCtxs, kept != null, reuse, byOwner, moved);
+		const units = lowerRaiserUnitsOnce(graph, opts, exportRoutines, entryCanonical, config.stdPath, reloadable, unitPaths, unitPrograms, unitCtxs, kept != null, reuse, byOwner, moved, session != null ? session.check : null);
 		if (moved.length == 0) return units;
 		units.restore();
 		relowerWithImporters(reuse!, moved);
 	}
 }
 
-function lowerRaiserUnitsOnce(graph: ModuleGraph, opts: CliOptions, exportRoutines: boolean, entryCanonical: string, stdPath: string, reloadable: string[], unitPaths: string[], unitPrograms: Node[], unitCtxs: CheckerContext[], kept: boolean, reuse: RaiserReuse | null, byOwner: HashMap<string, Node[]> | null, moved: string[]): RaiserUnits {
+function lowerRaiserUnitsOnce(graph: ModuleGraph, opts: CliOptions, exportRoutines: boolean, entryCanonical: string, stdPath: string, reloadable: string[], unitPaths: string[], unitPrograms: Node[], unitCtxs: CheckerContext[], kept: boolean, reuse: RaiserReuse | null, byOwner: HashMap<string, Node[]> | null, moved: string[], check: CheckSession | null): RaiserUnits {
 	const restore = lowerFromCheck(unitCtxs, kept);
 	try {
 		const writeTables = createWriteSummaries(createRoutineDecls(), [], graph.dispatchRegistry);
@@ -8776,6 +8776,7 @@ function lowerRaiserUnitsOnce(graph: ModuleGraph, opts: CliOptions, exportRoutin
 		const lowered: Node[] = [];
 		const relowering = (): RaiserUnits => ({ graph, modules: [], unitPaths, unitCtxs, plan: new DynamicModulePlan(), exported: [], clonedFrom: new HashMap<Symbol, Symbol>(), reuse, restore });
 		for (let i = 0; i < unitPrograms.length; i += 1) {
+			stopIfRequested(check);
 			const modCtx = unitCtxs[i];
 			const mod = findModule(graph, unitPaths[i]);
 			const memo = reuse != null && reuse.clean[i] ? reuse.memos[i]! : null;
@@ -8837,6 +8838,7 @@ function lowerRaiserUnitsOnce(graph: ModuleGraph, opts: CliOptions, exportRoutin
 		if (!kept && !opts.isHcr && !opts.viaChunks) noteProgramEdgeReads(writeTables, lowered);
 		const modules: RaiserModuleInput[] = [];
 		for (let i = 0; i < unitPrograms.length; i += 1) {
+			stopIfRequested(check);
 			const modCtx = unitCtxs[i];
 			const mod = findModule(graph, unitPaths[i]);
 			const memo = reuse != null && reuse.clean[i] ? reuse.memos[i]! : null;

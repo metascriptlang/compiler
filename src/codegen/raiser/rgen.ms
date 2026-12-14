@@ -481,7 +481,7 @@ export function compileFuncBody(funcMap: RaiserFuncMap, fnName: string, paramSym
 
 // --- Class constructor compilation ---
 // Creates ClassName_new(params...): allocates object, sets property defaults,
-// stores method closures, executes ctor body, returns this.
+// executes ctor body, returns this.
 
 
 

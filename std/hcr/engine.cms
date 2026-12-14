@@ -170,8 +170,121 @@ function fatal(message: string): void {
 	exit(1);
 }
 
+// An app has no terminal: stdout and stderr go to logcat under the tag MetaScript (info and error),
+// so console output and an engine failure are visible from the PC. liblog is opened here so that
+// no program has to link it.
 when (android) {
-	extern function msHcrLogToLogcat(): void;
+	@include("dlfcn.h");
+	@include("pthread.h");
+	@include("stdio.h");
+	@include("stdlib.h");
+	@include("string.h");
+	@include("unistd.h");
+	@include("runtime/core/cloexec.h");
+
+	extern type PThread: uint64 from "pthread_t";
+	extern struct File from "FILE" {}
+	extern const stdout: Ptr<File>;
+	extern const stderr: Ptr<File>;
+	extern const RTLD_NOW: int32;
+	extern const _IOLBF: int32;
+	extern const _IONBF: int32;
+	extern function dlopen(path: cstring, mode: int32): Ptr<void> | null;
+	extern function dlsym(handle: Ptr<void>, name: cstring): Ptr<void> | null;
+	extern function msPipeCloexec(fds: Ptr<int32>): int32;
+	extern function dup2(fd: int32, target: int32): int32;
+	extern function close(fd: int32): int32;
+	extern function read(fd: int32, into: Ptr<void>, size: uint64): int64;
+	extern function strchr(s: Ptr<uint8>, c: int32): Ptr<uint8> | null;
+	extern function strlen(s: Ptr<uint8>): uint64;
+	extern function memmove(to: Ptr<void>, from: Ptr<void>, size: uint64): Ptr<void>;
+	extern function fflush(file: Ptr<File> | null): int32;
+	extern function setvbuf(file: Ptr<File>, buffer: Ptr<uint8> | null, mode: int32, size: uint64): int32;
+	extern function atexit(handler: CFunction<() => void>): int32;
+	extern function pthread_create(ref t: PThread, attr: Ptr<void> | null, start: CFunction<(arg: Ptr<void>) => Ptr<void> | null>, arg: Ptr<void>): int32;
+	extern function pthread_join(t: PThread, result: Ptr<void> | null): int32;
+
+	const LOG_TEXT: uint64 = 1024;
+	const LOG_INFO: int32 = 4;
+	const LOG_ERROR: int32 = 6;
+	let logWrite: Ptr<void> | null = null;
+	let logReadEnd: int32[2];
+	let logPumping: boolean[2];
+	let logPump: PThread[2];
+
+	@inline @checks(false)
+	function logAt(p: Ptr<uint8>, n: uint64): Ptr<uint8> {
+		return ((p as uint64) + n) as Ptr<uint8>;
+	}
+
+	@checks(false)
+	function logLine(priority: int32, line: Ptr<uint8>): void {
+		const write = logWrite;
+		if (write != null) (write as NoThrow<CFunction<(priority: int32, tag: cstring, text: Ptr<uint8>) => int32>>)(priority, "MetaScript", line);
+	}
+
+	@checks(false)
+	function logPumpRun(raw: Ptr<void>): Ptr<void> | null {
+		const stream = ((raw as uint64) - 1) as int32;
+		const priority = stream == 0 ? LOG_INFO : LOG_ERROR;
+		@noInit let text: uint8[1024];
+		const base = text as Ptr<uint8>;
+		let used: uint64 = 0;
+		while (true) {
+			const got = read(logReadEnd[stream], logAt(base, used) as Ptr<void>, LOG_TEXT - 1 - used);
+			if (got <= 0) break;
+			used = used + (got as uint64);
+			base[used] = 0;
+			let line = base;
+			for (let end = strchr(line, 10); end != null; end = strchr(line, 10)) {
+				end[0] = 0;
+				logLine(priority, line);
+				line = logAt(end, 1);
+			}
+			used = strlen(line);
+			if (used == LOG_TEXT - 1) {
+				logLine(priority, line);
+				used = 0;
+			}
+			memmove(base as Ptr<void>, line as Ptr<void>, used);
+		}
+		if (used > 0) {
+			base[used] = 0;
+			logLine(priority, base);
+		}
+		return null;
+	}
+
+	// exit() must not outrun the pumps: the last line is the reason the process ends.
+	@checks(false)
+	function logDrain(): void {
+		fflush(null);
+		for (let i: int32 = 0; i < 2; i++) {
+			if (!logPumping[i]) continue;
+			close(i + 1);
+			pthread_join(logPump[i], null);
+		}
+	}
+
+	@checks(false)
+	function logToLogcat(): void {
+		const liblog = dlopen("liblog.so", RTLD_NOW);
+		if (liblog == null) return;
+		logWrite = dlsym(liblog, "__android_log_write");
+		if (logWrite == null) return;
+		for (let i: int32 = 0; i < 2; i++) {
+			@noInit let ends: int32[2];
+			if (msPipeCloexec(ends as Ptr<int32>) != 0) continue;
+			dup2(ends[1], i + 1);
+			close(ends[1]);
+			logReadEnd[i] = ends[0];
+			if (pthread_create(logPump[i], null, logPumpRun, ((i + 1) as uint64) as Ptr<void>) != 0) continue;
+			logPumping[i] = true;
+		}
+		setvbuf(stdout, null, _IOLBF, 0);
+		setvbuf(stderr, null, _IONBF, 0);
+		atexit(logDrain);
+	}
 }
 
 @exportName("msHcrLaunch")
@@ -180,7 +293,7 @@ function launch(dir: cstring | null, stem: cstring | null): void {
 	if (dir == null) { fatal("launch directory is missing"); return; }
 	if (stem == null) { fatal("launch stem is missing"); return; }
 	when (android) {
-		msHcrLogToLogcat();
+		logToLogcat();
 	}
 	launched = true;
 	launchDir = msStringFromCStr(dir);

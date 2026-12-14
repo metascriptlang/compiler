@@ -191,4 +191,7 @@ import "./selectorBridgeIsStd";
 import "./actorAnchorIsStd";
 import "./awaitGroupIsStd";
 import "./hcrGuardIsStd";
+import "./hcrLogcatIsStd";
 import "./poolSingleIsStd";
+import "./moduleForOfCursor";
+import "./actorMailboxIsStd";

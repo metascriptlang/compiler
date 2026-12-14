@@ -609,6 +609,9 @@ extern function msArrayUnownedRefDestroy(arr: Ptr<void>): void;
 extern function msArrayCopy(d: Ptr<void>, s: Ptr<void>): void;
 
 @compilerFunc
+extern function msArrayCopyWindow(d: Ptr<void>, data: Ptr<void>, n: int64): void;
+
+@compilerFunc
 extern function msArrayRefCopy(d: Ptr<void>, s: Ptr<void>): void;
 
 @compilerFunc
@@ -1765,46 +1768,7 @@ extern function msActorSetOnTerminate(actor: Ptr<void>, fn: Ptr<void>): void;
 extern function msActorSetSystemMsgHandler(actor: Ptr<void>, fn: Ptr<void>): void;
 
 @compilerFunc
-extern function msMsgAllocSized(kind: int32, replyFut: Ptr<void>, argCount: int32): Ptr<void>;
-
-@compilerFunc
 extern function msNoteOrphanError(err: Ptr<void>): void;
-
-@compilerFunc
-extern function msMsgGetDouble(m: Ptr<void>, idx: int32): float64;
-
-@compilerFunc
-extern function msMsgGetInt32(m: Ptr<void>, idx: int32): int32;
-
-@compilerFunc
-extern function msMsgGetInt64(m: Ptr<void>, idx: int32): int64;
-
-@compilerFunc
-extern function msMsgGetBool(m: Ptr<void>, idx: int32): boolean;
-
-@compilerFunc
-extern function msMsgGetString(m: Ptr<void>, idx: int32): string;
-
-@compilerFunc
-extern function msMsgGetPtr(m: Ptr<void>, idx: int32): Ptr<void>;
-
-@compilerFunc
-extern function msMsgSetDouble(m: Ptr<void>, idx: int32, val: float64): void;
-
-@compilerFunc
-extern function msMsgSetInt32(m: Ptr<void>, idx: int32, val: int32): void;
-
-@compilerFunc
-extern function msMsgSetInt64(m: Ptr<void>, idx: int32, val: int64): void;
-
-@compilerFunc
-extern function msMsgSetBool(m: Ptr<void>, idx: int32, val: boolean): void;
-
-@compilerFunc
-extern function msMsgSetString(m: Ptr<void>, idx: int32, s: string): void;
-
-@compilerFunc
-extern function msMsgSetPtr(m: Ptr<void>, idx: int32, val: Ptr<void>): void;
 
 @compilerFunc
 extern function msPrintln(s: string): void;
@@ -1850,6 +1814,45 @@ export template `>`<T>(a: T, b: T): boolean { return b < a; }
 export template `>=`<T>(a: T, b: T): boolean { return b <= a; }
 
 when (bare || solana || wasm || emcc) {
+	@compilerFunc
+	extern function msMsgAllocSized(kind: int32, replyFut: Ptr<void>, argCount: int32): Ptr<void>;
+
+	@compilerFunc
+	extern function msMsgGetDouble(m: Ptr<void>, idx: int32): float64;
+
+	@compilerFunc
+	extern function msMsgGetInt32(m: Ptr<void>, idx: int32): int32;
+
+	@compilerFunc
+	extern function msMsgGetInt64(m: Ptr<void>, idx: int32): int64;
+
+	@compilerFunc
+	extern function msMsgGetBool(m: Ptr<void>, idx: int32): boolean;
+
+	@compilerFunc
+	extern function msMsgGetString(m: Ptr<void>, idx: int32): string;
+
+	@compilerFunc
+	extern function msMsgGetPtr(m: Ptr<void>, idx: int32): Ptr<void>;
+
+	@compilerFunc
+	extern function msMsgSetDouble(m: Ptr<void>, idx: int32, val: float64): void;
+
+	@compilerFunc
+	extern function msMsgSetInt32(m: Ptr<void>, idx: int32, val: int32): void;
+
+	@compilerFunc
+	extern function msMsgSetInt64(m: Ptr<void>, idx: int32, val: int64): void;
+
+	@compilerFunc
+	extern function msMsgSetBool(m: Ptr<void>, idx: int32, val: boolean): void;
+
+	@compilerFunc
+	extern function msMsgSetString(m: Ptr<void>, idx: int32, s: string): void;
+
+	@compilerFunc
+	extern function msMsgSetPtr(m: Ptr<void>, idx: int32, val: Ptr<void>): void;
+
 	@compilerFunc
 	extern function msMsgCompleteDouble(fut: Ptr<void>, sink val: float64): void from "msMsgCompleteDouble";
 

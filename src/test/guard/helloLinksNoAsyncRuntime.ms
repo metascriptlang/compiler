@@ -27,7 +27,8 @@ const FORBIDDEN = [
 	"msRunOnce",
 	"msPoolWorkerLoop",
 	"msGetDispatcher",
-	"msActorPostJob",
+	"msActorJobFire",
+	"msActorProcess",
 	"msCompletionQueuePushReleaseBatch",
 ];
 const REQUIRED = "msPrintln";

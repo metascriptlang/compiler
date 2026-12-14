@@ -6,7 +6,7 @@ import { disasmFunc } from "../../raiser/disasm";
 import { mkdirExclusive, removeAll, writeFile } from "std/fs";
 import { tmpDir } from "std/os";
 
-const HIERARCHY = `class Shape {
+const SHAPES = `class Shape {
 	area(): float64 { return 0.0; }
 }
 class Circle extends Shape {
@@ -24,12 +24,31 @@ class Sq extends Rect {
 	constructor(s: float64) { super(s, s); }
 	area(): float64 { return this.w * this.w; }
 }
-function sum(shapes: Shape[]): float64 {
+`;
+
+const HIERARCHY = SHAPES + `function sum(shapes: Shape[]): float64 {
 	let a = 0.0;
 	for (const s of shapes) a = a + s.area();
 	return a;
 }
 console.log(sum([new Circle(1.0), new Rect(2.0, 3.0), new Sq(2.0)]));
+`;
+
+const SHAPE_ARRAYS = SHAPES + `const shapes: Shape[] = [new Circle(1.0), new Rect(2.0, 3.0), new Sq(2.0)];
+`;
+
+const MODULE_SHAPES = SHAPE_ARRAYS + `const maybe: (Shape | null)[] = [new Circle(1.0), null, new Sq(2.0)];
+function total(): float64 {
+	let a = 0.0;
+	for (const s of shapes) a = a + s.area();
+	return a;
+}
+function totalMaybe(): float64 {
+	let a = 0.0;
+	for (const s of maybe) { if (s != null) a = a + s.area(); }
+	return a;
+}
+console.log(total(), totalMaybe());
 `;
 
 function compiled(source: string): RaiserModule {
@@ -90,4 +109,19 @@ test "an instanceof condition on a class-typed operand is one fused branch and a
 	assert count(dyn, RaiserOpcode.BrNotInstance) == 0 && count(dyn, RaiserOpcode.InstanceOf) == 1, disasmFunc(dyn);
 	const value = named(mod, "asValue");
 	assert count(value, RaiserOpcode.BrNotInstance) == 0 && count(value, RaiserOpcode.InstanceOf) == 1, disasmFunc(value);
+}
+
+function lendsItsElement(f: RaiserFunction): boolean {
+	return count(f, RaiserOpcode.RcInc) == 0 && count(f, RaiserOpcode.RcDec) == 0 && count(f, RaiserOpcode.Try) == 0;
+}
+
+test "a for-of over a module-level array of classes lends each element to a call of an overridden method" {
+	const f = named(compiled(MODULE_SHAPES), "total");
+	assert lendsItsElement(f), disasmFunc(f);
+	assert count(f, RaiserOpcode.CallDirect) == 1, disasmFunc(f);
+}
+
+test "a for-of over a module-level array of nullable classes lends each element" {
+	const f = named(compiled(MODULE_SHAPES), "totalMaybe");
+	assert lendsItsElement(f), disasmFunc(f);
 }

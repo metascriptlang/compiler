@@ -3,7 +3,7 @@
 import { RaiserOpcode, RaiserInstruction, branchOffset, getSignedAx, isBranchI64 } from "./bytecode";
 import { RaiserValueKind, constStringText } from "./value";
 import { RaiserModule } from "./module";
-import { lookupHost } from "./hostRegistry";
+import { lookupHost, declaredOnlyMessage } from "./hostRegistry";
 import {
 	RaiserChunk, RaiserChunkSet, RaiserChunkRef, RaiserFunctionSource, ChunkReader, CHUNK_IMPORT_BASE,
 	encodeRaiserChunk, encodeProgramPart, readChunk, readProgramPart, readFailure, getByte, getText, getCount, getInt,
@@ -330,8 +330,9 @@ export function readArtifactOver(bytes: uint8[], fingerprint: string, os: string
 		const programChunk = chunks.pop()!;
 		set = { chunks, program: programChunk, entry: program.entry, records: program.records, exports: program.exports };
 		for (const h of hosts) {
-			if (h.signature == "") continue;
 			const entry = lookupHost(h.name);
+			if (entry != null && entry.declared) return refuse(LoadErrorKind.UnknownHost, declaredOnlyMessage(h.name));
+			if (h.signature == "") continue;
 			if (entry == null) return refuse(LoadErrorKind.UnknownHost, `the program calls host routine '${h.name}'${h.signature != "" ? ` ${h.signature}` : ""}, which this runtime does not register`);
 			if (h.signature != "" && entry.signature != h.signature) {
 				const declared = entry.signature == "" ? "registered without a signature" : `registered as ${entry.signature}`;
