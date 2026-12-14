@@ -1,58 +1,540 @@
 when (!bare && !solana && !wasm && !emcc) {
 	@include("runtime/actor/actor.h");
+	import { msMpscQueue, msMsgAllocSized, msMsgSetPtr, msMsgGetPtr, msMpscInit, msMpscDestroy, msMpscPush, msMpscPop, msMpscIsEmpty, msMpscMarkEmpty } from "./mailbox";
 
 	extern type AtomicBool: uint8 from "_Atomic bool";
-	extern const acqRel: int32 from "memory_order_acq_rel";
+	extern type AtomicU8: uint8 from "_Atomic uint8_t";
+	extern type AtomicInt32: int32 from "_Atomic int32_t";
+	extern type AtomicPtr: uint64 from "void* _Atomic";
+	extern const relaxed: int32 from "memory_order_relaxed";
+	extern const acquire: int32 from "memory_order_acquire";
 	extern const release: int32 from "memory_order_release";
+	extern const acqRel: int32 from "memory_order_acq_rel";
+	extern const seqCst: int32 from "memory_order_seq_cst";
 
-	extern struct msActorJob { envBusy: AtomicBool; cancelled: AtomicBool; pid: int64; }
-	extern struct msActorJobs { lentLen: int32; }
-	extern struct msActor { jobs: Ptr<msActorJobs> | null; }
+	extern struct msActorScope { methodCall: uint64; startOrder: uint64; }
+	extern struct ClosureCell from "msClosure" { fn: Ptr<void> | null; env: Ptr<void> | null; }
+	extern struct msActorJob {
+		refs: AtomicInt32;
+		cancelled: AtomicBool;
+		pending: AtomicBool;
+		envBusy: AtomicBool;
+		periodic: boolean;
+		dropAfterRun: boolean;
+		envDone: boolean;
+		completion: boolean;
+		pid: int64;
+		timerId: int64;
+		cb: ClosureCell;
+		drop: Ptr<void> | null;
+		chain: Ptr<void> | null;
+		source: Ptr<void> | null;
+		startedBy: msActorScope;
+		liveNext: Ptr<msActorJob> | null;
+		livePrev: Ptr<msActorJob> | null;
+	}
+	extern struct msActorLend { fut: Ptr<void>; chain: Ptr<void> | null; lender: msActorScope; watched: boolean; joined: boolean; }
+	extern struct msActorJobs {
+		queue: msMpscQueue;
+		live: Ptr<msActorJob> | null;
+		running: Ptr<msActorJob> | null;
+		held: Ptr<Ptr<msActorJob>> | null;
+		heldLen: int32;
+		heldCap: int32;
+		lent: Ptr<msActorLend> | null;
+		lentLen: int32;
+		lentCap: int32;
+		nowRunning: msActorScope;
+	}
+	extern struct msCellSeq { }
+	extern struct msActor {
+		mailbox: msMpscQueue;
+		dispatch: Ptr<void>;
+		state: Ptr<void> | null;
+		schedulerID: int32;
+		pid: int64;
+		syncFlags: AtomicU8;
+		hasWork: AtomicBool;
+		processing: AtomicBool;
+		scheduled: AtomicBool;
+		onSystemMsg: Ptr<void> | null;
+		idleTimeoutMs: int64;
+		lastActivityMs: int64;
+		alive: AtomicBool;
+		suspendedFut: AtomicPtr;
+		suspendedReplyFut: Ptr<void> | null;
+		stopRequested: AtomicBool;
+		stopReason: AtomicInt32;
+		roots: msCellSeq;
+		jobs: Ptr<msActorJobs> | null;
+	}
+	extern struct msSchedActors { }
+	extern struct msFutureBase { finished: AtomicBool; }
+	extern struct msAsyncCbEnv { retFut: Ptr<void>; }
+	extern struct msRefHeader { rc: int64; }
+	type EnvFn = NoThrow<CFunction<(env: Ptr<void> | null) => void>>;
+	type MessageFn = NoThrow<CFunction<(state: Ptr<void> | null, msg: Ptr<void>) => void>>;
+
 	@threadLocal extern let msCurrentActor: Ptr<msActor> | null;
+	@threadLocal extern let msMySchedulerID: int32;
+	extern let msSchedulers: Ptr<msSchedActors>;
+	extern let msSchedulerCount: int32;
 
 	extern const actorBatch: int32 from "MS_ACTOR_BATCH";
+	extern const jobMessage: int32 from "MS_ACTOR_MSG_JOB";
+	extern const stopMessage: int32 from "MS_ACTOR_MSG_STOP";
+	extern const suspendedFlag: uint8 from "MS_ACTOR_SUSPENDED";
+	extern const blockedFlag: uint8 from "MS_ACTOR_BLOCKED";
 
-	extern function atomic_store_explicit(ref p: AtomicBool, v: uint8, order: int32): void;
-	extern function msActorJobPost(r: Ptr<msActorJob>): void;
-	extern function msActorJobUnref(r: Ptr<msActorJob>): void;
-	extern function msActorRunJobs(a: Ptr<msActor>, j: Ptr<msActorJobs>, budget: int32, awaited: Readonly<Ptr<void>> | null): int32;
-	extern function msActorPostJob(pid: int64, r: Ptr<msActorJob>): void;
-	extern function msActorJobsCancelTimer(j: Ptr<msActorJobs>, id: int64): void;
-	extern function msActorLendJoin(j: Ptr<msActorJobs>, chain: Ptr<void>): void;
-	extern function msActorLendNoteIn(a: Ptr<msActor> | null, fut: Ptr<void>, chain: Ptr<void>): void;
+	extern function atomic_load_bool(ref p: AtomicBool, order: int32): boolean from "atomic_load_explicit";
+	extern function atomic_store_bool(ref p: AtomicBool, v: boolean, order: int32): void from "atomic_store_explicit";
+	extern function atomic_exchange_bool(ref p: AtomicBool, v: boolean, order: int32): boolean from "atomic_exchange_explicit";
+	extern function atomic_claim_bool(ref p: AtomicBool, ref expected: boolean, desired: boolean, success: int32, failure: int32): boolean from "atomic_compare_exchange_strong_explicit";
+	extern function atomic_load_u8(ref p: AtomicU8, order: int32): uint8 from "atomic_load_explicit";
+	extern function atomic_load_i32(ref p: AtomicInt32, order: int32): int32 from "atomic_load_explicit";
+	extern function atomic_fetch_add_i32(ref p: AtomicInt32, v: int32, order: int32): int32 from "atomic_fetch_add_explicit";
+	extern function atomic_fetch_sub_i32(ref p: AtomicInt32, v: int32, order: int32): int32 from "atomic_fetch_sub_explicit";
+	extern function atomic_load_ptr(ref p: AtomicPtr, order: int32): Ptr<void> | null from "atomic_load_explicit";
+	extern function atomic_store_ptr(ref p: AtomicPtr, v: Ptr<void> | null, order: int32): void from "atomic_store_explicit";
+	extern function atomic_thread_fence(order: int32): void;
+
+	extern function msMemAlloc0(size: uint64): Ptr<void>;
+	extern function msMemFree(p: Ptr<void> | null): void;
+	extern function msRealloc(old: Ptr<void> | null, oldSize: uint64, newSize: uint64): Ptr<void>;
+	extern function msIncRef(p: Ptr<void>): void;
+	extern function msDecrefAny(p: Ptr<void>): void;
+	extern function msHeader(p: Ptr<void>): Ptr<msRefHeader>;
+	extern function msActorFromPid(pid: int64): Ptr<msActor> | null;
+	extern function msHazardClear(p: Ptr<void>): void;
+	extern function msActorScheduleEdge(a: Ptr<msActor>): void;
+	extern function msActorEnter(a: Ptr<msActor>): void;
+	extern function msActorHasFlag(a: Ptr<msActor>, flag: uint8): boolean;
+	extern function msActorSetFlag(a: Ptr<msActor>, flag: uint8): void;
+	extern function msActorClearFlag(a: Ptr<msActor>, flag: uint8): void;
+	extern function msActorDestroyWithReason(a: Ptr<msActor>, reason: int32): void;
+	extern function msRootsEnterActor(ref roots: msCellSeq): void;
+	extern function msRootsLeaveActor(ref roots: msCellSeq): void;
+	extern function msSchedRunPush(ref sched: msSchedActors, a: Ptr<msActor>): void;
+	extern function msActorWakeEventLoop(): void;
+	extern function msPoolWakeWorker(schedulerID: int32): void;
+	extern function msFutureReleaseFlush(): void;
+	extern function msFutureAddCallback(fut: Ptr<void>, cb: ClosureCell): void;
+	extern function msFutureWaitsOn(awaited: Readonly<Ptr<void>>, target: Readonly<Ptr<void>> | null): boolean;
+	extern function msMonoTimeMs(): int64;
+	extern function msTimerCancelId(id: int64): void;
 	extern function msAsyncCurrentChain(): Ptr<void>;
+
+	@inline
+	function jobUnref(r: Ptr<msActorJob>): void {
+		if (atomic_fetch_sub_i32(r.refs, 1, acqRel) == 1) msMemFree(r as Ptr<void>);
+	}
+
+	@exportName("msActorJobsEnsure")
+	function jobsEnsure(a: Ptr<msActor>): Ptr<msActorJobs> {
+		const existing = a.jobs;
+		if (existing != null) return existing;
+		const j = msMemAlloc0(sizeof(msActorJobs) as uint64) as Ptr<msActorJobs>;
+		msMpscInit(j.queue);
+		a.jobs = j;
+		return j;
+	}
+
+	@inline
+	function jobDropEnv(j: Ptr<msActorJobs>, r: Ptr<msActorJob>): void {
+		if (r.envDone) return;
+		r.envDone = true;
+		const prev = r.livePrev;
+		const next = r.liveNext;
+		if (prev != null) prev.liveNext = next;
+		else j.live = next;
+		if (next != null) next.livePrev = prev;
+		const drop = r.drop;
+		const env = r.cb.env;
+		if (drop != null && env != null && !atomic_load_bool(r.envBusy, acquire)) (drop as EnvFn)(env);
+		jobUnref(r);
+	}
+
+	@inline
+	function jobCall(j: Ptr<msActorJobs>, r: Ptr<msActorJob>): void {
+		const outer = j.nowRunning;
+		j.nowRunning = r.startedBy;
+		(r.cb.fn as EnvFn)(r.cb.env);
+		j.nowRunning = outer;
+	}
+
+	@inline
+	function jobRun(j: Ptr<msActorJobs>, r: Ptr<msActorJob>): void {
+		if (r.envDone) return;
+		if (atomic_load_bool(r.cancelled, acquire)) {
+			jobDropEnv(j, r);
+			return;
+		}
+		if (r.periodic) {
+			atomic_store_bool(r.pending, false, release);
+			j.running = r;
+			jobCall(j, r);
+			j.running = null;
+			if (atomic_load_bool(r.cancelled, acquire)) jobDropEnv(j, r);
+			return;
+		}
+		const drop = r.dropAfterRun ? r.drop : null;
+		r.drop = null;
+		jobDropEnv(j, r);
+		jobCall(j, r);
+		const env = r.cb.env;
+		if (drop != null && env != null) (drop as EnvFn)(env);
+	}
+
+	@inline
+	function jobsCancelTimer(j: Ptr<msActorJobs>, id: int64): void {
+		let r = j.live;
+		while (r != null) {
+			if (r.timerId == id) {
+				atomic_store_bool(r.cancelled, true, release);
+				if (r != j.running) jobDropEnv(j, r);
+				return;
+			}
+			r = r.liveNext;
+		}
+	}
+
+	@inline
+	function postJob(pid: int64, r: Ptr<msActorJob> | null): void {
+		const a = msActorFromPid(pid);
+		if (a == null) return;
+		const j = a.jobs;
+		if (j == null || !atomic_load_bool(a.alive, acquire)) {
+			msHazardClear(a as Ptr<void>);
+			return;
+		}
+		if (r != null) atomic_fetch_add_i32(r.refs, 1, relaxed);
+		const m = msMsgAllocSized(jobMessage, null, 1);
+		msMsgSetPtr(m, 0, r == null ? null : r as Ptr<void>);
+		const wasEmpty = msMpscPush(j.queue, m);
+		atomic_store_bool(a.hasWork, true, release);
+		if (wasEmpty) msActorScheduleEdge(a);
+		msHazardClear(a as Ptr<void>);
+	}
+
+	@inline
+	function jobPost(r: Ptr<msActorJob>): void {
+		if (atomic_load_bool(r.cancelled, acquire)) return;
+		if (r.periodic && atomic_exchange_bool(r.pending, true, acqRel)) return;
+		postJob(r.pid, r);
+	}
+
+	@inline @checks(false)
+	function lendWake(pid: Ptr<void>): void {
+		postJob(pid as uint64 as int64, null);
+	}
+
+	@inline
+	function lendBusy(j: Ptr<msActorJobs>): boolean {
+		const lent = j.lent!;
+		let k: int32 = 0;
+		for (let i: int32 = 0; i < j.lentLen; i++) {
+			const l = lent[i];
+			if ((l.chain == null || l.joined) && atomic_load_bool((l.fut as Ptr<msFutureBase>).finished, acquire)) msDecrefAny(l.fut);
+			else {
+				lent[k] = l;
+				k++;
+			}
+		}
+		j.lentLen = k;
+		return k > 0;
+	}
+
+	@inline
+	function lendJoin(j: Ptr<msActorJobs>, chain: Ptr<void>): void {
+		const lent = j.lent!;
+		for (let i: int32 = 0; i < j.lentLen; i++) {
+			if (lent[i].chain == chain && atomic_load_bool((lent[i].fut as Ptr<msFutureBase>).finished, acquire)) lent[i].joined = true;
+		}
+	}
+
+	@inline
+	function lendAllows(j: Ptr<msActorJobs>, r: Ptr<msActorJob>): boolean {
+		if (r.completion) return true;
+		if (r.startedBy.methodCall == 0) return false;
+		const lent = j.lent!;
+		for (let i: int32 = 0; i < j.lentLen; i++) {
+			const lender = lent[i].lender;
+			if (lender.methodCall == r.startedBy.methodCall && r.startedBy.startOrder >= lender.startOrder) return true;
+		}
+		return false;
+	}
+
+	@inline
+	function jobHold(a: Ptr<msActor>, j: Ptr<msActorJobs>, r: Ptr<msActorJob>): void {
+		if (j.heldLen == j.heldCap) {
+			const cap: int32 = j.heldCap > 0 ? j.heldCap * 2 : 8;
+			j.held = msRealloc(j.held == null ? null : j.held as Ptr<void>, (j.heldCap as uint64) * 8, (cap as uint64) * 8) as Ptr<Ptr<msActorJob>>;
+			j.heldCap = cap;
+		}
+		j.held![j.heldLen] = r;
+		j.heldLen = j.heldLen + 1;
+		const lent = j.lent!;
+		for (let i: int32 = 0; i < j.lentLen; i++) {
+			if (lent[i].watched) continue;
+			lent[i].watched = true;
+			msFutureAddCallback(lent[i].fut, { fn: lendWake as Ptr<void>, env: a.pid as uint64 as Ptr<void> });
+		}
+	}
+
+	@inline
+	function lendNoteIn(a: Ptr<msActor>, fut: Ptr<void>, chain: Ptr<void>): void {
+		const j = jobsEnsure(a);
+		if (j.lentLen == j.lentCap) {
+			const cap: int32 = j.lentCap > 0 ? j.lentCap * 2 : 4;
+			j.lent = msRealloc(j.lent == null ? null : j.lent as Ptr<void>, (j.lentCap as uint64) * (sizeof(msActorLend) as uint64), (cap as uint64) * (sizeof(msActorLend) as uint64)) as Ptr<msActorLend>;
+			j.lentCap = cap;
+		}
+		msIncRef(fut);
+		j.lent![j.lentLen] = { fut: fut, chain: chain, lender: j.nowRunning, watched: false, joined: false };
+		j.lentLen = j.lentLen + 1;
+	}
+
+	@inline
+	function jobServes(r: Ptr<msActorJob>, awaited: Readonly<Ptr<void>> | null): boolean {
+		if (awaited == null) return true;
+		const chain = r.chain;
+		if (chain != null && msFutureWaitsOn(awaited, (chain as Ptr<msAsyncCbEnv>).retFut)) return true;
+		const source = r.source;
+		return source != null && msFutureWaitsOn(awaited, source);
+	}
+
+	@inline
+	function jobMayRun(j: Ptr<msActorJobs>, r: Ptr<msActorJob>, busy: boolean, awaited: Readonly<Ptr<void>> | null): boolean {
+		return (!busy || lendAllows(j, r)) && jobServes(r, awaited);
+	}
+
+	@inline
+	function runJobs(a: Ptr<msActor>, j: Ptr<msActorJobs>, budget: int32, awaited: Readonly<Ptr<void>> | null): int32 {
+		let n: int32 = 0;
+		while (n < budget) {
+			const busy = j.lentLen > 0 && lendBusy(j);
+			let h: int32 = 0;
+			while (h < j.heldLen && !jobMayRun(j, j.held![h], busy, awaited)) h++;
+			let r: Ptr<msActorJob>;
+			if (h < j.heldLen) {
+				const held = j.held!;
+				r = held[h];
+				j.heldLen = j.heldLen - 1;
+				for (let i = h; i < j.heldLen; i++) held[i] = held[i + 1];
+				n++;
+			} else {
+				const m = msMpscPop(j.queue);
+				if (m == null) break;
+				n++;
+				const job = msMsgGetPtr(m, 0);
+				if (job == null) continue;
+				r = job as Ptr<msActorJob>;
+				if (!jobMayRun(j, r, busy, awaited)) {
+					jobHold(a, j, r);
+					continue;
+				}
+			}
+			const chain = r.chain;
+			if (chain != null && j.lentLen > 0) lendJoin(j, chain);
+			jobRun(j, r);
+			if (chain != null && j.lentLen > 0) lendJoin(j, chain);
+			jobUnref(r);
+		}
+		return n;
+	}
+
+	@inline
+	function jobsDrain(j: Ptr<msActorJobs>): void {
+		while (true) {
+			const m = msMpscPop(j.queue);
+			if (m == null) break;
+			const r = msMsgGetPtr(m, 0);
+			if (r != null) jobUnref(r as Ptr<msActorJob>);
+		}
+		const held = j.held;
+		if (held != null) for (let i: int32 = 0; i < j.heldLen; i++) jobUnref(held[i]);
+		j.heldLen = 0;
+	}
+
+	@exportName("msActorJobsTeardown")
+	function jobsTeardown(j: Ptr<msActorJobs>): void {
+		while (true) {
+			const r = j.live;
+			if (r == null) break;
+			atomic_store_bool(r.cancelled, true, release);
+			if (r.timerId != 0) {
+				msTimerCancelId(r.timerId);
+				if (r.completion) atomic_store_bool(r.envBusy, false, release);
+			}
+			jobDropEnv(j, r);
+		}
+		jobsDrain(j);
+		const lent = j.lent;
+		if (lent != null) for (let i: int32 = 0; i < j.lentLen; i++) msDecrefAny(lent[i].fut);
+		j.lentLen = 0;
+	}
+
+	@exportName("msActorJobsFree")
+	function jobsFree(a: Ptr<msActor>): void {
+		const j = a.jobs;
+		if (j == null) return;
+		jobsDrain(j);
+		msMpscDestroy(j.queue);
+		msMemFree(j.held == null ? null : j.held as Ptr<void>);
+		msMemFree(j.lent == null ? null : j.lent as Ptr<void>);
+		msMemFree(j as Ptr<void>);
+		a.jobs = null;
+	}
+
+	@inline
+	function requeue(a: Ptr<msActor>, sid: int32): void {
+		msSchedRunPush(msSchedulers[sid], a);
+		if (sid == 0) msActorWakeEventLoop();
+		else msPoolWakeWorker(sid);
+	}
+
+	@inline
+	function visitEnd(a: Ptr<msActor>, prevActor: Ptr<msActor> | null): void {
+		// seq_cst pairs with msActorScheduleEdge's exchange after a queue push (Dekker).
+		atomic_store_bool(a.scheduled, false, seqCst);
+		atomic_thread_fence(seqCst);
+		let work = false;
+		let jobsIdle = true;
+		const j = a.jobs;
+		if (j != null) {
+			if (!msMpscMarkEmpty(j.queue)) work = true;
+			else if (j.heldLen > 0) {
+				const busy = j.lentLen > 0 && lendBusy(j);
+				const held = j.held!;
+				for (let h: int32 = 0; h < j.heldLen && !work; h++) work = jobMayRun(j, held[h], busy, null);
+			}
+			jobsIdle = !work && j.heldLen == 0;
+		}
+		const frozen = (atomic_load_u8(a.syncFlags, seqCst) & suspendedFlag) != 0;
+		if (!frozen) {
+			if (atomic_load_ptr(a.suspendedFut, acquire) != null || atomic_load_bool(a.stopRequested, acquire)) {
+				work = true;
+			} else if (!msMpscMarkEmpty(a.mailbox)) {
+				work = true;
+			} else if (jobsIdle) {
+				atomic_store_bool(a.hasWork, false, release);
+			}
+		}
+		const push = work && !atomic_exchange_bool(a.scheduled, true, seqCst);
+		const sid = a.schedulerID;
+		msCurrentActor = prevActor;
+		msRootsLeaveActor(a.roots);
+		atomic_store_bool(a.processing, false, release);
+		if (push && sid >= 0 && sid < msSchedulerCount) requeue(a, sid);
+		msFutureReleaseFlush();
+	}
+
+	@exportName("msActorProcess")
+	function process(a: Ptr<msActor>, maxBatch: int32): int32 {
+		if (!atomic_load_bool(a.alive, acquire)) return 0;
+		let expected = false;
+		if (!atomic_claim_bool(a.processing, expected, true, acquire, relaxed)) {
+			// Another thread holds processing and a sender's push queued the actor in that thread's
+			// deschedule window, whose end does not queue it again: queue it here or its message strands.
+			const sid = a.schedulerID;
+			if (sid >= 0 && sid < msSchedulerCount) requeue(a, sid);
+			return 0;
+		}
+
+		const prevActor = msCurrentActor;
+		msActorEnter(a);
+
+		if (atomic_load_ptr(a.suspendedFut, acquire) != null) {
+			if (msActorHasFlag(a, suspendedFlag)) {
+				msRootsEnterActor(a.roots);
+				const parkedJobs = a.jobs;
+				const ranParked = parkedJobs != null ? runJobs(a, parkedJobs, maxBatch, null) : 0;
+				visitEnd(a, prevActor);
+				return ranParked;
+			}
+			atomic_store_ptr(a.suspendedFut, null, release);
+			a.suspendedReplyFut = null;
+		}
+
+		// The reap gate: only the owning scheduler tears down and frees, so a stolen visit hands the actor back.
+		if (atomic_load_bool(a.stopRequested, acquire)) {
+			const sid = a.schedulerID;
+			msCurrentActor = prevActor;
+			if (msMySchedulerID != sid) {
+				atomic_store_bool(a.processing, false, release);
+				if (sid >= 0 && sid < msSchedulerCount) requeue(a, sid);
+				return 0;
+			}
+			msActorDestroyWithReason(a, atomic_load_i32(a.stopReason, relaxed));
+			return 0;
+		}
+
+		msRootsEnterActor(a.roots);
+		msActorClearFlag(a, blockedFlag);
+		if (a.idleTimeoutMs > 0) a.lastActivityMs = msMonoTimeMs();
+
+		const jobs = a.jobs;
+		const ran = jobs != null ? runJobs(a, jobs, maxBatch, null) : 0;
+		let processed: int32 = 0;
+		let parked = false;
+		while (processed < maxBatch) {
+			const msg = msMpscPop(a.mailbox);
+			if (msg == null) break;
+			if (msg.kind == stopMessage) {
+				processed++;
+				break;
+			}
+			const onSystem = a.onSystemMsg;
+			if (msg.kind < 0 && onSystem != null) (onSystem as MessageFn)(a.state, msg as Ptr<void>);
+			else (a.dispatch as MessageFn)(a.state, msg as Ptr<void>);
+			processed++;
+			if (atomic_load_ptr(a.suspendedFut, relaxed) != null || (atomic_load_u8(a.syncFlags, relaxed) & suspendedFlag) != 0) {
+				parked = true;
+				break;
+			}
+		}
+
+		const state = a.state;
+		const liveJobs = a.jobs;
+		if (!parked && msMpscIsEmpty(a.mailbox) && (liveJobs == null || liveJobs.live == null) && state != null && msHeader(state).rc > 0) {
+			msActorSetFlag(a, blockedFlag);
+		}
+
+		visitEnd(a, prevActor);
+		return ran + processed;
+	}
 
 	@exportName("msActorJobEnvIdle")
 	function jobEnvIdle(raw: Ptr<void>): void {
 		const r = raw as Ptr<msActorJob>;
-		atomic_store_explicit(r.envBusy, 0, release);
+		atomic_store_bool(r.envBusy, false, release);
 	}
 
 	@exportName("msActorJobFire")
 	function jobFire(raw: Ptr<void>): void {
 		const r = raw as Ptr<msActorJob>;
-		msActorJobPost(r);
-		msActorJobUnref(r);
+		jobPost(r);
+		jobUnref(r);
 	}
 
 	@exportName("msActorJobTick")
 	function jobTick(raw: Ptr<void>): void {
 		const r = raw as Ptr<msActorJob>;
-		msActorJobPost(r);
+		jobPost(r);
 	}
 
 	@exportName("msActorJobCancelMark")
 	function jobCancelMark(raw: Ptr<void>): void {
 		const r = raw as Ptr<msActorJob>;
-		atomic_store_explicit(r.cancelled, 1, release);
+		atomic_store_bool(r.cancelled, true, release);
 	}
 
 	@exportName("msActorJobAbandon")
 	function jobAbandon(raw: Ptr<void>): void {
 		const r = raw as Ptr<msActorJob>;
-		atomic_store_explicit(r.cancelled, 1, release);
-		msActorPostJob(r.pid, r);
-		msActorJobUnref(r);
+		atomic_store_bool(r.cancelled, true, release);
+		postJob(r.pid, r);
+		jobUnref(r);
 	}
 
 	@exportName("msActorClearTimerJob")
@@ -60,13 +542,13 @@ when (!bare && !solana && !wasm && !emcc) {
 		const a = msCurrentActor;
 		if (a != null) {
 			const j = a.jobs;
-			if (j != null) msActorJobsCancelTimer(j, id);
+			if (j != null) jobsCancelTimer(j, id);
 		}
 	}
 
 	@exportName("msActorLendNote")
 	function lendNote(fut: Ptr<void>): void {
-		msActorLendNoteIn(msCurrentActor, fut, msAsyncCurrentChain());
+		lendNoteIn(msCurrentActor!, fut, msAsyncCurrentChain());
 	}
 
 	@exportName("msActorLendStepped")
@@ -74,7 +556,7 @@ when (!bare && !solana && !wasm && !emcc) {
 		const a = msCurrentActor;
 		if (a != null) {
 			const j = a.jobs;
-			if (j != null && j.lentLen > 0) msActorLendJoin(j, chain);
+			if (j != null && j.lentLen > 0) lendJoin(j, chain);
 		}
 	}
 
@@ -86,6 +568,6 @@ when (!bare && !solana && !wasm && !emcc) {
 	@exportName("msActorVisitRunJobs")
 	function visitRunJobs(a: Ptr<msActor>, awaited: Readonly<Ptr<void>> | null): boolean {
 		const j = a.jobs;
-		return j != null && msActorRunJobs(a, j, actorBatch, awaited) > 0;
+		return j != null && runJobs(a, j, actorBatch, awaited) > 0;
 	}
 }
