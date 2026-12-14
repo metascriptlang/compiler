@@ -13,6 +13,7 @@ import { DefineTable, defineIdentity, defineSymbol, definedValue, seedProjectDir
 import { getParserDefines, setParserDefines } from "../parser/context";
 import { unboundProjectConfig, installedProjectConfig, installProjectConfig } from "../checker/prelude";
 import { BuildSession, createBuildSession } from "../compiler/buildSession";
+import { CheckSession } from "../checker/orchestrator";
 import { ModuleError, ErrorSeverity } from "../module/graph";
 import { RaiserModule } from "../raiser/module";
 import { RaiserContext } from "../raiser/context";
@@ -1859,6 +1860,49 @@ test "a kept interpreter saves an edited entry as a fresh interpreter does, addi
 	assert kept.ok && fresh.ok;
 	if (kept.ok && fresh.ok) assert sameSaved(kept.value, fresh.value), "the kept interpreter saved other bytes than a fresh one";
 	assert perEdit * 20 < program, `${perEdit} symbols per entry edit against ${program} for the program`;
+}
+
+function checkedAgain(check: CheckSession, name: string): boolean {
+	for (const path of check.rechecked) if (path.endsWith(name)) return true;
+	return false;
+}
+
+function stoppedAtRequest(saved: Result<Uint8Array, Diagnostic[]>): boolean {
+	return !saved.ok && saved.error.some((d: Diagnostic): boolean => d.message == STOPPED_AT_REQUEST);
+}
+
+const TWICE = (factor: int32): string => `export function twice(n: int32): int32 { return n * ${factor}; }\n`;
+const DOUBLED = (edit: int32): string => `import { twice } from "./lib";\n// edit ${edit}\nexport function doubled(n: int32): int32 { return twice(n); }\n`;
+
+test "a stop the host asks for ends a save at a module boundary in check and in lowering, and the next save equals a fresh one" {
+	const dir = scratchDir();
+	const entry = `${dir}/main.ms`;
+	writeFile(`${dir}/lib.ms`, TWICE(2));
+	writeFile(entry, DOUBLED(0));
+	const interp = testInterpreter();
+	interp.stopRequested = (): boolean => false;
+	assert saveProgram(interp, entry).ok;
+	const check = interp.session.check;
+	const lowerings = interp.session.raiserBuilds;
+	writeFile(`${dir}/lib.ms`, TWICE(3));
+	interp.stopRequested = (): boolean => checkedAgain(check, "/lib.ms");
+	assert stoppedAtRequest(saveProgram(interp, entry)), "no stop in check";
+	assert interp.session.raiserBuilds == lowerings, "the stop in check reached lowering";
+	interp.stopRequested = (): boolean => false;
+	const afterCheck = saveProgram(interp, entry);
+	const freshAfterCheck = saveProgram(testInterpreter(), entry);
+	writeFile(entry, DOUBLED(1));
+	const lowered = interp.session.raiserBuilds;
+	interp.stopRequested = (): boolean => checkedAgain(check, "/main.ms");
+	assert stoppedAtRequest(saveProgram(interp, entry)), "no stop in lowering";
+	assert interp.session.raiserBuilds == lowered + 1, "the stop came before lowering";
+	interp.stopRequested = (): boolean => false;
+	const afterLowering = saveProgram(interp, entry);
+	const freshAfterLowering = saveProgram(testInterpreter(), entry);
+	removeAll(dir);
+	assert afterCheck.ok && freshAfterCheck.ok && afterLowering.ok && freshAfterLowering.ok;
+	if (afterCheck.ok && freshAfterCheck.ok) assert sameSaved(afterCheck.value, freshAfterCheck.value), "the save after a stop in check differs from a fresh one";
+	if (afterLowering.ok && freshAfterLowering.ok) assert sameSaved(afterLowering.value, freshAfterLowering.value), "the save after a stop in lowering differs from a fresh one";
 }
 
 function projectInputs(dir: string, inputs: string[]): string {
