@@ -1289,7 +1289,8 @@ function indexHomeTypes(home: string, stored: StoredReach): void {
 	const held = stored.types.get(home);
 	if (held == null) return;
 	const note = (slot: string, t: Type): void => {
-		if (!_keyTypes.has(slot)) _keyTypes.set(slot, t);
+		const had = _keyTypes.get(slot);
+		if (had == null || (had.kind != TypeKind.GenericInstance && t.kind == TypeKind.GenericInstance)) _keyTypes.set(slot, t);
 	};
 	for (const t of held) {
 		const subject = typeInfoSubject(t);
