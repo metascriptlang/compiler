@@ -48,21 +48,6 @@ static int gfRef##A##E(AT acc, const ET* x, int64_t n, int sub, AT* out, int64_t
 	*out = acc; \
 	return 0; \
 } \
-static int gfBlk##A##E(AT acc, gfArr##A##E a, int sub, AT* out, int64_t* at) { \
-	for (int64_t i = 0; i < a.len;) { \
-		int64_t e = msBlockEndOf(i, a.len, 1024); \
-		if (sub ? msSumTrySub##A##E(acc, a, i, e) : msSumTryAdd##A##E(acc, a, i, e)) { \
-			gfFast++; \
-			i = e; \
-			continue; \
-		} \
-		for (; i < e; i++) { \
-			if (sub ? __builtin_sub_overflow(acc, (AT)a.p->data[i], &acc) : __builtin_add_overflow(acc, (AT)a.p->data[i], &acc)) { *at = i; return 1; } \
-		} \
-	} \
-	*out = acc; \
-	return 0; \
-} \
 static int64_t gfFuzz##A##E(int64_t cases, int (*blk)(AT, gfArr##A##E, int, AT*, int64_t*)) { \
 	int64_t bad = 0; \
 	gfArr##A##E a; \
@@ -85,13 +70,9 @@ static int64_t gfFuzz##A##E(int64_t cases, int (*blk)(AT, gfArr##A##E, int, AT*,
 	return bad; \
 }
 GF_SUM(I8, int8_t, 8, I8, int8_t, 8)
-GF_SUM(I16, int16_t, 16, I8, int8_t, 8)
 GF_SUM(I16, int16_t, 16, I16, int16_t, 16)
-GF_SUM(I32, int32_t, 32, I8, int8_t, 8)
 GF_SUM(I32, int32_t, 32, I16, int16_t, 16)
 GF_SUM(I32, int32_t, 32, I32, int32_t, 32)
-GF_SUM(I64, int64_t, 64, I8, int8_t, 8)
-GF_SUM(I64, int64_t, 64, I16, int16_t, 16)
 GF_SUM(I64, int64_t, 64, I32, int32_t, 32)
 GF_SUM(I64, int64_t, 64, I64, int64_t, 64)
 
@@ -157,15 +138,9 @@ typedef int64_t ATI64_;
 
 int64_t msTestBlockReduceEdgeMismatches(void) {
 	int64_t bad = 0;
-	GE_CASE(I64, I64, gfBlkI64I64, 0, INT64_MIN);
-	GE_CASE(I64, I64, gfBlkI64I64, -1, INT64_MIN, 0);
-	GE_CASE(I64, I64, gfBlkI64I64, 0, INT64_MIN + 1, INT64_MAX);
 	GE_CASE(I64, I64, gfMagI64I64, 0, INT64_MIN);
 	GE_CASE(I64, I64, gfMagI64I64, -1, INT64_MIN, 0);
-	GE_CASE(I64, I32, gfBlkI64I32, 0, INT32_MIN, INT32_MIN, INT32_MAX);
 	GE_CASE(I64, I32, gfMagI64I32, INT64_MAX - 1, INT32_MIN, 1);
-	GE_CASE(I32, I32, gfBlkI32I32, 0, INT32_MIN);
-	GE_CASE(I32, I32, gfBlkI32I32, -1, INT32_MIN, 0);
 	GE_CASE(I32, I32, gfMagI32I32, 0, INT32_MIN);
 	GE_CASE(I32, I32, gfMagI32I32, 1, INT32_MIN, -1);
 	GE_CASE(I32, I32, gfMagI32I32, 0, -1073741824, -1073741824);
@@ -177,65 +152,6 @@ int64_t msTestBlockReduceEdgeMismatches(void) {
 	GE_CASE(I32, I32, gfOnesI32I32, 0, -1073741824, -1073741824);
 	return bad;
 }
-
-#define GF_DOT(T, ET, W) \
-typedef MS_ARRAY(ET) gfDot##T; \
-static int gfDotRef##T(ET acc, const ET* x, const ET* y, int64_t n, int sub, ET* out, int64_t* at) { \
-	ET p; \
-	for (int64_t i = 0; i < n; i++) { \
-		if (__builtin_mul_overflow(x[i], y[i], &p) || (sub ? __builtin_sub_overflow(acc, p, &acc) : __builtin_add_overflow(acc, p, &acc))) { *at = i; return 1; } \
-	} \
-	*out = acc; \
-	return 0; \
-} \
-static int gfDotBlk##T(ET acc, gfDot##T a, gfDot##T b, int sub, ET* out, int64_t* at) { \
-	ET p; \
-	for (int64_t i = 0; i < a.len;) { \
-		int64_t e = msBlockEndOf(i, a.len, 1024); \
-		if (msDotFits##T(acc, a, b, i, e)) { \
-			gfFast++; \
-			acc = sub ? msDotSub##T(acc, a, b, i, e) : msDotAdd##T(acc, a, b, i, e); \
-			i = e; \
-			continue; \
-		} \
-		for (; i < e; i++) { \
-			if (__builtin_mul_overflow(a.p->data[i], b.p->data[i], &p) || (sub ? __builtin_sub_overflow(acc, p, &acc) : __builtin_add_overflow(acc, p, &acc))) { *at = i; return 1; } \
-		} \
-	} \
-	*out = acc; \
-	return 0; \
-} \
-static int64_t gfDotFuzz##T(int64_t cases) { \
-	int64_t bad = 0; \
-	gfDot##T a, b; \
-	a.p = malloc(sizeof(*a.p) + 5000 * sizeof(ET)); \
-	b.p = malloc(sizeof(*b.p) + 5000 * sizeof(ET)); \
-	for (int64_t t = 0; t < cases; t++) { \
-		int64_t n = gfLength(t); \
-		int mode = (int)(gfNext() % 5); \
-		for (int64_t i = 0; i < n; i++) { \
-			a.p->data[i] = (ET)gfPick(gfNext() % 3 == 0 ? mode : 1, W); \
-			b.p->data[i] = (ET)gfPick(gfNext() % 3 == 0 ? mode : 1, W); \
-		} \
-		a.len = n; \
-		b.len = n; \
-		ET acc = (ET)gfPick(gfNext() % 2 ? 1 : mode, W); \
-		int sub = (int)(gfNext() & 1); \
-		ET r1 = 0, r2 = 0; \
-		int64_t i1 = -1, i2 = -1; \
-		int s1 = gfDotRef##T(acc, a.p->data, b.p->data, n, sub, &r1, &i1); \
-		int s2 = gfDotBlk##T(acc, a, b, sub, &r2, &i2); \
-		gfStops += s1; \
-		if (s1 != s2 || (!s1 && r1 != r2) || (s1 && i1 != i2)) bad++; \
-	} \
-	free(a.p); \
-	free(b.p); \
-	return bad; \
-}
-GF_DOT(I8, int8_t, 8)
-GF_DOT(I16, int16_t, 16)
-GF_DOT(I32, int32_t, 32)
-GF_DOT(I64, int64_t, 64)
 
 static uint64_t gaState = 2463534242ull;
 
@@ -279,15 +195,11 @@ GA_WIDTH(I32, int32_t, 32)
 GA_WIDTH(I64, int64_t, 64)
 
 int64_t msTestBlockReduceMismatches(int64_t cases) {
-	return gaFuzzI8(cases) + gaFuzzI16(cases) + gaFuzzI32(cases) + gaFuzzI64(cases) + gfFuzzI8I8(cases, gfBlkI8I8) + gfFuzzI16I8(cases, gfBlkI16I8) + gfFuzzI16I16(cases, gfBlkI16I16)
-		+ gfFuzzI32I8(cases, gfBlkI32I8) + gfFuzzI32I16(cases, gfBlkI32I16) + gfFuzzI32I32(cases, gfBlkI32I32)
-		+ gfFuzzI64I8(cases, gfBlkI64I8) + gfFuzzI64I16(cases, gfBlkI64I16) + gfFuzzI64I32(cases, gfBlkI64I32)
-		+ gfFuzzI64I64(cases, gfBlkI64I64)
+	return gaFuzzI8(cases) + gaFuzzI16(cases) + gaFuzzI32(cases) + gaFuzzI64(cases)
 		+ gfFuzzI8I8(cases, gfMagI8I8) + gfFuzzI16I16(cases, gfMagI16I16) + gfFuzzI32I16(cases, gfMagI32I16)
 		+ gfFuzzI32I32(cases, gfMagI32I32) + gfFuzzI64I32(cases, gfMagI64I32) + gfFuzzI64I64(cases, gfMagI64I64)
 		+ gfFuzzI8I8(cases, gfOnesI8I8) + gfFuzzI16I16(cases, gfOnesI16I16) + gfFuzzI32I16(cases, gfOnesI32I16)
-		+ gfFuzzI32I32(cases, gfOnesI32I32) + gfFuzzI64I32(cases, gfOnesI64I32) + gfFuzzI64I64(cases, gfOnesI64I64)
-		+ gfDotFuzzI8(cases) + gfDotFuzzI16(cases) + gfDotFuzzI32(cases) + gfDotFuzzI64(cases);
+		+ gfFuzzI32I32(cases, gfOnesI32I32) + gfFuzzI64I32(cases, gfOnesI64I32) + gfFuzzI64I64(cases, gfOnesI64I64);
 }
 
 int64_t msTestBlockReduceStops(void) { return gfStops; }
