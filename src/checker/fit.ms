@@ -4109,6 +4109,12 @@ export function reportedErrorSince(ctx: CheckerContext, mark: int32): boolean {
 }
 
 // A returning iterator in an Iterator<T> slot is read through std `yields`, the Iterator<T> of its yields.
+// The argument an Iterator<T> formal, generic or not, takes for a returning iterator: its yields, so a call infers
+// T from them as it does from an Iterator<T>.
+export function iteratorSlotArgument(ctx: CheckerContext, arg: Node, formal: Type | null): Node | null {
+	return arg.nodeType != null && iteratorSlotView(formal, arg.nodeType) != null ? yieldsOf(ctx, arg) : null;
+}
+
 function yieldsOf(ctx: CheckerContext, source: Node): Node | null {
 	const loc = source.location;
 	const callee = createNodeAt(NodeKind.MemberExpr, { object: source, property: "yields", isOptional: false }, loc);
