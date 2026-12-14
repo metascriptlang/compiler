@@ -170,6 +170,29 @@ record("an lsp scenario whose name holds the plan's separators is judged, and th
 		["lsp.reruns.slice", `${scenario}\n`],
 	], plan ? "plan" : "")).join("|"));
 
+const oracles = log([
+	"ok   hcrRunBound",
+	"FAIL lowered: overrideInImporter: step 3 (line 36): _dispatch.c differs from a build with no unit present",
+	"ic: 2 passed, 0 expected red, 0 skipped, 1 failed",
+	"FAIL hcrIcOracle1: a metamorphic IC case failed",
+	"FAIL lowered: stdOwnedBuffer (danger): step 4 (line 17): _dispatch.c differs from a build with no unit present",
+	"ic: 2 passed, 0 expected red, 0 skipped, 1 failed",
+	"FAIL hcrIcOracle2: a metamorphic IC case failed",
+	"FAIL lowered: defaultFromRestoredModule: step 2 (line 41): _dispatch.c differs from a build with no unit present",
+	"FAIL hcrIcOracle3: a metamorphic IC case failed",
+], 1);
+record("an IC failure inside an oracle is a red of its own, and the oracle is not the slice's only when every IC failure it printed is not and it reached the IC summary",
+	"gate: hcr 3s · 6 red · 0 known · 3 new · 3 not the slice's|new: hcrIcOracle2|new: hcrIcOracle3|new: lowered: stdOwnedBuffer (danger)|not the slice's: lowered: defaultFromRestoredModule (red on main 1/3)|not the slice's: lowered: overrideInImporter (red on main 1/3)|not the slice's: hcrIcOracle1 (its IC failures lowered: overrideInImporter are not the slice's)|gate: RED (hcr)|exit 1",
+	verdict("{}", [["hcr", oracles]], "{}", [
+		["changed.paths", ""],
+		["hcr.reruns.main", "lowered: overrideInImporter\nlowered: defaultFromRestoredModule\n"],
+		["hcr.reruns.slice", "lowered: stdOwnedBuffer (danger)\nlowered: stdOwnedBuffer (danger)\n"],
+	]));
+
+record("an IC oracle red never reruns, and an IC check and case does",
+	"false|true|true",
+	[rerunJudges("hcr", "hcrIcOracle4", []), rerunJudges("hcr", "lowered: lentCloneRelowered", []), rerunJudges("hcr", "hcrRunBound", [])].map((b: boolean): string => `${b}`).join("|"));
+
 record("reruns with no list of the slice's changed paths are refused",
 	"true",
 	`${verdict("{}", [["hcr", log(["FAIL hcrRun: exit 1"], 1)]], "{}", [["hcr.reruns.main", ""], ["hcr.reruns.slice", ""]]).includes("hcr has reruns and")}`);
