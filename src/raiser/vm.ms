@@ -30,7 +30,7 @@ import { ledgerAudit } from "./ledger";
 import { RaiserCopyKind, RaiserCopyPlan, copyTypedValue, elementPlanAt } from "./valueCopy";
 import { parseIntStr } from "../utils/string";
 import { activeSystem } from "../utils/system";
-import { HostCapability, HostEntry, HostRoutines, declaredOnlyMessage, activeHostRoutines, createHostRoutines, setActiveHostRoutines, hostRoutinesStamp, addHostRoutine, placeHostEntryInPlace, lookupHostIn, setHostEntryInPlace, hostEntryAllowedInRestrictedMode, hostEntryAllowedInSandbox, hostEntrySpawnsChild, registerHostFn, _resetHostRegistryForTests, setActiveHostHeaps, activeHostObjectHeap, activeHostArrayHeap, setActiveProgramArgv, activeProgramArgv, setActiveSelfCommand, activeSelfCommand, takeHostRaise, hostRaiseIsFatal, hostRaised, hostStateActive, raiseFromHost } from "./hostRegistry";
+import { HostCapability, HostEntry, HostRoutines, declaredOnlyMessage, activeHostRoutines, createHostRoutines, setActiveHostRoutines, hostRoutinesStamp, addHostRoutine, placeHostEntryInPlace, lookupHostIn, setHostEntryInPlace, inPlaceHostName, hostEntryAllowedInRestrictedMode, hostEntryAllowedInSandbox, hostEntrySpawnsChild, registerHostFn, _resetHostRegistryForTests, setActiveHostHeaps, activeHostObjectHeap, activeHostArrayHeap, setActiveProgramArgv, activeProgramArgv, setActiveSelfCommand, activeSelfCommand, takeHostRaise, hostRaiseIsFatal, hostRaised, hostStateActive, raiseFromHost } from "./hostRegistry";
 import { RaiserHostFn, RaiserHostValue, RaiserPrintSink, boxString, unboxFloat, copyToVm } from "./marshal";
 import { int64Bits } from "../utils/stdBackport";
 
@@ -1015,7 +1015,7 @@ function settleFloor(vm: RaiserVM): void {
 
 function refusedInPlaceRerun(vm: RaiserVM): boolean {
 	if (vm.inPlaceHost < 0) return false;
-	raiseFromHost(`internal: the in-place host function '${_inPlaceHostNames[vm.inPlaceHost]}' tried to run the VM again, which would move the arguments and views it reads`, true);
+	raiseFromHost(`internal: the in-place host function '${inPlaceHostName(vm.routines, vm.inPlaceHost)}' tried to run the VM again, which would move the arguments and views it reads`, true);
 	return true;
 }
 
@@ -1713,7 +1713,7 @@ function suppliedNowMs(vm: RaiserVM, entry: HostEntry): number {
 		vm.hostResult = CLS_FLOAT;
 		vm.hostResultWords = 1;
 		vm.inPlaceHost = entry.inPlace;
-		_inPlaceHostFns[entry.inPlace](vm);
+		entry.inPlaceFn!(vm);
 		now = readAbs(vm, CLS_FLOAT, at);
 		vm.regs.slots[at] = kept;
 		vm.base = outerBase;
@@ -3513,7 +3513,7 @@ function dispatch(vm: RaiserVM, slots: Ptr<int64>, objects: RaiserObjectData[]):
 				vm.hostResultWords = func.blocks[(((word >> 40) & 65535) as int32) + 2] == SHAPED_BLOCK_SITE ? 2 : 1;
 				const outerInPlace = vm.inPlaceHost;
 				vm.inPlaceHost = entry.inPlace;
-				_inPlaceHostFns[entry.inPlace](vm);
+				entry.inPlaceFn!(vm);
 				vm.inPlaceHost = outerInPlace;
 				slots = vm.regs.slots;
 				if (hostRaised()) slow = true;
@@ -6984,7 +6984,7 @@ function vmHandleCallHost(vm: RaiserVM, ia: int32, ib: int32, ic: int32): void {
 	vm.inPlaceHost = inPlace;
 	let result = raiserNil();
 	if (inPlace >= 0) {
-		_inPlaceHostFns[inPlace](vm);
+		entry.inPlaceFn!(vm);
 	} else {
 		const args: RaiserValue[] = [];
 		const argc = func.blocks[ic + 1] as int32;
@@ -7041,9 +7041,6 @@ function vmFinishHostRaise(vm: RaiserVM): void {
 
 export type RaiserInPlaceHostFn = (vm: RaiserVM) => void;
 
-const _inPlaceHostFns: RaiserInPlaceHostFn[] = [];
-const _inPlaceHostNames: string[] = [];
-
 function boxedCallOfInPlace(args: RaiserValue[]): RaiserValue {
 	raiseFromHost("internal: an in-place host function was called with boxed arguments", true);
 	return raiserNil();
@@ -7051,15 +7048,11 @@ function boxedCallOfInPlace(args: RaiserValue[]): RaiserValue {
 
 export function registerInPlaceHostFn(name: string, inPlace: RaiserInPlaceHostFn, capability: HostCapability = HostCapability.Unsafe, signature: string = ""): void {
 	registerHostFn(name, boxedCallOfInPlace, capability, signature);
-	setHostEntryInPlace(name, _inPlaceHostFns.length as int32);
-	_inPlaceHostFns.push(inPlace);
-	_inPlaceHostNames.push(name);
+	setHostEntryInPlace(name, inPlace);
 }
 
 export function addInPlaceHostRoutine(routines: HostRoutines, name: string, inPlace: RaiserInPlaceHostFn, signature: string): void {
-	placeHostEntryInPlace(addHostRoutine(routines, name, boxedCallOfInPlace, signature), _inPlaceHostFns.length as int32);
-	_inPlaceHostFns.push(inPlace);
-	_inPlaceHostNames.push(name);
+	placeHostEntryInPlace(addHostRoutine(routines, name, boxedCallOfInPlace, signature), inPlace);
 }
 
 // Valid only until the bridge returns: VM code after it may grow (move) or free the payload.
@@ -7069,7 +7062,7 @@ export struct HostView {
 }
 
 function refuseHostArg(vm: RaiserVM, i: int32, what: string): HostView {
-	raiseFromHost(`internal: the host function '${_inPlaceHostNames[vm.inPlaceHost]}' reads argument ${i} as ${what}`, true);
+	raiseFromHost(`internal: the host function '${inPlaceHostName(vm.routines, vm.inPlaceHost)}' reads argument ${i} as ${what}`, true);
 	return { at: vm.regs.slots as int64, len: 0 };
 }
 
@@ -7205,7 +7198,7 @@ export function hostArgBits(vm: RaiserVM, i: int32): int64 {
 export function hostClassType(vm: RaiserVM, i: int32): RaiserClassType {
 	const site: Cursor<RaiserFunction> = vm.mod.functions[vm.funcIdx];
 	const operand = hostArgInt(vm, i);
-	if (operand < 1 || operand > (site.classTypes.length as int64)) throw new Error(`internal: the host function '${_inPlaceHostNames[vm.inPlaceHost]}' names class type ${operand - 1} of the ${site.classTypes.length} of ${site.name}`);
+	if (operand < 1 || operand > (site.classTypes.length as int64)) throw new Error(`internal: the host function '${inPlaceHostName(vm.routines, vm.inPlaceHost)}' names class type ${operand - 1} of the ${site.classTypes.length} of ${site.name}`);
 	return site.classTypes[(operand - 1) as number];
 }
 

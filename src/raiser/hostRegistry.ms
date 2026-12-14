@@ -7,6 +7,7 @@
 //
 import { RaiserValue, RaiserObjectHeap, RaiserArrayHeap, createStructHeap, createArrayHeap, raiserNil } from "./value";
 import { Atomic } from "std/atomic";
+import { RaiserInPlaceHostFn } from "./vm";
 
 // Every registered host call has this shape. Wrappers handle per-native
 // type-specific marshalling internally.
@@ -24,7 +25,8 @@ export enum HostCapability {
 export interface HostEntry {
 	name: string;
 	fn: RaiserHostFn;
-	inPlace: int32;
+	inPlace: int32;  // the in-place call's id, unique in the process, or -1 when the routine takes boxed arguments
+	inPlaceFn: RaiserInPlaceHostFn | null;
 	capability: HostCapability;
 	leaf: boolean;  // in place and spawns no child: it cannot run the VM again, so a call saves no floor and resumes no run
 	live: boolean;  // false once _resetHostRegistryForTests dropped it, so a call site that cached it resolves again
@@ -84,6 +86,7 @@ function storeHostEntry(entries: Map<string, HostEntry>, name: string, fn: Raise
 		const entry = entries.get(name)!;
 		entry.fn = fn;
 		entry.inPlace = -1;
+		entry.inPlaceFn = null;
 		entry.capability = capability;
 		entry.leaf = false;
 		entry.viaSystem = false;
@@ -92,7 +95,7 @@ function storeHostEntry(entries: Map<string, HostEntry>, name: string, fn: Raise
 		entry.declared = false;
 		return entry;
 	}
-	const newEntry: HostEntry = { name, fn, inPlace: -1, capability, leaf: false, live: true, viaSystem: false, signature, runtime, declared: false };
+	const newEntry: HostEntry = { name, fn, inPlace: -1, inPlaceFn: null, capability, leaf: false, live: true, viaSystem: false, signature, runtime, declared: false };
 	entries.set(name, newEntry);
 	return newEntry;
 }
@@ -124,13 +127,24 @@ export function declareHostRoutine(routines: HostRoutines, name: string, signatu
 	return entry;
 }
 
-export function placeHostEntryInPlace(entry: HostEntry, slot: int32): void {
-	entry.inPlace = slot;
+export function placeHostEntryInPlace(entry: HostEntry, inPlace: RaiserInPlaceHostFn): void {
+	entry.inPlace = nextRoutineStamp();
+	entry.inPlaceFn = inPlace;
 	entry.leaf = entry.capability != HostCapability.ChildProcess;
 }
 
-export function setHostEntryInPlace(name: string, slot: int32): void {
-	placeHostEntryInPlace(_registry.entries.get(name)!, slot);
+export function setHostEntryInPlace(name: string, inPlace: RaiserInPlaceHostFn): void {
+	placeHostEntryInPlace(_registry.entries.get(name)!, inPlace);
+}
+
+function inPlaceNamed(entries: Map<string, HostEntry>, id: int32): string {
+	for (const name of entries.keys()) if (entries.get(name)!.inPlace == id) return name;
+	return "";
+}
+
+export function inPlaceHostName(routines: HostRoutines | null, id: int32): string {
+	const own = routines != null ? inPlaceNamed(routines.entries, id) : "";
+	return own != "" ? own : inPlaceNamed(_registry.entries, id);
 }
 
 export function lookupHostIn(routines: HostRoutines | null, name: string): HostEntry | null {
