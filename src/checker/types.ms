@@ -5077,6 +5077,12 @@ function copyHeld(held: HeldBeyond): HeldBeyond {
 	return { held: held.held.slice(0), seen };
 }
 
+// A kept session's build replays the notes of every module it keeps; only a mark taken within one module's check or
+// lowering reads the log, so a build starts it empty instead of adding every kept module's notes again.
+export function clearHeldNoteLog(): void {
+	_heldLog = [];
+}
+
 export function resetHeldBeyond(): void {
 	_heldBySym = new HashMap<Symbol, HeldBeyond>();
 	_heldByFieldNames = new HashMap<string, HashMap<Type, HeldBeyond>>();

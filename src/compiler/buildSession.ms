@@ -6,7 +6,7 @@ import { swapInstantiationState, InstantiationState, instanceArgsOf } from "../c
 import { swapRaises, RaisesState, KeptRaiseWalk } from "../checker/raises";
 import { swapResizeSummaries, ResizeSummariesState } from "../checker/varPartitions";
 import { swapCapturedAssignments, CapturedAssignmentsState } from "../checker/flow";
-import { swapDuVariantRegistry, DuVariantRegistry, swapHeldTypes, TypeHold, swapWellKnownTypes } from "../checker/types";
+import { swapDuVariantRegistry, DuVariantRegistry, swapHeldTypes, TypeHold, swapWellKnownTypes, clearHeldNoteLog } from "../checker/types";
 import { swapDuHashes, DuHashesState } from "../analyzer/classify";
 import { swapLinkState, LinkState } from "../utils/linkState";
 import { swapLiftedOps, LiftedOpsState } from "../transform/lowering/destructorLifting";
@@ -335,6 +335,7 @@ export function startSessionBuild(session: BuildSession): void {
 		takeBuildState(session, session.check.db != null ? session.setAside : null);
 		session.setAside = null;
 	} else if (session.check.db == null) resetBuildState();
+	clearHeldNoteLog();
 	for (let i = session.appliedWrites.length - 1; i >= 0; i -= 1) undoCheckedWrites(session.appliedWrites[i]);
 	session.appliedWrites = [];
 	session.staleReason = "";
