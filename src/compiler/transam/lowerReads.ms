@@ -66,7 +66,7 @@ export function recordLowerTurns(on: boolean): void {
 export function recordProducedReads(on: boolean): void {
 	_produce = on;
 	_producedAt = null;
-	_subclassesNow = null;
+	_programNow.clear();
 	_produced.clear();
 	_published.clear();
 	_kindKeys.clear();
@@ -91,8 +91,9 @@ export function recordSeenReads(on: boolean): void {
 
 // 0 when no read of this fact has been taken yet in this build, 1 when some read took this value of it, 2 when the reads so far took other values.
 export function settledRead(kind: string, key: string, value: string): int32 {
-	if (kind == SUBCLASSES_READ && _subclassesNow != null) {
-		const now = _subclassesNow(key);
+	const programNow = _programNow.get(kind);
+	if (programNow != null) {
+		const now = programNow(key);
 		return now == null ? 0 : now == value ? 1 : 2;
 	}
 	const keys = _kindKeys.get(kind);
@@ -105,18 +106,21 @@ export function settledRead(kind: string, key: string, value: string): int32 {
 }
 
 let _nowOf: ((kind: string, key: string) => string | null) | null = null;
-let _subclassesNow: ((key: string) => string | null) | null = null;
+const _programNow = new HashMap<string, (key: string) => string | null>();
 
 export const SUBCLASSES_READ = "subclasses";
+export const HELD_READ = "held";
+export const PROGRAM_READ_KINDS = [SUBCLASSES_READ, HELD_READ];
 
-// What a walk got from the subclasses of a class is a fact of the whole program, final once every module is checked: from here a stored read of it is answered by the program as it stands.
-export function answerSubclassReads(now: (key: string) => string | null): void {
-	_subclassesNow = now;
+// What a walk got from the subclasses of a class, or from the types accepted behind an interface or record, is a fact of the whole program, final once every module is checked: from here a stored read of it is answered by the program as it stands.
+export function answerProgramReads(kind: string, now: (key: string) => string | null): void {
+	_programNow.set(kind, now);
 }
 
-export function subclassReadNow(key: string): string | null {
-	if (_subclassesNow == null) throw new Error(`internal: the subclass fact '${key}' is asked before the build can answer it`);
-	return _subclassesNow(key);
+export function programReadNow(kind: string, key: string): string | null {
+	const now = _programNow.get(kind);
+	if (now == null) throw new Error(`internal: the ${kind} fact '${key}' is asked before the build can answer it`);
+	return now(key);
 }
 
 // The module whose reads are being recorded, "" outside one.
@@ -547,7 +551,7 @@ export function lowerTreeDigest(node: Node): string {
 }
 
 // The reads of a module's head and tail that a stored unit records and checks again before it is loaded.
-export const UNIT_READ_KINDS: readonly string[] = ["overrides", "asyncBody", "ctorBound", "iterOffer", "iterOffersAny", "hookOp", "constVerdict", SUBCLASSES_READ];
+export const UNIT_READ_KINDS: readonly string[] = ["overrides", "asyncBody", "ctorBound", "iterOffer", "iterOffersAny", "hookOp", "constVerdict", SUBCLASSES_READ, HELD_READ];
 
 export function recordLowerOracle(modulePath: string, source: string, closureText: string, config: string, instances: string, entry: string, lowered: Node, unitKey: string, preHash: string): void {
 	const reads = oracleReadsOf(modulePath);

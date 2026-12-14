@@ -5299,12 +5299,20 @@ export function heldBeyond(slot: Type): Type[] {
 		return entry != null ? entry.held : [];
 	}
 	const fieldNames = slot.typeNames.join(",");
-	const bucket = _heldByFieldNames.get(fieldNames);
-	if (bucket == null) return [];
+	if (_heldByFieldNames.get(fieldNames) == null) return [];
 	keepHeldAnswersCurrent();
 	const known = _heldAnswers.get(slot);
 	if (known != null) return known;
-	const identity = anonStructName(slot.typeNames, slot.typeChildren);
+	const held = heldBeyondRecord(fieldNames, anonStructName(slot.typeNames, slot.typeChildren));
+	_heldAnswers.set(slot, held);
+	return held;
+}
+
+// The types held beyond an unnamed record, named by its field names and identity as heldRecordKey spells them.
+export function heldBeyondRecord(fieldNames: string, identity: string): Type[] {
+	const bucket = _heldByFieldNames.get(fieldNames);
+	if (bucket == null) return [];
+	keepHeldAnswersCurrent();
 	const key = fieldNames + "\n" + identity;
 	let held = _heldAnswersByIdentity.get(key);
 	if (held == null) {
@@ -5320,8 +5328,16 @@ export function heldBeyond(slot: Type): Type[] {
 		}
 		_heldAnswersByIdentity.set(key, held);
 	}
-	_heldAnswers.set(slot, held);
 	return held;
+}
+
+export function heldRecordKey(slot: Type): string {
+	return slot.typeNames.join(",") + "\n" + anonStructName(slot.typeNames, slot.typeChildren);
+}
+
+export function heldBeyondSym(sym: Symbol): Type[] {
+	const entry = _heldBySym.get(sym);
+	return entry != null ? entry.held : [];
 }
 
 export function nominalTypeKey(t: Readonly<Type>): string {
