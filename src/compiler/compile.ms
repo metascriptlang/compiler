@@ -8883,7 +8883,10 @@ function lowerRaiserUnitsOnce(graph: ModuleGraph, opts: CliOptions, exportRoutin
 			const leavesBefore = new HashSet<string>();
 			if (reuse != null) for (const key of inlining.leaves.keys()) leavesBefore.add(key);
 			const externalReads: string[] = [];
-			if (reuse != null) reuse.reads[i].clear();
+			if (reuse != null) {
+				reuse.reads[i].clear();
+				for (const sym of reuse.session.analysedCursors.get(unitPaths[i]) ?? []) sym.symFlags = sym.symFlags.excl(SymbolFlag.Cursor);
+			}
 			const transformed = noticingCompileTimeReads(reuse != null ? externalReads : null, (): Node => readingBodies(reuse != null ? reuse.reads[i] : null, unitPaths[i], (): Node => {
 				const macroExpanded = expandMacros(unitPrograms[i], modCtx);
 				if (mod != null) exitOnCheckerErrors(modCtx, unitPaths[i], mod.rawSource);
@@ -8938,7 +8941,8 @@ function lowerRaiserUnitsOnce(graph: ModuleGraph, opts: CliOptions, exportRoutin
 				modules.push({ modulePath: unitPaths[i], program: memo.analyzed });
 				continue;
 			}
-			const analyzed = readingBodies(reuse != null ? reuse.reads[i] : null, unitPaths[i], (): Node => readingFamilies(graph.dispatchRegistry, reuse != null ? reuse.families[i] : null, (): Node => analyzeForRaiser(lowered[i], modCtx, writeTables)));
+			const analyze = (): Node => readingBodies(reuse != null ? reuse.reads[i] : null, unitPaths[i], (): Node => readingFamilies(graph.dispatchRegistry, reuse != null ? reuse.families[i] : null, (): Node => analyzeForRaiser(lowered[i], modCtx, writeTables)));
+			const analyzed = reuse != null ? analyzeKept(reuse.session, unitPaths[i], analyze) : analyze();
 			if (mod != null) exitOnCheckerErrors(modCtx, unitPaths[i], mod.rawSource);
 			if (reuse != null) {
 				const fresh = reuse.lowered[i]!;
