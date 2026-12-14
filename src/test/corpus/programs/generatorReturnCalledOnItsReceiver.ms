@@ -1,4 +1,3 @@
-// @xfail(raiser): the Raiser leaks the Iterator cell a constructor writes into a class field since main 88dc115021c0 (card .inbox/compiler/2026-12-14-raiser-inline-fields-leak-after-first-field-write)
 // @stdout: closed
 // @stdout: stopped true
 // @stdout: closed
