@@ -49,18 +49,6 @@ export class CheckSession {
 	stopped: boolean;                   // the last build ended at that request, so the next one adds to rechecked and heldChanged
 }
 
-// A module that left the graph takes its notes with it, which changes what the kept modules' classifications walked.
-function forgetHeldOfDroppedModules(session: CheckSession, checked: { mod: Module, ctx: CheckerContext }[]): void {
-	const live = new HashSet<string>();
-	for (const c of checked) live.add(c.mod.path);
-	const dropped: string[] = [];
-	for (const path of session.held.keys()) if (!live.has(path)) dropped.push(path);
-	for (const path of dropped) {
-		if (session.heldChanged == "" && session.held.get(path)!.length > 0) session.heldChanged = path;
-		session.held.delete(path);
-	}
-}
-
 export function createCheckSession(keep: boolean): CheckSession {
 	return {
 		keep,
@@ -303,7 +291,7 @@ export function checkModuleGraph(graph: ModuleGraph, stdPath: string, backendExt
 			session.ops.set(path, opsFrom(opsMark0));
 			const notes = heldNotesFrom(heldMark0);
 			const before = session.held.get(path);
-			if ((before != null || kept != null) && session.heldChanged == "" && heldNotesText(before ?? []) != heldNotesText(notes)) session.heldChanged = path;
+			if (before != null && session.heldChanged == "" && heldNotesText(before) != heldNotesText(notes)) session.heldChanged = path;
 			session.held.set(path, notes);
 			session.rechecked.add(path);
 			flowTally("r.rechecked", 1);
@@ -336,7 +324,6 @@ export function checkModuleGraph(graph: ModuleGraph, stdPath: string, backendExt
 		if (segments != null && !mod.stdPrelude) segments.finishTurn(path, mod.exportNames);
 	}
 	if (writePlan != null && !unitWritten) writeUnitAfterPrelude(writePlan, db, graph, baseCtx, checked);
-	if (session != null) forgetHeldOfDroppedModules(session, checked);
 	const _tmi0 = performance.now();
 	for (const c of checked) mirrorModuleErrors(c.mod, c.ctx);
 	refuseDifferingExternViews(checked);
