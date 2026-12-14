@@ -2611,7 +2611,12 @@ graph_lane_self_test() (
     || { printf 'FAIL graph lanes: a test job killed through the graph: %s\n' "$got"; bad=1; }
   test_one_through_graph cand src/test/c/index.ms "$d/c.part" --tests-in-dir --tests-shard=0/3
   grep -qx 'ran tests.c0 with 1 argument(s)' "$d/c.part" || { printf 'FAIL graph lanes: the second run of a killed test job is a plain run of its node: %s\n' "$(sed -n 2p "$d/c.part")"; bad=1; }
-  rm -f "$d"/c.part*
+  printf 'gate: test job=c.part\nok\n\nTIMEOUT after 5400s, process tree killed\n(exit 137)\n' >"$d/t.part"; echo 137 >"$d/t.part.rc"
+  printf 'gate: test job=m.part\n(exit 137)\n' >"$d/m.part"; echo 137 >"$d/m.part.rc"
+  printf 'gate: test job=f.part\nFAIL x\n' >"$d/f.part"; echo 1 >"$d/f.part.rc"
+  ! killed_for_memory "$d/t.part" && killed_for_memory "$d/m.part" && ! killed_for_memory "$d/f.part" \
+    || { printf 'FAIL graph lanes: only a 137 with no TIMEOUT after line is a memory kill that runs again\n'; bad=1; }
+  rm -f "$d"/c.part* "$d"/[tmf].part*
   through_graph lsp && through_graph boundary && ! through_graph ls && ! through_graph suite \
     || { printf 'FAIL graph lanes: lsp and boundary are named, ls and suite are not\n'; bad=1; }
   printf 'one\nEND\nFAIL first: broke\n\nSECS=3\nRC=0\nEND\n' >"$d/boundary.a.log"
@@ -3493,6 +3498,9 @@ run_wasmmix_lane() {
 }
 
 part_of() { printf '%s/%s.%s.part' "$OUT" "$1" "$(printf '%s' "$2" | tr '/.' '__')"; }
+# A part the host's memory pressure killed runs again; one its time limit killed exits 137 too, prints TIMEOUT after, and would
+# only time out again: the c tier did, to the lane limit, on d87 and on iter-fusion's Mac land (2026-12-14).
+killed_for_memory() { case "$(cat "$1.rc" 2>/dev/null)" in 137|143) ! grep -q '^TIMEOUT after ' "$1" ;; *) return 1 ;; esac; }
 
 run_test_lane() {
   local rc=0 f shard part jobs="src/index.ms -" noresult=" "
@@ -3503,11 +3511,10 @@ run_test_lane() {
       part=$(part_of suite src/index.ms)
       suite_skip=$(suite_skip_file)
       with_test_binary ticketed_test suite with_slot "$one" "$BUILDER" src/index.ms "$part" ${suite_skip:+"--tests-skip-from=$suite_skip"}
-      case "$(cat "$part.rc" 2>/dev/null)" in
-        137|143)
-          printf 'gate: %s was killed under host memory pressure; running it again once the RAM holds it\n' "${part##*/}"
-          with_test_binary ticketed_test suite with_slot "$one" "$BUILDER" src/index.ms "$part" ${suite_skip:+"--tests-skip-from=$suite_skip"} ;;
-      esac ;;
+      if killed_for_memory "$part"; then
+        printf 'gate: %s was killed under host memory pressure; running it again once the RAM holds it\n' "${part##*/}"
+        with_test_binary ticketed_test suite with_slot "$one" "$BUILDER" src/index.ms "$part" ${suite_skip:+"--tests-skip-from=$suite_skip"}
+      fi ;;
     tests)
       jobs=$(test_jobs)
       if [ -z "$lanes_arg" ] && [ "$release" -eq 0 ] && [ "$record" -eq 0 ] && tier_select; then :
@@ -3535,7 +3542,7 @@ run_test_lane() {
       while read -r f shard; do
         [ -n "$f" ] || continue
         if [ "$shard" = - ]; then part=$(part_of tests "$f"); else part=$(part_of tests "$f.$shard"); fi
-        case "$(cat "$part.rc" 2>/dev/null)" in 137|143) ;; *) continue ;; esac
+        killed_for_memory "$part" || continue
         printf 'gate: %s was killed under host memory pressure; running it again once the RAM holds it\n' "${part##*/}"
         if [ "$shard" = - ]; then
           extra=(); [ "$f" != "$JOINED_TIER" ] || [ "$one" != test_one ] || mapfile -t extra < <(joined_filter_args)

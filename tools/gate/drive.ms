@@ -3,7 +3,7 @@ import { appendFile, chmod, copyFile, ensureDir, fileSize, isDir, isExecutable, 
 import { availableParallelism } from "std/os";
 import { BUILDER_PREDATES, Choice, PHASES } from "./select";
 import { Ended, Job, runJobs, TIMED_OUT } from "./jobs";
-import { blindToTiers, builtDirectory, joinedJobs, joinedTiers, fmtRoots, GRAPH_LANES_WINDOWS, compilerPath, graphArgs, hcrWantsIcOracle, laneLog, LaneLog, LaneRun, partName, solanaWantsReplays, scopeTiers, TestJob, testJobs, testNode, testMode, tierCompiles, TIERS, toolsNodes } from "./lanes";
+import { killedForMemory, blindToTiers, builtDirectory, joinedJobs, joinedTiers, fmtRoots, GRAPH_LANES_WINDOWS, compilerPath, graphArgs, hcrWantsIcOracle, laneLog, LaneLog, LaneRun, partName, solanaWantsReplays, scopeTiers, TestJob, testJobs, testNode, testMode, tierCompiles, TIERS, toolsNodes } from "./lanes";
 import { capJobs, freeCores, idleBetween, idleOfTop, owedKb, peakKbOf, ramRoom, roomKb, shareOfCores, TEST_JOB_KB } from "./host";
 import { busy, green, keptFrom, logEnded, opened, resumeKey, ResumeFacts } from "./resume";
 import { addLog, Finished, freshOf, judge, Judged, shortSubjects, Lane, linesOf as fileLines, mainRedsPath, notRemembered, plain, readKnown, redOnMainBefore, rerunLanes, rerunReds, rerunSubjects, rerunsWholeLane, Scope, subjectOf, summary, mainRerunFailure } from "./verdict";
@@ -732,8 +732,7 @@ function driven(top: string, asked: Asked, choice: Choice): number {
 		};
 		runJobs(jobs, slots, room, ended);
 		for (const part of parts) {
-			const code = partCode.get(part.file) ?? 1;
-			if (code != 137 && code != 143) continue;
+			if (!killedForMemory(partCode.get(part.file) ?? 1, partText.get(part.file) ?? "")) continue;
 			const held = state.get(part.lane);
 			if (held != null) held.text += `gate: ${part.file} was killed under host memory pressure; running it again once the RAM holds it\n`;
 			runJobs([testJob(part)], 1, room, ended);

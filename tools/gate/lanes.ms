@@ -76,6 +76,12 @@ export function tierArgs(job: TestJob): string[] {
 	return args;
 }
 
+// A part the host's memory pressure killed runs again; one its time limit killed exits 137 too, prints TIMEOUT after, and would
+// only time out again: the c tier did, to the lane limit, on d87 and on iter-fusion's Mac land (2026-12-14).
+export function killedForMemory(code: number, output: string): boolean {
+	return (code == 137 || code == 143) && !output.split("\n").some((line: string): boolean => line.startsWith("TIMEOUT after "));
+}
+
 export function testNode(file: string, shard: string): string {
 	if (file == "src/index.ms") return "suite";
 	let name = file.startsWith("src/test/") ? file.substring(9) : file;
@@ -377,4 +383,11 @@ test "a land gate runs the cores and the small tiers, and a tier whole only when
 	assert scopeTiers(null, optionalTiers()).join(",") == "src/test/c/index.ms,src/test/cSlow/index.ms,src/test/js/index.ms,src/test/handoff/index.ms,src/test/handoffSlow/index.ms,src/test/checker3pass/index.ms,src/test/lang/index.ms,src/test/fmt/index.ms,src/test/helpers.ms,src/test/crypto/index.ms";
 	assert scopeTiers(["src/test/c/core.ms", "src/test/lang/core.ms", "src/test/lang/index.ms"], ["src/test/cSlow/index.ms"]).join(",") == "src/test/c/core.ms,src/test/cSlow/index.ms,src/test/lang/core.ms";
 	assert CORE_TIERS.every((core: string): boolean => TIERS.includes(core) && TIERS.includes(fullTier(core))) && SLOW_TIERS.every((tier: string): boolean => TIERS.includes(tier));
+}
+
+test "a part killed at its time limit is not run again as one killed for memory" {
+	assert killedForMemory(137, "gate: test job=x\n(exit 137)\n");
+	assert killedForMemory(143, "");
+	assert !killedForMemory(137, "ok\n\nTIMEOUT after 5400s, process tree killed\n\nSECS=5400\nRC=137\nEND\n");
+	assert !killedForMemory(1, "FAIL a\n");
 }
