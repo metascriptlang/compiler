@@ -545,10 +545,10 @@ function runCompile(x: Execution, n: GraphNode, staticLib: boolean): Job | null 
 	const archive = staticLib && !dynamicLib;
 	const targetOs = n.os == "" ? platform : n.os;
 	const unsuffixed = join(x.projectRoot, `out/${n.name}`);
-	const out = dynamicLib ? dynamicLibraryPath(x, n, targetOs) : archive ? unsuffixed : windowsOutputPath(unsuffixed, targetOs, "", false);
-	const importLib = dynamicLib && targetOs == "windows" ? importLibraryPath(out) : "";
-	ensureDir(dirname(out));
-	const args = ["build", entry, `--output=${out}`];
+	const installed = dynamicLib ? dynamicLibraryPath(x, n, targetOs) : archive ? unsuffixed : windowsOutputPath(unsuffixed, targetOs, "", false);
+	const file = basename(installed);
+	const importLib = dynamicLib && targetOs == "windows" ? basename(importLibraryPath(installed)) : "";
+	const args = ["build", entry, `--output=${file}`];
 	const mode = modeFlag(n.optimize);
 	if (mode != "") args.push(mode);
 	for (const flag of targetFlags(n)) args.push(flag);
@@ -556,7 +556,7 @@ function runCompile(x: Execution, n: GraphNode, staticLib: boolean): Job | null 
 	if (archive) args.push("--app=staticlib");
 	if (dynamicLib) {
 		args.push("--app=lib");
-		for (const flag of dynamicLibraryLinkFlags(n, targetOs, out)) args.push(flag);
+		if (targetOs != "windows") for (const flag of dynamicLibraryLinkFlags(n, targetOs, installed)) args.push(flag);
 	}
 	for (const d of n.defines) args.push(`-d:${d}`);
 	for (const a of n.argv) {
@@ -592,16 +592,19 @@ function runCompile(x: Execution, n: GraphNode, staticLib: boolean): Job | null 
 	}
 	for (const flag of systemRootFlags(x, n)) args.push(flag);
 	const compiler = n.compiler >= 0 ? x.outputs.get(n.compiler)! : execPath;
+	const store = storeDir(x);
 	if (x.dryRun) {
+		const planned = join(`${store}/tmp/dry-run`, file);
+		args[2] = `--output=${planned}`;
+		if (importLib != "") args.push(`--passL=-Wl,--out-implib,${join(`${store}/tmp/dry-run`, importLib)}`);
 		console.log(`${compiler} ${args.join(" ")}`);
-		x.outputs.set(n.id, out);
+		handOut(x, n, planned, installed, importLib);
 		x.digests.set(n.id, `dry:${n.id}`);
 		return null;
 	}
 	let key = `${STORE_FORMAT}\ncompile2\n${platform}\n${n.argv.some(isTrimpath) ? "" : x.projectRoot}\n${n.compiler >= 0 ? x.digests.get(n.compiler)! : hashFile(execPath)}\n${keyPath(x, entry)}\n${n.name}\n`;
 	for (const flag of args.slice(3, args.length)) key = `${key}${linked.includes(flag) ? "" : flag}\n`;
 	for (const libId of n.link) key = `${key}link:${x.digests.get(libId)!}\n`;
-	const store = storeDir(x);
 	resetHeaderPresence();
 	const known = storedStep(n, store, key, (path: string): string => {
 		if (path.startsWith(PROJECT_DEP_COMMENT)) {
@@ -611,47 +614,58 @@ function runCompile(x: Execution, n: GraphNode, staticLib: boolean): Job | null 
 		return hashFile(rootedPath(x, path));
 	});
 	if (known != "") {
-		const stored = join(known, basename(out));
-		if ((!exists(out) || hashFile(out) != hashFile(stored)) && !atomicCopyFile(stored, out)) throw new Error(`${label(n)}: cannot restore ${out} from ${stored}`);
-		if (importLib != "") {
-			const storedLib = join(known, basename(importLib));
-			if ((!exists(importLib) || hashFile(importLib) != hashFile(storedLib)) && !atomicCopyFile(storedLib, importLib)) throw new Error(`${label(n)}: cannot restore ${importLib} from ${storedLib}`);
-		}
-		x.outputs.set(n.id, out);
-		x.digests.set(n.id, hashFile(out));
+		handOut(x, n, join(known, file), installed, importLib);
 		reuse(x, n);
 		return null;
 	}
 	const tmp = storeScratch(store, key);
+	const built = join(tmp, file);
+	args[2] = `--output=${built}`;
+	if (importLib != "") args.push(`--passL=-Wl,--out-implib,${join(tmp, importLib)}`);
 	const depFile = join(tmp, "inputs.d");
 	args.push(`--depfile=${depFile}`);
 	const shown = `${n.compiler >= 0 ? compiler : "msc"} build ${entry}`;
+	const kept = (): void => {
+		storeKeepScratch(tmp);
+		handOut(x, n, built, installed, importLib);
+	};
 	return job(n, compiler, args, x.projectRoot, shown, tmp, (j: Job): void => {
-		if (!exists(out)) {
+		for (const made of importLib == "" ? [file] : [file, importLib]) {
+			if (exists(join(tmp, made))) continue;
 			removeAll(tmp);
-			throw new Error(`${label(n)}: ${shown} did not write ${out}`);
+			throw new Error(`${label(n)}: ${shown} did not write ${made}`);
 		}
-		if (importLib != "" && !exists(importLib)) {
-			removeAll(tmp);
-			throw new Error(`${label(n)}: ${shown} did not write ${importLib}`);
-		}
-		x.outputs.set(n.id, out);
-		x.digests.set(n.id, hashFile(out));
 		x.ran.push(label(n));
 		const lines = (try readFile(depFile) catch "").split("\n");
 		const read = readSetUnchangedSinceStart(x, j, [depFile], x.projectRoot, tmp);
 		removeAll(depFile);
-		if (read == null || read.length == 0 || !lines.includes(PROJECT_DEP_HEADER)) return removeAll(tmp);
+		if (read == null || read.length == 0 || !lines.includes(PROJECT_DEP_HEADER)) return kept();
 		resetHeaderPresence();
 		for (const line of lines) {
 			if (!line.startsWith(PROJECT_DEP_COMMENT)) continue;
-			if (!projectDependencyCurrent(line.slice(PROJECT_DEP_COMMENT.length))) return removeAll(tmp);
+			if (!projectDependencyCurrent(line.slice(PROJECT_DEP_COMMENT.length))) return kept();
 			read.push(`${line}\tcurrent`);
 		}
-		if (!atomicCopyFile(out, join(tmp, basename(out)))) return removeAll(tmp);
-		if (importLib != "" && !atomicCopyFile(importLib, join(tmp, basename(importLib)))) return removeAll(tmp);
-		storePublish(store, key, tmp, treeHash(tmp, [], []).slice(2), read);
+		const placed = storePublish(store, key, tmp, treeHash(tmp, [], []).slice(2), read);
+		if (placed == "") throw new Error(`${label(n)}: cannot place its output in ${store}/o`);
+		handOut(x, n, join(placed, file), installed, importLib);
 	}, (): void => removeAll(tmp));
+}
+
+// A compile node's consumers are handed its stored output, which no later build replaces; the invocation's target is
+// installed at its place under out/ and handed that place, so `msc build <node>` and `msc run <node>` keep their result
+function handOut(x: Execution, n: GraphNode, stored: string, installed: string, importLib: string): void {
+	if (!x.dryRun) x.digests.set(n.id, hashFile(stored));
+	if (n.id != x.target) {
+		x.outputs.set(n.id, stored);
+		return;
+	}
+	const placed = importLib == "" ? [[stored, installed]] : [[stored, installed], [join(dirname(stored), importLib), join(dirname(installed), importLib)]];
+	for (const pair of placed) {
+		if (x.dryRun) console.log(`install ${pair[0]} -> ${pair[1]}`);
+		else if (!installTree(pair[0], pair[1])) throw new Error(`${label(n)}: cannot install ${pair[0]} at ${pair[1]}`);
+	}
+	x.outputs.set(n.id, installed);
 }
 
 // The prerequisites of a make-style depfile (`out: a b \\\n c`), as absolute paths.
