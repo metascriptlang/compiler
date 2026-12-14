@@ -46,6 +46,24 @@ test "E2E C: a for-of over an extension generator on an array drives no iterator
 	assert !c.contains("dollariter");
 }
 
+test "E2E C: a for-of over a call to a generator that returns a value drives no iterator" {
+	const c = emitFor(`
+		function* upTo(n: int32): Generator<int32, string, void> {
+			for (let i: int32 = 0; i < n; i++) {
+				yield i;
+			}
+			return "end";
+		}
+		let sum: int32 = 0;
+		for (const x of upTo(5)) {
+			sum += x;
+		}
+		console.log(sum);
+	`);
+	assert c != "";
+	assert !c.contains("dollariter");
+}
+
 test "E2E C: a generator stored in a const that one for-of reads drives no iterator" {
 	const c = emitFor(`
 		const it = count(5);
