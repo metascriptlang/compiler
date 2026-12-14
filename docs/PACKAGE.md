@@ -371,6 +371,15 @@ merging by shape gives that result without intercepting calls (`keepOne`,
   (load uncontrolled, store and object cache fresh per arm, 2026-12-14), installed `8562afbb7020`
   against the candidate: first build 84.4 / 89.5 s, no change 0.3 / 0.3 s, after a one-line edit
   of `src/utils/sourceLines.ms` 81.3 / 81.7 s, back to the earlier state 0.3 / 0.5 s.
+  A builder holds an exclusive lock on a compile's key from its lookup to its publish
+  (`claimStepKey`, `store.ms`; `stepLock.ms`: `flock` on POSIX, `_locking` on Windows), as Zig's
+  cache holds its manifest's lock (`Cache.zig` at 397917c625); a second `msc build` of the key
+  puts the node back in its queue, tries again every 20 ms and then reuses the stored output. The
+  OS drops the lock of a builder that ends or is killed. The lock file `<key>.l` goes with the
+  key's manifest after a week unused. Measured 2026-12-14, candidate of this change,
+  `projectConfigCommands.ms --compile-store` ("two builders of one compile node at once"):
+  one of two concurrent builds reports `reused: app` on rtx (Linux), d87 (Windows) and this Mac;
+  on the installed `8562afbb7020` neither does. Commands and library nodes take no lock.
   Measured 2026-11-12 on recompiler's own `build.ms`, candidate of tree `d74493c1a6e2`, rtx at
   load 1.5–2.3, one run each: `msc build msc` after a one-line compiler edit 37.0 s, back at the
   previous state 2.5 s, forward again 1.9 s, no change 1.9 s; before this layer the return took
