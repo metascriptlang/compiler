@@ -106,9 +106,6 @@ export interface RaiserHostValue {
 	objectHeap: RaiserObjectHeap;
 }
 
-const SCALAR_ARRAYS: RaiserArrayHeap = createArrayHeap();
-const SCALAR_OBJECTS: RaiserObjectHeap = createStructHeap();
-
 function isScalarKind(kind: RaiserValueKind): boolean {
 	return kind == RaiserValueKind.Nil || kind == RaiserValueKind.Bool
 		|| kind == RaiserValueKind.Int || kind == RaiserValueKind.Float
@@ -136,12 +133,12 @@ export function hostValue(v: RaiserValue): RaiserHostValue {
 			+ "build an aggregate with hostObject or hostArray");
 	}
 	if (isHeapString(v)) throw new Error("hostValue takes a boxed number, boolean or nil: build a string with hostString");
-	return { root: v, arrayHeap: SCALAR_ARRAYS, objectHeap: SCALAR_OBJECTS };
+	return { root: v, arrayHeap: createArrayHeap(), objectHeap: createStructHeap() };
 }
 
 export function hostString(s: string): RaiserHostValue {
 	const arrayHeap = createArrayHeap();
-	return { root: heapAllocString(arrayHeap, s), arrayHeap, objectHeap: SCALAR_OBJECTS };
+	return { root: heapAllocString(arrayHeap, s), arrayHeap, objectHeap: createStructHeap() };
 }
 
 export function hostObject(names: string[], values: RaiserHostValue[]): RaiserHostValue {
@@ -367,6 +364,16 @@ test "a host string is built on its own heap and never on the heap of a running 
 	const back = copyToHost(vmArrays, vmObjects, placed);
 	assert back.at(0).field("code").text() == "KeyA";
 	assert back.at(1).text() == "日本";
+}
+
+test "two host values share no heap, so values built on different threads touch nothing in common" {
+	const one = hostValue(boxInt(1));
+	const two = hostValue(boxFloat(2.5));
+	assert one.arrayHeap != two.arrayHeap && one.objectHeap != two.objectHeap;
+	assert hostString("a").objectHeap != hostString("b").objectHeap;
+	const vmArrays = createArrayHeap();
+	const vmObjects = createStructHeap();
+	assert copyToVm(vmArrays, vmObjects, two).floatVal == 2.5;
 }
 
 test "a record, an array and a string a host routine returns are each owned by the register that receives them" {
