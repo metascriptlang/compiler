@@ -103,7 +103,7 @@ import { ResolverConfig, createDefaultConfig, Backend } from "../module/resolver
 import { readLockfile, entryName } from "./package/lockfile";
 import { SourceKind } from "./package/version";
 import { registrySrcPath, gitSrcPath, cacheRoot } from "./package/cache";
-import { BuildSession, CompileArena, BuildStatus, DirectiveHit, LowerClaims, RaiserUnitMemo, DispatchFamilyRead, createBuildSession, startSessionBuild, startSessionlessBuild, instancesFingerprint, instanceIsKeyable, hcrTypeLayouts, sameClaims, beginLoweringGeneration, readsGeneration } from "./buildSession";
+import { BuildSession, CompileArena, BuildStatus, DirectiveHit, LowerClaims, RaiserUnitMemo, DispatchFamilyRead, createBuildSession, startSessionBuild, startSessionlessBuild, enterNameRoot, instancesFingerprint, instanceIsKeyable, hcrTypeLayouts, sameClaims, beginLoweringGeneration, readsGeneration } from "./buildSession";
 import { dbAnalyzeLowered, dbLower, dbStoreLowered } from "./transam/index";
 import { logInferredCursors } from "../analyzer/cursors";
 import { cloneNodeKeepSem } from "../monomorphize/clone";
@@ -5011,6 +5011,7 @@ function nativeCtxDirty(nc: TransformContext): string {
 
 function buildCPhases(entryPath: string, opts: CliOptions, session: BuildSession): BuildStatus {
 	const fSetup = flowStart();
+	enterNameRoot(session, moduleNameProjectRoot(entryPath, opts.projectRoot));
 	startSessionBuild(session);
 	_hcrWarmJobs = [];
 	_hcrWarmLinks = [];
@@ -8773,8 +8774,10 @@ function raiserShape(opts: CliOptions, exportRoutines: boolean, reloadsApart: bo
 }
 
 function lowerRaiserUnits(filePath: string, opts: CliOptions, session: BuildSession | null, exportRoutines: boolean, loaded: string[] | null): RaiserUnits {
-	if (session != null) startSessionBuild(session);
-	else startSessionlessBuild();
+	if (session != null) {
+		enterNameRoot(session, moduleNameProjectRoot(filePath, opts.projectRoot));
+		startSessionBuild(session);
+	} else startSessionlessBuild();
 	const config = buildResolverConfig(Target.Raiser, opts, loaded);
 	const fCheck = flowStart();
 	const graph = loadAndCheckGraph(filePath, config, opts, hostTargetInfo(), GcMode.Drc, session != null ? session.check : null);

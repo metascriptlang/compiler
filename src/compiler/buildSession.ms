@@ -233,6 +233,7 @@ export class BuildSession {
 	raiserBodies: HashMap<RaiserChunk, HeldBody>;
 	raiseWalks: HashMap<Node, KeptRaiseWalk>; // per kept tree after analysis: what the raise inference's walk of it added, taken again while the tree is kept
 	setAside: BuildState | null;
+	nameRoot: string; // the project root its builds spelled module names from, "" before the first
 }
 
 export function createBuildSession(keep: boolean): BuildSession {
@@ -268,6 +269,7 @@ export function createBuildSession(keep: boolean): BuildSession {
 		raiserBodies: new HashMap<RaiserChunk, HeldBody>(),
 		raiseWalks: new HashMap<Node, KeptRaiseWalk>(),
 		setAside: null,
+		nameRoot: "",
 	};
 }
 
@@ -325,6 +327,46 @@ function takeBuildState(session: BuildSession | null, next: BuildState | null): 
 	const outgoing = swapBuildState(next);
 	if (_buildStateOwner != null) _buildStateOwner.setAside = outgoing;
 	_buildStateOwner = session;
+}
+
+// A kept session's check, lifted ops, unit memos and chunks carry module names spelled from the root of the build that
+// made them, so a build whose entry names modules from another root starts from a fresh session.
+export function enterNameRoot(session: BuildSession, root: string): void {
+	if (session.nameRoot != "" && session.nameRoot != root) {
+		for (let i = session.appliedWrites.length - 1; i >= 0; i -= 1) undoCheckedWrites(session.appliedWrites[i]);
+		const fresh = createBuildSession(session.keep);
+		session.arena = fresh.arena;
+		session.lowering = fresh.lowering;
+		session.check = fresh.check;
+		session.lowerFingerprints = fresh.lowerFingerprints;
+		session.lowerDiagnostics = fresh.lowerDiagnostics;
+		session.lowerClaims = fresh.lowerClaims;
+		session.analysedCursors = fresh.analysedCursors;
+		session.loweredWrites = fresh.loweredWrites;
+		session.appliedWrites = fresh.appliedWrites;
+		session.hcrTypeLayouts = fresh.hcrTypeLayouts;
+		session.hcrCoreModules = fresh.hcrCoreModules;
+		session.staleReason = fresh.staleReason;
+		session.moduleCount = fresh.moduleCount;
+		session.lastBuilt = fresh.lastBuilt;
+		session.loweredCount = fresh.loweredCount;
+		session.instanceFingerprints = fresh.instanceFingerprints;
+		session.typeShapes = fresh.typeShapes;
+		session.layoutDigests = fresh.layoutDigests;
+		session.prepareMemos = fresh.prepareMemos;
+		session.emitMemos = fresh.emitMemos;
+		session.bindMemos = fresh.bindMemos;
+		session.storageMemos = fresh.storageMemos;
+		session.coreUseMemos = fresh.coreUseMemos;
+		session.directiveMemos = fresh.directiveMemos;
+		session.raiserUnits = fresh.raiserUnits;
+		session.raiserVariants = fresh.raiserVariants;
+		session.raiserBuilds = fresh.raiserBuilds;
+		session.raiserBodies = fresh.raiserBodies;
+		session.raiseWalks = fresh.raiseWalks;
+		session.setAside = fresh.setAside;
+	}
+	session.nameRoot = root;
 }
 
 export function startSessionBuild(session: BuildSession): void {
