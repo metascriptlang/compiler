@@ -8912,6 +8912,12 @@ function lowerRaiserUnitsOnce(graph: ModuleGraph, opts: CliOptions, exportRoutin
 			fresh.output = loweredOutput(pristine, fresh.ops, fresh.offers);
 			reuse.external[i] = externalReads.length > 0;
 			reuse.lowered[i] = fresh;
+			for (let k = 0; k < i; k += 1) {
+				if (!reuse.clean[k]) continue;
+				const at = reuse.memos[k]!.reads.indexOf(unitPaths[i]);
+				if (at >= 0 && reuse.memos[k]!.readOutputs[at] != fresh.output) moved.push(unitPaths[k]);
+			}
+			if (moved.length > 0) return relowering();
 		}
 		flowStop("r.lower", fLower);
 		const fRaises = flowStart();
