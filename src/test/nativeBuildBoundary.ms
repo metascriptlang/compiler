@@ -1085,6 +1085,28 @@ function runManualCrossModuleThrow(): void {
 	record("a throw in another module is caught under the default memory mode", expected, value(dir, "probeDrc"));
 }
 
+function runManualHostedRuntime(): void {
+	const dir = `${root}/manual hosted runtime`;
+	ensureDir(dir);
+	put(`${dir}/build.ms`, "const config = {};\nexport default config;\n");
+	put(`${dir}/main.ms`, [
+		"class Animal { name: string = \"x\"; }",
+		"class Dog extends Animal { bark(): string { return \"woof\"; } }",
+		"function asDog(a: Animal): Dog { return a as Dog; }",
+		"function at(xs: int32[], k: int32): int32 { return xs[k]; }",
+		"const pet: Animal = new Dog();",
+		"console.log(`${pet instanceof Dog} ${asDog(pet).bark()}`);",
+		"console.log(`${at([1, 2, 3], 7)}`);",
+		"",
+	].join("\n"));
+	need(build(dir, "manual-hosted", "probe", ["--mm=manual"]) == 0, "manual hosted runtime build");
+	const ran = command(dir, "manual-hosted-run", `${dir}/probe`, []);
+	record("a hosted --mm=manual program checks instanceof and a down conversion", "true woof", ran.stdout.trim());
+	record("a hosted --mm=manual program that throws exits 1", "1", `${ran.code}`);
+	const log = readFile(`${dir}/manual-hosted-run.log`);
+	record("a hosted --mm=manual program that throws prints the error, as under the default memory mode", "true", log.ok && log.value.indexOf("Error: index 7 out of bounds (length 3)", 0) >= 0 ? "true" : "false");
+}
+
 function runManualReadonlyArrayConst(): void {
 	const dir = `${root}/manual readonly array const`;
 	ensureDir(dir);
@@ -2244,6 +2266,7 @@ if (group == "manual-cross-module-throw" || group == "all") {
 	runManualCrossModuleThrow();
 	runManualReadonlyArrayConst();
 	runManualClosureEquality();
+	runManualHostedRuntime();
 }
 if (group == "run-cache" || group == "all") runRunCache();
 if (group == "audit" || group == "all") runAudit();

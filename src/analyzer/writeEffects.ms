@@ -23,6 +23,7 @@ import { isClassOrArrayRef, genericParamsOf, instantiateGenericBody, isAwaitable
 import { isAssignable, sameType } from "../checker/compat";
 import { generatedRef, isRuntimeProcSym, makeAssign, makeBlock, makeCall, makeCallResolved, makeExprStmt, makeFnDecl, makeIdentResolved, makeHiddenStdConv, makeMember, makeReturn, makeArrayAccess } from "../transform/util";
 import { cloneTargetIfPure } from "../transform/place";
+import { isOpenClass } from "../transform/cycles";
 import { spanSources } from "../transform/lowering/spanLower";
 import { replaceInExpr } from "../transform/walker";
 import { cloneNodeKeepSem } from "../monomorphize/clone";
@@ -655,7 +656,7 @@ function sharesHeld(w: WriteEffects, a: Type, b: Type): boolean {
 }
 
 function isExtendedClass(t: Type): boolean {
-	return isClassType(t) && t.typeFlags.has(TypeFlag.OpenClass);
+	return isClassType(t) && isOpenClass(t);
 }
 
 function isClassType(t: Type): boolean {

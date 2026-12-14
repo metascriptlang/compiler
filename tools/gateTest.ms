@@ -4,7 +4,7 @@ import { ensureDir, exists, isDir, isFile, readDirNames, readFile, removeAll, wr
 import { resolve } from "std/fs/path";
 import { blindToTiers, compilerPath, CORE_TIERS, fmtRoots, fullTier, GRAPH_LANES_WINDOWS, laneLog, optionalTiers, partName, scopeTiers, SLOW_TIERS, testJobs, testNode, tierCompiles, toolsNodes } from "./gate/lanes";
 import { capJobs, freeCores, idleBetween, owedKb, peakKbOf, ramRoom, shareOfCores } from "./gate/host";
-import { failedBuildLog, laneNodesIn, liveTickets, testPeakKb, Ticket } from "./gate/drive";
+import { failedBuildLog, laneNodesIn, liveTickets, rootBuilder, testPeakKb, Ticket } from "./gate/drive";
 import { rerunJudges, rerunLanes, scopeKnown } from "./gate/verdict";
 import { suiteScope } from "./gate/select";
 import { busy, digestOf, green, keptFrom, logEnded, opened, resumeKey, ResumeFacts } from "./gate/resume";
@@ -537,6 +537,13 @@ const fmtBySh = shFunctions(["FMT_OWN", "fmt_roots"], `d=${root}/fmtRoots; mkdir
 const fmtByMs = fmtDiffs.map((diff: string[]): string => `[${fmtRoots(diff[0] == "1", diff.slice(1), (path: string): boolean => path == "src/utils/a.ms" || path == "std/x/b.ms")}]`);
 record("the files a land's fmt lane formats are those of tools/gate.sh",
 	"4 rows|the same rows", `${fmtBySh.length - 1} rows|${firstDifference(fmtBySh, fmtByMs.concat([""]))}`);
+const ownBuilder = platform == "windows" ? "msc.exe" : "msc";
+const buildersBySh = shFunctions(["standing_builder"], `d=${root}/builder; mkdir -p $d/own $d/none; printf '#!/bin/sh\\n' >$d/own/${ownBuilder}; chmod +x $d/own/${ownBuilder}; touch -t 200001010000 $d/own/${ownBuilder}; `
+	+ `[ "$(TOP=$d/own standing_builder)" = $d/own/msc ] && echo own; [ "$(TOP=$d/none standing_builder)" = "$(command -v msc)" ] && echo path`);
+const builderOnPath = rootBuilder(`${root}/builder/none`);
+const buildersByMs = [rootBuilder(`${root}/builder/own`) == `${root}/builder/own/${ownBuilder}` ? "own" : "", builderOnPath != "" && !builderOnPath.startsWith(root) ? "path" : ""];
+record("the builder is the checkout's own msc however old, and the one on PATH only without it, as tools/gate.sh takes it",
+	"2 rows|the same rows", `${buildersBySh.length - 1} rows|${firstDifference(buildersBySh, buildersByMs.concat([""]))}`);
 const suiteList = ["src/a.ms > one", "src/a.ms > two > three", "src/b.ms > slow"];
 const suitePaths: string[][] = [["src/x.ms", "src/a.md"], ["src/a.ms"], ["src/b.ms", "src/a.ms", "docs/a.md"]];
 const suiteBySh = shFunctions(["INERT", "SUITE_SLOW", "whole_flag", "suite_whole", "suite_slow_entries", "suite_edited", "suite_skips"],

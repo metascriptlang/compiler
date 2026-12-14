@@ -149,13 +149,9 @@ void msRoClosureArrayCopy(msClosureArray* dest, const msClosureArray* src);
 #ifdef MSOS_SOLANA
 #define msErr (msSolanaCurrentContext()->err)
 #define msCurrException (msSolanaCurrentContext()->currException)
-#elif defined(MSOS_BARE)
+#else
 extern bool msErr;
 extern msException* msCurrException;
-#else
-#include "runtime/hcrTls.h"
-MS_TLS_EXTERN(bool, msErr);
-MS_TLS_EXTERN(msException*, msCurrException);
 #endif
 
 static inline void msClearException(void) {
@@ -218,12 +214,8 @@ static inline void msTestErrorFlag(void) {
 
 static inline void msExit(int32_t code) {
     msTestErrorFlag();
-#ifdef MSOS_BARE
     (void)code;
     __builtin_trap();
-#else
-    exit((int)code);
-#endif
 }
 
 #else
@@ -351,19 +343,12 @@ static inline void msStringCopy(msString* dest, msString src) { *dest = src; }
 
 /* ===== Boxing ===== */
 static inline void* msBoxString(msString v) {
-#ifdef MSOS_BARE
     msString* p = (msString*)msArenaAlloc(sizeof(msString));
-#else
-    msString* p = (msString*)msMemAlloc(sizeof(msString));
-#endif
     *p = v;
     return p;
 }
 static inline msString msUnboxString(void* p) {
     msString v = *(msString*)p;
-#ifndef MSOS_BARE
-    free(p);
-#endif
     return v;
 }
 
@@ -426,13 +411,8 @@ static inline void* msWaitFor(void* fut)    { (void)fut; return (void*)0; }
 static inline void msWaitForReady(void* fut) { (void)fut; }
 static inline void msCallSoon(msClosure cb) { (void)cb; }
 typedef void (*msCallSoonFn)(msClosure);
-#ifdef MSOS_BARE
 extern msCallSoonFn msCallSoonProc;
 extern void* msErrPayload;
-#else
-MS_TLS_EXTERN(msCallSoonFn, msCallSoonProc);
-MS_TLS_EXTERN(void*, msErrPayload);
-#endif
 
 #else
 /* ===== DRC Lifecycle Macros ===== */

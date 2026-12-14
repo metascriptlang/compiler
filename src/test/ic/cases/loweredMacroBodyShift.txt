@@ -1,0 +1,37 @@
+A library whose macro has a body with temporaries and a routine after it that has temporaries too: an expansion prepares its own copy of the body, so the routine after it keeps its numbering and the library loads its unit whether the importer expands the macro or stops, with the C of a cold build.
+#!FILE lib.ms
+import { Node } from "std/meta";
+export macro twice(x: Node): Node {
+	const parts: string[] = [];
+	for (let i = 0; i < 2; i += 1) parts.push(`${i}`);
+	return quote { ${x} + ${x} };
+}
+export function join(a: string, b: string): string {
+	const t = `${a}-${b}`;
+	return `${t}:${t.length}`;
+}
+export function plain(): int32 {
+	return 5;
+}
+#!FILE other.ms
+export function other(): int32 {
+	return 7;
+}
+#!FILE main.ms
+import { plain, twice, join } from "./lib";
+import { other } from "./other";
+console.log(plain() + other() + twice(3));
+console.log(join("a", "b"));
+#!STEP expect: 18\na-b:3; lowered-loaded:
+#!FILE main.ms
+import { plain, twice, join } from "./lib";
+import { other } from "./other";
+console.log(plain() + other() + twice(3) + 1);
+console.log(join("a", "b"));
+#!STEP expect: 19\na-b:3; lowered-loaded: lib.ms other.ms
+#!FILE main.ms
+import { plain, join } from "./lib";
+import { other } from "./other";
+console.log(plain() + other());
+console.log(join("a", "b"));
+#!STEP expect: 12\na-b:3; lowered-loaded: lib.ms other.ms

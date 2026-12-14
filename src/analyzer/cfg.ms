@@ -30,10 +30,20 @@ export interface CfgInstr {
 	kind: CfgInstrKind;
 	dest: int32;       // relative offset for goto/fork/loop
 	n: Node;           // original AST node for alias-aware comparison (Phase B)
+	root: Symbol | null;          // the variable a def or use belongs to; null on a jump
+	hiddenFrom: Symbol[] | null;  // roots whose own read path holds this jump, so it is not on their paths
 }
 
+// One graph per function holds the defs and uses of every local, each tagged with its root.
+// A query reads only its root's instructions and the jumps, so the graph is built once
+// however many locals the function has.
 export interface Cfg {
 	instrs: CfgInstr[];
+	useAt: HashMap<Node, int32>;           // the first use instruction of each read node
+	stepsOf: HashMap<Symbol, int32[]>;     // each root's def and use instructions, in order
+	nextJump: int32[];                     // the first jump at or after each instruction
+	seen: int32[];                         // visit marks, valid when equal to `pass`
+	pass: int32;
 }
 
 // ===== Builder State =====
@@ -50,49 +60,50 @@ interface TryInfo {
 
 interface BuildCtx {
 	cfg: CfgInstr[];
-	rootSym: Symbol;
 	viewSourcesOf: ((read: Node) => Node[]) | null;
 	loops: LoopInfo[];
 	tries: TryInfo[];
+	claimed: Symbol[];     // roots whose read path encloses the walk: their own walk stops at that path
 }
 
 // ===== Instruction Emitters =====
 
 const nullNode = null as unknown as Node;
 
-function emitUse(ctx: BuildCtx, node: Node): void {
-	const instr: CfgInstr = { kind: CfgInstrKind.CfgUse, dest: 0, n: node };
-	ctx.cfg.push(instr);
+function claims(ctx: BuildCtx, root: Symbol): boolean {
+	for (const c of ctx.claimed) { if (c == root) return true; }
+	return false;
 }
 
-function emitViewUse(ctx: BuildCtx, source: Node): void {
-	ctx.cfg.push({ kind: CfgInstrKind.CfgViewUse, dest: 0, n: source });
+function emitStep(ctx: BuildCtx, kind: CfgInstrKind, node: Node, root: Symbol | null): void {
+	if (root == null || claims(ctx, root)) return;
+	ctx.cfg.push({ kind, dest: 0, n: node, root, hiddenFrom: null });
 }
 
-function emitDef(ctx: BuildCtx, node: Node): void {
-	const instr: CfgInstr = { kind: CfgInstrKind.CfgDef, dest: 0, n: node };
-	ctx.cfg.push(instr);
+function emitUse(ctx: BuildCtx, node: Node, root: Symbol | null): void {
+	emitStep(ctx, CfgInstrKind.CfgUse, node, root);
+}
+
+function emitDef(ctx: BuildCtx, node: Node, root: Symbol | null): void {
+	emitStep(ctx, CfgInstrKind.CfgDef, node, root);
+}
+
+function emitJump(ctx: BuildCtx, kind: CfgInstrKind, dest: int32): int32 {
+	const idx = ctx.cfg.length;
+	ctx.cfg.push({ kind, dest, n: nullNode, root: null, hiddenFrom: ctx.claimed.length > 0 ? ctx.claimed.slice(0) : null });
+	return idx;
 }
 
 function emitGoto(ctx: BuildCtx): int32 {
-	const idx = ctx.cfg.length;
-	const instr: CfgInstr = { kind: CfgInstrKind.CfgGoto, dest: 0, n: nullNode };
-	ctx.cfg.push(instr);
-	return idx;
+	return emitJump(ctx, CfgInstrKind.CfgGoto, 0);
 }
 
 function emitFork(ctx: BuildCtx): int32 {
-	const idx = ctx.cfg.length;
-	const instr: CfgInstr = { kind: CfgInstrKind.CfgFork, dest: 0, n: nullNode };
-	ctx.cfg.push(instr);
-	return idx;
+	return emitJump(ctx, CfgInstrKind.CfgFork, 0);
 }
 
 function emitLoop(ctx: BuildCtx, targetIdx: int32): void {
-	const idx = ctx.cfg.length;
-	const offset = targetIdx - idx;
-	const instr: CfgInstr = { kind: CfgInstrKind.CfgLoop, dest: offset, n: nullNode };
-	ctx.cfg.push(instr);
+	emitJump(ctx, CfgInstrKind.CfgLoop, targetIdx - ctx.cfg.length);
 }
 
 function patchDest(ctx: BuildCtx, instrIdx: int32, targetIdx: int32): void {
@@ -125,15 +136,24 @@ function emitCallRaiseEdge(ctx: BuildCtx): void {
 	patchDest(ctx, forkIdx, ctx.cfg.length);
 }
 
-// ===== Root matching helper =====
-
-function matchesRoot(node: Node, ctx: BuildCtx): boolean {
-	const root = getRootSym(node);
-	return root != null && root == ctx.rootSym;
+// A read of a view local is a read of each source's root.
+function emitViewUses(ctx: BuildCtx, read: Node): void {
+	if (ctx.viewSourcesOf == null) return;
+	for (const source of ctx.viewSourcesOf(read)) {
+		const root = getRootSym(source);
+		if (root != read.resolvedSym) emitStep(ctx, CfgInstrKind.CfgViewUse, source, root);
+	}
 }
 
-function isTrackedIdent(node: Node, ctx: BuildCtx): boolean {
-	return node.kind == NodeKind.Identifier && node.resolvedSym == ctx.rootSym;
+// Walks `node` for every root but `root`, whose own read path ends above it.
+function walkClaimed(node: Node | null, root: Symbol | null, ctx: BuildCtx): void {
+	if (root == null || claims(ctx, root)) {
+		walkExpr(node, ctx);
+		return;
+	}
+	ctx.claimed.push(root);
+	walkExpr(node, ctx);
+	ctx.claimed.pop();
 }
 
 // ===== Expression Walker =====
@@ -143,13 +163,8 @@ function walkExpr(node: Node | null, ctx: BuildCtx): void {
 
 	match (node.kind) {
 		NodeKind.Identifier => {
-			if (isTrackedIdent(node, ctx)) {
-				emitUse(ctx, node);
-			} else if (ctx.viewSourcesOf != null) {
-				for (const source of ctx.viewSourcesOf(node)) {
-					if (matchesRoot(source, ctx)) emitViewUse(ctx, source);
-				}
-			}
+			emitUse(ctx, node, node.resolvedSym);
+			emitViewUses(ctx, node);
 		},
 		// Don't enter inner functions
 		NodeKind.FunctionDecl | NodeKind.ArrowFunction | NodeKind.FunctionExpr => {},
@@ -171,25 +186,19 @@ function walkExpr(node: Node | null, ctx: BuildCtx): void {
 			emitCallRaiseEdge(ctx);
 		},
 		NodeKind.MemberExpr => {
-			// Field-level: if root matches, emit use for full path and don't descend
+			// Field-level: the root reads the full path and its walk stops here
 			// (avoids double-counting bare x when we already recorded x.f)
-			if (matchesRoot(node, ctx)) {
-				emitUse(ctx, node);
-			} else {
-				walkExpr((node.data as MemberExprData).object, ctx);
-			}
+			const root = getRootSym(node);
+			emitUse(ctx, node, root);
+			walkClaimed((node.data as MemberExprData).object, root, ctx);
 		},
 		NodeKind.ArrayAccess => {
 			const d = node.data as ArrayAccessData;
-			// Field-level: if root matches, emit use for full path
-			if (matchesRoot(node, ctx)) {
-				emitUse(ctx, node);
-				// Still walk index for sub-expression uses (e.g. x[x] edge case)
-				walkExpr(d.index, ctx);
-			} else {
-				walkExpr(d.array, ctx);
-				walkExpr(d.index, ctx);
-			}
+			// Field-level: the root reads the full path, then its index (e.g. x[x] edge case)
+			const root = getRootSym(node);
+			emitUse(ctx, node, root);
+			walkClaimed(d.array, root, ctx);
+			walkExpr(d.index, ctx);
 		},
 		NodeKind.ObjectLiteral => {
 			for (const p of (node.data as ObjectLiteralData).properties) { walkExpr(p, ctx); }
@@ -219,19 +228,15 @@ function walkExpr(node: Node | null, ctx: BuildCtx): void {
 			walkExpr((node.data as MoveExprData).moveArg, ctx);
 		},
 		NodeKind.HiddenDeref | NodeKind.HiddenAddr => {
-			// Field-level: if root matches, emit use for full path (reference: genUse stores orig node)
-			if (matchesRoot(node, ctx)) {
-				emitUse(ctx, node);
-			} else {
-				walkExpr((node.data as HiddenDerefData).expr, ctx);
-			}
+			// Field-level: the root reads the full path (reference: genUse stores orig node)
+			const root = getRootSym(node);
+			emitUse(ctx, node, root);
+			walkClaimed((node.data as HiddenDerefData).expr, root, ctx);
 		},
 		NodeKind.HiddenStdConv | NodeKind.HiddenSubConv => {
-			if (isUnionProjection(node) && matchesRoot(node, ctx)) {
-				emitUse(ctx, node);
-			} else {
-				walkExpr((node.data as HiddenStdConvData).convExpr, ctx);
-			}
+			const root = isUnionProjection(node) ? getRootSym(node) : null;
+			emitUse(ctx, node, root);
+			walkClaimed((node.data as HiddenStdConvData).convExpr, root, ctx);
 		},
 		// Default: descend via canonical walker so new expression kinds still
 		// contribute def/use edges. Function bodies are explicitly skipped
@@ -250,6 +255,13 @@ function findLoopByLabel(ctx: BuildCtx, label: string): LoopInfo {
 		}
 	}
 	return ctx.loops[ctx.loops.length - 1];
+}
+
+// The written place's root: the variable itself, or the root of a field or element path.
+function writtenRoot(left: Node): Symbol | null {
+	if (left.kind == NodeKind.Identifier) return left.resolvedSym;
+	if (left.kind == NodeKind.MemberExpr || left.kind == NodeKind.ArrayAccess) return getRootSym(left);
+	return null;
 }
 
 function walkStmt(node: Node, ctx: BuildCtx): void {
@@ -274,33 +286,13 @@ function walkStmt(node: Node, ctx: BuildCtx): void {
 				if (isEagerAssignOp(bd.operator)) {
 					// RHS first (uses before def)
 					walkExpr(bd.right, ctx);
-					// LHS: check if it's a direct identifier or field path to our var
-					if (bd.left != null && bd.left.kind == NodeKind.Identifier) {
-						if (isTrackedIdent(bd.left, ctx)) {
-							if (bd.operator == "=") {
-								emitDef(ctx, bd.left);
-							} else {
-								// Compound: read + write
-								emitUse(ctx, bd.left);
-								emitDef(ctx, bd.left);
-							}
-							return;
-						}
-					} else if (bd.left != null &&
-							(bd.left.kind == NodeKind.MemberExpr || bd.left.kind == NodeKind.ArrayAccess)) {
-						// Field-level: x.f = expr or x[i] = expr → def on the field path
-						if (matchesRoot(bd.left, ctx)) {
-							if (bd.operator == "=") {
-								emitDef(ctx, bd.left);
-							} else {
-								emitUse(ctx, bd.left);
-								emitDef(ctx, bd.left);
-							}
-							return;
-						}
-					}
-					// LHS is not our var — walk both sides for uses
-					walkExpr(bd.left, ctx);
+					if (bd.left == null) return;
+					// LHS: a def of the written variable or field path; a compound one reads it too
+					const root = writtenRoot(bd.left);
+					if (bd.operator != "=") emitUse(ctx, bd.left, root);
+					emitDef(ctx, bd.left, root);
+					// Every other root sees the LHS as reads
+					walkClaimed(bd.left, root, ctx);
 					return;
 				}
 			}
@@ -310,9 +302,7 @@ function walkStmt(node: Node, ctx: BuildCtx): void {
 			const d = node.data as VariableDeclData;
 			// Initializer first (RHS uses before def)
 			walkExpr(d.initializer, ctx);
-			if (node.resolvedSym == ctx.rootSym) {
-				emitDef(ctx, makeIdentResolved(ctx.rootSym, node.location));
-			}
+			if (node.resolvedSym != null) emitDef(ctx, makeIdentResolved(node.resolvedSym, node.location), node.resolvedSym);
 		},
 		NodeKind.ReturnStmt => {
 			walkExpr((node.data as ReturnStmtData).argument, ctx);
@@ -385,7 +375,7 @@ function walkStmt(node: Node, ctx: BuildCtx): void {
 			patchAllHere(ctx, tryInfo.raisePatches);
 			if (d.catchBody != null) {
 				const forkIdx = emitFork(ctx);
-				if (node.resolvedSym == ctx.rootSym) emitDef(ctx, makeIdentResolved(ctx.rootSym, node.location));
+				if (node.resolvedSym != null) emitDef(ctx, makeIdentResolved(node.resolvedSym, node.location), node.resolvedSym);
 				walkStmt(d.catchBody, ctx);
 				patchDest(ctx, forkIdx, ctx.cfg.length);
 			}
@@ -455,27 +445,39 @@ function walkStmt(node: Node, ctx: BuildCtx): void {
 
 // ===== Public API =====
 
-function finalizeCfg(ctx: BuildCtx): Cfg {
-	// Patch sentinel gotos (99999) to actual end
-	const endIdx = ctx.cfg.length;
-	for (let i = 0; i < ctx.cfg.length; i += 1) {
-		if (ctx.cfg[i].kind == CfgInstrKind.CfgGoto) {
-			const target = i + ctx.cfg[i].dest;
-			if (target >= 99999) {
-				patchDest(ctx, i, endIdx);
-			}
-		}
-	}
-	return { instrs: ctx.cfg };
+function isJump(kind: CfgInstrKind): boolean {
+	return kind == CfgInstrKind.CfgGoto || kind == CfgInstrKind.CfgLoop || kind == CfgInstrKind.CfgFork;
 }
 
-function buildCfgForSym(body: Node, rootSym: Symbol, viewSourcesOf: ((read: Node) => Node[]) | null = null): Cfg {
+function finalizeCfg(ctx: BuildCtx): Cfg {
+	const instrs = ctx.cfg;
+	const len = instrs.length;
+	const useAt = new HashMap<Node, int32>();
+	const stepsOf = new HashMap<Symbol, int32[]>();
+	for (let i = 0; i < len; i += 1) {
+		const instr = instrs[i];
+		// Patch sentinel gotos (99999) to actual end
+		if (instr.kind == CfgInstrKind.CfgGoto && i + instr.dest >= 99999) patchDest(ctx, i, len);
+		const root = instr.root;
+		if (root == null) continue;
+		if (instr.kind == CfgInstrKind.CfgUse && !useAt.has(instr.n)) useAt.set(instr.n, i);
+		const steps = stepsOf.get(root);
+		if (steps == null) stepsOf.set(root, [i]);
+		else steps.push(i);
+	}
+	const nextJump: int32[] = new Array(len + 1);
+	nextJump[len] = len;
+	for (let i = len - 1; i >= 0; i -= 1) nextJump[i] = isJump(instrs[i].kind) ? i : nextJump[i + 1];
+	return { instrs, useAt, stepsOf, nextJump, seen: new Array(len + 1), pass: 0 };
+}
+
+function buildCfg(body: Node, viewSourcesOf: ((read: Node) => Node[]) | null = null): Cfg {
 	const ctx: BuildCtx = {
 		cfg: [],
-		rootSym,
 		viewSourcesOf,
 		loops: [],
 		tries: [],
+		claimed: [],
 	};
 	walkStmt(body, ctx);
 	return finalizeCfg(ctx);
@@ -484,66 +486,73 @@ function buildCfgForSym(body: Node, rootSym: Symbol, viewSourcesOf: ((read: Node
 // ===== Alias-Aware Last-Read Query (Phase B) =====
 // Uses aliases() for field-level comparison.
 
+// The first of `steps` at or after `pc`, or `len`.
+function nextStep(steps: int32[], pc: int32, len: int32): int32 {
+	let lo = 0;
+	let hi = steps.length;
+	while (lo < hi) {
+		const mid = (lo + hi) >> 1;
+		if (steps[mid] < pc) lo = mid + 1;
+		else hi = mid;
+	}
+	return lo < steps.length ? steps[lo] : len;
+}
+
+function hidesFrom(instr: CfgInstr, root: Symbol): boolean {
+	if (instr.hiddenFrom == null) return false;
+	for (const s of instr.hiddenFrom!) { if (s == root) return true; }
+	return false;
+}
+
 function isLastReadCfgNode(cfg: Cfg, queryNode: Node, countViews: boolean = true): boolean {
 	if (queryNode == null) return false;
 	const instrs = cfg.instrs;
 	const len = instrs.length;
 
 	// Find the use instruction matching this exact node (by identity)
-	let j = 0;
-	while (j < len) {
-		const instr = instrs[j];
-		if (instr.kind == CfgInstrKind.CfgUse && instr.n == queryNode) break;
-		j = j + 1;
-	}
-	if (j >= len) return false;  // use not found — conservative
+	const j = cfg.useAt.get(queryNode);
+	if (j == null) return false;  // use not found — conservative
+	const root = instrs[j].root!;
+	const steps = cfg.stepsOf.get(root)!;
 
-	// BFS from j+1: explore all forward paths
+	// BFS from j+1: explore all forward paths, stopping only at the root's own
+	// instructions and at jumps; everything between them belongs to other roots
 	const pcs: int32[] = [];
 	pcs.push(j + 1);
-	const visited: int32[] = new Array(len + 1);
+	cfg.pass += 1;
+	const pass = cfg.pass;
+	const seen = cfg.seen;
 
 	while (pcs.length > 0) {
 		let pc = pcs.pop();
 
 		while (pc >= 0 && pc < len) {
-			if (visited[pc] == 1) break;
-			visited[pc] = 1;
+			pc = Math.min(cfg.nextJump[pc], nextStep(steps, pc, len));
+			if (pc >= len || seen[pc] == pass) break;
+			seen[pc] = pass;
 
 			const instr = instrs[pc];
 
-			if (instr.kind == CfgInstrKind.CfgLoop) {
-				const target = pc + instr.dest;
-				if (target >= 0 && target < len && visited[target] == 0) {
-					pc = target;
-				} else {
-					break;
-				}
-			} else if (instr.kind == CfgInstrKind.CfgGoto) {
+			if (isJump(instr.kind) && hidesFrom(instr, root)) {
+				pc = pc + 1;
+			} else if (instr.kind == CfgInstrKind.CfgLoop || instr.kind == CfgInstrKind.CfgGoto) {
 				pc = pc + instr.dest;
 			} else if (instr.kind == CfgInstrKind.CfgFork) {
-				const fallthrough = pc + 1;
-				if (fallthrough < len && visited[fallthrough] == 0) {
-					pcs.push(fallthrough);
-				}
+				pcs.push(pc + 1);
 				pc = pc + instr.dest;
 			} else if (instr.kind == CfgInstrKind.CfgUse || (countViews && instr.kind == CfgInstrKind.CfgViewUse)) {
 				// Bidirectional alias check: does this other use alias our query?
-				if (instr.n != null) {
-					if (aliases(instr.n, queryNode) != AliasKind.No || aliases(queryNode, instr.n) != AliasKind.No) {
-						return false;  // another aliasing use reachable
-					}
+				if (aliases(instr.n, queryNode) != AliasKind.No || aliases(queryNode, instr.n) != AliasKind.No) {
+					return false;  // another aliasing use reachable
 				}
 				// Non-aliasing use (different field) → safe, continue
 				pc = pc + 1;
 			} else if (instr.kind == CfgInstrKind.CfgDef) {
 				// Check if this def fully overwrites our query location
-				if (instr.n != null) {
-					if (aliases(instr.n, queryNode) == AliasKind.Yes) {
-						break;  // full overwrite → path safe
-					} else if (aliases(queryNode, instr.n) != AliasKind.No) {
-						return false;  // partial write reads from variable → not safe
-					}
+				if (aliases(instr.n, queryNode) == AliasKind.Yes) {
+					break;  // full overwrite → path safe
+				} else if (aliases(queryNode, instr.n) != AliasKind.No) {
+					return false;  // partial write reads from variable → not safe
 				}
 				// Def on unrelated path → continue
 				pc = pc + 1;
@@ -558,49 +567,49 @@ function isLastReadCfgNode(cfg: Cfg, queryNode: Node, countViews: boolean = true
 
 // ===== CFG Cache =====
 
-export interface CfgCacheEntry {
-	sym: Symbol;
-	cfg: Cfg;
-}
-
+// The graph of the function being processed, built at its first last-read query.
 export interface CfgCache {
-	entries: CfgCacheEntry[];
+	cfg: Cfg | null;
+	// The graph each root's first query read. A root whose first read is a node the
+	// injector rewrote after the newest graph was built gets a graph of the body as it is.
+	boundTo: HashMap<Symbol, Cfg>;
+	builds: int32;
 }
 
 export function createCfgCache(): CfgCache {
-	return { entries: [] };
+	return { cfg: null, boundTo: new HashMap<Symbol, Cfg>(), builds: 0 };
 }
 
 export function clearCfgCache(cache: CfgCache): void {
-	while (cache.entries.length > 0) {
-		cache.entries.pop();
-	}
+	cache.cfg = null;
+	cache.boundTo = new HashMap<Symbol, Cfg>();
 }
 
+function readsAt(cfg: Cfg, root: Symbol, queryNode: Node): boolean {
+	const j = cfg.useAt.get(queryNode);
+	return j != null && cfg.instrs[j].root == root;
+}
 
-function getCachedCfg(cache: CfgCache, rootSym: Symbol): Cfg {
-	let scanned = 0;
-	for (const entry of cache.entries) {
-		scanned += 1;
-		if (entry.sym == rootSym) {
-			flowTally("cfg.cacheScan", scanned);
-			return entry.cfg;
-		}
+function graphOf(rootSym: Symbol, queryNode: Node, funcBody: Node, cache: CfgCache, viewSourcesOf: ((read: Node) => Node[]) | null): Cfg {
+	const bound = cache.boundTo.get(rootSym);
+	if (bound != null) return bound;
+	if (cache.cfg == null || !readsAt(cache.cfg!, rootSym, queryNode)) {
+		cache.cfg = buildCfg(funcBody, viewSourcesOf);
+		cache.builds += 1;
+		flowTally("cfg.build", 1);
+		flowTally("cfg.buildInstrs", cache.cfg!.instrs.length);
 	}
-	flowTally("cfg.cacheScan", scanned);
-	return null as unknown as Cfg;
+	cache.boundTo.set(rootSym, cache.cfg!);
+	return cache.cfg!;
 }
 
 export function isLastReadCfgNodeCached(rootSym: Symbol, queryNode: Node, funcBody: Node, cache: CfgCache, viewSourcesOf: ((read: Node) => Node[]) | null = null, countViews: boolean = false): boolean {
 	if (rootSym == null || queryNode == null || funcBody == null) return false;
-	let cfg = getCachedCfg(cache, rootSym);
 	flowTally("cfg.query", 1);
-	if (cfg == null) {
-		cfg = buildCfgForSym(funcBody, rootSym, viewSourcesOf);
-		flowTally("cfg.build", 1);
-		flowTally("cfg.buildInstrs", cfg.instrs.length);
-		const entry: CfgCacheEntry = { sym: rootSym, cfg };
-		cache.entries.push(entry);
+	const cfg = graphOf(rootSym, queryNode, funcBody, cache, viewSourcesOf);
+	if (!readsAt(cfg, rootSym, queryNode)) {
+		flowTally("cfg.miss", 1);
+		return false;
 	}
 	return isLastReadCfgNode(cfg, queryNode, countViews);
 }
@@ -610,7 +619,7 @@ export function isLastReadCfgNodeCached(rootSym: Symbol, queryNode: Node, funcBo
 function buildCfgForName(body: Node, name: string): Cfg {
 	const sym = makeTestSym(name);
 	attachSymAll(body, name, sym);
-	return buildCfgForSym(body, sym);
+	return buildCfg(body);
 }
 
 function countKind(code: string, vn: string, kind: CfgInstrKind): int32 {
@@ -800,7 +809,7 @@ test "field-level: x.b last-read when only x.a used later" {
 	if (body == null) { assert false; return; }
 	const symX = makeTestSym("x");
 	attachSymAll(body, "x", symX);
-	const cfg = buildCfgForSym(body, symX);
+	const cfg = buildCfg(body);
 	// Find the x.b use node (first arg of first call)
 	const d = (body.data as ProgramData).programStmts;
 	const firstArg = ((d[0].data as ExprStmtData).expr.data as CallExprData).arguments[0];
@@ -813,7 +822,7 @@ test "field-level: x.f last-read when x is redeclared each loop iteration" {
 	if (body == null) { assert false; return; }
 	const symX = makeTestSym("x");
 	attachSymAll(body, "x", symX);
-	const cfg = buildCfgForSym(body, symX);
+	const cfg = buildCfg(body);
 	const d = (body.data as ProgramData).programStmts;
 	const loopBody = (d[0].data as WhileStmtData).whileBody;
 	const stmts = (loopBody.data as BlockStmtData).statements;
@@ -827,7 +836,7 @@ test "field-level: x.a not last-read when x.a used again" {
 	if (body == null) { assert false; return; }
 	const symX = makeTestSym("x");
 	attachSymAll(body, "x", symX);
-	const cfg = buildCfgForSym(body, symX);
+	const cfg = buildCfg(body);
 	const d = (body.data as ProgramData).programStmts;
 	const firstArg = ((d[0].data as ExprStmtData).expr.data as CallExprData).arguments[0];
 	assert !isLastReadCfgNode(cfg, firstArg);  // x.a NOT last-read (used again)
@@ -839,7 +848,7 @@ test "field-level: x.a not last-read when whole x used later" {
 	if (body == null) { assert false; return; }
 	const symX = makeTestSym("x");
 	attachSymAll(body, "x", symX);
-	const cfg = buildCfgForSym(body, symX);
+	const cfg = buildCfg(body);
 	const d = (body.data as ProgramData).programStmts;
 	const firstArg = ((d[0].data as ExprStmtData).expr.data as CallExprData).arguments[0];
 	assert !isLastReadCfgNode(cfg, firstArg);  // x.a NOT last-read (x contains x.a)
@@ -851,7 +860,7 @@ test "field-level: x.f last-read when x.g assigned later" {
 	if (body == null) { assert false; return; }
 	const symX = makeTestSym("x");
 	attachSymAll(body, "x", symX);
-	const cfg = buildCfgForSym(body, symX);
+	const cfg = buildCfg(body);
 	const d = (body.data as ProgramData).programStmts;
 	const firstArg = ((d[0].data as ExprStmtData).expr.data as CallExprData).arguments[0];
 	assert isLastReadCfgNode(cfg, firstArg);  // x.f IS last-read (x.g def doesn't alias x.f)
@@ -889,7 +898,7 @@ function movesLastWithView(code: string, countViews: boolean): boolean {
 	const source = firstMatching(body, (n: Node): boolean => n.kind == NodeKind.Identifier && n.resolvedSym === symNames)!;
 	const query = firstMatching(body, (n: Node): boolean => n.kind == NodeKind.ArrayAccess)!;
 	const viewSourcesOf = (read: Node): Node[] => read.resolvedSym === symView ? [source] : [];
-	const cfg = buildCfgForSym(body, symNames, viewSourcesOf);
+	const cfg = buildCfg(body, viewSourcesOf);
 	return isLastReadCfgNode(cfg, query, countViews);
 }
 
@@ -909,4 +918,60 @@ test "a view read in the other branch of the move does not block it" {
 
 test "a view read before the move in a loop that redeclares the root does not block it" {
 	assert movesLastWithView("while (c) { const names = mk(); const t = names; use(s); keep(names[0]); }", true);
+}
+
+function cfgBuilds(cache: CfgCache): int32 {
+	return cache.builds;
+}
+
+function useOf(stmt: Node): Node {
+	return ((stmt.data as ExprStmtData).expr.data as CallExprData).arguments[0];
+}
+
+test "one graph answers the last read of every local of a function" {
+	const body = getBody("const a = mk(); const b = mk(); const c = mk(); use(a); use(b); use(c);");
+	if (body == null) { assert false; return; }
+	const stmts = (body.data as ProgramData).programStmts;
+	const cache = createCfgCache();
+	const names = ["a", "b", "c"];
+	const syms: Symbol[] = [];
+	for (const name of names) {
+		syms.push(makeTestSym(name));
+		attachSymAll(body, name, syms[syms.length - 1]);
+	}
+	for (let i = 0; i < names.length; i += 1) {
+		assert isLastReadCfgNodeCached(syms[i], useOf(stmts[3 + i]), body, cache);
+	}
+	assert cfgBuilds(cache) == 1;
+}
+
+test "a field path is one read of its root and leaves its index reads to their own roots" {
+	const body = getBody("keep(x.a[i].b); keep(x.c); use(i);");
+	if (body == null) { assert false; return; }
+	const symX = makeTestSym("x");
+	const symI = makeTestSym("i");
+	attachSymAll(body, "x", symX);
+	attachSymAll(body, "i", symI);
+	const path = firstMatching(body, (n: Node): boolean => n.kind == NodeKind.MemberExpr)!;
+	const index = firstMatching(body, (n: Node): boolean => n.kind == NodeKind.Identifier && n.resolvedSym === symI)!;
+	const cache = createCfgCache();
+	assert isLastReadCfgNodeCached(symX, path, body, cache);
+	assert !isLastReadCfgNodeCached(symI, index, body, cache);
+	assert !isLastReadCfgNodeCached(symI, path, body, cache);
+	assert cfgBuilds(cache) == 1;
+}
+
+test "a read the injector adds after the graph was built gets a graph of the body as it is" {
+	const body = getBody("const a = mk(); use(a); use(b);");
+	if (body == null) { assert false; return; }
+	const stmts = (body.data as ProgramData).programStmts;
+	const symA = makeTestSym("a");
+	attachSymAll(body, "a", symA);
+	const cache = createCfgCache();
+	assert isLastReadCfgNodeCached(symA, useOf(stmts[1]), body, cache);
+	const symB = makeTestSym("b");
+	attachSymAll(body, "b", symB);
+	assert isLastReadCfgNodeCached(symB, useOf(stmts[2]), body, cache);
+	assert isLastReadCfgNodeCached(symA, useOf(stmts[1]), body, cache);
+	assert cfgBuilds(cache) == 2;
 }

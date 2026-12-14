@@ -24,9 +24,6 @@ when (!manual && !bare && !solana) {
 	import "./loopIocp";
 	import "./asyncStep";
 }
-when (manual && !bare && !solana) {
-	import "./drainManual";
-}
 when (!manual && !bare && !solana && !wasm && !emcc) {
 	import "./selectorEpoll";
 	import "./selectorKqueue";

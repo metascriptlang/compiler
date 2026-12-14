@@ -1,6 +1,6 @@
 // Freestanding-runtime diagnostics — FREESTANDING E01/E02.
 //
-// The freestanding runtime (`--os=bare`, `--os=solana` or `--mm=manual`)
+// The freestanding runtime (`--os=bare` or `--os=solana`)
 // has no dispatcher, no thread pool and no await slots:
 // runtime/core/system.h leaves the future machinery out of a manual build
 // and stubs what the emitted code names, so an emitted `await` / `spawn`
@@ -27,16 +27,15 @@ export const FREESTANDING_ASYNC_MSG: string = "async/await is unsupported under 
 export const WRITABLE_MODULE_LET_MSG: string = "a module-level 'let' needs writable static storage, and a Solana program has none: the SBF link keeps only .text and .rodata. Keep the state in an account, or make it a 'const' with a compile-time initializer (FREESTANDING E02)";
 export const WRITABLE_MODULE_CONST_MSG: string = "the initializer of this module-level 'const' is not a compile-time constant, so the binding needs writable static storage, and a Solana program has none: the SBF link keeps only .text and .rodata (FREESTANDING E02)";
 
-// A bare or Solana build has no dispatcher whatever its memory mode, and manual memory has none on any target.
-export function refusesAsync(os: string, mm: string): boolean {
-	return mm == "manual" || os == "bare" || os == "solana";
+// A bare or Solana build has no dispatcher whatever its memory mode.
+export function refusesAsync(os: string): boolean {
+	return os == "bare" || os == "solana";
 }
 
-test "freestanding: bare refuses async under drc, a host only under manual" {
-	assert refusesAsync("bare", "drc");
-	assert refusesAsync("solana", "manual");
-	assert refusesAsync("linux", "manual");
-	assert !refusesAsync("linux", "drc");
+test "freestanding: bare and solana refuse async, a host never" {
+	assert refusesAsync("bare");
+	assert refusesAsync("solana");
+	assert !refusesAsync("linux");
 }
 
 // Function-like nodes own a scope for the one-diagnostic-per-body rule.

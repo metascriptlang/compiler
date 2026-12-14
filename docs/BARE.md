@@ -10,13 +10,13 @@ Zig-inspired memory model for MetaScript targeting constrained environments (Sol
 |------|-----------|-----|------|----------|
 | `--mm=drc` | malloc | ARC + cycle collector (linked when a type of the program can form a cycle) | Yes (scope exit; cycles at collection) | **Default** |
 | `--mm=none` | malloc | None | Never | Debug, leak testing |
-| `--mm=manual` | malloc | None | defer / manual free | Performance, game engines, libraries |
+| `--mm=manual` | hosted target: the runtime of `--mm=none` (malloc, type info, `instanceof`, checked conversions, error text). `--os=bare`, `--os=solana`: a static arena and a trap-only runtime | None | defer / manual free | Libraries, freestanding targets |
 
 `--gc=` is refused with an error that names `--mm`; no flag turns the cycle collector off. Whether
 a program links it (`msRegisterCycle` in the symbol table), rtx, Linux x86-64, `--danger`, a
 candidate of tree `d85d9c39e350`, `.text` bytes in brackets:
 
-| program | `--mm=drc` | `--mm=none` | `--mm=manual` |
+| program | `--mm=drc` | `--mm=none` | `--mm=manual` before 2026-12-09 |
 |---|---|---|---|
 | `console.log("hello")` | no (3,662) | no (3,662) | no (3,456) |
 | a `Map<string, int32>` and a `Set<int32>` | no (22,198) | no (21,163) | no (18,797) |
@@ -30,6 +30,24 @@ still brings the collector in through its type hooks, which nothing calls there.
 program exits 139 on macOS arm64 at `--mm=none`:
 inbox card `2026-11-12-async-timer-program-segfaults-at-mm-none.md`. Not measured: macOS and
 Windows for this table, `--release` and the default build.
+A hosted `--mm=manual` build takes `--mm=none`'s runtime since 2026-12-09 (`memoryModeOnTarget`,
+`src/compiler/defines.ms`): it keeps the type info, so `instanceof`, a checked down conversion and a string
+or number literal conversion work, and a throw or a failed check prints `Error: ...` and exits 1 as under
+`--mm=drc`. Before it, a hosted manual build used the trap-only runtime of the bare targets: those programs
+ended in a trap with no text, or did not build. It costs size (`--release` `.text`, rtx, Linux x86-64,
+candidate of this change against its parent, `zprobe` programs of the arc):
+
+| program | `--mm=manual` before | `--mm=manual` now (= `--mm=none`) | `--mm=drc` |
+|---|---|---|---|
+| `console.log("hi")` | 312 | 20,438 | 23,437 |
+| a `Map<string, int32>` and a `Set<int32>` | 7,959 | 31,312 | 33,111 |
+| string operations (`p13strings`) | 23,431 | 45,254 | 47,216 |
+| two classes (`p15classes`) | 1,895 | 32,647 | 34,707 |
+
+The `--danger` figures of the first two rows are 312 -> 21,174 and 7,031 -> 31,824. Async is no longer
+refused on a hosted `--mm=manual` build, because the runtime it takes has the dispatcher; a bare or Solana
+build still refuses it. `--os=bare` and `--os=solana` keep the trap-only runtime and their bytes did not
+move (`bareWasmReuse` wasm 15,692 B, the four Solana guard programs identical).
 `--os=bare` defaults to `--mm=drc` like every other target (since 2026-11-06; it implied `manual`
 before); `--os=solana` is always `manual` (or `none` when asked), whatever `--mm=` says
 (`targetMemoryMode`, `src/compiler/buildConfig.ms`).
@@ -55,7 +73,7 @@ before); `--os=solana` is always `manual` (or `none` when asked), whatever `--mm
 | `--os=bare` | **Default**: hooks, cycle collection, frees into the bare heap; async refused (E01) — measured below | Not useful | Opt-in, explicit free only |
 | `--os=solana` | Not supported (resolved to manual) | Not useful | Blockchain contract |
 | `--os=wasm` | Not supported | Not useful | Blockchain contract |
-| `--os=linux/macos/windows` | Cross-compile | Cross debug | Cross manual |
+| `--os=linux/macos/windows` | Cross-compile | Cross debug | Cross manual (the `--mm=none` runtime) |
 
 Key insight: three axes — `--mm` (memory management), `--os` (platform), and **mode** (full / freestanding / contract). Contract mode is triggered by blockchain `--os` targets and means: no mutable globals, no init guards, no TypeInfo, flat DCE'd codegen.
 
@@ -344,7 +362,7 @@ the flags used then, not necessarily current command spellings.
 
 | File | Lines | Purpose |
 |------|-------|---------|
-| `runtime/manual.h` | ~300 | Two sub-modes: `MSOS_BARE` (static arena) vs desktop (malloc-backed, no RC). No-op RC, lifecycle stubs, locker/future stubs, `msPrintln` |
+| `runtime/manual.h`, `manualMm.h` | ~300 | The runtime of a target with no OS (`MSOS_BARE`: static arena); a hosted build is refused by name. No-op RC, lifecycle stubs, locker/future stubs, `msPrintln` |
 | `src/codegen/c/index.ms` | +8 | Conditional include: `runtime/manual.h` when `gcMode === Manual`, `runtime/core/system.h` otherwise |
 | `src/analyzer/index.ms` | +1 | Skip DRC for `GcMode.Manual` (alongside existing `GcMode.None` skip) |
 | `src/checker/context.ms` | +2 | `GcMode.Manual` enum value |

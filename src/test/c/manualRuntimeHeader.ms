@@ -26,15 +26,19 @@ function compile(source: string, defines: string[]): string {
 	return r.ok ? "" : r.error.errorOutput + r.error.output + r.error.message;
 }
 
-test "a manual build's runtime header declares what the counting header declares for every memory manager, hosted and bare" {
-	assert compile("#include \"runtime/manual.h\"\n" + SHARED_NAMES, []) == "";
+test "a manual build's runtime header declares what the counting header declares for every memory manager" {
 	assert compile("#include \"runtime/manual.h\"\n" + SHARED_NAMES, ["-DMSOS_BARE"]) == "";
 	assert compile("#include \"runtime/core/system.h\"\n" + SHARED_NAMES, []) == "";
 }
 
 test "each memory manager refuses the other's build by name" {
-	const counting = compile("#include \"runtime/manual.h\"\n#include \"runtime/drc.h\"\n", []);
+	const counting = compile("#include \"runtime/manual.h\"\n#include \"runtime/drc.h\"\n", ["-DMSOS_BARE"]);
 	assert counting.contains("runtime/drc.h is the counting memory manager");
-	const manual = compile("#include \"runtime/manualMm.h\"\n", []);
+	const manual = compile("#include \"runtime/manualMm.h\"\n", ["-DMSOS_BARE"]);
 	assert manual.contains("runtime/manualMm.h is the manual memory manager");
+}
+
+test "the manual runtime is the runtime of a target with no OS: a hosted build is refused by name" {
+	const hosted = compile("#include \"runtime/manual.h\"\n", []);
+	assert hosted.contains("a hosted --mm=manual build takes the runtime of --mm=none");
 }

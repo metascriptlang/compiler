@@ -1,6 +1,7 @@
 import { elemWidthBytes, seqSwapContents, seqPointViewInto, seqCyclic, seqUncounted, seqUnowned, seqClass, seqLen, seqLoad, seqStore, seqPush, seqBase, seqViewOffset, seqCount, seqClassWidth, seqLoadWide, seqPushWideInPlace, seqDataAt, seqWidth } from "./vmSeq";
 import { ld64, st64, cellTypeIndex, cellAllocSize, isLiveCell, accessRefusal, staleCellAt, VmMemory, createVmMemory, reserveSlots, copyBytes, memLoad, memStore } from "./memory";
 import { MemKind, NOT_MAYBE, CELL_HEADER_SIZE, noMaybeFields } from "./layout";
+import { writeStderr } from "std/io";
 // Raiser VM — Bytecode executor
 
 import {
@@ -600,36 +601,45 @@ function writeRef(vm: RaiserVM, abs: int64, handle: int64): void {
 	releaseShell(vm, old);
 }
 
-@inline
-function storedWithoutShells(slots: Ptr<int64>, at: int64, handle: int64): boolean {
-	if (isShell(slots[at]) || isShell(handle)) return false;
-	slots[at] = handle;
-	return true;
+function refShellRefusal(): void {
+	throw new Error("internal: a box shell reached a Ref register or slot, and only a Dyn one holds a shell");
 }
 
 @inline
-function enteredWithoutShells(slots: Ptr<int64>, base: int64, callee: RaiserFunction, argc: int32): boolean {
+function storeRefWord(slots: Ptr<int64>, at: int64, handle: int64): void {
+	when (mode != "danger") { if (isShell(slots[at]) || isShell(handle)) refShellRefusal(); }
+	slots[at] = handle;
+}
+
+@inline
+function enterFast(vm: RaiserVM, slots: Ptr<int64>, base: int64, callee: RaiserFunction, argc: int32): void {
 	const own = callee.ownRefs;
 	const params = callee.firstLocalRef;
 	for (let i = 0; i < params; i += 1) {
 		const r = own[i];
-		if (r < argc) {
-			if (isShell(slots[base + r])) return false;
-		} else slots[base + r] = 0;
+		if (r >= argc) slots[base + r] = 0;
 	}
 	for (let i = params; i < own.length; i += 1) slots[base + own[i]] = 0;
-	return true;
+	const dyn = callee.dynRefs;
+	for (let i = 0; i < callee.dynParams; i += 1) {
+		const r = dyn[i];
+		if (r < argc) holdShell(vm, slots[base + r]);
+	}
 }
 
 @inline
-function leftWithoutShells(slots: Ptr<int64>, base: int64, own: int32[]): boolean {
-	for (let i = 0; i < own.length; i += 1) {
-		const h = slots[base + own[i]];
-		if (h == 0) continue;
-		if (isShell(h)) return false;
-		slots[base + own[i]] = 0;
+function leaveFast(vm: RaiserVM, slots: Ptr<int64>, base: int64, func: RaiserFunction): void {
+	const dyn = func.dynRefs;
+	for (let i = 0; i < dyn.length; i += 1) {
+		const at = base + dyn[i];
+		const h = slots[at];
+		if (h != 0) {
+			slots[at] = 0;
+			releaseShell(vm, h);
+		}
 	}
-	return true;
+	const own = func.ownRefs;
+	for (let i = 0; i < own.length; i += 1) slots[base + own[i]] = 0;
 }
 
 // A field narrower than a word, read or written at its own width: out of the dispatch arms, which hold the 64-bit case.
@@ -643,15 +653,11 @@ function storeNarrow(at: int64, kind: int64, v: int64): void {
 	memStore(at, (kind as int32) as MemKind, v);
 }
 
-// The store of a handle into the Ref slot at `place`, in the order writeRef keeps.
 @inline
-function storeCellRef(vm: RaiserVM, cell: int64, offset: int64, handle: int64): void {
+function storeCellRef(cell: int64, offset: int64, handle: int64): void {
 	const at = cell + offset;
-	const old = ld64(at);
-	if (old == handle) return;
-	holdShell(vm, handle);
+	when (mode != "danger") { if (isShell(ld64(at)) || isShell(handle)) refShellRefusal(); }
 	st64(at, handle);
-	releaseShell(vm, old);
 }
 
 // The text a slot opcode names its field by: the packed word carries the placement where the name stood.
@@ -698,7 +704,7 @@ function loadSlotOfObject(vm: RaiserVM, objects: RaiserObjectData[], slots: Ptr<
 	when (mode != "danger") { if (obj.classType.fields[idx] != slotName(func, pc)) return false; }
 	const cls = ia & 7;
 	if ((slotKind(obj, idx) as int32) != cls || cls == CLS_DYN) return false;
-	if (cls == CLS_REF) { if (!storedWithoutShells(slots, fb + (ia >> 3), obj.slots[idx])) writeRef(vm, fb + (ia >> 3), obj.slots[idx]); }
+	if (cls == CLS_REF) storeRefWord(slots, fb + (ia >> 3), obj.slots[idx]);
 	else slots[fb + (ia >> 3)] = obj.slots[idx];
 	return true;
 }
@@ -715,7 +721,7 @@ function storeSlotOfObject(vm: RaiserVM, objects: RaiserObjectData[], slots: Ptr
 	when (mode != "danger") { if (obj.classType.fields[idx] != slotName(func, pc)) return false; }
 	const cls = ic & 7;
 	if ((slotKind(obj, idx) as int32) != cls || cls == CLS_DYN) return false;
-	if (cls == CLS_REF) storeSlotRef(vm, obj, idx, slots[fb + (ic >> 3)]);
+	if (cls == CLS_REF) storeSlotRef(obj, idx, slots[fb + (ic >> 3)]);
 	else obj.slots[idx] = slots[fb + (ic >> 3)];
 	return true;
 }
@@ -731,7 +737,7 @@ function loadRefSlotOfObject(vm: RaiserVM, objects: RaiserObjectData[], slots: P
 	when (mode != "danger") { if (((obj.refSlots >> (idx as int64)) & 1) == 0) return false; }
 	when (mode == "danger") { if (idx >= obj.slots.length) return false; }
 	when (mode != "danger") { if (obj.classType.fields[idx] != slotName(func, pc)) return false; }
-	if (!storedWithoutShells(slots, fb + ia, obj.slots[idx])) writeRef(vm, fb + ia, obj.slots[idx]);
+	storeRefWord(slots, fb + ia, obj.slots[idx]);
 	return true;
 }
 
@@ -746,7 +752,7 @@ function storeRefSlotOfObject(vm: RaiserVM, objects: RaiserObjectData[], slots: 
 	when (mode != "danger") { if (((obj.refSlots >> (idx as int64)) & 1) == 0) return false; }
 	when (mode == "danger") { if (idx >= obj.slots.length) return false; }
 	when (mode != "danger") { if (obj.classType.fields[idx] != slotName(func, pc)) return false; }
-	storeSlotRef(vm, obj, idx, slots[fb + ic]);
+	storeSlotRef(obj, idx, slots[fb + ic]);
 	return true;
 }
 
@@ -767,12 +773,9 @@ function cellSlotAgrees(handle: int64, idx: int32, place: int32, cls: int32, nam
 }
 
 @inline
-function storeSlotRef(vm: RaiserVM, obj: Cursor<RaiserObjectData>, idx: int32, handle: int64): void {
-	const old = obj.slots[idx];
-	if (old == handle) return;
-	holdShell(vm, handle);
+function storeSlotRef(obj: Cursor<RaiserObjectData>, idx: int32, handle: int64): void {
+	when (mode != "danger") { if (isShell(obj.slots[idx]) || isShell(handle)) refShellRefusal(); }
 	obj.slots[idx] = handle;
-	releaseShell(vm, old);
 }
 
 // A callee frame starts at its caller's frame end and takes a copy of its arguments, so frames never overlap.
@@ -3302,7 +3305,7 @@ function closureTarget(vm: RaiserVM, func: RaiserFunction, handle: int64, rb: in
 		const callee: Cursor<RaiserFunction> = vm.mod.functions[target];
 		if (sig < 0 || argc >= callee.sigs.length || callee.sigs[argc] != sig) return -1;
 	}
-	if (env != 0) writeRef(vm, rb + ((func.blocks[site + 2 + argc] as int32) >> 3), env);
+	if (env != 0) storeRefWord(vm.regs.slots, rb + ((func.blocks[site + 2 + argc] as int32) >> 3), env);
 	return target;
 }
 
@@ -3339,20 +3342,16 @@ function dispatch(vm: RaiserVM, slots: Ptr<int64>, objects: RaiserObjectData[]):
 				const ia = func.regOps[((word >> 8) & 65535) as int32];
 				const ib = ((word >> 24) & 65535) as int32;
 				const ic = ((word >> 40) & 65535) as int32;
-				const bx = (ib * 256 + ic);
-				if (bx >= getFuncConstLen(func)) {
-					vm.ip = ip; vm.funcIdx = funcIdx; vm.base = fb; vm.loopCount = vm.loopLimit - budget; vmError(vm, `constant index out of bounds: ${bx}`); return;
+				const val: Cursor<RaiserValue> = func.constants[ib * 256 + ic];
+				const cls = ia & 7;
+				if (cls == CLS_WORD || cls == CLS_BOOL) {
+					slots[fb + (ia >> 3)] = val.intVal;
+				} else if (cls == CLS_FLOAT) {
+					slots[fb + (ia >> 3)] = msFloat64Bits(val.floatVal);
 				} else {
-					const val: Cursor<RaiserValue> = func.constants[bx];
-					const cls = ia & 7;
-					if (cls == CLS_WORD || cls == CLS_BOOL) {
-						slots[fb + (ia >> 3)] = val.intVal;
-					} else if (cls == CLS_FLOAT) {
-						slots[fb + (ia >> 3)] = msFloat64Bits(val.floatVal);
-					} else {
-						const h = val.kind == RaiserValueKind.Nil ? 0 : val.intVal;
-						if (!storedWithoutShells(slots, fb + (ia >> 3), h)) writeRef(vm, fb + (ia >> 3), h);
-					}
+					const h = val.kind == RaiserValueKind.Nil ? 0 : val.intVal;
+					if (cls == CLS_REF) storeRefWord(slots, fb + (ia >> 3), h);
+					else writeRef(vm, fb + (ia >> 3), h);
 				}
 				break;
 			}
@@ -3382,7 +3381,13 @@ function dispatch(vm: RaiserVM, slots: Ptr<int64>, objects: RaiserObjectData[]):
 			case RaiserOpcode.MoveR: {
 				const ia = ((word >> 8) & 65535) as int32;
 				const ib = ((word >> 24) & 65535) as int32;
-				if (!storedWithoutShells(slots, fb + ia, slots[fb + ib])) writeRef(vm, fb + ia, slots[fb + ib]);
+				storeRefWord(slots, fb + ia, slots[fb + ib]);
+				break;
+			}
+			case RaiserOpcode.MoveD: {
+				const ia = ((word >> 8) & 65535) as int32;
+				const ib = ((word >> 24) & 65535) as int32;
+				writeRef(vm, fb + ia, slots[fb + ib]);
 				break;
 			}
 			case RaiserOpcode.LoadNil: {
@@ -3480,7 +3485,7 @@ function dispatch(vm: RaiserVM, slots: Ptr<int64>, objects: RaiserObjectData[]):
 					} else {
 						for (let i = 0; i < argc; i += 1) slots[nb + i] = slots[args + i];
 					}
-					if (callee.ownRefs.length != 0 && !enteredWithoutShells(slots, nb as int64, callee, argc)) enterFrame(vm, slots, nb as int64, callee, argc);
+					if (callee.ownRefs.length != 0) enterFast(vm, slots, nb as int64, callee, argc);
 					if (!callee.touched) touchFunction(mod, callee, target);
 					fb = nb;
 					funcIdx = target;
@@ -3494,7 +3499,7 @@ function dispatch(vm: RaiserVM, slots: Ptr<int64>, objects: RaiserObjectData[]):
 			}
 			case RaiserOpcode.CallHost: {
 				const hostAt = ((word >> 24) & 65535) as int32;
-				const entry = func.hostCache[hostAt];
+				const entry: Cursor<HostEntry | null> = func.hostCache[hostAt];
 				if (entry == null || !entry.leaf || vm.hostCallsRestricted || vm.sandboxed || func.hostCacheBy[hostAt] != hostRoutinesStamp(vm.routines)) {
 					slow = true;
 					break;
@@ -3545,7 +3550,7 @@ function dispatch(vm: RaiserVM, slots: Ptr<int64>, objects: RaiserObjectData[]):
 					} else {
 						for (let i = 0; i < argc; i += 1) slots[nb + i] = slots[args + i];
 					}
-					if (callee.ownRefs.length != 0 && !enteredWithoutShells(slots, nb as int64, callee, argc)) enterFrame(vm, slots, nb as int64, callee, argc);
+					if (callee.ownRefs.length != 0) enterFast(vm, slots, nb as int64, callee, argc);
 					if (!callee.touched) touchFunction(mod, callee, target as int32);
 					fb = nb;
 					funcIdx = target as int32;
@@ -3600,7 +3605,7 @@ function dispatch(vm: RaiserVM, slots: Ptr<int64>, objects: RaiserObjectData[]):
 					} else {
 						for (let i = 0; i < argc; i += 1) slots[nb + i] = slots[args + i];
 					}
-					if (callee.ownRefs.length != 0 && !enteredWithoutShells(slots, nb as int64, callee, argc)) enterFrame(vm, slots, nb as int64, callee, argc);
+					if (callee.ownRefs.length != 0) enterFast(vm, slots, nb as int64, callee, argc);
 					if (!callee.touched) touchFunction(mod, callee, target as int32);
 					fb = nb;
 					funcIdx = target as int32;
@@ -3622,7 +3627,11 @@ function dispatch(vm: RaiserVM, slots: Ptr<int64>, objects: RaiserObjectData[]):
 					const dest = frame.returnDest;
 					const cls = ia & 7;
 					if (cls == (dest & (7 | CROSS_RETURN))) {
-						if (cls == CLS_REF || cls == CLS_DYN) {
+						if (cls == CLS_REF) {
+							const handle = slots[fb + (ia >> 3)];
+							slots[fb + (ia >> 3)] = 0;
+							storeRefWord(slots, frame.base + (dest >> 3), handle);
+						} else if (cls == CLS_DYN) {
 							const handle = slots[fb + (ia >> 3)];
 							slots[fb + (ia >> 3)] = 0;
 							const old = slots[frame.base + (dest >> 3)];
@@ -3631,7 +3640,7 @@ function dispatch(vm: RaiserVM, slots: Ptr<int64>, objects: RaiserObjectData[]):
 						} else {
 							slots[frame.base + (dest >> 3)] = slots[fb + (ia >> 3)];
 						}
-						if (func.ownRefs.length != 0 && !leftWithoutShells(slots, fb as int64, func.ownRefs)) leaveFrame(vm, slots, fb as int64, func);
+						if (func.ownRefs.length != 0) leaveFast(vm, slots, fb as int64, func);
 						const caller: Cursor<RaiserFunction> = mod.functions[frame.funcIdx];
 						vm.callStack.depth = depth - 1;
 						fb = frame.base;
@@ -4107,7 +4116,7 @@ function dispatch(vm: RaiserVM, slots: Ptr<int64>, objects: RaiserObjectData[]):
 					const cls = ia & 7;
 					when (mode != "danger") { if (!cellSlotAgrees(handle, idx, place, cls, slotName(func, pc))) { slow = true; break; } }
 					when (mode == "danger") { const t = objectCellClass(handle); if (idx >= t.kinds.length || (t.kinds[idx] as int32) != cls || cls == CLS_DYN) { slow = true; break; } }
-					if (cls == CLS_REF) { const h = ld64(seqCellOf(handle) + packedPlaceOffset(word)); if (!storedWithoutShells(slots, fb + (ia >> 3), h)) writeRef(vm, fb + (ia >> 3), h); }
+					if (cls == CLS_REF) storeRefWord(slots, fb + (ia >> 3), ld64(seqCellOf(handle) + packedPlaceOffset(word)));
 					else slots[fb + (ia >> 3)] = ((packedPlaceKind(word)) == PLACE_I64 ? ld64(seqCellOf(handle) + packedPlaceOffset(word)) : loadNarrow(seqCellOf(handle) + packedPlaceOffset(word), packedPlaceKind(word)));
 				} else if (!loadSlotOfObject(vm, objects, slots, func, pc, word, fb)) {
 					slow = true;
@@ -4124,7 +4133,7 @@ function dispatch(vm: RaiserVM, slots: Ptr<int64>, objects: RaiserObjectData[]):
 					const cls = ic & 7;
 					when (mode != "danger") { if (!cellSlotAgrees(handle, idx, place, cls, slotName(func, pc))) { slow = true; break; } }
 					when (mode == "danger") { const t = objectCellClass(handle); if (idx >= t.kinds.length || (t.kinds[idx] as int32) != cls || cls == CLS_DYN) { slow = true; break; } }
-					if (cls == CLS_REF) storeCellRef(vm, seqCellOf(handle), packedPlaceOffset(word), slots[fb + (ic >> 3)]);
+					if (cls == CLS_REF) storeCellRef(seqCellOf(handle), packedPlaceOffset(word), slots[fb + (ic >> 3)]);
 					else if ((packedPlaceKind(word)) == PLACE_I64) st64(seqCellOf(handle) + packedPlaceOffset(word), slots[fb + (ic >> 3)]);
 					else storeNarrow(seqCellOf(handle) + packedPlaceOffset(word), packedPlaceKind(word), slots[fb + (ic >> 3)]);
 				} else if (!storeSlotOfObject(vm, objects, slots, func, pc, word, fb)) {
@@ -4168,8 +4177,7 @@ function dispatch(vm: RaiserVM, slots: Ptr<int64>, objects: RaiserObjectData[]):
 				const idx = packedSlotIndex(word) as int32;
 				if (handleTag(handle) == (RaiserHeapKind.Seq as int64)) {
 					when (mode != "danger") { if (!cellSlotAgrees(handle, idx, place, CLS_REF, slotName(func, pc))) { slow = true; break; } }
-					const h = ld64(seqCellOf(handle) + packedPlaceOffset(word));
-					if (!storedWithoutShells(slots, fb + ia, h)) writeRef(vm, fb + ia, h);
+					storeRefWord(slots, fb + ia, ld64(seqCellOf(handle) + packedPlaceOffset(word)));
 				} else if (!loadRefSlotOfObject(vm, objects, slots, func, pc, word, fb)) {
 					slow = true;
 				}
@@ -4211,7 +4219,7 @@ function dispatch(vm: RaiserVM, slots: Ptr<int64>, objects: RaiserObjectData[]):
 				const idx = packedSlotIndex(word) as int32;
 				if (handleTag(handle) == (RaiserHeapKind.Seq as int64)) {
 					when (mode != "danger") { if (!cellSlotAgrees(handle, idx, place, CLS_REF, slotName(func, pc))) { slow = true; break; } }
-					storeCellRef(vm, seqCellOf(handle), packedPlaceOffset(word), slots[fb + ic]);
+					storeCellRef(seqCellOf(handle), packedPlaceOffset(word), slots[fb + ic]);
 				} else if (!storeRefSlotOfObject(vm, objects, slots, func, pc, word, fb)) {
 					slow = true;
 				}
@@ -4228,7 +4236,7 @@ function dispatch(vm: RaiserVM, slots: Ptr<int64>, objects: RaiserObjectData[]):
 				when (mode != "danger") { if (!isLiveCell(cell)) { slow = true; break; } }
 				const cls = ia & 7;
 				if (seqClassWidth(cell) != (cls as int64) || cls == CLS_DYN || idx < 0 || idx >= seqCount(cell)) { slow = true; break; }
-				if (cls == CLS_REF) { const h = seqLoadWide(cell, idx); if (!storedWithoutShells(slots, fb + (ia >> 3), h)) writeRef(vm, fb + (ia >> 3), h); }
+				if (cls == CLS_REF) storeRefWord(slots, fb + (ia >> 3), seqLoadWide(cell, idx));
 				else slots[fb + (ia >> 3)] = seqLoadWide(cell, idx);
 				break;
 			}
@@ -6883,6 +6891,10 @@ function vmHandleCallHost(vm: RaiserVM, ia: int32, ib: int32, ic: int32): void {
 }
 
 function vmFinishHostRaise(vm: RaiserVM): void {
+	if (vm.halted) {
+		takeHostRaise();
+		return;
+	}
 	const fatal = hostRaiseIsFatal();
 	const raised = takeHostRaise();
 	if (raised != null) {
@@ -6967,7 +6979,12 @@ export function hostReturnTextToFill(vm: RaiserVM, len: int64): int64 {
 }
 
 function hostArgOperand(vm: RaiserVM, i: int32): int32 {
-	return getModuleFunc(vm.mod, vm.funcIdx).blocks[vm.hostArgsAt + i] as int32;
+	const site: Cursor<RaiserFunction> = vm.mod.functions[vm.funcIdx];
+	return site.blocks[vm.hostArgsAt + i] as int32;
+}
+
+function hostArgSlot(vm: RaiserVM, t: int32): int32 {
+	return (t >> 3) + vm.base;
 }
 
 export function hostArg(vm: RaiserVM, i: int32): RaiserValue {
@@ -6976,12 +6993,12 @@ export function hostArg(vm: RaiserVM, i: int32): RaiserValue {
 
 export function hostArgFloat(vm: RaiserVM, i: int32): number {
 	const t = hostArgOperand(vm, i);
-	return (t & 7) == CLS_FLOAT ? msBitsFloat64(vm.regs.slots[absOf(vm, t)]) : unboxFloat(getDyn(vm, t));
+	return (t & 7) == CLS_FLOAT ? msBitsFloat64(vm.regs.slots[hostArgSlot(vm, t)]) : unboxFloat(getDyn(vm, t));
 }
 
 export function hostArgInt(vm: RaiserVM, i: int32): int64 {
 	const t = hostArgOperand(vm, i);
-	return (t & 7) == CLS_WORD ? vm.regs.slots[absOf(vm, t)] : getDyn(vm, t).intVal;
+	return (t & 7) == CLS_WORD ? vm.regs.slots[hostArgSlot(vm, t)] : getDyn(vm, t).intVal;
 }
 
 // A call site whose result is a packed `int64 | null`, `uint64 | null` or `float64 | null` holds it in two Word slots at the
@@ -7027,7 +7044,8 @@ export function hostReturnInt(vm: RaiserVM, n: int64): void {
 }
 
 export function hostArgCount(vm: RaiserVM): int32 {
-	return getModuleFunc(vm.mod, vm.funcIdx).blocks[vm.hostArgsAt - 2] as int32;
+	const site: Cursor<RaiserFunction> = vm.mod.functions[vm.funcIdx];
+	return site.blocks[vm.hostArgsAt - 2] as int32;
 }
 
 export function hostArgString(vm: RaiserVM, i: int32): string {
@@ -7045,6 +7063,34 @@ export function hostReturnBool(vm: RaiserVM, b: boolean): void {
 
 export function hostArgBool(vm: RaiserVM, i: int32): boolean {
 	return hostArgInt(vm, i) != 0;
+}
+
+export function hostArgBits(vm: RaiserVM, i: int32): int64 {
+	const t = hostArgOperand(vm, i);
+	if ((t & 7) != CLS_DYN) return vm.regs.slots[hostArgSlot(vm, t)];
+	const v = getDyn(vm, t);
+	if (v.kind == RaiserValueKind.Nil) refuseHostArg(vm, i, "a word, got nil");
+	return v.kind == RaiserValueKind.Float ? msFloat64Bits(v.floatVal) : v.intVal;
+}
+
+// The class type a call site names in the Word argument `i`: the 1-based operand NewObject carries, an entry of the calling function's table.
+export function hostClassType(vm: RaiserVM, i: int32): RaiserClassType {
+	const site: Cursor<RaiserFunction> = vm.mod.functions[vm.funcIdx];
+	const operand = hostArgInt(vm, i);
+	if (operand < 1 || operand > (site.classTypes.length as int64)) throw new Error(`internal: the host function '${_inPlaceHostNames[vm.inPlaceHost]}' names class type ${operand - 1} of the ${site.classTypes.length} of ${site.name}`);
+	return site.classTypes[(operand - 1) as number];
+}
+
+// A runtime fatal the way `msMapFatal` ends a program: the message on stderr, then an abrupt exit 2 no catch can see.
+export function hostFatalExit(vm: RaiserVM, message: string): void {
+	writeStderr(`fatal error: ${message}\n`);
+	finishProgram(vm, raiserInt(2), true);
+	raiseFromHost(message, false);
+}
+
+export function hostArgIsFloat(vm: RaiserVM, i: int32): boolean {
+	const t = hostArgOperand(vm, i);
+	return (t & 7) == CLS_FLOAT || ((t & 7) == CLS_DYN && getDyn(vm, t).kind == RaiserValueKind.Float);
 }
 
 // --- Stack trace ---
@@ -8376,6 +8422,24 @@ test "an in-place host call reads its arguments in the caller's registers and wr
 	assert r.exitValue.floatVal == 1.5;
 }
 
+test "an in-place host call reads an argument as the word its register holds and tells a float from an integer" {
+	_resetHostRegistryForTests();
+	registerInPlaceHostFn("bits", (vm: RaiserVM): void => { hostReturnInt(vm, hostArgBits(vm, 0)); });
+	registerInPlaceHostFn("isFloat", (vm: RaiserVM): void => { hostReturnBool(vm, hostArgIsFloat(vm, 0)); });
+	for (const name of ["bits", "isFloat"]) {
+		for (const arg of [raiserInt(-7), raiserFloat(2.5), raiserBool(true)]) {
+			const vm = execModule(makeTestModule([
+				raiserABx(RaiserOpcode.LoadConst, 1, 1),
+				raiserABC(RaiserOpcode.CallHost, 0, 0, 1),
+				raiserABC(RaiserOpcode.Halt, 0, 0, 0),
+			], [raiserConstString(name), arg]));
+			assert vm.error == "", vm.error;
+			if (name == "bits") assert vm.exitValue.intVal == (arg.kind == RaiserValueKind.Float ? msFloat64Bits(arg.floatVal) : arg.intVal), `bits of kind ${arg.kind as int32}`;
+			else assert (vm.exitValue.intVal != 0) == (arg.kind == RaiserValueKind.Float), `isFloat of kind ${arg.kind as int32}`;
+		}
+	}
+}
+
 test "a host call leaves the active host heaps as it found them, none included" {
 	_resetHostRegistryForTests();
 	let during: RaiserArrayHeap | null = null;
@@ -8854,15 +8918,18 @@ test "setLength on nil is a nil access" {
 	assert vm.error == "attempt to access a nil address";
 }
 
-test "constant index out of bounds" {
+test "a function naming a constant it lacks is refused when it is created, not run" {
 	const code: RaiserInstruction[] = [
-		raiserABx(RaiserOpcode.LoadConst, 0, 9999),  // K9999 doesn't exist
+		raiserABx(RaiserOpcode.LoadConst, 0, 9999),
 		raiserABC(RaiserOpcode.Halt, 0, 0, 0),
 	];
-	const consts: RaiserValue[] = [raiserInt(1)];
-	const vm = execModule(makeTestModule(code, consts));
-	assert vm.error.length > 0;
-	assert vm.halted;
+	let refused = "";
+	try {
+		makeTestModule(code, [raiserInt(1)]);
+	} catch (e) {
+		refused = (e as Error).message;
+	}
+	assert refused.includes("LoadConst at instruction 0 of test names constant K9999, past the 1 the function holds"), refused;
 }
 
 test "call depth overflow" {
@@ -9064,6 +9131,16 @@ test "a host view reads an array argument's elements where the VM keeps them, at
 	assert bytes.error.startsWith("internal: the host function 'sumI32' reads argument 0 as an array of width 1, got one of class W and width 6"), bytes.error;
 	const tagged = hostCallVM("sumI32", (vm: RaiserVM): RaiserValue => raiserArray(heapAllocArray(vm.arrayHeap)));
 	assert tagged.error.indexOf("got one of class D") >= 0, tagged.error;
+}
+
+test "a host function reading a nil argument as a word is refused naming the function and the argument" {
+	_resetHostRegistryForTests();
+	registerInPlaceHostFn("wordOf", (v: RaiserVM): void => { hostReturnInt(v, hostArgBits(v, 0)); });
+	const nil = hostCallVM("wordOf", (vm: RaiserVM): RaiserValue => raiserNil());
+	assert nil.error.startsWith("internal: the host function 'wordOf' reads argument 0 as a word, got nil"), nil.error;
+	const boxed = hostCallVM("wordOf", (vm: RaiserVM): RaiserValue => raiserInt(12));
+	assert boxed.error == "", boxed.error;
+	assert boxed.exitValue.intVal == 12, `${boxed.exitValue.intVal}`;
 }
 
 test "a host bridge reads a string argument's bytes where the VM keeps them and fills a fresh uint8 result in place" {
@@ -9889,10 +9966,11 @@ test "a runtime error after a call reports the caller's line and the caller's re
 
 test "a runtime error inside a direct callee reports the callee as the current frame" {
 	const calleeCode: RaiserInstruction[] = [
-		raiserABx(RaiserOpcode.LoadConst, 0, 9999),
+		raiserABx(RaiserOpcode.LoadConst, 0, 0),
+		raiserABC(RaiserOpcode.DivI64, 0, 0, 0),
 		raiserABC(RaiserOpcode.Ret, 0, 0, 0),
 	];
-	calleeCode[0].line = 7;
+	calleeCode[1].line = 7;
 	const callee = createRaiserFunction("boom", calleeCode, [raiserInt(0)], 0, 0, 1);
 	const mainCode: RaiserInstruction[] = [
 		raiserABC(RaiserOpcode.Call, 1, 0, 0),
@@ -9903,7 +9981,7 @@ test "a runtime error inside a direct callee reports the callee as the current f
 	const mod = createRaiserModule("test", funcs, 1);
 	assert main.code[0].op == RaiserOpcode.CallDirect;
 	const vm = execModule(mod);
-	assert vm.error.indexOf("constant index out of bounds") >= 0, vm.error;
+	assert vm.error.indexOf("division by zero") >= 0, vm.error;
 	assert vmDumpStack(vm).endsWith("line 7 in boom (current)"), vmDumpStack(vm);
 }
 
@@ -11223,6 +11301,22 @@ test "placed: a Dyn register overwritten again and again frees the box each over
 	const vm = execModule(createRaiserModule("placed", [main], 0));
 	assert vm.error == "", vm.error;
 	assert vm.exitValue.intVal == 5, `${vm.exitValue.intVal}`;
+	assert heapBoxLive(vm.arrayHeap) == 0, `${heapBoxLive(vm.arrayHeap)}`;
+}
+
+test "placed: a Dyn move holds the box shell it copies, so the shell outlives the register it came from" {
+	const mod = classedModule([
+		raiserABx(RaiserOpcode.LoadConst, 0, 0),
+		raiserABC(RaiserOpcode.Box, 1, 0, 0),
+		raiserABC(RaiserOpcode.Move, 2, 1, 0),
+		raiserABC(RaiserOpcode.LoadNil, 1, 0, 0),
+		raiserABC(RaiserOpcode.Unbox, 3, 2, 0),
+		raiserABC(RaiserOpcode.Halt, 3, 0, 0),
+	], [raiserInt(9)], [RaiserRegClass.Word, RaiserRegClass.Dyn, RaiserRegClass.Dyn, RaiserRegClass.Word]);
+	assert mod.functions[0].code[2].op == RaiserOpcode.MoveD;
+	const vm = execModule(mod);
+	assert vm.error == "", vm.error;
+	assert vm.exitValue.kind == RaiserValueKind.Int && vm.exitValue.intVal == 9, `${vm.exitValue.kind} ${vm.exitValue.intVal}`;
 	assert heapBoxLive(vm.arrayHeap) == 0, `${heapBoxLive(vm.arrayHeap)}`;
 }
 

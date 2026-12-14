@@ -6,7 +6,7 @@ import { DispatchRegistry, createDispatchRegistry, dispatchEntryFor, dispatchOve
 import { getOpByKeyIn, hookOps, opKeyOfSym, opKeysOfSyms } from "../codegen/c/types";
 import { buildModuleNameRoots, ModuleNameRoots } from "../codegen/c/names";
 import { enterLowerReads, leaveLowerReads, lowerOracleOn, lowerReadsOn, lowerRowsOn, settleFromRows, lowerSymKey, lowerSymKeyOf, keyIsFixed, recordLowerRead, recordUnitFacts, recordUnitReadsB } from "../compiler/transam/lowerReads";
-import { flowStart, flowStop } from "../compiler/flows";
+import { flowStart, flowStop, flowTally } from "../compiler/flows";
 
 enum CallRaise { Never, Can, AsBody }
 
@@ -106,6 +106,23 @@ export class StoodRaises {
 	reads: string[] = [];
 	keys: UnitKeys = new UnitKeys();
 }
+// What the walk of one unit's tree adds to the tables, held by a kept session for as long as it keeps the same tree, so a later build adds it again in place of walking the tree.
+// Indexes are the unit's own: a call's owner counts the unit's routines, a call's value and a value's parent count its statement values; -1 is none.
+export class KeptRaiseWalk {
+	routines: Symbol[] = [];
+	routineRaises: boolean[] = [];
+	routineReads: boolean[] = [];
+	values: Node[] = [];
+	valueParents: int32[] = [];
+	calls: Node[] = [];
+	callOwners: int32[] = [];
+	callValues: int32[] = [];
+	writes: Symbol[] = [];
+	writeValues: (Node | null)[] = [];
+}
+
+let _walkRepeated = false;
+let _walkWrites: KeptRaiseWalk | null = null;
 let _finallyUnit: int32 = -1;
 let _liftedOpsRaise: boolean = true;
 
@@ -150,6 +167,10 @@ function tracksWrites(sym: Readonly<Symbol>): boolean {
 }
 
 function noteTempWrite(sym: Symbol, value: Node | null): void {
+	if (_walkWrites != null) {
+		_walkWrites.writes.push(sym);
+		_walkWrites.writeValues.push(value);
+	}
 	const seen = _tables.tempWrites.get(sym);
 	_tables.tempWrites.set(sym, seen == null ? 1 : seen + 1);
 	if (seen == null) _tables.tempWriteUnits.set(sym, _walkUnit);
@@ -403,6 +424,7 @@ function routineOf(node: Node): RoutineInfo | null {
 		seen.raises = true;
 		_repeatedBodies.push(sym);
 		_repeatedBodyUnits.push(_walkUnit);
+		_walkRepeated = true;
 		return null;
 	}
 	const info: RoutineInfo = { id: _order.length, sym: sym, unit: _walkUnit, raises: false, readsErrorFlag: false, callers: [], destroyCallers: [] };
@@ -487,6 +509,65 @@ function walkProgram(node: Node): void {
 		forEachChild(node, walkProgram);
 	}
 	_openValue = outerValue;
+}
+
+// A unit whose walk repeated a body another unit walked first depends on that unit, so it is held only when its walk stood alone.
+function walkKeptUnit(program: Node, unit: int32, kept: HashMap<Node, KeptRaiseWalk>, next: HashMap<Node, KeptRaiseWalk>): void {
+	const held = kept.get(program) ?? null;
+	if (held != null && replayKeptWalk(held, unit)) {
+		next.set(program, held);
+		return;
+	}
+	flowTally("raises.walked", 1);
+	const r0 = _order.length;
+	const c0 = _calls.length;
+	const v0 = _statementValues.length;
+	const made = new KeptRaiseWalk();
+	_walkRepeated = false;
+	_walkWrites = made;
+	for (const stmt of (program.data as ProgramData).programStmts) walkProgram(stmt);
+	_walkWrites = null;
+	if (_walkRepeated) return;
+	for (let i = r0; i < _order.length; i += 1) {
+		made.routines.push(_order[i].sym);
+		made.routineRaises.push(_order[i].raises);
+		made.routineReads.push(_order[i].readsErrorFlag);
+	}
+	for (let i = v0; i < _statementValues.length; i += 1) {
+		made.values.push(_statementValues[i]);
+		made.valueParents.push(_valueParents[i] < 0 ? -1 : (_valueParents[i] - v0) as int32);
+	}
+	for (let i = c0; i < _calls.length; i += 1) {
+		made.calls.push(_calls[i]);
+		made.callOwners.push(_callOwners[i] < 0 ? -1 : (_callOwners[i] - r0) as int32);
+		made.callValues.push(_callValues[i] < 0 ? -1 : (_callValues[i] - v0) as int32);
+	}
+	next.set(program, made);
+}
+
+function replayKeptWalk(held: KeptRaiseWalk, unit: int32): boolean {
+	for (const sym of held.routines) if (_routines.has(sym)) return false;
+	const r0 = _order.length;
+	const v0 = _statementValues.length;
+	for (let i = 0; i < held.routines.length; i += 1) {
+		const info: RoutineInfo = { id: _order.length, sym: held.routines[i], unit: unit, raises: held.routineRaises[i], readsErrorFlag: held.routineReads[i], callers: [], destroyCallers: [] };
+		_routines.set(info.sym, info);
+		_order.push(info);
+	}
+	for (let i = 0; i < held.values.length; i += 1) {
+		_statementValues.push(held.values[i]);
+		_valueParents.push(held.valueParents[i] < 0 ? -1 : (v0 + held.valueParents[i]) as int32);
+		_valueRaises.push(false);
+		_valueUnits.push(unit);
+	}
+	for (let i = 0; i < held.calls.length; i += 1) {
+		_calls.push(held.calls[i]);
+		_callValues.push(held.callValues[i] < 0 ? -1 : (v0 + held.callValues[i]) as int32);
+		_callOwners.push(held.callOwners[i] < 0 ? -1 : (r0 + held.callOwners[i]) as int32);
+		_callUnits.push(unit);
+	}
+	for (let i = 0; i < held.writes.length; i += 1) noteTempWrite(held.writes[i], held.writeValues[i]);
+	return true;
 }
 
 function classifyWalkedCalls(propagate: boolean): void {
@@ -1219,7 +1300,9 @@ export function raiseRowUnitsCollected(): int32 {
 }
 
 // With `rowUnits` the rows are collected only for the units it names, the ones whose unit file is written; the reads oracle collects every unit.
-export function inferRaises(programs: Node[], dispatchRegistry: DispatchRegistry, classesHoldRoutines: boolean = false, reloadable: boolean[] = [], unitPaths: string[] = [], pass: string = "raises", rowUnits: HashSet<string> | null = null, views: HashSet<string>[] = [], stood: (StoodRaises | null)[] = []): void {
+// With `kept`, a kept session's walks by tree: a unit whose tree the session held at the last build takes that walk instead of walking the tree, and `kept` is left holding this build's trees.
+// The rows the oracle and a stored unit take are made by the walk, so a build that makes them walks every tree.
+export function inferRaises(programs: Node[], dispatchRegistry: DispatchRegistry, classesHoldRoutines: boolean = false, reloadable: boolean[] = [], unitPaths: string[] = [], pass: string = "raises", rowUnits: HashSet<string> | null = null, views: HashSet<string>[] = [], stood: (StoodRaises | null)[] = [], kept: HashMap<Node, KeptRaiseWalk> | null = null): void {
 	resetRaises(dispatchRegistry);
 	resetWalk();
 	_classesHoldRoutines = classesHoldRoutines;
@@ -1230,6 +1313,9 @@ export function inferRaises(programs: Node[], dispatchRegistry: DispatchRegistry
 	if (stood.length > 0) _keptRoutines = null;
 	_keptCallFlags = null;
 	if (stood.length > 0 && (stood.length != programs.length || (pass != "raises" && pass != "raisesB") || classesHoldRoutines)) throw new Error(`internal: raises inference given ${stood.length} standing units for ${programs.length} units in its ${pass} pass`);
+	const fWalk = flowStart();
+	const keptOn = kept != null && !classesHoldRoutines && stood.length == 0 && !lowerRowsOn();
+	const keptNext = new HashMap<Node, KeptRaiseWalk>();
 	for (let unit: int32 = 0; unit < programs.length; unit += 1) {
 		const standing = stood.length > 0 ? stood[unit] : null;
 		if (standing != null) {
@@ -1240,12 +1326,21 @@ export function inferRaises(programs: Node[], dispatchRegistry: DispatchRegistry
 		if (program == null) continue;
 		_tables.programUnits.set(program, unit);
 		_walkUnit = unit;
-		for (const stmt of (program.data as ProgramData).programStmts) walkProgram(stmt);
+		if (keptOn) walkKeptUnit(program, unit, kept!, keptNext);
+		else {
+			flowTally("raises.walked", 1);
+			for (const stmt of (program.data as ProgramData).programStmts) walkProgram(stmt);
+		}
+	}
+	if (kept != null) {
+		kept.clear();
+		if (keptOn) keptNext.forEach((walk: KeptRaiseWalk, program: Node): void => { kept.set(program, walk); });
 	}
 	for (const info of _order) {
 		_tables.bodies.add(info.sym);
 		_tables.bodyUnits.set(info.sym, info.unit);
 	}
+	flowStop(`${pass}.walk`, fWalk);
 	const fCollect = flowStart();
 	const fromRows = settleFromRows() && pass == "raises" && !classesHoldRoutines && reloadable.length == 0;
 	const rowsAvailable = (lowerRowsOn() || fromRows) && !classesHoldRoutines && (reloadable.length == 0 || pass == "raises" || (pass == "raisesB" && _rowsB));
@@ -1256,9 +1351,12 @@ export function inferRaises(programs: Node[], dispatchRegistry: DispatchRegistry
 	const rows = rowsAvailable ? raiseRows(programs.length as int32, pass != "raises" || fromRows, wanted) : null;
 	if (rows != null) for (let unit = 0; unit < stood.length; unit += 1) if (stood[unit] != null) rows[unit] = stood[unit]!.rows;
 	flowStop(`${pass == "raises" ? "a" : "b"}.raiseRows.collect`, fCollect);
+	const fClassify = flowStart();
 	unseenOrRaisingBaseRaisesDerived();
 	classifyWalkedCalls(!fromRows);
 	standEdges();
+	flowStop(`${pass}.classify`, fClassify);
+	const fSpread = flowStart();
 	if (fromRows) {
 		const fSettle = flowStart();
 		const settled = settleRaiseRows(rows!);
@@ -1289,9 +1387,12 @@ export function inferRaises(programs: Node[], dispatchRegistry: DispatchRegistry
 			if (!info.raises) _tables.raisesNothing.add(info.sym);
 		}
 		spreadErrorFlagReads();
+		flowStop(`${pass}.spread`, fSpread);
+		const fMark = flowStart();
 		_marking = _marksOn && pass != "raises";
 		_markUnitCount = programs.length as int32;
 		markWalkedCalls(null);
+		flowStop(`${pass}.mark`, fMark);
 		const callFlags = pass == "raisesB" && stood.length > 0 ? stoodCallMarks(stood) : null;
 		_keptCallFlags = callFlags;
 		if (_marking && callFlags != null) {
