@@ -443,7 +443,9 @@ function runCase(name: string, steps: IcStep[], verify: boolean): CaseFailure {
 	const flowsFile = `${dir}/flows.tsv`;
 	const countsFlows = steps.some((s: IcStep): boolean => s.attrs.has("elision-walked") || s.attrs.has("parsed") || s.attrs.has("vmonly-walked") || s.attrs.has("core-emitted") || s.attrs.has("raises-walked"));
 	if (countsFlows) env.set("MSC_FLOWS", flowsFile);
+	sharedStoreOn();
 	const watched = timed(`${name} watch`, ["build", "main.ms", "--hcr", `--watch-replay=${dir}/replay.txt`, "--emit=c", `--events=${dir}/events.jsonl`, ...defineArgs(steps, 0)], work);
+	sharedStoreOff();
 	env.delete("MSC_IC_VERIFY");
 	env.delete("MSC_FLOWS");
 	const walkedPerBuild = countsFlows ? tallyPerBuild(flowsFile, "typeOnly.walked") : [] as int32[];
@@ -478,7 +480,9 @@ function runCase(name: string, steps: IcStep[], verify: boolean): CaseFailure {
 		for (const f of cFilesIn(debug)) remove(`${debug}/${f}`);
 		env.set("MSC_CACHE_DIR", `${dir}/coldCache${k}`);
 		applyStepEnv(step);
+		sharedStoreOn();
 		const cold = timed(`${name} step${k + 1} cold`, ["build", "main.ms", "--hcr", "--emit=c", ...defineArgs(steps, k)], work);
+		sharedStoreOff();
 		if (SEGMENTS_TARGET != "js") {
 			for (const f of cFilesIn(debug)) put(`${dir}/cold${k}/${f}`, read(`${debug}/${f}`));
 			put(`${dir}/cold${k}.txt`, `${succeeded(cold) ? "1" : "0"}${both(cold)}`);
@@ -577,7 +581,7 @@ function runCase(name: string, steps: IcStep[], verify: boolean): CaseFailure {
 		if (step.attrs.has("expect")) {
 			const want = step.attrs.get("expect")!.replaceAll("\\n", "\n").trim();
 			env.set("MSC_CACHE_DIR", `${dir}/runCache${k}`);
-			if (k > 0) sharedStoreOn();
+			sharedStoreOn();
 			const ran = timed(`${name} step${k + 1} run`, ["run", ...defineArgs(steps, k), "main.ms"], work);
 			sharedStoreOff();
 			if (!succeeded(ran) || ran.output.trim() != want) fail.reasons.push(`${where}: expected '${want}', the program printed:\n${both(ran)}`);
