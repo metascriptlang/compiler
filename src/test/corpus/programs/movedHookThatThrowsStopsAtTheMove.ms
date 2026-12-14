@@ -1,5 +1,4 @@
 // @skip-js: C-only by design: user lifecycle hooks run where the DRC runs; JS has no destructors
-// @xfail(raiser): the Raiser counts the moved temp of a throwing onMoved as a second live item (inbox 2026-12-12-raiser-reports-the-moved-temp-live-after-a-throwing-onmoved)
 // @stdout: after y=1 keep=5
 // @stdout: moved: returned made=2 dropped=2 hooks=1
 // @stdout: moved: caught made=2 dropped=2 hooks=1
