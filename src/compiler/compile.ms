@@ -7632,7 +7632,10 @@ resetLiftedOps();
 		const sources = graph.loadOrder.concat(linkInputs(opts));
 		const buildFile = opts.projectRoot != "" ? join(opts.projectRoot, "build.ms") : "";
 		if (buildFile != "" && exists(buildFile)) sources.push(buildFile);
-		writeBuildDepFile(opts.depFile, testBin, sources, opts.ccCompiler, opts.ccBinary);
+		const identity = `test ${testLink}`;
+		writeProjectCache(sources, testBin, opts.ccCompiler, opts.ccBinary, opts.mode, identity);
+		writeProjectDepFile(opts.depFile, testBin, opts.ccCompiler, opts.ccBinary, opts.mode, identity);
+		if (!exists(opts.depFile)) writeBuildDepFile(opts.depFile, testBin, sources, opts.ccCompiler, opts.ccBinary);
 	}
 	if (!exists(testBin)) {
 		printError(`test binary not found at ${testBin}: the link reported success but wrote no such file`);
