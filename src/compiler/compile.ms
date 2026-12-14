@@ -103,7 +103,7 @@ import { ResolverConfig, createDefaultConfig, Backend } from "../module/resolver
 import { readLockfile, entryName } from "./package/lockfile";
 import { SourceKind } from "./package/version";
 import { registrySrcPath, gitSrcPath, cacheRoot } from "./package/cache";
-import { BuildSession, BuildStatus, DirectiveHit, LowerClaims, RaiserUnitMemo, DispatchFamilyRead, createBuildSession, startSessionBuild, startSessionlessBuild, instancesFingerprint, instanceIsKeyable, hcrTypeLayouts, sameClaims } from "./buildSession";
+import { BuildSession, BuildStatus, DirectiveHit, LowerClaims, RaiserUnitMemo, DispatchFamilyRead, createBuildSession, startSessionBuild, startSessionlessBuild, instancesFingerprint, instanceIsKeyable, hcrTypeLayouts, sameClaims, beginLoweringGeneration, readsGeneration } from "./buildSession";
 import { dbAnalyzeLowered, dbLower, dbStoreLowered } from "./transam/index";
 import { logInferredCursors } from "../analyzer/cursors";
 import { cloneNodeKeepSem } from "../monomorphize/clone";
@@ -8790,6 +8790,7 @@ function lowerRaiserUnits(filePath: string, opts: CliOptions, session: BuildSess
 	}
 	const reloadable = opts.isHcr || opts.viaChunks ? hcrReloadablePaths(graph, entryCanonical, opts, config.stdPath) : [];
 	const kept = session != null && session.keep ? session : null;
+	if (kept != null && opts.viaChunks) beginLoweringGeneration(kept);
 	let byOwner: HashMap<string, Node[]> | null = null;
 	const fRoute = flowStart();
 	if (kept != null) {
@@ -8864,6 +8865,7 @@ function lowerRaiserUnitsOnce(graph: ModuleGraph, opts: CliOptions, exportRoutin
 			}
 			const memo = reuse != null && reuse.clean[i] ? reuse.memos[i]! : null;
 			if (memo != null) {
+				readsGeneration(reuse!.session.lowering!, memo.arena);
 				if (!opsReplayable(memo.ops)) {
 					moved.push(unitPaths[i]);
 					return relowering();
@@ -8899,6 +8901,7 @@ function lowerRaiserUnitsOnce(graph: ModuleGraph, opts: CliOptions, exportRoutin
 			if (reuse == null) continue;
 			const pristine = cloneNodeKeepSem(transformed);
 			const fresh = new RaiserUnitMemo(modCtx, reuse.shapes[i], pristine, transformed);
+			fresh.arena = reuse.session.lowering;
 			fresh.instances = byOwner!.get(unitPaths[i]) ?? [];
 			fresh.ops = opsFrom(opsAt);
 			fresh.offers = publishedOffers(unitPaths[i]);

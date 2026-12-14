@@ -229,6 +229,7 @@ export function holdType(t: Type): Type {
 	refuseTypeDuringEmission();
 	_hold.types.push(t);
 	if (_hold == processHold) _processHeld.add(t);
+	else if (_hold.members != null) _hold.members!.add(t);
 	return t;
 }
 
@@ -327,6 +328,8 @@ export class TypeHold {
 	numberLiterals: Map<string, Type> = new Map<string, Type>();
 	enumLiterals: HashMap<Type, Map<string, Type>> = new HashMap<Type, Map<string, Type>>();
 	builtinBases: HashMap<string, Type> = new HashMap<string, Type>();
+	outer: TypeHold[] = [];               // a lowering generation's: the generations whose kept units it reads, then the session's hold
+	members: HashSet<Type> | null = null; // a lowering generation's own types
 }
 
 const processHold = new TypeHold();
@@ -334,12 +337,35 @@ let _hold: TypeHold = processHold;
 const _processHeld = new HashSet<Type>();
 
 function derivedFrom(base: Type, derive: () => Type): Type {
-	if (_hold == processHold || !_processHeld.has(base)) return derive();
+	if (_hold == processHold || !_processHeld.has(base)) return heldIn(baseHold(base), derive);
 	return heldForProcess(derive);
 }
 
 function heldHolds(): TypeHold[] {
-	return _hold == processHold ? [processHold] : [_hold, processHold];
+	if (_hold == processHold) return [processHold];
+	const holds = [_hold];
+	for (const hold of _hold.outer) holds.push(hold);
+	holds.push(processHold);
+	return holds;
+}
+
+// A lowering generation holds only the types made from its own: one made from a type held longer (an interned wrapper
+// or literal of it, a view of it) is held, and interned, with the session's, so it never reaches a freed generation.
+function baseHold(base: Type | null): TypeHold {
+	const members = _hold.members;
+	if (members == null || (base != null && members.has(base))) return _hold;
+	return _hold.outer[_hold.outer.length - 1];
+}
+
+function heldIn<T>(hold: TypeHold, work: () => T): T {
+	if (hold == _hold) return work();
+	const outer = _hold;
+	_hold = hold;
+	try {
+		return work();
+	} finally {
+		_hold = outer;
+	}
 }
 
 function freshWrapper(kind: TypeKind, inner: Type | null, flags: BitSet<TypeFlag>): Type {
@@ -357,8 +383,9 @@ function sharedWrapper(slot: Wrapper, inner: Type | null, flags: BitSet<TypeFlag
 		const known = hold.wrappers[slot as number].get(inner);
 		if (known != null && known.typeReturn == inner && known.typeFlags == flags) return known;
 	}
-	const t = freshWrapper(kind, inner, flags);
-	_hold.wrappers[slot as number].set(inner, t);
+	const hold = baseHold(inner);
+	const t = heldIn(hold, (): Type => freshWrapper(kind, inner, flags));
+	hold.wrappers[slot as number].set(inner, t);
 	return t;
 }
 
@@ -552,10 +579,13 @@ const _resultParams: Type[] = [createGenericParam("T"), createGenericParam("E")]
 const _iteratorResultParam: Type = createGenericParam("T");
 
 function builtinBase(name: string, make: () => Type): Type {
-	const known = _hold.builtinBases.get(name) ?? processHold.builtinBases.get(name);
-	if (known != null) return known;
-	const base = make();
-	_hold.builtinBases.set(name, base);
+	for (const hold of heldHolds()) {
+		const known = hold.builtinBases.get(name);
+		if (known != null) return known;
+	}
+	const hold = baseHold(null);
+	const base = heldIn(hold, make);
+	hold.builtinBases.set(name, base);
 	return base;
 }
 
@@ -2247,6 +2277,10 @@ export function createMaybeType(inner: Type): Type {
 		const i = hold.maybeNames.indexOf(key);
 		if (i >= 0 && maybePayloadIs(hold.maybeTypes[i], inner)) return hold.maybeTypes[i];
 	}
+	return heldIn(baseHold(inner), (): Type => freshMaybeType(inner, key));
+}
+
+function freshMaybeType(inner: Type, key: string): Type {
 	const t = emptyType();
 	t.kind = TypeKind.Struct;
 	t.typeName = "Maybe_" + maybeCacheKey(representedPayload(inner), false);
@@ -3974,10 +4008,11 @@ export function createStringLiteral(value: string): Type {
 		const known = hold.stringLiterals.get(value);
 		if (known != null) return known;
 	}
-	const t = emptyType();
+	const hold = baseHold(null);
+	const t = heldIn(hold, emptyType);
 	t.kind = TypeKind.StringLiteral;
 	t.typeName = value;
-	_hold.stringLiterals.set(value, t);
+	hold.stringLiterals.set(value, t);
 	return t;
 }
 
@@ -3990,11 +4025,12 @@ export function createNumberLiteral(name: string, base: Type): Type {
 			if (known != null) return known;
 		}
 	}
-	const t = emptyType();
+	const hold = shared ? baseHold(null) : _hold;
+	const t = heldIn(hold, emptyType);
 	t.kind = TypeKind.NumberLiteral;
 	t.typeName = name;
 	t.typeReturn = base;
-	if (shared) _hold.numberLiterals.set(key, t);
+	if (shared) hold.numberLiterals.set(key, t);
 	return t;
 }
 
@@ -4089,12 +4125,13 @@ export function createEnumLiteral(enumType: Type, memberName: string): Type {
 		const known = hold.enumLiterals.get(enumType)?.get(memberName);
 		if (known != null && known.typeName == enumType.typeName) return known;
 	}
-	let members = _hold.enumLiterals.get(enumType);
+	const hold = baseHold(enumType);
+	let members = hold.enumLiterals.get(enumType);
 	if (members == null) {
 		members = new Map<string, Type>();
-		_hold.enumLiterals.set(enumType, members);
+		hold.enumLiterals.set(enumType, members);
 	}
-	const t = emptyType();
+	const t = heldIn(hold, emptyType);
 	t.kind = TypeKind.EnumLiteral;
 	t.typeName = enumType.typeName;
 	t.typeNames = [memberName];

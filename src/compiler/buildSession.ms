@@ -147,6 +147,7 @@ export class RaiserUnitMemo {
 	built: int32 = 0;
 	readOutputs: string[] = [];          // per read module, the `output` it had when this memo was kept
 	readAnalyzed: string[] = [];         // per read module, the `analyzedOutput` it had when this memo was kept
+	arena: CompileArena | null = null;   // the generation that holds the Symbols and Types its lowering, analysis and chunk made
 	output: string = "";                 // its lowered tree, lifted ops and offered bodies, as its readers' lowering reads them
 	analyzedOutput: string = "";         // its analyzed tree and callback contracts, as its readers' analysis reads them
 	constructor(ctx: CheckerContext, shape: string, unanalyzed: Node, analyzed: Node) {
@@ -161,11 +162,48 @@ export class RaiserUnitMemo {
 export class CompileArena {
 	symbols: Symbol[] = [];
 	types: TypeHold = new TypeHold();
+	uses: CompileArena[] = [];  // a lowering generation's: the generations whose kept units its build lowered beside
+}
+
+// A generation lives while a memo it lowered or a later generation that reused one of its memos lives: anything that
+// names its Symbols, Types or nodes across builds must hold it the same way. The check's stay in the session's hold.
+export function beginLoweringGeneration(session: BuildSession): void {
+	const gen = new CompileArena();
+	gen.types.members = new HashSet<Type>();
+	gen.types.outer = [session.arena.types];
+	session.lowering = gen;
+	swapHeldSymbols(gen.symbols);
+	swapHeldTypes(gen.types);
+}
+
+export function heldCounts(session: BuildSession): int32[] {
+	const gens = new HashSet<CompileArena>();
+	const reach = (gen: CompileArena | null): void => {
+		if (gen == null || gens.has(gen)) return;
+		gens.add(gen);
+		for (const used of gen.uses) reach(used);
+	};
+	reach(session.lowering);
+	for (const held of session.raiserVariants.values()) for (const memo of held) reach(memo.arena);
+	const counts: int32[] = [session.arena.symbols.length as int32, session.arena.types.types.length as int32, 0, 0];
+	for (const gen of gens) {
+		counts[2] += gen.symbols.length as int32;
+		counts[3] += gen.types.types.length as int32;
+	}
+	return counts;
+}
+
+export function readsGeneration(gen: CompileArena, used: CompileArena | null): void {
+	if (used == null || used === gen || gen.uses.includes(used)) return;
+	gen.uses.push(used);
+	gen.types.outer.splice(gen.types.outer.length - 1, 0, used.types);
+	for (const deeper of used.uses) readsGeneration(gen, deeper);
 }
 
 export class BuildSession {
 	keep: boolean;
 	arena: CompileArena;
+	lowering: CompileArena | null;  // the generation of the last Raiser build's lowering
 	check: CheckSession;
 	lowerFingerprints: HashMap<string, string>;
 	lowerDiagnostics: HashMap<string, ModuleError[]>;
@@ -200,6 +238,7 @@ export function createBuildSession(keep: boolean): BuildSession {
 	return {
 		keep,
 		arena: new CompileArena(),
+		lowering: null,
 		check: createCheckSession(keep),
 		lowerFingerprints: new HashMap<string, string>(),
 		lowerDiagnostics: new HashMap<string, ModuleError[]>(),
