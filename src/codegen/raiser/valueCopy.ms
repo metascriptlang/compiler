@@ -6,7 +6,7 @@ import { getOpByKey } from "../c/types";
 import { isSlotUnion, storesUnionTag } from "../../checker/fit";
 import { RaiserCopyPlan, RaiserCopyKind } from "../../raiser/valueCopy";
 import { peelTransparentInstance, classParentOf, distinctBody, enumMemberValue, isDiscriminatedUnion, isMaybeType, isStructType, needsValueCopy, valueCopyRepr, skipModifier, peelToStructOrUnion, findUnionVariant, setRepr, isAwaitable, numberLiteralBase, literalBase, literalUnionBase, typeDisplayName, offsetOfField, peelToRepr, unwrapRef, isUncountedElement, getElementType, unwrapRefNullUnion, isPlainFunctionPointer, isCountedRef, isUnownedSlot, runtimeClassSym } from "../../checker/types";
-import { RaiserOpcode, RaiserInstruction, RaiserRegClass, raiserABC, raiserAx, MAX_SLOT, arrayClassSlot, ElemWidth, slotPlace, MAX_PLACE_OFFSET, immField, RaiserSlotShape } from "../../raiser/bytecode";
+import { RaiserOpcode, RaiserInstruction, RaiserRegClass, raiserABC, raiserAx, MAX_SLOT, arrayClassSlot, ElemWidth, slotPlace, MAX_PLACE_OFFSET, immField, RaiserSlotShape, TYPED_SLOTS } from "../../raiser/bytecode";
 import { MemKind, VmPlacement, NOT_MAYBE } from "../../raiser/layout";
 import { VmLayouts, memKindOf, vmLayoutOf, vmStructPlacement, structPlacementFits, isScalarClass } from "./layout";
 import { raiserPackedEligible, raiserCountedBlockEligible, raiserStructSlotUnion } from "../../analyzer/classify";
@@ -601,6 +601,22 @@ export function addressedStructOf(s: RaiserCompState, t: Type | null): Type | nu
 	return body;
 }
 
+export function countedStructOf(s: RaiserCompState, t: Type | null): Type | null {
+	const bare = skipModifier(t);
+	if (bare == null || !raiserCountedBlockEligible(bare)) return null;
+	let body: Type = bare;
+	while ((body.kind == TypeKind.Alias || body.kind == TypeKind.Distinct || body.kind == TypeKind.GenericInstance) && body.typeReturn != null) body = body.typeReturn;
+	if (body.kind != TypeKind.Struct || body.typeNames.length != body.typeChildren.length || (body.sym != null && hasFlag(body.sym, SymbolFlag.ClosureEnv))) return null;
+	const placement = slotPlacementOf(s, body, slotKindsOf(s, body));
+	if (placement == null || placement.size > MAX_PLACE_OFFSET) return null;
+	for (const present of placement.maybePresent) if (present != NOT_MAYBE) return null;
+	return body;
+}
+
+function inlineStructOf(s: RaiserCompState, t: Type | null, slot: int32): Type | null {
+	return addressedStructOf(s, t) ?? (slot < TYPED_SLOTS ? countedStructOf(s, t) : null);
+}
+
 function scalarTreeOf(s: RaiserCompState, t: Type | null): Type | null {
 	const bare = skipModifier(t);
 	if (bare == null || !raiserPackedEligible(bare)) return null;
@@ -693,7 +709,7 @@ function cellParentOf(t: Type | null, shape: Type): Type | null {
 	return cls != null ? classParentOf(cls) : classParentOf(t) ?? classParentOf(shape);
 }
 
-// Per field of the class `t`: whether its struct of scalars sits in the class cell itself. A subclass keeps its base's
+// Per field of the class `t`: whether its struct of scalars, or of scalars and strings, sits in the class cell itself. A subclass keeps its base's
 // choice for the fields it inherits and lays its own as handles. The fields are laid inline together or not at all: when the
 // class cannot be placed at the C offsets with them inline, every field keeps a handle word.
 export function slotInlineOf(s: RaiserCompState, t: Type | null): boolean[] {
@@ -721,7 +737,7 @@ function classInlineMask(s: RaiserCompState, shape: Type, none: boolean[]): bool
 	}
 	let any = false;
 	for (let i = 0; i < mask.length && i < shape.typeChildren.length; i += 1) {
-		mask[i] = addressedStructOf(s, shape.typeChildren[i]) != null;
+		mask[i] = inlineStructOf(s, shape.typeChildren[i], i) != null;
 		if (mask[i]) any = true;
 	}
 	if (!any) return none;

@@ -300,6 +300,14 @@ function loadPartsAt(
 			loadPartsAt(s, layouts, address, whole, field);
 			continue;
 		}
+		if (isCountedString(field.valueType)) {
+			const text = allocRef(s);
+			const load = raiserABC(RaiserOpcode.LoadAt, text, address, field.offset - whole.offset);
+			load.slot = MemKind.Ptr as int32;
+			emitInst(s, load);
+			emitPackedStore(s, layouts, field, text);
+			continue;
+		}
 		const kind = vmLayoutOf(layouts, field.valueType).kind;
 		const value = allocReg(s, scalarClass(field.valueType, kind));
 		const load = raiserABC(RaiserOpcode.LoadAt, value, address, field.offset - whole.offset);
@@ -327,10 +335,28 @@ function storePartsAt(
 			storePartsAt(s, layouts, address, whole, field);
 			continue;
 		}
+		if (isCountedString(field.valueType)) {
+			const text = raiserABC(RaiserOpcode.StoreAt, address, field.offset - whole.offset, emitPackedLoad(s, layouts, field));
+			text.slot = MemKind.Ptr as int32;
+			emitInst(s, text);
+			continue;
+		}
 		const kind = vmLayoutOf(layouts, field.valueType).kind;
 		const store = raiserABC(RaiserOpcode.StoreAt, address, field.offset - whole.offset, emitPackedLoad(s, layouts, field));
 		store.slot = kind as int32;
 		emitInst(s, store);
+	}
+}
+
+export function emitCountedHold(
+	s: RaiserCompState, layouts: VmLayouts, place: RaiserFramePlace,
+): void {
+	validatePlace(s, layouts, place);
+	const body = bodyOf(place.valueType);
+	if (!isCountedBlock(place.valueType)) throw new Error("internal: only a counted block copies its parts");
+	for (let i = 0; i < body.typeNames.length; i += 1) {
+		if (storesNothing(body, body.typeChildren[i]) || !isCountedString(body.typeChildren[i])) continue;
+		emitInst(s, raiserABC(RaiserOpcode.RcInc, emitPackedLoad(s, layouts, packedField(s, layouts, place, body.typeNames[i])), 0, 0));
 	}
 }
 
@@ -351,14 +377,7 @@ export function emitCountedCopy(
 	s: RaiserCompState, layouts: VmLayouts, destination: RaiserFramePlace,
 	source: RaiserFramePlace,
 ): void {
-	validatePlace(s, layouts, source);
-	const body = bodyOf(source.valueType);
-	if (!isCountedBlock(source.valueType)) throw new Error("internal: only a counted block copies its parts");
-	for (let i = 0; i < body.typeNames.length; i += 1) {
-		if (storesNothing(body, body.typeChildren[i]) || !isCountedString(body.typeChildren[i])) continue;
-		const held = emitPackedLoad(s, layouts, packedField(s, layouts, source, body.typeNames[i]));
-		emitInst(s, raiserABC(RaiserOpcode.RcInc, held, 0, 0));
-	}
+	emitCountedHold(s, layouts, source);
 	emitReleaseCounted(s, layouts, destination);
 	emitPackedCopy(s, layouts, destination, source);
 }

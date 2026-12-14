@@ -27,7 +27,7 @@ import { declaringSymOf } from "../../checker/visibility";
 import { opName } from "../../raiser/disasm";
 import { raiserRefusal, stdModuleName, hostRoutineKey } from "../../module/tiers";
 import { demandNativeBridge, isNativeExtern } from "./nativeBridge";
-import { emitAggregateAssign, structShapeOperand, emitValueAssign, needsValueAssign, regClassOf, allocFor, joinClass, heldByLocation, layoutOf, slotKindsOf, slotPlacementOf, placedMaybeValues, slotPlaceOf, slotCyclicOf, slotUncountedOf, fieldInst, newArrayInst, borrowHoldsReference, elemWidthOf, packedSlotShapeOf, hookedUnionArm, addressedStructOf, addressedRefTo, addressedPtrTo, emitZeroFill, zeroArrayType, emitOmittedFieldZeros, emitTrapValue, nullIsZeroValue, emitZeroValue, isInlineSlot, inlineSlotOffset, emitCellAddress, emitAddressPlus } from "./valueCopy";
+import { emitAggregateAssign, structShapeOperand, emitValueAssign, needsValueAssign, regClassOf, allocFor, joinClass, heldByLocation, layoutOf, slotKindsOf, slotPlacementOf, placedMaybeValues, slotPlaceOf, slotCyclicOf, slotUncountedOf, fieldInst, newArrayInst, borrowHoldsReference, elemWidthOf, packedSlotShapeOf, hookedUnionArm, addressedStructOf, addressedRefTo, addressedPtrTo, emitZeroFill, zeroArrayType, emitOmittedFieldZeros, emitTrapValue, nullIsZeroValue, emitZeroValue, isInlineSlot, inlineSlotOffset, emitCellAddress, emitAddressPlus, countedStructOf } from "./valueCopy";
 import { placedInstanceOf, placedInstances } from "../../checker/instantiate";
 import { nonNullMemberOfNullable } from "../../checker/compat";
 import { typedArrayElement, declaredFieldType, createPrimitive, brandBase, isPlainFunctionPointer, runtimeClassSym, hasGenericParams, classParentOf, widenNumberLiteralType, typeDisplayName, unwrapRefNullUnion, getElementType, unwrapRef, typeofTagOf, isMaybeType, isTagCarriedUnion, distinctBody, nullType, peelTransparentInstance, setRepr, int32Type, createPrimitive, skipModifier, peelToStructOrUnion, numberLiteralSet, isStringLike, literalBase, fieldTypeView, declaredFieldType, isAtomicRef, isDiscriminatedUnion, getDiscriminantName, jsMemberKind, unionMemberDisplay, isAwaitable, storesNothing, typeKey, offsetOfField, isBuiltinKeyType, isReadonlyView } from "../../checker/types";
@@ -42,7 +42,7 @@ import {
 	callRaiserOnDemand, queueRaiserCompileError, resolveRoutine, knownRoutineIndex, resolveConstructor, resolveClassInit, constructorKey, setRaiserCallSite, inStdDemand, stdRoutineRefusal, refusalAt,
 	callRaiserStmtCompiler, enterSite, emitTrap, emitTrapNil, emitClosurePair, RAISER_KIND_CLOSURE, RAISER_KIND_PLAIN_OBJECT, slotInst, resolveGlobal, raiserClassKey, raiserClassId, classSymOfType, landResult, emitAbxPlaceholder, patchAbxTo,
 } from "./context";
-import { RaiserFramePlace, allocPackedValue, packedFramePlace, packedField, packedIndex, emitPackedCopy, emitPackedLoad, emitPackedStore, emitLegacyToPacked, emitTypedCellToPacked, emitPackedToLegacy, bodyOf, literalValue, cellMaybeFieldOf, emitCellMaybeLoad, emitCellMaybeStore, isCountedString, isCountedBlock, emitReleaseCounted, emitCountedCopy, emitCountedCellPack, emitCountedBlockToCell, emitAddressOfBlock, emitAddressToPacked, emitPackedToAddress } from "./packedValues";
+import { RaiserFramePlace, allocPackedValue, packedFramePlace, packedField, packedIndex, emitPackedCopy, emitPackedLoad, emitPackedStore, emitLegacyToPacked, emitTypedCellToPacked, emitPackedToLegacy, bodyOf, literalValue, cellMaybeFieldOf, emitCellMaybeLoad, emitCellMaybeStore, isCountedString, isCountedBlock, emitReleaseCounted, emitCountedCopy, emitCountedCellPack, emitCountedBlockToCell, emitAddressOfBlock, emitAddressToPacked, emitPackedToAddress, emitCountedHold } from "./packedValues";
 import { nullAccessHead } from "../../transform/maybeCarrier";
 import { projectedPlace } from "../../transform/place";
 import { readsMemberInPlace, ctorTakesArg } from "../../analyzer/inject";
@@ -716,7 +716,7 @@ function checkPackedPresent(s: RaiserCompState, place: RaiserFramePlace): void {
 
 export function copyPackedExpr(s: RaiserCompState, dest: RaiserFramePlace, node: Node): void {
 	if (isCountedBlock(dest.valueType)) {
-		const held = node.kind == NodeKind.Identifier ? storedFramePlace(s, node) : null;
+		const held = node.kind == NodeKind.Identifier ? storedFramePlace(s, node) : node.kind == NodeKind.MemberExpr && isCountedInline(s, node) ? emitAddressToPacked(s, s.layouts, compileInlineAddress(s, node, inlineFieldOffset(s, node)), node.nodeType!) : null;
 		if (held == null || !isCountedBlock(held.valueType)) throw new Error("internal: a counted block is copied from a use the counted-local predicate did not admit");
 		emitCountedCopy(s, s.layouts, dest, held);
 		return;
@@ -900,6 +900,12 @@ function compileBlockArgument(s: RaiserCompState, arg: Node, valueType: Type, si
 	if (!isCountedBlock(valueType)) return compilePackedExpr(s, arg, valueType);
 	const held = arg.kind == NodeKind.Identifier ? storedFramePlace(s, arg) : null;
 	if (held != null && isCountedBlock(held.valueType)) return held;
+	const inner = sameTypeInner(arg, valueType);
+	if (inner.kind == NodeKind.MemberExpr && isCountedInline(s, inner)) {
+		const block = emitAddressToPacked(s, s.layouts, compileInlineAddress(s, inner, inlineFieldOffset(s, inner)), valueType);
+		if (sink) emitCountedHold(s, s.layouts, block);
+		return block;
+	}
 	return emitCountedCellPack(s, s.layouts, { reg: compileExpr(s, arg), valueType, shape: { words: 1, block: false } }, sink);
 }
 
@@ -1148,14 +1154,15 @@ function cellMaybeCarrier(s: RaiserCompState, node: Node): RaiserFramePlace | nu
 	return cell == null ? null : emitCellMaybeLoad(s, s.layouts, compileExpr(s, d.object), cell, node.nodeType);
 }
 
-interface InlineRoot { owner: Node; name: string; slot: number; offset: number; }
+interface InlineAt { name: string; slot: number; offset: number; }
+interface InlineRoot extends InlineAt { owner: Node; }
 
 function inlineRootOf(s: RaiserCompState, node: Node): InlineRoot | null {
 	if (node.kind != NodeKind.MemberExpr || node.nodeType == null) return null;
 	const d = node.data as MemberExprData;
 	const owner = d.object.nodeType;
 	if (owner == null) return null;
-	const parent = memKindOf(node.nodeType) == MemKind.Block ? inlineRootOf(s, d.object) : null;
+	const parent = memKindOf(node.nodeType) == MemKind.Block && !isCountedString(node.nodeType) ? inlineRootOf(s, d.object) : null;
 	if (parent == null) {
 		if (regClassOf(s, owner) != RaiserRegClass.Ref || !holdsCell(s, d.object)) return null;
 		const at = inlineSlotOffset(s, owner, d.property);
@@ -1176,14 +1183,16 @@ export function inlineFieldOffset(s: RaiserCompState, node: Node): number {
 interface InlinePart { owner: Node; name: string; slot: number; place: number; }
 
 function inlinePartOf(s: RaiserCompState, member: Node): InlinePart | null {
-	if (member.kind != NodeKind.MemberExpr || member.nodeType == null || memKindOf(member.nodeType) == MemKind.Block) return null;
+	if (member.kind != NodeKind.MemberExpr || member.nodeType == null) return null;
+	const text = isCountedString(member.nodeType);
+	if (memKindOf(member.nodeType) == MemKind.Block && !text) return null;
 	const d = member.data as MemberExprData;
 	const root = inlineRootOf(s, d.object);
 	if (root == null || d.object.nodeType == null) return null;
 	const body = bodyOf(skipModifier(d.object.nodeType)!);
 	const k = body.typeNames.indexOf(d.property);
 	if (k < 0 || storesNothing(body, body.typeChildren[k])) return null;
-	const mem = memKindOf(body.typeChildren[k]);
+	const mem = text ? MemKind.I64 : memKindOf(body.typeChildren[k]);
 	const total = root.offset + offsetOfField(s.layouts.target, body, d.property);
 	if (root.slot > MAX_SLOT || total > MAX_PLACE_OFFSET) return null;
 	return { owner: root.owner, name: root.name, slot: root.slot, place: partPlace(total as int32, mem == MemKind.U64 || mem == MemKind.Ptr ? MemKind.I64 : mem) };
@@ -1214,6 +1223,14 @@ function memberOwner(s: RaiserCompState, member: Node, part: InlinePart | null):
 	return compileFieldOwner(s, part != null ? part.owner : (member.data as MemberExprData).object);
 }
 
+export function storeInlinePart(s: RaiserCompState, place: Node, value: int32): boolean {
+	const part = inlinePartOf(s, place);
+	if (part == null) return false;
+	const nameIdx = addConst(s, raiserConstString((place.data as MemberExprData).property));
+	emitInst(s, memberInst(s, place, part, false, memberOwner(s, place, part), nameIdx, value));
+	return true;
+}
+
 function memberInst(s: RaiserCompState, member: Node, part: InlinePart | null, load: boolean, a: number, b: number, c: number): RaiserInstruction {
 	if (part != null) return slotInst(load ? RaiserOpcode.LoadSlot : RaiserOpcode.StoreSlot, a, load ? b : addConst(s, raiserConstString(part.name)), load ? addConst(s, raiserConstString(part.name)) : c, part.slot, part.place);
 	const md = member.data as MemberExprData;
@@ -1238,6 +1255,170 @@ export function storeInlineField(s: RaiserCompState, left: Node, right: Node): R
 	const source = compilePackedExpr(s, right, left.nodeType!);
 	emitPackedToAddress(s, s.layouts, inlineAddressAt(s, owner, at), source);
 	return source;
+}
+
+interface CountedPart { name: string; at: int32; mem: MemKind; text: boolean; type: Type; }
+
+export function isCountedInline(s: RaiserCompState, node: Node): boolean {
+	return node.nodeType != null && countedStructOf(s, node.nodeType) != null && inlineFieldOffset(s, node) >= 0;
+}
+
+function countedPartsOf(s: RaiserCompState, t: Type): CountedPart[] {
+	const body = bodyOf(skipModifier(t)!);
+	const parts: CountedPart[] = [];
+	for (let i = 0; i < body.typeNames.length; i += 1) {
+		const child = body.typeChildren[i];
+		if (storesNothing(body, child)) continue;
+		const text = isCountedString(child);
+		const mem = text ? MemKind.I64 : memKindOf(child);
+		parts.push({ name: body.typeNames[i], at: offsetOfField(s.layouts.target, body, body.typeNames[i]), mem: mem == MemKind.U64 || mem == MemKind.Ptr ? MemKind.I64 : mem, text, type: child });
+	}
+	return parts;
+}
+
+function emitCountedPartLoad(s: RaiserCompState, owner: int32, root: InlineAt, part: CountedPart): int32 {
+	const dest = allocFor(s, part.type);
+	emitInst(s, slotInst(RaiserOpcode.LoadSlot, dest, owner, addConst(s, raiserConstString(root.name)), root.slot, partPlace((root.offset + part.at) as int32, part.mem)));
+	return dest;
+}
+
+function emitCountedPartStore(s: RaiserCompState, owner: int32, root: InlineAt, part: CountedPart, value: int32): void {
+	emitInst(s, slotInst(RaiserOpcode.StoreSlot, owner, addConst(s, raiserConstString(root.name)), value, root.slot, partPlace((root.offset + part.at) as int32, part.mem)));
+}
+
+function conformedTo(s: RaiserCompState, value: int32, type: Type): int32 {
+	const cls = regClassOf(s, type);
+	if (classOfReg(s, value) == cls) return value;
+	const converted = allocReg(s, cls);
+	emitInst(s, raiserABC(RaiserOpcode.Move, converted, value, 0));
+	return converted;
+}
+
+function sameTypeInner(node: Node, type: Type): Node {
+	let inner = node;
+	while (true) {
+		let next: Node | null = null;
+		if (inner.kind == NodeKind.HiddenStdConv || inner.kind == NodeKind.HiddenSubConv) next = (inner.data as HiddenStdConvData).convExpr;
+		else if (inner.kind == NodeKind.TypeAssertion) next = (inner.data as TypeAssertionData).asExpr;
+		else if (inner.kind == NodeKind.MoveExpr) next = (inner.data as MoveExprData).moveArg;
+		if (next == null || next.nodeType == null || typeKey(next.nodeType) != typeKey(type)) return inner;
+		inner = next;
+	}
+}
+
+interface CountedSource { regs: int32[]; owned: boolean; cell: int32; release: boolean; }
+
+function compileCountedSource(s: RaiserCompState, node: Node, type: Type, parts: CountedPart[], sink: boolean): CountedSource {
+	const inner = sameTypeInner(node, type);
+	const body = bodyOf(skipModifier(type)!);
+	if (inner.kind == NodeKind.ObjectLiteral) {
+		const d = inner.data as ObjectLiteralData;
+		if (d.keys.length == d.properties.length && d.keys.every((key: string): boolean => body.typeNames.indexOf(key) >= 0)) {
+			const given: int32[] = [];
+			for (let i = 0; i < d.keys.length; i += 1) {
+				const k = body.typeNames.indexOf(d.keys[i]);
+				if (storesNothing(body, body.typeChildren[k])) {
+					compileExprForEffect(s, d.properties[i]);
+					given.push(-1);
+				} else {
+					given.push(conformedTo(s, compileExpr(s, d.properties[i]), body.typeChildren[k]));
+				}
+			}
+			const regs: int32[] = [];
+			for (const part of parts) {
+				const at = d.keys.indexOf(part.name);
+				regs.push(at >= 0 ? given[at] : emitZeroValue(s, part.type));
+			}
+			return { regs, owned: true, cell: -1, release: false };
+		}
+	}
+	const held = inner.kind == NodeKind.Identifier ? storedFramePlace(s, inner) : null;
+	if (held != null && isCountedBlock(held.valueType)) {
+		return { regs: parts.map((part: CountedPart): int32 => emitPackedLoad(s, s.layouts, packedField(s, s.layouts, held, part.name))), owned: sink, cell: -1, release: false };
+	}
+	if (inner.kind == NodeKind.MemberExpr && isCountedInline(s, inner)) {
+		const root = inlineRootOf(s, inner)!;
+		const owner = compileFieldOwner(s, root.owner);
+		return { regs: parts.map((part: CountedPart): int32 => emitCountedPartLoad(s, owner, root, part)), owned: sink, cell: -1, release: false };
+	}
+	const cell = compileExpr(s, inner);
+	if (classOfReg(s, cell) != RaiserRegClass.Ref) throw new Error(`internal: a counted struct of ${typeDisplayName(type)} reached the Raiser as a ${regClassLetter(classOfReg(s, cell))} register, which holds no cell`);
+	const regs: int32[] = [];
+	for (const part of parts) {
+		const value = allocFor(s, part.type);
+		emitInst(s, fieldInst(s, inner.nodeType, part.name, RaiserOpcode.LoadField, RaiserOpcode.LoadSlot, value, cell, addConst(s, raiserConstString(part.name))));
+		regs.push(value);
+	}
+	return { regs, owned: false, cell, release: makesFreshCell(s, inner) || sink && heldInCell(s, inner) };
+}
+
+const COUNTED_RAW = 0;
+const COUNTED_COPY = 1;
+const COUNTED_SINK = 2;
+
+// The old strings are released after the new parts are stored, so a source that names the old value is read before it is released.
+function storeCountedParts(s: RaiserCompState, owner: int32, root: InlineAt, parts: CountedPart[], source: CountedSource, mode: int32): void {
+	const counting = mode != COUNTED_RAW;
+	const olds: int32[] = [];
+	if (counting && !source.owned) {
+		for (let i = 0; i < parts.length; i += 1) if (parts[i].text) emitInst(s, raiserABC(RaiserOpcode.RcInc, source.regs[i], 0, 0));
+	}
+	if (counting) {
+		for (const part of parts) if (part.text) olds.push(emitCountedPartLoad(s, owner, root, part));
+	}
+	for (let i = 0; i < parts.length; i += 1) emitCountedPartStore(s, owner, root, parts[i], source.regs[i]);
+	for (const old of olds) emitInst(s, raiserABC(RaiserOpcode.RcDec, old, 0, 0));
+	if (source.release) emitInst(s, raiserABC(RaiserOpcode.RcDec, source.cell, 0, 0));
+}
+
+export function storeInlineCounted(s: RaiserCompState, left: Node, right: Node, mode: int32): void {
+	const root = inlineRootOf(s, left)!;
+	const owner = keepAcross(s, compileFieldOwner(s, root.owner), writesLocals(right));
+	const parts = countedPartsOf(s, left.nodeType!);
+	storeCountedParts(s, owner, root, parts, compileCountedSource(s, right, left.nodeType!, parts, mode == COUNTED_SINK), mode);
+}
+
+export function countedStoreMode(sink: boolean): int32 {
+	return sink ? COUNTED_SINK : COUNTED_COPY;
+}
+
+export function zeroInlineCounted(s: RaiserCompState, owner: int32, root: InlineAt, type: Type, release: boolean): void {
+	const parts = countedPartsOf(s, type);
+	const regs: int32[] = [];
+	for (const part of parts) regs.push(emitZeroValue(s, part.type));
+	storeCountedParts(s, owner, root, parts, { regs, owned: true, cell: -1, release: false }, release ? COUNTED_COPY : COUNTED_RAW);
+}
+
+export function isCountedInlineSlot(s: RaiserCompState, t: Type | null, slot: number): boolean {
+	if (!isInlineSlot(s, t, slot)) return false;
+	const type = declaredFieldType(t!, layoutOf(t)[slot]);
+	return type != null && countedStructOf(s, type) != null;
+}
+
+export function zeroInlineCountedSlot(s: RaiserCompState, cell: int32, t: Type | null, slot: number): void {
+	const name = layoutOf(t)[slot];
+	zeroInlineCounted(s, cell, { name, slot, offset: inlineSlotOffset(s, t, name) }, declaredFieldType(t!, name)!, false);
+}
+
+export function zeroInlineCountedField(s: RaiserCompState, place: Node, release: boolean): void {
+	const root = inlineRootOf(s, place)!;
+	zeroInlineCounted(s, compileFieldOwner(s, root.owner), root, place.nodeType!, release);
+}
+
+export function destroyInlineCounted(s: RaiserCompState, place: Node): void {
+	zeroInlineCountedField(s, place, true);
+}
+
+export function holdInlineCounted(s: RaiserCompState, place: Node): void {
+	const root = inlineRootOf(s, place)!;
+	const owner = compileFieldOwner(s, root.owner);
+	for (const part of countedPartsOf(s, place.nodeType!)) if (part.text) emitInst(s, raiserABC(RaiserOpcode.RcInc, emitCountedPartLoad(s, owner, root, part), 0, 0));
+}
+
+export function inlineCountedToCell(s: RaiserCompState, place: Node, transfer: boolean): int32 {
+	const block = emitAddressToPacked(s, s.layouts, compileInlineAddress(s, place, inlineFieldOffset(s, place)), place.nodeType!);
+	if (!transfer) emitCountedHold(s, s.layouts, block);
+	return emitCountedBlockToCell(s, s.layouts, block);
 }
 
 // A sink into an inline field copies the source's parts out and consumes the source's cell, as a sink into a cell does.
@@ -1302,6 +1483,7 @@ function compileExprRaw(s: RaiserCompState, node: Node): int32 {
 			return vmLayoutOf(s.layouts, field.valueType).kind == MemKind.Block && !isCountedString(field.valueType) ? emitPackedToLegacy(s, s.layouts, field).reg : emitPackedLoad(s, s.layouts, field);
 		}
 		const inlineAt = inlineFieldOffset(s, node);
+		if (inlineAt >= 0 && isCountedInline(s, node)) throw new Error(`internal: the struct field '${d.property}' with string parts is read whole where its owner's cell holds it, by a use that gives it no copy: the analyzer leaves a cell value to its own temporary, at ${node.location.line}:${node.location.column}`);
 		if (inlineAt >= 0) return emitPackedToLegacy(s, s.layouts, emitAddressToPacked(s, s.layouts, compileInlineAddress(s, node, inlineAt), node.nodeType!)).reg;
 		if (addressedMemberOf(s, node) >= 0) return emitPackedToLegacy(s, s.layouts, emitAddressToPacked(s, s.layouts, compileFieldOwner(s, node), node.nodeType!)).reg;
 		if (d.object.nodeType != null && isMaybeType(peelTransparentInstance(d.object.nodeType)) && packedSlotShapeOf(s.layouts, d.object.nodeType) != null) {
@@ -1439,6 +1621,7 @@ function compileExprRaw(s: RaiserCompState, node: Node): int32 {
 		NodeKind.NewExpr => { return compileNewExpr(s, node); },
 		NodeKind.MoveExpr => {
 			const d = node.data as MoveExprData;
+			if (isCountedInline(s, d.moveArg)) return inlineCountedToCell(s, d.moveArg, true);
 			return compileExpr(s, d.moveArg);
 		},
 		NodeKind.OutExpr => { return compileExpr(s, (node.data as OutExprData).outArg); },
@@ -1472,6 +1655,11 @@ function compileExprRaw(s: RaiserCompState, node: Node): int32 {
 		NodeKind.HiddenAddr => {
 			const hd = node.data as HiddenDerefData;
 			if (wordAddressNode(s, node)) return compileStructAddress(s, hd.expr);
+			if (isCountedInline(s, hd.expr)) {
+				const msg = `the address of the struct field '${(hd.expr.data as MemberExprData).property}' with string parts, held in its owner's cell, cannot be taken by the Raiser VM yet`;
+				queueRaiserCompileError(msg, node.location.line, node.location.column);
+				return emitTrapNil(s, msg);
+			}
 			if (!heldByLocation(s, hd.expr.nodeType) || borrowHoldsReference(node.nodeType)) return compileExpr(s, hd.expr);
 			const stored = projectedPlace(hd.expr);
 			if (stored != null && isPlace(s, stored)) return compileAddress(s, stored);
@@ -1809,6 +1997,11 @@ function compileAddress(s: RaiserCompState, place: Node): int32 {
 	} else if (place.kind == NodeKind.MemberExpr) {
 		const d = place.data as MemberExprData;
 		const part = inlinePartOf(s, place);
+		if (part != null && place.nodeType != null && isCountedString(place.nodeType)) {
+			const msg = `the string part '${d.property}' of an inline struct field cannot be passed by reference by the Raiser VM yet`;
+			queueRaiserCompileError(msg, place.location.line, place.location.column);
+			return emitTrapNil(s, msg);
+		}
 		if (part != null) {
 			const address = inlineAddressAt(s, compileFieldOwner(s, part.owner), placeOffset(part.place) as number);
 			emitInst(s, raiserABC(RaiserOpcode.Box, dest, address, (part.place & 15) + 1));
@@ -2279,6 +2472,11 @@ function compileBinaryExpr(s: RaiserCompState, node: Node): int32 {
 		}
 		const stored = cellMaybeStore(s, d.left, d.right);
 		if (stored != null) return emitPackedToLegacy(s, s.layouts, stored).reg;
+		if (isCountedInline(s, d.left)) {
+			if (!forEffect) throw new Error(`internal: the value of an assignment to the struct field '${(d.left.data as MemberExprData).property}' held in its owner's cell with string parts is read, which the Raiser keeps no cell for`);
+			storeInlineCounted(s, d.left, d.right, COUNTED_RAW);
+			return nilRegister(s, RaiserRegClass.Ref);
+		}
 		const inlined = storeInlineField(s, d.left, d.right);
 		if (inlined != null) return emitPackedToLegacy(s, s.layouts, inlined).reg;
 		const assigned = compileValueAssign(s, d.left, d.right);
@@ -3599,6 +3797,10 @@ export function compileExprForEffect(s: RaiserCompState, node: Node): void {
 			return;
 		}
 		if (cellMaybeStore(s, d.left, d.right) != null) return;
+		if (isCountedInline(s, d.left)) {
+			storeInlineCounted(s, d.left, d.right, COUNTED_RAW);
+			return;
+		}
 		if (storeInlineField(s, d.left, d.right) != null) return;
 	}
 	if (packedSlotShapeOf(s.layouts, node.nodeType) != null) { compilePackedExpr(s, node, node.nodeType!); return; }
@@ -3720,6 +3922,12 @@ function compileObjectLiteral(s: RaiserCompState, node: Node): int32 {
 		if (inlineAt >= 0) {
 			const laid = declaredFieldType(literalType, d.keys[i]);
 			if (laid == null) throw new Error(`internal: inline field '${d.keys[i]}' of ${typeDisplayName(literalType!)} has no declared type`);
+			if (countedStructOf(s, laid) != null) {
+				const parts = countedPartsOf(s, laid);
+				const given = compileCountedSource(s, d.properties[i], laid, parts, true);
+				storeCountedParts(s, dest, { name: d.keys[i], slot: layoutOf(literalType).indexOf(d.keys[i]), offset: inlineAt }, parts, given, given.owned ? COUNTED_RAW : COUNTED_SINK);
+				continue;
+			}
 			const source = compilePackedExpr(s, d.properties[i], laid);
 			emitPackedToAddress(s, s.layouts, emitCellAddress(s, dest, inlineAt), source);
 			continue;
@@ -3729,7 +3937,11 @@ function compileObjectLiteral(s: RaiserCompState, node: Node): int32 {
 		const nameIdx = addConst(s, raiserConstString(d.keys[i]));
 		emitInst(s, fieldInst(s, literalType, d.keys[i], RaiserOpcode.StoreField, RaiserOpcode.StoreSlot, dest, nameIdx, valReg));
 	}
-	if (d.keys.length == d.properties.length) emitOmittedFieldZeros(s, dest, literalType, d.keys);
+	if (d.keys.length == d.properties.length) {
+		emitOmittedFieldZeros(s, dest, literalType, d.keys);
+		const names = layoutOf(literalType);
+		for (let i = 0; i < names.length; i += 1) if (!d.keys.includes(names[i]) && isCountedInlineSlot(s, literalType, i)) zeroInlineCountedSlot(s, dest, literalType, i);
+	}
 
 	return dest;
 }

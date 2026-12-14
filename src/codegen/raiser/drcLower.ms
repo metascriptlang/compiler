@@ -10,7 +10,7 @@ import { makeCall, makeTypedIdentResolved } from "../../transform/util";
 import { raiserFlatCellUnion, raiserBareUnion, raiserStructSlotUnion, raiserPackedEligible } from "../../analyzer/classify";
 import { isUnionSlotLocation } from "../../analyzer/alias";
 import { userHookOf, maybePayloadRunsCopyHook, sinkRunsUserOnMove } from "../../transform/lowering/destructorLifting";
-import { refuseUnboundIdentifier, storedFramePlace, copyPackedExpr, movePackedExpr, compileExpr, compileIndex, isAddressIdentifier, storeStructAt, pointerDerefOf, compileAddressOperand, inlineFieldOffset, compileInlineAddress, storeInlineField, releaseSunkCell, addressedMemberOf } from "./expressions";
+import { refuseUnboundIdentifier, storedFramePlace, copyPackedExpr, movePackedExpr, compileExpr, compileIndex, isAddressIdentifier, storeStructAt, pointerDerefOf, compileAddressOperand, inlineFieldOffset, compileInlineAddress, storeInlineField, releaseSunkCell, addressedMemberOf, storeInlinePart, isCountedInline, storeInlineCounted, countedStoreMode, zeroInlineCountedField, destroyInlineCounted, holdInlineCounted, inlineCountedToCell } from "./expressions";
 import { allocPackedValue, emitPackedCopy, isCountedBlock, emitReleaseCounted, emitPackedToAddress, emitAddressToPacked, emitPackedToLegacy } from "./packedValues";
 import { allocFor, fieldInst, aggregateAssignPlan, isUnionCell, emitValueCopy, emitZeroValue, nullIsZeroValue, emitCellSwap, isInPlaceCell, isNilBranch, emitZeroNilElements, addressedStructOf, slotUncountedOf, slotCyclicOf, isInlineSlot, regClassOf } from "./valueCopy";
 import {
@@ -62,6 +62,7 @@ function emitPlaceStore(s: RaiserCompState, name: string, place: Node, value: in
 		refuseUnboundIdentifier(s, place);
 		return;
 	} else if (place.kind == NodeKind.MemberExpr) {
+		if (storeInlinePart(s, place, value)) return;
 		const d = place.data as MemberExprData;
 		const objReg = compileExpr(s, d.object);
 		const nameIdx = addConst(s, raiserConstString(d.property));
@@ -671,9 +672,33 @@ function compileAddressOwnership(s: RaiserCompState, d: CallExprData, row: numbe
 
 // An ownership call on a struct of scalars that sits in a class cell: its parts are stored at the field's address, a move or destroy
 // leaves the value as a plain-data struct stays, and a source held there is copied into a new cell for a destination that is a cell.
+function isSinkRow(d: CallExprData, row: number): boolean {
+	return row == ROW_SINK || isLiftedCellSink(d) || isPackedValueOp(d, AttachedOp.AttachedSink);
+}
+
+function compileCountedInlineOwnership(s: RaiserCompState, d: CallExprData, row: number, target: Node): boolean {
+	if (!isFrameOwnershipCall(d)) return false;
+	if (isPairRow(s, d, row)) {
+		storeInlineCounted(s, target, placeOf(d.arguments[1]), countedStoreMode(isSinkRow(d, row)));
+		return true;
+	}
+	if (isClearRow(d, row)) {
+		if (isCellHook(d, SymbolFlag.DestroyOp) || isPackedValueOp(d, AttachedOp.AttachedDestructor)) destroyInlineCounted(s, target);
+		else zeroInlineCountedField(s, target, false);
+		return true;
+	}
+	if (row == ROW_COPY_VALUE && d.arguments.length == 1) {
+		holdInlineCounted(s, target);
+		return true;
+	}
+	if (row == ROW_TRACE) return true;
+	throw new Error(`internal: the ownership call '${d.callee.resolvedSym != null ? d.callee.resolvedSym.name : ""}' reached a struct with string parts held in its owner's cell, which admits its sink, copy, destroy, wasMoved and count`);
+}
+
 function compileInlineFieldOwnership(s: RaiserCompState, d: CallExprData, row: number): boolean {
 	const target = placeOf(d.arguments[0]);
 	if (inlineFieldOffset(s, target) >= 0) {
+		if (isCountedInline(s, target)) return compileCountedInlineOwnership(s, d, row, target);
 		if (isPairRow(s, d, row)) {
 			const value = placeOf(d.arguments[1]);
 			storeInlineField(s, target, value);
@@ -687,7 +712,7 @@ function compileInlineFieldOwnership(s: RaiserCompState, d: CallExprData, row: n
 	const source = placeOf(d.arguments[1]);
 	const at = inlineFieldOffset(s, source);
 	if (at < 0) return false;
-	const fresh = emitPackedToLegacy(s, s.layouts, emitAddressToPacked(s, s.layouts, compileInlineAddress(s, source, at), skipModifier(source.nodeType)!)).reg;
+	const fresh = isCountedInline(s, source) ? inlineCountedToCell(s, source, isSinkRow(d, row)) : emitPackedToLegacy(s, s.layouts, emitAddressToPacked(s, s.layouts, compileInlineAddress(s, source, at), skipModifier(source.nodeType)!)).reg;
 	emitStoreInto(s, d.callee.resolvedSym != null ? d.callee.resolvedSym.name : "", d.arguments[0], fresh);
 	return true;
 }

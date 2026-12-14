@@ -36,7 +36,7 @@ import {
 import { linkExternsToExports } from "./exportLink";
 import { compileStmt, compileBodyReleasingOnRaise, threadConstantTests, dropDeadConstantLoads, swapLoopWrites, projectLoopWrites } from "./statements";
 import { bodyIsErrorBlind } from "../../checker/raises";
-import { compilePackedExpr, compileExpr, staticCalleeIndex, emitsRoutine, classTypeOperand, compileHostForward, runtimeHostName, noteHostSignature, wordAddressNode } from "./expressions";
+import { compilePackedExpr, compileExpr, staticCalleeIndex, emitsRoutine, classTypeOperand, compileHostForward, runtimeHostName, noteHostSignature, wordAddressNode, isCountedInlineSlot, zeroInlineCountedSlot, isCountedInline } from "./expressions";
 import { createLegacyEntry, locationResult } from "./packedCalls";
 import { packedSlotShapeOf, countedSlotShapeOf } from "./valueCopy";
 import { createVmLayouts } from "./layout";
@@ -343,6 +343,7 @@ function admitsCountedUse(id: Node, up: Node[], scan: CountedScan): boolean {
 		if (hook == 3) {
 			if (call.arguments[0] == parent && isParam(scan, id)) return false;
 			const other = unwrapAddr(call.arguments[call.arguments[0] == parent ? 1 : 0]);
+			if (call.arguments[0] == parent && other.kind == NodeKind.MemberExpr && isCountedInline(scan.s, other)) return true;
 			return other.kind == NodeKind.Identifier && other.resolvedSym != null && candidates.has(other.resolvedSym);
 		}
 		if (call.arguments[0] == parent) {
@@ -489,7 +490,9 @@ function storeZeroFields(s: RaiserCompState, thisReg: int32, thisType: Type | nu
 	for (let ci = 0; ci < classBody.length; ci += 1) {
 		if (classBody[ci].kind == NodeKind.PropertyDecl) {
 			const pd = classBody[ci].data as PropertyDeclData;
-			if (pd.propIsStatic || isInlineSlot(s, thisType, layoutOf(thisType).indexOf(pd.propName)) || fresh && zeroedByNewObject(s, thisType, pd.propName, classBody[ci].nodeType)) continue;
+			const slot = layoutOf(thisType).indexOf(pd.propName);
+			if (!pd.propIsStatic && isCountedInlineSlot(s, thisType, slot)) zeroInlineCountedSlot(s, thisReg, thisType, slot);
+			if (pd.propIsStatic || isInlineSlot(s, thisType, slot) || fresh && zeroedByNewObject(s, thisType, pd.propName, classBody[ci].nodeType)) continue;
 			const fieldReg = emitZeroValue(s, classBody[ci].nodeType);
 			const nameIdx = addConst(s, raiserConstString(pd.propName));
 			emitInst(s, fieldInst(s, thisType, pd.propName, RaiserOpcode.StoreField, RaiserOpcode.StoreSlot, thisReg, nameIdx, fieldReg));
