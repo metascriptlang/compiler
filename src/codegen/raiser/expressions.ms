@@ -1102,7 +1102,7 @@ function compilePackedExprRaw(s: RaiserCompState, node: Node, valueType: Type): 
 	if (addressedMemberOf(s, node) >= 0 && typeKey(skipModifier(node.nodeType)!) == typeKey(valueType)) return emitAddressToPacked(s, s.layouts, compileFieldOwner(s, node), valueType);
 	if (node.kind == NodeKind.HiddenDeref && addressedStructOf(s, node.nodeType) != null && typeKey(node.nodeType!) == typeKey(valueType)) {
 		const inner = (node.data as HiddenDerefData).expr;
-		if (isAddressIdentifier(s, inner) || addressedRefTo(s, inner.nodeType) != null) return emitAddressToPacked(s, s.layouts, compileExpr(s, inner), valueType);
+		if (isAddressValue(s, inner)) return emitAddressToPacked(s, s.layouts, compileExpr(s, inner), valueType);
 	}
 	const value = compileExprRaw(s, node);
 	const result = emitTypedCellToPacked(s, s.layouts, { reg: value, valueType, shape: { words: 1, block: false } });
@@ -1218,7 +1218,7 @@ function holdsAddress(s: RaiserCompState, node: Node): boolean {
 	if (pointerDerefOf(s, node) != null || isAddressIdentifier(s, node)) return true;
 	if (node.kind == NodeKind.HiddenDeref) {
 		const inner = (node.data as HiddenDerefData).expr;
-		return addressedStructOf(s, node.nodeType) != null && (isAddressIdentifier(s, inner) || addressedRefTo(s, inner.nodeType) != null);
+		return addressedStructOf(s, node.nodeType) != null && (isAddressValue(s, inner));
 	}
 	return addressedMemberOf(s, node) >= 0;
 }
@@ -1777,7 +1777,7 @@ function isAddressTarget(s: RaiserCompState, left: Node): boolean {
 	if (pointerDerefOf(s, left) != null || addressedMemberOf(s, left) >= 0) return true;
 	if (left.kind != NodeKind.HiddenDeref || addressedStructOf(s, left.nodeType) == null) return false;
 	const inner = (left.data as HiddenDerefData).expr;
-	return isAddressIdentifier(s, inner) || addressedRefTo(s, inner.nodeType) != null;
+	return isAddressValue(s, inner);
 }
 
 // A whole struct written through its address: the right side is built first, then stored part by part.
@@ -1883,6 +1883,14 @@ function releaseCells(s: RaiserCompState, regs: int32[]): void {
 	}
 }
 
+// The expression holds an address: a by-address parameter or local, a value of a by-address type, or a call whose routine returns one.
+export function isAddressValue(s: RaiserCompState, node: Node): boolean {
+	if (isAddressIdentifier(s, node) || addressedRefTo(s, node.nodeType) != null) return true;
+	if (node.kind != NodeKind.CallExpr) return false;
+	const fn = skipModifier((node.data as CallExprData).callee.nodeType);
+	return fn != null && fn.kind == TypeKind.Function && addressedRefTo(s, fn.typeReturn) != null;
+}
+
 export function isAddressIdentifier(s: RaiserCompState, node: Node): boolean {
 	const sym = node.kind == NodeKind.Identifier ? node.resolvedSym : null;
 	if (sym == null) return false;
@@ -1900,7 +1908,7 @@ function compileStructAddress(s: RaiserCompState, place: Node): int32 {
 	if (addressedMemberOf(s, place) >= 0) return compileFieldOwner(s, place);
 	if (place.kind == NodeKind.HiddenDeref) {
 		const inner = (place.data as HiddenDerefData).expr;
-		if (addressedRefTo(s, inner.nodeType) != null || isAddressIdentifier(s, inner)) return compileExpr(s, inner);
+		if (isAddressValue(s, inner)) return compileExpr(s, inner);
 	}
 	if (addressedRefTo(s, place.nodeType) != null) return compileExpr(s, place);
 	const frame = storedFramePlace(s, place);
@@ -1969,7 +1977,7 @@ export function compileFieldOwner(s: RaiserCompState, object: Node): int32 {
 	if (dereferenced != null) return compileAddressOperand(s, dereferenced);
 	if (object.kind == NodeKind.HiddenDeref && addressedStructOf(s, object.nodeType) != null) {
 		const inner = (object.data as HiddenDerefData).expr;
-		if (isAddressIdentifier(s, inner) || addressedRefTo(s, inner.nodeType) != null) return compileExpr(s, inner);
+		if (isAddressValue(s, inner)) return compileExpr(s, inner);
 	}
 	return compileExpr(s, object);
 }

@@ -77,7 +77,7 @@ export function raiserCountedBlockEligible(t: Type | null): boolean {
 }
 
 export function raiserCellFieldCounted(node: Node | null): boolean {
-	if (node != null && node.kind == NodeKind.HiddenDeref && raiserCountedBlockEligible(node.nodeType)) return true;
+	if (node != null && node.kind == NodeKind.HiddenDeref && raiserCountedBlockEligible(skipModifier(node.nodeType))) return true;
 	if (node == null || node.kind != NodeKind.MemberExpr || !raiserCountedBlockEligible(node.nodeType)) return false;
 	const object = (node.data as MemberExprData).object;
 	if (object.kind == NodeKind.HiddenDeref) return true;
@@ -85,7 +85,7 @@ export function raiserCellFieldCounted(node: Node | null): boolean {
 	return owner != null && owner.kind == TypeKind.Ref;
 }
 
-function packedHasUserHook(t: Type): boolean {
+export function packedHasUserHook(t: Type): boolean {
 	if (declaresUserHook(t)) return true;
 	for (const op of t.attachedOps) {
 		if (op != null && !hasFlag(op, SymbolFlag.GeneratedOp)) return true;

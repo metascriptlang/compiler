@@ -10,7 +10,7 @@ import { makeCall, makeTypedIdentResolved } from "../../transform/util";
 import { raiserFlatCellUnion, raiserBareUnion, raiserStructSlotUnion, raiserPackedEligible } from "../../analyzer/classify";
 import { isUnionSlotLocation } from "../../analyzer/alias";
 import { userHookOf, maybePayloadRunsCopyHook, sinkRunsUserOnMove } from "../../transform/lowering/destructorLifting";
-import { refuseUnboundIdentifier, storedFramePlace, copyPackedExpr, movePackedExpr, compileExpr, compileIndex, isAddressIdentifier, storeStructAt, pointerDerefOf, compileAddressOperand, inlineFieldOffset, compileInlineAddress, compileFieldOwner, storeInlineField, releaseSunkCell, addressedMemberOf, storeInlinePart, isCountedInline, storeInlineCounted, countedStoreMode, zeroInlineCountedField, destroyInlineCounted, holdInlineCounted, inlineCountedToCell, storeCountedAt, zeroCountedAt, holdCountedAt, addressCountedToCell } from "./expressions";
+import { refuseUnboundIdentifier, storedFramePlace, copyPackedExpr, movePackedExpr, compileExpr, compileIndex, isAddressIdentifier, isAddressValue, storeStructAt, pointerDerefOf, compileAddressOperand, inlineFieldOffset, compileInlineAddress, compileFieldOwner, storeInlineField, releaseSunkCell, addressedMemberOf, storeInlinePart, isCountedInline, storeInlineCounted, countedStoreMode, zeroInlineCountedField, destroyInlineCounted, holdInlineCounted, inlineCountedToCell, storeCountedAt, zeroCountedAt, holdCountedAt, addressCountedToCell } from "./expressions";
 import { allocPackedValue, emitPackedCopy, isCountedBlock, emitReleaseCounted, emitPackedToAddress, emitAddressToPacked, emitPackedToLegacy } from "./packedValues";
 import { allocFor, fieldInst, aggregateAssignPlan, isUnionCell, emitValueCopy, emitZeroValue, nullIsZeroValue, emitCellSwap, isInPlaceCell, isNilBranch, emitZeroNilElements, addressedStructOf, slotUncountedOf, slotCyclicOf, isInlineSlot, regClassOf, countedStructOf } from "./valueCopy";
 import {
@@ -628,7 +628,7 @@ function addressOperand(s: RaiserCompState, arg: Node): Node | null {
 	if (dereferenced != null) return dereferenced;
 	if (place.kind == NodeKind.HiddenDeref) {
 		const inner = (place.data as HiddenDerefData).expr;
-		return isAddressIdentifier(s, inner) ? inner : null;
+		return isAddressValue(s, inner) ? inner : null;
 	}
 	return isAddressIdentifier(s, place) ? place : null;
 }

@@ -903,12 +903,12 @@ test "a chunk keeps the extent and the string handles of an inline field and ref
 	assert back.placement.extents[0] == 0 && back.placement.extents[1] == 24 && back.placement.offsets[1] == 8 && back.placement.mems[1] == MemKind.Block;
 	assert back.placement.held.length == 2 && back.placement.held[0] == 8 && back.placement.held[1] == 16;
 	const old = new ChunkWriter();
-	putText(old, "RCK9");
+	putText(old, "RCK10");
 	let message = "";
 	try {
 		readChunk(new ChunkReader(old.bytes, 0, old.bytes.length as int32));
 	} catch (e) {
 		message = (e as Error).message;
 	}
-	assert message.includes("no RCK10 chunk"), message;
+	assert message.includes("no RCK11 chunk"), message;
 }
