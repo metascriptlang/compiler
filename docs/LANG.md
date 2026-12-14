@@ -994,7 +994,11 @@ below were measured 2026-11-30 on rtx on a candidate of main `11ec9fe2007`):
   module-level or captured value array (`Vec`, or a struct holding one): `v = [7, 8]` freed the payload under
   the `ref` on C (ASan heap-use-after-free, installed e3c1f01c8c6e) while JS wrote the live array. A shared
   `int32[]` replaced by name stays accepted and prints `7 8` on C, JS and ASan (corpus
-  `refElementOfASharedArrayTheCalleeReplaces`);
+  `refElementOfASharedArrayTheCalleeReplaces`). A `Borrow<T>` argument is refused the same way, including one a call
+  returns (`g(pick(xs), xs)`): `cannot pass 'a[…]' as a Borrow to 'byBorrow': it is an element of an array 'byBorrow'
+  can reach another way and may resize or replace, which moves or frees the element — pass a copy, or read it before
+  the call`. Before the rule, measured 2026-12-14 on msc e39968c61fc8, C read the freed element
+  (`-7046029258708816875` for `7`) while the Raiser and JS printed `7`; refused on all three since (handoff `refExclusive`);
 - a `Vec` passed by value beside a `ref` into it: `vv(v, v)` with `vv(v: Vec<int32>, ref w: Vec<int32>)` is
   `cannot pass 'v' by value beside 'v', which 'vv' takes by 'ref': the array is read in place, … — copy it
   into a local before the call`. Before the rule C and the Raiser printed `301` and JS `409`.
