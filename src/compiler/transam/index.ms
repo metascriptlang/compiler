@@ -16,7 +16,7 @@ import { TaAbsentProbes, createAbsentProbes, enterCheckProbes, leaveCheckProbes,
 import { ResolverConfig, createDefaultConfig, resolveImportWithConfig, Backend, backendName } from "../../module/resolver";
 import { parseAsBuildOf, getParserDefines, setParserDefines } from "../../parser/context";
 import { CheckerContext, CheckerError, CancelCtx, createContext, createContextWithCache, nextDisamb, extensionsOf, isCancelled } from "../../checker/context";
-import { lookupLocal, lookupSymbol, defineSymbolAs, builtinKindName, openScope, ScopeKind } from "../../checker/symbol";
+import { lookupLocal, lookupSymbol, defineSymbolAs, builtinKindName, openScope, ScopeKind, forgetImmutableModuleConst, markImmutableModuleConst } from "../../checker/symbol";
 import { intrinsicBuiltins } from "../../checker/decoratorHelpers";
 import {
 	TaQueryKey, TaQueryKind, TaQueryState, TaDurability,
@@ -114,6 +114,9 @@ export function dbSetResolverConfig(db: TransAmDb, config: ResolverConfig): void
 
 export function dbBindGraph(db: TransAmDb, graph: ModuleGraph): void {
 	db.graph = graph;
+	for (const consts of db.constsImmutable.values()) {
+		for (const sym of consts) forgetImmutableModuleConst(sym);
+	}
 	graph.dispatchRegistry = db.dispatchRegistry;
 	const fDispatch = flowStart();
 	scopeDispatchToProgram(db.dispatchRegistry, graph.loadOrder);
@@ -214,6 +217,7 @@ export class TransAmDb {
 	editorDependents: TaEditorDependents;
 	lexAhead: TaLexAhead;
 	constsJudged: HashMap<int32, Node>;        // fileId → the checked program its const verdicts were judged on
+	constsImmutable: HashMap<int32, Symbol[]>; // fileId → its consts that judgment found immutable
 }
 
 // The modules whose import closure holds a file open in the editor, at a revision: each surface edit collects them again.
@@ -297,6 +301,7 @@ export function createTransAmDb(kept: boolean = true): TransAmDb {
 		editorDependents: { revision: -1, ids: new HashSet<int32>() },
 		lexAhead: createLexAhead(),
 		constsJudged: new HashMap<int32, Node>(),
+		constsImmutable: new HashMap<int32, Symbol[]>(),
 	};
 }
 
@@ -2075,17 +2080,21 @@ function recordVerdictReads(db: TransAmDb, paths: HashSet<string>, judging: int3
 	}
 }
 
-export function dbJudgeConsts(db: TransAmDb, filePath: string, program: Node, judge: () => string, keep: boolean): void {
+export function dbJudgeConsts(db: TransAmDb, filePath: string, program: Node, judge: () => string, keep: boolean, immutable: () => Symbol[]): void {
 	const fileId = getFileId(db.fileInput, filePath);
 	if (fileId < 0) throw new Error(`internal: the consts of ${filePath} are judged with no file in the db`);
 	const key = createQueryKey(TaQueryKind.Consts, fileId);
 	if (!keep) {
 		db.constsJudged.delete(fileId);
+		db.constsImmutable.delete(fileId);
 		judge();
 		return;
 	}
 	prepareDispatch(db.dispatch, db.cache, db.fileInput, db.depStack, db.revision.value);
-	if (db.constsJudged.get(fileId) == program && dbMarkGreen(db, key)) return;
+	if (db.constsJudged.get(fileId) == program && dbMarkGreen(db, key)) {
+		for (const sym of db.constsImmutable.get(fileId) ?? []) markImmutableModuleConst(sym);
+		return;
+	}
 	pushFrame(db.depStack, key);
 	recordDurability(db.depStack, getFileDurability(db.fileInput, fileId));
 	const bodyReads = new HashSet<string>();
@@ -2120,6 +2129,7 @@ export function dbJudgeConsts(db: TransAmDb, filePath: string, program: Node, ju
 	const changedAt = outputChangedAt(db.outputs, db.cache, key, output, [], db.revision.value);
 	executeQueryWith(db.cache, db.fileInput, db.depStack, key, db.revision.value, changedAt, true);
 	db.constsJudged.set(fileId, program);
+	db.constsImmutable.set(fileId, immutable());
 }
 
 export function dbStoreLowered(db: TransAmDb, filePath: string, lowered: Node): void {

@@ -21,7 +21,7 @@ import { TargetInfo, hostTargetInfo, hasAsgnFlag, isPlainFunctionPointer, typeDi
 import { findAllExtensionsByNameProfile } from "./context";
 import { checkCallExprProfile } from "./callResolve";
 import { instantiateProfile, instantiateTimings, lookupModuleCtx, lookupModuleProgram, resetInstantiationState } from "./instantiate";
-import { CheckedModuleUnit, judgeGraphModuleConsts } from "./effects";
+import { CheckedModuleUnit, immutableModuleConsts, judgeGraphModuleConsts } from "./effects";
 import { createVmOnlyPass, vmOnlyModuleChecked, vmOnlyFinish, KeptReferences } from "./vmOnly";
 import { KeptRuntimeUse } from "./importElision";
 import { createTransAmDb, dbSetResolverConfig, dbBindGraph, dbTypeCheck, dbCheckRecord, dbCheckCurrent, TransAmDb } from "../compiler/transam/index";
@@ -343,7 +343,7 @@ export function checkModuleGraph(graph: ModuleGraph, stdPath: string, backendExt
 		console.log(`    getProperty: n=${gp[0]} | findVariantByFieldName: n=${fvb[0]} | findAllExtByName: n=${fae[0]}`);
 	}
 	const _tj0 = performance.now();
-	judgeGraphModuleConsts(graph, checkedUnits(graph), session != null && session.keep ? (u: CheckedModuleUnit, judge: () => string, keep: boolean): void => dbJudgeConsts(db, u.path, u.program, judge, keep) : null);
+	judgeGraphModuleConsts(graph, checkedUnits(graph), session != null && session.keep ? (u: CheckedModuleUnit, judge: () => string, keep: boolean): void => dbJudgeConsts(db, u.path, u.program, judge, keep, (): Symbol[] => immutableModuleConsts(u)) : null);
 	flowAddMs("check.consts", performance.now() - _tj0);
 	const _tr0 = performance.now();
 	refuseWrittenSharedTypes();

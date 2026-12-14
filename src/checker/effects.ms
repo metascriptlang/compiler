@@ -319,6 +319,10 @@ export function judgedImmutableModuleConst(sym: Symbol): boolean {
 	return immutable;
 }
 
+export function immutableModuleConsts(u: CheckedModuleUnit): Symbol[] {
+	return moduleConstsOf(u).filter((sym: Symbol): boolean => isFlaggedImmutableModuleConst(sym));
+}
+
 export function moduleConstVerdicts(u: CheckedModuleUnit, into: HashMap<string, string>): void {
 	for (const sym of moduleConstsOf(u)) into.set(lowerSymKey(sym), isFlaggedImmutableModuleConst(sym) ? "1" : "0");
 }
