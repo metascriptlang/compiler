@@ -1121,6 +1121,10 @@ function compileStoreChecks(): void {
 	const placed = `${dir}/out/placed`;
 	run(dir, ["build", "--colors=off", "-Dentry=b.ms", "placed"]);
 	record("installArtifact copies the stored output to the prefix under the install's name", "same|b|a", `${same(placed, second)}|${ranBy(placed)}|${ranBy(installed)}`);
+	const store = `${dir}/sharedStore`;
+	const both = execFileCapture("sh", ["-c", `"$0" build ran --colors=off -Dentry=a.ms --global-cache-dir="$1" > one.log 2>&1 & "$0" build ran --colors=off -Dentry=a.ms --global-cache-dir="$1" > two.log 2>&1 & wait`, compiler, store], dir);
+	const reusedBy = ["one.log", "two.log"].filter((log: string): boolean => (try readFile(`${dir}/${log}`) catch "").split("\n").some((line: string): boolean => line.startsWith("reused: ") && line.substring(8).split(", ").includes("app")));
+	record("two builders of one compile node at once compile it once and the other reuses it", "1", both.ok ? `${reusedBy.length}` : `sh failed: ${both.error.output}${both.error.errorOutput}`);
 }
 
 function testArtifactChecks(): void {
