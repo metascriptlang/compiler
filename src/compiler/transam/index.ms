@@ -16,7 +16,7 @@ import { TaAbsentProbes, createAbsentProbes, enterCheckProbes, leaveCheckProbes,
 import { ResolverConfig, createDefaultConfig, resolveImportWithConfig, Backend, backendName } from "../../module/resolver";
 import { parseAsBuildOf, getParserDefines, setParserDefines } from "../../parser/context";
 import { CheckerContext, CheckerError, CancelCtx, createContext, createContextWithCache, nextDisamb, extensionsOf, isCancelled } from "../../checker/context";
-import { CheckSession } from "../../checker/orchestrator";
+import type { CheckSession } from "../../checker/orchestrator";
 import { lookupLocal, lookupSymbol, defineSymbolAs, builtinKindName, openScope, ScopeKind, forgetImmutableModuleConst, markImmutableModuleConst } from "../../checker/symbol";
 import { intrinsicBuiltins } from "../../checker/decoratorHelpers";
 import {

@@ -12,7 +12,7 @@ import { InitTracker, createInitTracker } from "./initTracker";
 import { AffineTracker, createAffineTracker } from "./spawnAffinity";
 import { mangle } from "../codegen/c/names";
 import { lowerReadsOn, recordLowerRead, lowerSymKey } from "../compiler/transam/lowerReads";
-import { CheckSession } from "./orchestrator";
+import type { CheckSession } from "./orchestrator";
 
 // ===== Export Registry (cross-module type propagation) =====
 // Lives only during checkModuleGraph execution — NOT on Module/ModuleGraph (DRC constraint).
