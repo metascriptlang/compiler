@@ -21,6 +21,12 @@ const UNOWNED_BIT: int64 = 2048;
 const SHIFT_SHIFT: int64 = 8;
 const DYN_SHIFT: int64 = 4;
 
+// A block array holds structs inline: every element is `stride` bytes of the struct's C layout, addressed by
+// the element's index times the stride. Its class code is BLOCK_CLASS, which no register has, so no typed
+// load, store or push of the register classes can reach it; the stride sits above the other meta fields.
+export const BLOCK_CLASS: int64 = 5;
+const STRIDE_SHIFT: int64 = 16;
+
 function widthShift(width: ElemWidth): int64 {
 	return match (width) {
 		ElemWidth.Wide => 3,
@@ -39,6 +45,36 @@ export function seqNew(mem: VmMemory, cls: RaiserRegClass, width: ElemWidth, cyc
 	return cell;
 }
 
+// A block array of `stride`-byte elements; the elements are zero-initialised memory the caller writes through addresses.
+export function seqNewBlock(mem: VmMemory, stride: int64, rc: int64): int64 {
+	if (stride <= 0) throw new Error(`internal: a block array of ${stride}-byte elements`);
+	const cell = newCell(mem, SEQ_CELL_SIZE, 8, SEQ_TYPE_INDEX, true);
+	setCellRc(cell, rc);
+	setCellRootIdx(cell, 0);
+	st64(cell + 16, BLOCK_CLASS | (stride << STRIDE_SHIFT));
+	return cell;
+}
+
+@inline
+export function seqIsBlock(c: int64): boolean {
+	return (ld64(c + 16) & CLASS_MASK) == BLOCK_CLASS;
+}
+
+export function seqStride(c: int64): int64 {
+	return ld64(c + 16) >> STRIDE_SHIFT;
+}
+
+// The bytes `n` elements take: `n` times the stride of a block array, otherwise `n` shifted by the element width.
+@inline
+function bytesOf(meta: int64, n: int64): int64 {
+	return (meta & CLASS_MASK) == BLOCK_CLASS ? n * (meta >> STRIDE_SHIFT) : n << ((meta >> SHIFT_SHIFT) & 7);
+}
+
+// The address of element `i` of a block array; the index is the caller's to have checked.
+export function seqElemAddr(c: int64, i: int64): int64 {
+	return ld64(c + 8) + PAYLOAD_DATA + i * seqStride(c);
+}
+
 @inline
 export function seqLen(c: int64): number {
 	return ld64(c) as number;
@@ -46,7 +82,8 @@ export function seqLen(c: int64): number {
 
 @inline
 export function seqClass(c: int64): RaiserRegClass {
-	return (ld64(c + 16) & CLASS_MASK) as RaiserRegClass;
+	const code = ld64(c + 16) & CLASS_MASK;
+	return code == BLOCK_CLASS ? RaiserRegClass.Word : code as RaiserRegClass;
 }
 
 // Never null: C's memcpy and the hash kernels take a null source as undefined even for zero bytes.
@@ -175,12 +212,12 @@ function reserve(mem: VmMemory, c: int64, newLen: int64): void {
 	const p = ld64(c + 8);
 	const cap = p == 0 ? 0 : ld64(p);
 	if (newLen <= cap) return;
-	const shift = (ld64(c + 16) >> SHIFT_SHIFT) & 7;
+	const meta = ld64(c + 16);
 	const grown = Math.max(Math.max(newLen, MIN_CAP), cap * 3 / 2);
-	const fresh = heapAllocUninit(mem, PAYLOAD_DATA + (grown << shift));
+	const fresh = heapAllocUninit(mem, PAYLOAD_DATA + bytesOf(meta, grown));
 	st64(fresh, grown);
 	if (p != 0) {
-		copyBytes(fresh + PAYLOAD_DATA, p + PAYLOAD_DATA, ld64(c) << shift);
+		copyBytes(fresh + PAYLOAD_DATA, p + PAYLOAD_DATA, bytesOf(meta, ld64(c)));
 		heapDealloc(mem, p);
 	}
 	st64(c + 8, fresh);
@@ -205,10 +242,8 @@ export function seqSetLen(mem: VmMemory, c: int64, n: int64): void {
 	const len = ld64(c);
 	if (n > len) {
 		reserve(mem, c, n);
-		const shift = (ld64(c + 16) >> SHIFT_SHIFT) & 7;
-		const at = ld64(c + 8) + PAYLOAD_DATA + (len << shift);
-		const bytes = (n - len) << shift;
-		zeroRange(at, bytes);
+		const meta = ld64(c + 16);
+		zeroRange(ld64(c + 8) + PAYLOAD_DATA + bytesOf(meta, len), bytesOf(meta, n - len));
 	}
 	st64(c, n);
 }
@@ -220,13 +255,27 @@ export function seqSetLenUnfilled(mem: VmMemory, c: int64, n: int64): void {
 
 export function seqRemove(c: int64, start: number, count: number): void {
 	const len = ld64(c);
-	const shift = (ld64(c + 16) >> SHIFT_SHIFT) & 7;
+	const meta = ld64(c + 16);
 	const data = ld64(c + 8) + PAYLOAD_DATA;
-	copyBytes(data + ((start as int64) << shift), data + (((start + count) as int64) << shift), (len - ((start + count) as int64)) << shift);
+	copyBytes(data + bytesOf(meta, start as int64), data + bytesOf(meta, (start + count) as int64), bytesOf(meta, len - ((start + count) as int64)));
 	st64(c, len - (count as int64));
 }
 
+// Opens a zeroed element of a block array at `index` (the length appends) and gives its address.
+export function seqOpen(mem: VmMemory, c: int64, index: number): int64 {
+	const len = ld64(c);
+	reserve(mem, c, len + 1);
+	const meta = ld64(c + 16);
+	const data = ld64(c + 8) + PAYLOAD_DATA;
+	copyBytes(data + bytesOf(meta, (index + 1) as int64), data + bytesOf(meta, index as int64), bytesOf(meta, len - (index as int64)));
+	st64(c, len + 1);
+	const at = data + bytesOf(meta, index as int64);
+	zeroRange(at, bytesOf(meta, 1));
+	return at;
+}
+
 export function seqInsert(mem: VmMemory, c: int64, index: number, v: int64): void {
+	if (seqIsBlock(c)) throw new Error("internal: a block array takes an element through seqOpen");
 	const len = ld64(c);
 	reserve(mem, c, len + 1);
 	const shift = (ld64(c + 16) >> SHIFT_SHIFT) & 7;
@@ -246,6 +295,21 @@ export function seqInsertDyn(mem: VmMemory, c: int64, index: number, kind: int64
 }
 
 export function seqReverse(c: int64): void {
+	if (seqIsBlock(c)) {
+		const stride = seqStride(c);
+		let k: int64 = seqCount(c) - 1;
+		for (let i: int64 = 0; i < k; i += 1) {
+			const lo = seqElemAddr(c, i) as Ptr<uint8>;
+			const hi = seqElemAddr(c, k) as Ptr<uint8>;
+			for (let b: int64 = 0; b < stride; b += 1) {
+				const kept = lo[b];
+				lo[b] = hi[b];
+				hi[b] = kept;
+			}
+			k -= 1;
+		}
+		return;
+	}
 	if (seqClass(c) == RaiserRegClass.Dyn) {
 		let k = seqLen(c) - 1;
 		for (let i = 0; i < k; i += 1) {
@@ -275,7 +339,7 @@ export function seqNewView(mem: VmMemory, base: int64, baseHandle: int64, off: i
 	st64(view + 16, meta);
 	st64(view, len);
 	const p = ld64(base + 8);
-	st64(view + 8, p == 0 ? 0 : p + (off << ((meta >> SHIFT_SHIFT) & 7)));
+	st64(view + 8, p == 0 ? 0 : p + bytesOf(meta, off));
 	st64(view + 24, baseHandle);
 	return view;
 }
@@ -302,14 +366,16 @@ export function elemWidthBytes(width: ElemWidth): int64 {
 export function seqViewOffset(view: int64): int64 {
 	const base = (ld64(view + 24) >> 3) << 3;
 	const p = ld64(view + 8);
-	return p == 0 ? 0 : (p - ld64(base + 8)) >> ((ld64(view + 16) >> SHIFT_SHIFT) & 7);
+	if (p == 0) return 0;
+	const meta = ld64(view + 16);
+	return (meta & CLASS_MASK) == BLOCK_CLASS ? (p - ld64(base + 8)) / (meta >> STRIDE_SHIFT) : (p - ld64(base + 8)) >> ((meta >> SHIFT_SHIFT) & 7);
 }
 
 // Points a view at `off` elements into the payload its base has now.
 export function seqPointViewInto(view: int64, off: int64): void {
 	const base = (ld64(view + 24) >> 3) << 3;
 	const p = ld64(base + 8);
-	st64(view + 8, p == 0 ? 0 : p + (off << ((ld64(view + 16) >> SHIFT_SHIFT) & 7)));
+	st64(view + 8, p == 0 ? 0 : p + bytesOf(ld64(view + 16), off));
 }
 
 export function seqSwapContents(a: int64, b: int64): void {
@@ -352,4 +418,37 @@ test "a typed sequence stores each width, grows, removes, inserts and reverses" 
 	assert msBitsFloat64(seqLoad(f, 0)) == 0.5;
 	const view = seqNewView(mem, a, 0, 1, 2, 1);
 	assert seqLen(view) == 2 && seqLoad(view, 0) == seqLoad(a, 1);
+}
+
+test "a block array holds elements of any stride in place, opens, removes, reverses and views them" {
+	try {
+		const mem = createVmMemory();
+		const a = seqNewBlock(mem, 12, 1);
+		assert seqIsBlock(a) && seqStride(a) == 12 && seqLen(a) == 0;
+		for (let i = 0; i < 50; i += 1) {
+			const at = seqOpen(mem, a, seqLen(a));
+			assert (at as Ptr<int32>)[0] == 0 && (at as Ptr<int32>)[2] == 0;
+			(at as Ptr<int32>)[0] = i;
+			(at as Ptr<int32>)[2] = i * 2;
+		}
+		assert seqLen(a) == 50 && (seqElemAddr(a, 49) as Ptr<int32>)[2] == 98 && (seqElemAddr(a, 7) as Ptr<int32>)[0] == 7;
+		const mid = seqOpen(mem, a, 3);
+		assert (mid as Ptr<int32>)[0] == 0 && (mid as Ptr<int32>)[1] == 0 && (mid as Ptr<int32>)[2] == 0;
+		(mid as Ptr<int32>)[0] = 1000;
+		assert seqLen(a) == 51 && (seqElemAddr(a, 3) as Ptr<int32>)[0] == 1000 && (seqElemAddr(a, 4) as Ptr<int32>)[0] == 3 && (seqElemAddr(a, 50) as Ptr<int32>)[2] == 98;
+		seqRemove(a, 3, 2);
+		assert seqLen(a) == 49 && (seqElemAddr(a, 3) as Ptr<int32>)[0] == 4 && (seqElemAddr(a, 3) as Ptr<int32>)[2] == 8;
+		seqReverse(a);
+		assert (seqElemAddr(a, 0) as Ptr<int32>)[0] == 49 && (seqElemAddr(a, 0) as Ptr<int32>)[2] == 98 && (seqElemAddr(a, 48) as Ptr<int32>)[0] == 0;
+		seqSetLen(mem, a, 2);
+		seqSetLen(mem, a, 4);
+		assert seqLen(a) == 4 && (seqElemAddr(a, 3) as Ptr<int32>)[0] == 0 && (seqElemAddr(a, 3) as Ptr<int32>)[2] == 0 && (seqElemAddr(a, 1) as Ptr<int32>)[0] == 48;
+		const view = seqNewView(mem, a, a, 1, 2, 1);
+		assert seqLen(view) == 2 && seqElemAddr(view, 0) == seqElemAddr(a, 1) && seqViewOffset(view) == 1;
+		seqPointViewInto(view, 2);
+		assert seqElemAddr(view, 0) == seqElemAddr(a, 2);
+
+	} catch (e) {
+		assert false, (e as Error).message;
+	}
 }

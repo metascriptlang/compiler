@@ -1,4 +1,4 @@
-import { SEQ_TYPE_INDEX, seqNew, seqNewView, seqNewViewAs, seqFree, seqDynKind, seqDynBits, seqDynStore, seqPushDyn, seqInsertDyn, seqLen, seqClass, seqWidth, seqCyclic, seqUncounted, seqUnowned, seqSetFlags, seqBase, seqLoad, seqStore, seqPush, seqSetLen, seqRemove, seqInsert, seqReverse, seqViewOffset, seqPointViewInto, seqSetLenUnfilled, seqDataAt } from "./vmSeq";
+import { SEQ_TYPE_INDEX, seqNew, seqNewView, seqNewViewAs, seqFree, seqDynKind, seqDynBits, seqDynStore, seqPushDyn, seqInsertDyn, seqLen, seqClass, seqWidth, seqCyclic, seqUncounted, seqUnowned, seqSetFlags, seqBase, seqLoad, seqStore, seqPush, seqSetLen, seqRemove, seqInsert, seqReverse, seqViewOffset, seqPointViewInto, seqSetLenUnfilled, seqDataAt, seqNewBlock, seqIsBlock, seqStride, seqElemAddr } from "./vmSeq";
 // Raiser VM — Value representation
 // Day-1: flat tagged interface. No NaN-boxing.
 // Bool stored as intVal (0/1) to keep the interface simple.
@@ -763,6 +763,25 @@ export function heapAllocArrayOf(heap: RaiserArrayHeap, elemClass: RaiserRegClas
 	return seqNew(heap.mem, elemClass, stored, false, false, OWNED_BY_RECEIVER_RC as int64) | (RaiserHeapKind.Seq as int64);
 }
 
+// A new empty array whose elements are `stride`-byte blocks laid out in the array's own memory.
+export function heapAllocBlockArray(heap: RaiserArrayHeap, stride: int64): int64 {
+	return seqNewBlock(heap.mem, stride, OWNED_BY_RECEIVER_RC as int64) | (RaiserHeapKind.Seq as int64);
+}
+
+export function heapArrayIsBlock(heap: RaiserArrayHeap, handle: int64): boolean {
+	return seqIsBlock(seqCellOf(handle));
+}
+
+// Appends `count` elements of the block array `from`, starting at `start`, to the block array `into` of the same stride.
+export function heapArrayAppendBlocks(heap: RaiserArrayHeap, into: int64, from: int64, start: int64, count: int64): void {
+	const to = seqCellOf(into);
+	const src = seqCellOf(from);
+	if (count <= 0) return;
+	const old = seqLen(to) as int64;
+	seqSetLenUnfilled(heap.mem, to, old + count);
+	copyBytes(seqElemAddr(to, old), seqElemAddr(src, start), count * seqStride(src));
+}
+
 export function heapAllocBytes(heap: RaiserArrayHeap, len: int64): int64 {
 	const handle = heapAllocArrayOf(heap, RaiserRegClass.Word, ElemWidth.U8);
 	seqSetLenUnfilled(heap.mem, seqCellOf(handle), len);
@@ -865,6 +884,7 @@ export function heapIsDeadToEdges(heap: RaiserArrayHeap, handle: int64): boolean
 // A new empty array in `dst` of the element class, width and flags of the array `source` (or the one it stands on) in `src`.
 export function heapAllocArrayLike(dst: RaiserArrayHeap, src: RaiserArrayHeap, source: int64): int64 {
 	const base = seqCellOf(arrayBaseOf(src, source));
+	if (seqIsBlock(base)) return heapAllocBlockArray(dst, seqStride(base));
 	const handle = heapAllocArrayOf(dst, seqClass(base), seqWidth(base));
 	heapArraySetFlags(dst, handle, seqCyclic(base), seqUncounted(base), seqUnowned(base));
 	return handle;
@@ -928,6 +948,7 @@ function dynValue(word: int64, bits: int64): RaiserValue {
 export function arrayHeldAt(heap: RaiserArrayHeap, handle: int64, index: number): RaiserValue {
 	const c = seqCellOf(handle);
 	when (mode != "danger") { if (index < 0 || index >= seqLen(c)) throw new Error(`internal: array index ${index} outside its ${seqLen(c)} elements`); }
+	if (seqIsBlock(c)) throw new Error("internal: an element of a block array is read at its address, not as a held value");
 	if (seqClass(c) == RaiserRegClass.Dyn) return dynValue(seqDynKind(c, index), seqDynBits(c, index));
 	return heldFromWord(seqClass(c), seqLoad(c, index));
 }
@@ -935,6 +956,7 @@ export function arrayHeldAt(heap: RaiserArrayHeap, handle: int64, index: number)
 // "" when the array can hold the value, otherwise why it cannot. A view holds what the array it stands on does.
 export function arrayRefusal(heap: RaiserArrayHeap, handle: int64, val: RaiserValue): string {
 	const cls = seqClass(seqCellOf(arrayBaseOf(heap, handle)));
+	if (seqIsBlock(seqCellOf(arrayBaseOf(heap, handle)))) return "internal: a block array holds elements in its own memory, not tagged values";
 	if (cls == RaiserRegClass.Dyn) return "";
 	if (slotFits(cls, val)) return "";
 	return `internal: an array of ${regClassLetter(cls)} elements got a value of kind ${val.kind}`;
@@ -986,6 +1008,7 @@ function heldLess(heap: RaiserArrayHeap, cls: RaiserRegClass, x: int64, y: int64
 export function arrayHeldSort(heap: RaiserArrayHeap, handle: int64): string {
 	const c = seqCellOf(handle);
 	const cls = seqClass(c);
+	if (seqIsBlock(c)) return "internal: sort of an array of blocks";
 	if (cls == RaiserRegClass.Dyn) return "internal: sort of an array of tagged values";
 	const n = seqLen(c);
 	if (cls == RaiserRegClass.Ref) {
@@ -2175,6 +2198,10 @@ function copyShell(srcArr: RaiserArrayHeap, srcObj: RaiserObjectHeap, dstArr: Ra
 
 function fillArray(srcArr: RaiserArrayHeap, srcObj: RaiserObjectHeap, dstArr: RaiserArrayHeap, dstObj: RaiserObjectHeap, job: RaiserCopyJob, map: RaiserCopyMap): void {
 	const sourceHandle = job.source.intVal;
+	if (seqIsBlock(seqCellOf(sourceHandle))) {
+		heapArrayAppendBlocks(dstArr, job.dst, sourceHandle, 0, seqLen(seqCellOf(sourceHandle)) as int64);
+		return;
+	}
 	const held = arrayHeldCount(srcArr, sourceHandle);
 	const uncounted = heapArrayUncounted(srcArr, sourceHandle);
 	for (let i = 0; i < held; i = i + 1) {

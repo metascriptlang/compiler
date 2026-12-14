@@ -1,7 +1,7 @@
 import {
 	RaiserValue, RaiserValueKind, RaiserArrayHeap, RaiserObjectHeap,
 	handleIndex, raiserArray, raiserObject,
-	heapAllocArray, heapSeqHandles, heapAllocArrayLike, heapArrayUncounted, heapArrayUnowned, heapUnownedRc, heapAllocObject, heapArrayPush, heapArrayLen, heapArrayGet, heapObjectSetField, rcIncref,
+	heapAllocArray, heapSeqHandles, heapAllocArrayLike, heapArrayIsBlock, heapArrayAppendBlocks, heapArrayUncounted, heapArrayUnowned, heapUnownedRc, heapAllocObject, heapArrayPush, heapArrayLen, heapArrayGet, heapObjectSetField, rcIncref,
 	isObjectCell, objectCellClass, objectCellHandle, seqCellOf, handleValue, rcCountOf, OWNED_BY_RECEIVER_RC,
 	createArrayHeap, createStructHeap, heapObjectGetField, raiserInt, rcDecref, fieldNameAt, appendField, objectFieldCount, fieldValueAt,
 	RaiserClassType, RaiserObjectData, RAISER_NO_CLASS, createClassType, layOutObject, fieldStoreAt, heapAllocBox, heapBoxValue, raiserFloat, raiserBool,
@@ -124,6 +124,10 @@ export function copyTypedValue(
 	const plan = plans[index];
 	if ((plan.kind == RaiserCopyKind.Array || plan.kind == RaiserCopyKind.Tuple) && value.kind == RaiserValueKind.Array) {
 		const handle = heapAllocArrayLike(arrays, arrays, value.intVal);
+		if (heapArrayIsBlock(arrays, value.intVal)) {
+			heapArrayAppendBlocks(arrays, handle, value.intVal, 0, heapArrayLen(arrays, value.intVal) as int64);
+			return raiserArray(handle);
+		}
 		const uncounted = heapArrayUncounted(arrays, value.intVal);
 		const unowned = heapArrayUnowned(arrays, value.intVal);
 		const count = heapArrayLen(arrays, value.intVal);
