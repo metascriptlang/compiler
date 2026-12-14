@@ -7,6 +7,7 @@
 // @stdout: sent 10 r=ok:5
 // @stdout: after true
 // @stdout: hand 01 r=hand
+// @stdout: helpers 20,30 spread 1,2,3 from 1,2 pair 12 param 6 slot 10
 function* g(): Generator<int32, string, void> {
 	yield 1;
 	yield 2;
@@ -115,3 +116,25 @@ while (!h.done) {
 	h = stepOf(k);
 }
 console.log("hand " + hand + " r=" + h.value);
+
+function* upTo(n: int32): Generator<int32, string, void> {
+	for (let i: int32 = 1; i <= n; i++) yield i;
+	return "end";
+}
+
+function takes(it: Iterator<int32>): int32 {
+	let sum: int32 = 0;
+	let r = it.next();
+	while (!r.done) {
+		sum += r.value;
+		r = it.next();
+	}
+	return sum;
+}
+
+const mapped = upTo(3).map((x) => x * 10).filter((x) => x > 10).toArray();
+const spread = [...upTo(3)];
+const from = Array.from(upTo(2));
+const [pa, pb] = upTo(3);
+const asIter: Iterator<int32> = upTo(4);
+console.log("helpers " + mapped.join(",") + " spread " + spread.join(",") + " from " + from.join(",") + " pair " + pa + pb + " param " + takes(upTo(3)) + " slot " + takes(asIter));

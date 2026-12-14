@@ -29,3 +29,10 @@ test "an async generator's iterator has no throw member, and a yield read elsewh
 	assert !c.ok;
 	assert c.error.indexOf("a yield in an async generator must be a statement of its own") >= 0, c.error;
 }
+
+test "an async generator's return value is checked against R, and yield* reads the delegate's R" {
+	assert strictErrorCount("async function* g(): AsyncGenerator<int32, string> { yield 1; return \"x\"; }") == 0;
+	assert hasError("async function* g(): AsyncGenerator<int32, string> { yield 1; return 2; }", "Type 'int32' is not assignable to type 'string'");
+	assert strictErrorCount("async function* i(): AsyncGenerator<int32, string> { yield 1; return \"x\"; }\nasync function* o(): AsyncGenerator<int32, string> { const r: string = yield* i(); return r; }") == 0;
+	assert strictErrorCount("async function* g() { yield 1; return \"x\"; }\nasync function main(): Promise<void> { const r = await g().next(); if (r.done) { const s: string = r.value; } }") == 0;
+}

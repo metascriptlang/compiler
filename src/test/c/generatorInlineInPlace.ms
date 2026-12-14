@@ -1,4 +1,4 @@
-import { compileToC, compileProjectToC, MapEntry } from "../helpers";
+import { compileToC, compileProjectToC, MapEntry, builtModuleC } from "../helpers";
 import { execFileResult, cwd, env } from "std/process";
 import { writeFile, ensureDir, removeAll, readFile, readDir } from "std/fs";
 
@@ -62,6 +62,41 @@ test "E2E C: a for-of over a call to a generator that returns a value drives no 
 	`);
 	assert c != "";
 	assert !c.contains("dollariter");
+}
+
+test "E2E C: a helper chain over a generator that returns a value is one loop that steps and allocates no iterator" {
+	const c = builtModuleC("generatorInlineInPlace", "returningchain", `function* upTo(n: int32): Generator<int32, string, void> {
+	for (let i: int32 = 0; i < n; i++) yield i;
+	return "end";
+}
+function viaForOf(n: int32): int32 {
+	let sum: int32 = 0;
+	for (const x of upTo(n).map((v) => v * 2).filter((v) => v > 2)) sum += x;
+	return sum;
+}
+function viaConsumer(n: int32): int32 {
+	return upTo(n).map((v) => v + 1).reduce((a: int32, v: int32): int32 => a + v, 0);
+}
+console.log(viaForOf(5) + viaConsumer(5));
+`, ["--danger"]);
+	assert !c.startsWith("error:"), c.slice(0, 400);
+	for (const name of ["viaForOf", "viaConsumer"]) {
+		const f = routineOf(c, name);
+		assert !f.startsWith("error:"), f;
+		for (const token of ["dollariter", "_next", ".next.fn", "msAllocTyped", "IteratorResult"]) assert !f.includes(token), `${name} keeps '${token}':\n${f}`;
+		assert f.split("while (1)").length - 1 == 1, `${name}:\n${f}`;
+	}
+}
+
+function routineOf(c: string, name: string): string {
+	for (const line of c.split("\n")) {
+		if (line.includes(` ${name}__`) && line.endsWith(") {")) {
+			const at = c.indexOf(line + "\n");
+			const end = c.indexOf("\n}\n", at);
+			return c.slice(at, end < 0 ? c.length : end);
+		}
+	}
+	return "error: no definition of " + name;
 }
 
 test "E2E C: a generator stored in a const that one for-of reads drives no iterator" {
