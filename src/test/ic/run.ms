@@ -136,7 +136,7 @@ function parseAttrs(text: string): HashMap<string, string> {
 	return attrs;
 }
 
-const KNOWN_ATTRS = ["expect", "noop", "body-edit", "iface-edit", "modules", "rechecked", "lowered", "rebuilt", "fails", "segments-restored", "segments-evict", "segments-flip-bool", "lowered-loaded", "env", "define", "lowered-mode", "lowered-missed", "analysed-green", "analysed-reused", "analysed-red", "analysed-restart", "analysed-unverified", "break-read", "emitted-reused", "analysed-settled", "alive-from-rows", "emitted-objects", "emitted-tree-free", "analysed-decoded", "elision-walked", "parsed", "vmonly-walked", "core-emitted", "raises-walked"];
+const KNOWN_ATTRS = ["expect", "noop", "body-edit", "iface-edit", "modules", "rechecked", "lowered", "rebuilt", "fails", "segments-restored", "segments-evict", "segments-flip-bool", "lowered-loaded", "env", "define", "lowered-mode", "lowered-missed", "analysed-green", "analysed-reused", "analysed-red", "analysed-restart", "analysed-unverified", "break-read", "emitted-reused", "analysed-settled", "alive-from-rows", "emitted-objects", "emitted-tree-free", "analysed-decoded", "elision-walked", "parsed", "vmonly-walked", "core-emitted", "raises-walked", "analysed-raises-stood"];
 
 interface IcCase {
 	steps: IcStep[];
@@ -1303,6 +1303,10 @@ function runLoweredCase(name: string, steps: IcStep[], danger: boolean, totals: 
 			decoded.sort();
 			if (lineWith(both(warm), "analysed trees of reused modules decoded:") == "") reasons.push(`${where}: the build reads no reused module's analysed unit with its tree deferred`);
 			else if (decoded.join(" ") != expectedDecoded) reasons.push(`${where}: reused modules whose analysed tree was decoded [${decoded.join(" ")}], declared [${expectedDecoded}]; ${lineWith(both(warm), "analysed trees of reused modules decoded:")}`);
+		}
+		if (step.attrs.has("analysed-raises-stood")) {
+			const unstood = both(warm).split("\n").filter((line: string): boolean => line.startsWith("analysed reuse: tree decoded ") && line.endsWith("(raisesB: no stored rows)"));
+			if (unstood.length > 0) reasons.push(`${where}: reused modules, std included, had their analysed tree decoded because their stored rows did not stand them in the pass after analysis: ${unstood.join("; ")}`);
 		}
 		const expectedSettled = step.attrs.get("analysed-settled");
 		if (expectedSettled != null) {

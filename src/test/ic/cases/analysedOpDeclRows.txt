@@ -1,0 +1,58 @@
+In the unit mode a reused module stands in the pass after analysis by its stored rows. Its declaration rows are written
+after that pass and read before it, so they name a lifted operation apart from the raise verdict that pass sets on it, and
+the module's tree stays undecoded. The std modules every program loads hold such operations (a union variant's copy in
+x509, a copy in the elliptic curves), as does lib.ms (a record copy, a destroy running a hook that calls another module).
+#!FILE base.ms
+export interface Inner {
+	name: string;
+	codes: uint8[];
+}
+export type Word = uint32;
+export type Schedule = Word[];
+let wiped: int32 = 0;
+export function wipe(bytes: uint8[]): void {
+	wiped += bytes.length;
+}
+#!FILE lib.ms
+import { Inner, Schedule, wipe } from "./base";
+export interface Outer {
+	inner: Inner;
+	size: int32;
+}
+export class Key {
+	bytes: uint8[];
+	schedule: Schedule = [];
+	constructor(bytes: uint8[]) {
+		this.bytes = bytes;
+	}
+}
+function onDestroy(this key: Key): void {
+	wipe(key.bytes);
+}
+export function sizeOf(o: Outer): int32 {
+	const copy: Outer = o;
+	const key = new Key([1, 2]);
+	return copy.size + copy.inner.codes.length + key.bytes.length;
+}
+#!FILE other.ms
+export function other(): int32 {
+	return 5;
+}
+#!FILE main.ms
+import { sizeOf } from "./lib";
+import { other } from "./other";
+console.log(sizeOf({ inner: { name: "n", codes: [1] }, size: 2 }) + other());
+#!STEP env: MSC_UNIT_BUILD=1; expect: 10; analysed-reused:
+#!FILE other.ms
+export function other(): int32 {
+	const k = 5;
+	return k;
+}
+#!STEP expect: 10; analysed-reused: base.ms lib.ms main.ms; analysed-unverified; analysed-raises-stood; analysed-decoded:
+#!FILE other.ms
+export function other(): int32 {
+	const k = 5;
+	const j = 0;
+	return k + j;
+}
+#!STEP expect: 10; analysed-reused: base.ms lib.ms main.ms

@@ -39,6 +39,8 @@ sources at every step. The format follows the reference compiler's metamorphic I
   and every symbol read answered from the declaring module's symbols as its stored unit or this build's analysis holds them.
   A verified step still emits each taken module and fails on C that differs from its record, and on a tree that differs from
   the one the unit stands for.
+- `analysed-raises-stood`, on an unverified step, fails when any reused module, std included, had its analysed tree decoded
+  because its stored rows could not stand it in the pass after analysis.
 - `analysed-decoded: <a.ms b.ms>`, on an unverified step with `analysed-reused`, pins which of the case's own reused modules
   had their analysed tree decoded (sorted; empty for none). The others stand by their stored rows in the pass after analysis,
   the alive set, the C facts and the claims, and take their C from their record; a module that emits and copies an @inline
