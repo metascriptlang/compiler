@@ -120,6 +120,13 @@ export function ensureHostTableLoaded(): HostRoutines {
 	return routines;
 }
 
+// A table an interpreter owns from its creation, loaded before its first compile, so every compile of it sees the same routines.
+export function compileHostRoutines(): HostRoutines {
+	const routines = createHostRoutines();
+	loadCompileHosts(routines);
+	return routines;
+}
+
 export function loadCompileHosts(routines: HostRoutines): void {
 	registerRuntimeHosts(routines);
 	if (routines.entries.has("msNodeIntValue")) return;
