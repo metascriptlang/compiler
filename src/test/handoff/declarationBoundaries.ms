@@ -10,6 +10,7 @@ import { resetBuildState } from "../../compiler/buildSession";
 import { MapEntry, createMapProvider, loadModuleGraph, canonicalModulePath } from "../../module/loader";
 import { checkModuleGraph } from "../../checker/orchestrator";
 import { lookupModuleCtx } from "../../checker/instantiate";
+import { createDefineTable } from "../../compiler/defines";
 
 test "declarationBoundaries: inheritance follows acyclic paths, not a depth limit" {
 	const cases0 = [
@@ -158,7 +159,7 @@ test "declaration boundaries: null aliases warn once without changing the accept
 
 function builtMatchErrors(source: string): int32 {
 	checkSource("const warm: int32 = 0;");
-	const parsed = parseSource(source);
+	const parsed = parseSource(source, createDefineTable());
 	if (!parsed.ok) return -1;
 	const fn = (parsed.value.data as ProgramData).programStmts[0];
 	const body = (fn.data as FunctionDeclData).fnBody.data as BlockStmtData;

@@ -6,8 +6,7 @@ import { Node, NodeKind, NodeFlag, ExportDeclData, FunctionDeclData, BlockStmtDa
 import { ParserState, current, advance, peek, isAtEnd, consumeSemicolon, addError, synchronize, finishNode, finishOnce, finishAfter, finishToken, parenGroupThen, takeTrailingDecls, peekIndex, tokenAt, matchingParenIndex } from "../cursor";
 import { captureGenericTypeArgs } from "../generics";
 import { isGenericCallAhead } from "../typeAnnotation";
-import { getParserDefines } from "../context";
-import { isDefined, definedValue, hasSymbol } from "../../compiler/defines";
+import { DefineTable, isDefined, definedValue, hasSymbol, createDefineTable } from "../../compiler/defines";
 import { defineInteger, integerDefineText } from "../../utils/string";
 import { parseExpressionFromState } from "../expressions/core";
 import { parseIfStmt, parseWhileStmt, parseForStmt, parseBreakStmt, parseContinueStmt, parseReturnStmt, parseDoWhileStmt, parseSwitchStmt, parseDeferStmt, parseUnreachableStmt, parseTestDecl, parseAssertStmt } from "./control";
@@ -232,8 +231,7 @@ function cmpStr(a: string, b: string): int32 {
 	return a.length < b.length ? -1 : 1;
 }
 
-function defineOrder(name: string, rhs: string, rhsIsNumber: boolean, line: int32): Result<int32, string> {
-	const defines = getParserDefines();
+function defineOrder(defines: DefineTable, name: string, rhs: string, rhsIsNumber: boolean, line: int32): Result<int32, string> {
 	const lhs = definedValue(defines, name);
 	const a = defineInteger(lhs);
 	const b = defineInteger(rhs);
@@ -339,9 +337,8 @@ function parseWhenPrimary(state: ParserState): NodeResult {
 		if (isGenericCallAhead(state)) return parseWhenTrait(state, tok);
 		const initializer = state.intDefineConstTexts.get(name);
 		if (initializer != null) {
-			if (!isCmpOp(current(state).kind)) return Result.ok(whenFlag(isDefined(getParserDefines(), name), tok));
-			const defines = getParserDefines();
-			const text = hasSymbol(defines, name) ? definedValue(defines, name) : initializer;
+			if (!isCmpOp(current(state).kind)) return Result.ok(whenFlag(isDefined(state.defines, name), tok));
+			const text = hasSymbol(state.defines, name) ? definedValue(state.defines, name) : initializer;
 			return parseWhenComparison(state, name, text, tok);
 		}
 		state.whenReadNames.push(name);
@@ -349,7 +346,7 @@ function parseWhenPrimary(state: ParserState): NodeResult {
 		if (isCmpOp(current(state).kind)) {
 			return parseWhenComparison(state, name, null, tok);
 		}
-		return Result.ok(whenFlag(isDefined(getParserDefines(), name), tok));
+		return Result.ok(whenFlag(isDefined(state.defines, name), tok));
 	}
 	return Result.err(`Unsupported expression in 'when' condition at line ${tok.line} — only flag names, literals, !, &&, ||, comparisons and type traits (name<T>()) are allowed`);
 }
@@ -366,7 +363,7 @@ function parseWhenComparison(state: ParserState, name: string, intDefineText: st
 	advance(state);
 	const rhs = negative ? "-" + rhsTok.value : rhsTok.value;
 	const rhsIsNumber = rhsTok.kind == TokenKind.Number;
-	const order = try (intDefineText != null ? intDefineOrder(intDefineText, rhs, rhsIsNumber, rhsTok.line) : defineOrder(name, rhs, rhsIsNumber, rhsTok.line));
+	const order = try (intDefineText != null ? intDefineOrder(intDefineText, rhs, rhsIsNumber, rhsTok.line) : defineOrder(state.defines, name, rhs, rhsIsNumber, rhsTok.line));
 	return Result.ok(whenFlag(applyCmp(order, op), at));
 }
 
@@ -467,7 +464,7 @@ function parseWhenRaiser(state: ParserState): NodesResult {
 	}
 	advance(state);
 	const otherBlock = try parseBlockStmt(state);
-	if (isDefined(getParserDefines(), "raiser")) {
+	if (isDefined(state.defines, "raiser")) {
 		const picked = blockStatements(vmBlock);
 		for (const s of picked) s.flags = s.flags.incl(NodeFlag.WhenPicked);
 		return Result.ok(picked);
@@ -635,7 +632,7 @@ registerCoreParsers();
 import { parseSource } from "./validation";
 
 function firstStmtEnd(src: string): string {
-	const res = parseSource(src);
+	const res = parseSource(src, createDefineTable());
 	if (!res.ok) return "parse error";
 	const loc = (res.value.data as ProgramData).programStmts[0].location;
 	return `${loc.endLine}:${loc.endColumn}`;
@@ -647,7 +644,7 @@ test "statement end covers a closing string's quotes and raw escapes" {
 }
 
 test "empty statements normalize to empty blocks without consuming their neighbours" {
-	const pr = parseSource(";; { next(); }");
+	const pr = parseSource(";; { next(); }", createDefineTable());
 	assert pr.ok;
 	const statements = (pr.value.data as ProgramData).programStmts;
 	assert statements.length == 3;
@@ -659,7 +656,7 @@ test "empty statements normalize to empty blocks without consuming their neighbo
 }
 
 test "an empty loop body does not absorb the following block" {
-	const pr = parseSource("while (ready); { next(); }");
+	const pr = parseSource("while (ready); { next(); }", createDefineTable());
 	assert pr.ok;
 	const statements = (pr.value.data as ProgramData).programStmts;
 	assert statements.length == 2;
@@ -673,7 +670,7 @@ test "statement end after a semicolon is the semicolon's column plus one" {
 }
 
 test "a block ends after its closing brace, a function body and a nested block alike" {
-	const res = parseSource("function f(): void {\n\tif (true) {\n\t}\n}");
+	const res = parseSource("function f(): void {\n\tif (true) {\n\t}\n}", createDefineTable());
 	assert res.ok;
 	const fn = (res.value.data as ProgramData).programStmts[0];
 	const body = (fn.data as FunctionDeclData).fnBody;
@@ -684,7 +681,7 @@ test "a block ends after its closing brace, a function body and a nested block a
 
 // A parse error answers Program, which no first statement can be.
 function firstStmtKind(src: string): NodeKind {
-	const res = parseSource(src);
+	const res = parseSource(src, createDefineTable());
 	if (!res.ok) return NodeKind.Program;
 	return (res.value.data as ProgramData).programStmts[0].kind;
 }
@@ -736,7 +733,7 @@ test "type on its own line before a name is an expression statement" {
 }
 
 function firstParseError(src: string): string {
-	const res = parseSource(src);
+	const res = parseSource(src, createDefineTable());
 	return res.ok ? "" : res.error;
 }
 
@@ -775,7 +772,7 @@ test "boolean when literals select the first branch without adding a scope" {
 }
 
 test "boolean when admission does not add literal truthiness or arbitrary calls" {
-	assert !parseSource("when (1) { const value = 1; }").ok;
-	assert !parseSource("when (\"text\") { const value = 1; }").ok;
-	assert !parseSource("when (test()) { const value = 1; }").ok;
+	assert !parseSource("when (1) { const value = 1; }", createDefineTable()).ok;
+	assert !parseSource("when (\"text\") { const value = 1; }", createDefineTable()).ok;
+	assert !parseSource("when (test()) { const value = 1; }", createDefineTable()).ok;
 }

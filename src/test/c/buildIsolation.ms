@@ -12,6 +12,7 @@ import { parseSource } from "../../parser/statements/validation";
 import { resolveRuntimeDir } from "../../utils/path";
 import { ModuleGraph, Module } from "../../module/graph";
 import { deferredEffectMark } from "../../checker/effects";
+import { createDefineTable } from "../../compiler/defines";
 
 const MAP_SRC = "const m = new Map<string, int32>();\nm.set(\"k\", 1);\nconst s = new HashSet<string>([\"a\"]);\nconsole.log(m.get(\"k\"), s.size);\n";
 const CLASS_SRC = "class A { v: int32; constructor(v: int32 = 3) { this.v = v; } f(): int32 { return this.v; } }\nclass B extends A { f(): int32 { return this.v + 1; } }\nconst x: A = new B();\nconsole.log(x.f());\n";
@@ -26,7 +27,7 @@ function perBuildTables(ctx: CheckerContext): string {
 function preludeWithoutPack(): CheckerContext {
 	env.set("MSC_NO_PRELUDE_PACK", "1");
 	try {
-		return buildPreludeContext("", ".cms");
+		return buildPreludeContext("", createDefineTable(), ".cms");
 	} finally {
 		env.delete("MSC_NO_PRELUDE_PACK");
 	}
@@ -55,7 +56,7 @@ test "a view of the shared prelude brings what loading that prelude puts in the 
 	const loaded = perBuildTables(preludeWithoutPack());
 	resetBuildState();
 	assert perBuildTables(createContext()) == empty;
-	const view = preludeContextFor("", ".cms");
+	const view = preludeContextFor("", ".cms", createDefineTable());
 	assert loaded != empty;
 	assert perBuildTables(view) == loaded, `view ${perBuildTables(view)}, loaded ${loaded}, empty ${empty}`;
 }
@@ -89,7 +90,7 @@ function withPrivatePackCache(run: (std: string) => void): void {
 
 function freshPrelude(std: string): CheckerContext {
 	resetBuildState();
-	return buildPreludeContext(std, ".cms");
+	return buildPreludeContext(std, createDefineTable(), ".cms");
 }
 
 function servedFromPack(): boolean {
@@ -99,7 +100,7 @@ function servedFromPack(): boolean {
 function checkedAgainst(prelude: CheckerContext): string {
 	const shapes: string[] = [];
 	for (const src of [DU_SRC, CLASS_SRC, VIEW_SRC]) {
-		const pr = parseSource(src);
+		const pr = parseSource(src, createDefineTable());
 		if (!pr.ok) return pr.error;
 		const ctx = checkProgramWithRegistry(pr.value, null as unknown as ExportRegistry, null as unknown as ModuleGraph, null as unknown as Module, prelude);
 		shapes.push(`${errorCount(ctx)}:${perBuildTables(ctx)}`);
@@ -139,7 +140,7 @@ function variantsAfterPack(src: string): string {
 	withPrivatePackCache((std: string): void => {
 		resetBuildState();
 		const baseline = duVariantRegistry().length;
-		const parsed = parseSource(src);
+		const parsed = parseSource(src, createDefineTable());
 		if (!parsed.ok) {
 			shown = parsed.error;
 			return;

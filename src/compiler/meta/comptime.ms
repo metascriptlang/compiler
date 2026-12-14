@@ -30,6 +30,7 @@ import { valueToTypedNode, synthToken } from "./bridge";
 import { compileHostRoutines } from "./hostTable";
 import { CheckerContext, addError, isGenericFn } from "../../checker/context";
 import { pushActiveMetaCtx, popActiveMetaCtx } from "./callbacks";
+import { createDefineTable } from "../defines";
 
 // --- Evaluate a single ComptimeBlock node ---
 // Exported so the checker can eagerly fold @comptime blocks during type
@@ -233,7 +234,7 @@ registerEvalComptimeBlock(evalComptimeBlock);
 // --- E2E Comptime Tests ---
 
 test "comptime int arithmetic" {
-	const pr = parseSource("const VERSION = @comptime { 10 + 5 };");
+	const pr = parseSource("const VERSION = @comptime { 10 + 5 };", createDefineTable());
 	assert pr.ok;
 	const result = evaluateComptimeBlocks(pr.value);
 	const pd = result.data as ProgramData;
@@ -246,7 +247,7 @@ test "comptime int arithmetic" {
 }
 
 test "comptime string" {
-	const pr = parseSource("const PLATFORM = @comptime { \"darwin\" };");
+	const pr = parseSource("const PLATFORM = @comptime { \"darwin\" };", createDefineTable());
 	assert pr.ok;
 	const result = evaluateComptimeBlocks(pr.value);
 	const pd = result.data as ProgramData;
@@ -258,7 +259,7 @@ test "comptime string" {
 }
 
 test "comptime boolean" {
-	const pr = parseSource("const DEBUG = @comptime { true };");
+	const pr = parseSource("const DEBUG = @comptime { true };", createDefineTable());
 	assert pr.ok;
 	const result = evaluateComptimeBlocks(pr.value);
 	const pd = result.data as ProgramData;
@@ -270,7 +271,7 @@ test "comptime boolean" {
 }
 
 test "no comptime passes through" {
-	const pr = parseSource("const x = 42;");
+	const pr = parseSource("const x = 42;", createDefineTable());
 	assert pr.ok;
 	const result = evaluateComptimeBlocks(pr.value);
 	assert result == pr.value;
@@ -288,7 +289,7 @@ test "Phase 8a: outer fn callable from @comptime" {
 	const pr = parseSource(
 		"function dbl(x: number): number { return x * 2; }" +
 		"const Y = @comptime { dbl(21) };"
-	);
+	, createDefineTable());
 	assert pr.ok;
 	checkProgram(pr.value);  // eager-folds the @comptime block
 	const pd = pr.value.data as ProgramData;
@@ -306,7 +307,7 @@ test "Phase 8a: outer fn chain (transitive same-file)" {
 		"function inc(x: number): number { return x + 1; }" +
 		"function dbl(x: number): number { return inc(x) * 2; }" +
 		"const Z = @comptime { dbl(5) };"
-	);
+	, createDefineTable());
 	assert pr.ok;
 	checkProgram(pr.value);
 	const pd = pr.value.data as ProgramData;
@@ -324,7 +325,7 @@ test "Phase 8a: outer fn + extern via CallHost" {
 		"  return msFsExists(a) + msFsExists(b);" +
 		"}" +
 		"const N = @comptime { bothExist(\"README.md\", \"/tmp/__missing_xyz__\") };"
-	);
+	, createDefineTable());
 	assert pr.ok;
 	checkProgram(pr.value);
 	const pd = pr.value.data as ProgramData;
@@ -346,7 +347,7 @@ test "Phase 8b: cross-module unresolved in single-file mode (no registry)" {
 	const pr = parseSource(
 		"import { dirname } from \"std/fs\";" +
 		"const D = @comptime { dirname(\"/a/b/c\") };"
-	);
+	, createDefineTable());
 	assert pr.ok;
 	checkProgram(pr.value);
 	const pd = pr.value.data as ProgramData;
@@ -370,7 +371,7 @@ test "Phase 8b: cross-module unresolved in single-file mode (no registry)" {
 // registered bridge → MS host fn.
 
 function _smokeCallHost(src: string): RaiserContext {
-	const pr = parseSource(src);
+	const pr = parseSource(src, createDefineTable());
 	if (!pr.ok) {
 		unreachable;
 		return null as unknown as RaiserContext;

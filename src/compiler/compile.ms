@@ -66,7 +66,6 @@ import { aliveSetHasDecl, aliveSetHasSym, aliveSetHasModule, aliveSetImportsC, c
 import { checkClaimRows } from "../codegen/c/claimRows";
 import { genTestDispatcher } from "../codegen/c/test";
 import { registerCoreParsers } from "../parser/statements/core";
-import { getParserDefines, setParserDefines } from "../parser/context";
 import { computeAliveSet, reachRowModulesExtracted, StoredReach, HeldDecls, topDeclRows, topDeclSyms } from "../checker/reachability";
 import { inferRaises, raiseRowUnitsCollected, StoodRaises, UnitKeys, captureStoodRaiseReads, raiseProducts, markStoodUnit, captureRaiseMarks, raiseMarks, keepRaiseRowsB, standingCallFlags, checkStoodTree, KeptRaiseWalk, raiseUnitsLeftMarked, lateRowKey } from "../checker/raises";
 import { collectFreestandingAsync, collectWritableModuleBindings, emptyTopLevelMessage, freestandingAsyncLoc, refusesAsync, topLevelCallsAnything, writableModuleBindingMessage, FREESTANDING_ASYNC_MSG } from "../checker/freestanding";
@@ -240,7 +239,7 @@ function runtimeStdPath(): string {
 
 export function buildResolverConfig(
 	target: Target,
-	opts: Readonly<CliOptions>,
+	opts: CliOptions,
 	manifests: string[] | null = null,
 ): ResolverConfig {
 	const resolve = opts.resolve;
@@ -250,6 +249,7 @@ export function buildResolverConfig(
 		Target.Raiser => Backend.Raiser,
 	};
 	const config = createDefaultConfig(backend, runtimeStdPath());
+	config.defines = opts.defines;
 	// Override with build.ms settings if provided
 	if (resolve.extensions.length > 0) {
 		config.extensions = [...resolve.extensions];
@@ -9402,36 +9402,26 @@ test "msc run --hcr needs the std/hcr engine in the program's graph" {
 }
 
 test "the prelude pack key names every define a std when-block can read" {
-	const prevDefines = getParserDefines();
-	try {
-		const onChain = createDefineTable();
-		initDefines(onChain, "c", "solana", "sbf", "manual", 0);
-		const onHost = createDefineTable();
-		initDefines(onHost, "c", "linux", "amd64", "drc", 0);
-		const onHostFlagged = createDefineTable();
-		initDefines(onHostFlagged, "c", "linux", "amd64", "drc", 0);
-		applyDefineSwitch(onHostFlagged, "-d:probeFlag");
-		const onBare = createDefineTable();
-		initDefines(onBare, "c", "bare", "amd64", "manual", 0);
+	const onChain = createDefineTable();
+	initDefines(onChain, "c", "solana", "sbf", "manual", 0);
+	const onHost = createDefineTable();
+	initDefines(onHost, "c", "linux", "amd64", "drc", 0);
+	const onHostFlagged = createDefineTable();
+	initDefines(onHostFlagged, "c", "linux", "amd64", "drc", 0);
+	applyDefineSwitch(onHostFlagged, "-d:probeFlag");
+	const onBare = createDefineTable();
+	initDefines(onBare, "c", "bare", "amd64", "manual", 0);
 
-		setParserDefines(onChain);
-		const chainKey = preludePackKey("/key/std", ".rms");
-		setParserDefines(onHost);
-		const hostKey = preludePackKey("/key/std", ".rms");
-		setParserDefines(onHostFlagged);
-		const flaggedKey = preludePackKey("/key/std", ".rms");
-		setParserDefines(onBare);
-		const bareKey = preludePackKey("/key/std", ".rms");
-		setParserDefines(onChain);
-		assert preludePackKey("/key/std", ".rms") == chainKey;
+	const chainKey = preludePackKey("/key/std", ".rms", onChain);
+	const hostKey = preludePackKey("/key/std", ".rms", onHost);
+	const flaggedKey = preludePackKey("/key/std", ".rms", onHostFlagged);
+	const bareKey = preludePackKey("/key/std", ".rms", onBare);
+	assert preludePackKey("/key/std", ".rms", onChain) == chainKey;
 
-		assert chainKey != hostKey;
-		assert hostKey != flaggedKey;
-		assert bareKey != hostKey;
-		assert bareKey != chainKey;
-	} finally {
-		setParserDefines(prevDefines);
-	}
+	assert chainKey != hostKey;
+	assert hostKey != flaggedKey;
+	assert bareKey != hostKey;
+	assert bareKey != chainKey;
 }
 
 test "a test run and a JS run each get an out root of their own per entry file" {

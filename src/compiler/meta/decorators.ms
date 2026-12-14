@@ -31,6 +31,7 @@ import { nodeToValue, valueToExpansion, takeWireRefusals } from "./bridge";
 import { nextQuoteGensymSuffix } from "../../checker/template";
 import { forEachChild } from "../../ast/visitor";
 import { metaNodeType, metaNodeKindType } from "./stdTags";
+import { createDefineTable } from "../defines";
 
 // The names the wrapper binds; a decorator body placed inside it must not see them.
 const wrapperBindings = ["value", "kind", "name", "isStatic", "isPrivate", "metaKeys", "metaValues", "inheritedKeys", "inheritedValues", "init", "sink", "get", "set", "has", "__dec", "r0", "r"];
@@ -668,7 +669,7 @@ function buildWrapper(ctx: CheckerContext, sym: Symbol, decl: Node, md: MacroInv
 	const arity = decoratorArity(sym, decl, isMacro, isFactory);
 	const returnType = macroDeclReturnRaw(decl);
 	const signature = "(" + paramList + ")" + (returnType != "" ? ": " + returnType : "");
-	const pr = parseSource(wrapperSource(isMacro, signature, shape, arity, accessor, accessorType));
+	const pr = parseSource(wrapperSource(isMacro, signature, shape, arity, accessor, accessorType), ctx.defines);
 	if (!pr.ok) {
 		addError(ctx, `decorator '${sym.name}': wrapper parse failed: ${pr.error}`, loc.line, loc.column);
 		return null as unknown as Node;
@@ -1035,7 +1036,7 @@ registerDecoratorDefers(decoratorRewritesStmt);
 registerApplyDecoratedStmt(applyDecoratedStmt);
 
 test "intrinsic decorator definitions survive function and distinct wrapper consumption" {
-	const pr = parseSource("@builtin(\"delegate\") export extern function delegate(): void;\nstruct Data { value: int32; }\nfunction read(this data: Data): int32 { return data.value; }\ntype Wrapped = distinct Data;\n@delegate function read(this data: Wrapped): int32;\n@delegate type Fields = distinct Data;\n");
+	const pr = parseSource("@builtin(\"delegate\") export extern function delegate(): void;\nstruct Data { value: int32; }\nfunction read(this data: Data): int32 { return data.value; }\ntype Wrapped = distinct Data;\n@delegate function read(this data: Wrapped): int32;\n@delegate type Fields = distinct Data;\n", createDefineTable());
 	assert pr.ok;
 	const ctx = createContext();
 	ctx.modulePath = "/delegate-navigation.ms";
@@ -1059,7 +1060,7 @@ test "intrinsic decorator definitions survive function and distinct wrapper cons
 }
 
 test "an intrinsic member wrapper is consumed into the method symbol before the apply pass" {
-	const pr = parseSource("class Calc {\n\t@builtin(\"Echo\") loud(): int32 { return 1; }\n\tn: int32 = 1;\n}\n");
+	const pr = parseSource("class Calc {\n\t@builtin(\"Echo\") loud(): int32 { return 1; }\n\tn: int32 = 1;\n}\n", createDefineTable());
 	assert pr.ok;
 	const ctx = createContext();
 	collectTopLevel(ctx, pr.value);
@@ -1073,7 +1074,7 @@ test "an intrinsic member wrapper is consumed into the method symbol before the 
 }
 
 test "an intrinsic member wrapper beside a user decorator is consumed by the fill after the apply pass" {
-	const pr = parseSource("macro keep(value: Node): Node { return value; }\n@keep\nclass Calc {\n\t@builtin(\"Echo\") loud(): int32 { return 1; }\n}\n");
+	const pr = parseSource("macro keep(value: Node): Node { return value; }\n@keep\nclass Calc {\n\t@builtin(\"Echo\") loud(): int32 { return 1; }\n}\n", createDefineTable());
 	assert pr.ok;
 	const ctx = createContext();
 	collectTopLevel(ctx, pr.value);
@@ -1093,7 +1094,7 @@ test "an intrinsic member wrapper beside a user decorator is consumed by the fil
 }
 
 test "an intrinsic field wrapper is recorded on the class symbol before it is stripped" {
-	const pr = parseSource("class Doc {\n\t@exportName(\"doc_id\") id: string = \"\";\n\t@builtin(\"DocLoud\") loud(): int32 { return 1; }\n\tname: string = \"\";\n}\n");
+	const pr = parseSource("class Doc {\n\t@exportName(\"doc_id\") id: string = \"\";\n\t@builtin(\"DocLoud\") loud(): int32 { return 1; }\n\tname: string = \"\";\n}\n", createDefineTable());
 	assert pr.ok;
 	const ctx = createContext();
 	collectTopLevel(ctx, pr.value);
@@ -1118,7 +1119,7 @@ function exprStmtProperty(stmt: Node): string {
 }
 
 test "member initializers land in the constructor in tsc order" {
-	const pr = parseSource("class C {\n\ta: int32 = 1;\n\tm(): void { }\n\tb: int32 = 2;\n\tc: int32;\n\tconstructor() { }\n}\n");
+	const pr = parseSource("class C {\n\ta: int32 = 1;\n\tm(): void { }\n\tb: int32 = 2;\n\tc: int32;\n\tconstructor() { }\n}\n", createDefineTable());
 	assert pr.ok;
 	const ctx = createContext();
 	const cls = (pr.value.data as ProgramData).programStmts[0];
@@ -1143,7 +1144,7 @@ test "member initializers land in the constructor in tsc order" {
 }
 
 test "a class without member initializers keeps its field initializers in place" {
-	const pr = parseSource("class D {\n\ta: int32 = 1;\n\tconstructor() { }\n}\n");
+	const pr = parseSource("class D {\n\ta: int32 = 1;\n\tconstructor() { }\n}\n", createDefineTable());
 	assert pr.ok;
 	const ctx = createContext();
 	const cls = (pr.value.data as ProgramData).programStmts[0];
@@ -1156,7 +1157,7 @@ test "a class without member initializers keeps its field initializers in place"
 }
 
 test "collect mints a decorated class in place" {
-	const pr = parseSource("@x\nclass A {\n\tm(): void { }\n}\n\nfunction f(): void { }\n");
+	const pr = parseSource("@x\nclass A {\n\tm(): void { }\n}\n\nfunction f(): void { }\n", createDefineTable());
 	assert pr.ok;
 	const ctx = createContext();
 	collectTopLevel(ctx, pr.value);
@@ -1177,7 +1178,7 @@ test "collect mints a decorated class in place" {
 }
 
 test "apply fills the minted class symbol exactly once" {
-	const pr = parseSource("@x\nclass B {\n\tm(v: int32): void { }\n}\n");
+	const pr = parseSource("@x\nclass B {\n\tm(v: int32): void { }\n}\n", createDefineTable());
 	assert pr.ok;
 	const ctx = createContext();
 	collectTopLevel(ctx, pr.value);

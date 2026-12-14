@@ -1,6 +1,7 @@
 import { compileToCWithStd } from "../helpers";
 import { parseSource } from "../../parser/statements/validation";
 import "../../parser/statements/core";
+import { createDefineTable } from "../../compiler/defines";
 
 struct CallableFit {
 	formal: string;
@@ -42,7 +43,7 @@ console.log(peel(${argument}));
 test "async arrow syntax accepts annotations but its callable result must be a Promise" {
 	for (const annotation of ["", ": int32", ": Promise<int32>"]) {
 		const source = `async function run(): Promise<int32> { const f = async ()${annotation} => 42; return await f(); } run();`;
-		if (annotation == ": int32") assert parseSource(source).ok, annotation + " syntax";
+		if (annotation == ": int32") assert parseSource(source, createDefineTable()).ok, annotation + " syntax";
 		const result = compileToCWithStd(source);
 		assert result.ok == (annotation != ": int32"), annotation + " return representation";
 	}

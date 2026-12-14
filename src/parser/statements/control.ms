@@ -8,6 +8,7 @@ import { parseBlockStmt, parseStatement } from "./core";
 import { parseExpressionFromState } from "../expressions/core";
 import { parseArrayPattern, parseObjectPattern } from "./declaration";
 import { programOk, stmtKind, stmtAt } from "./validation";
+import { createDefineTable } from "../../compiler/defines";
 
 
 type NodeResult = Result<Node, string>;
@@ -636,7 +637,7 @@ test "return expr" { assert programOk("function f(x) { return x + 1; }"); }
 
 test "a line terminator after return leaves its argument empty" {
 	for (const separator of ["\n", "\r\n", "\r", "\u2028", "\u2029", "// comment\n", "/* comment\n */", "// comment\u2028", "/* comment\u2029 */"]) {
-		const pr = parseSource(`return ${separator}next();`);
+		const pr = parseSource(`return ${separator}next();`, createDefineTable());
 		assert pr.ok;
 		const statements = (pr.value.data as ProgramData).programStmts;
 		assert statements.length == 2;
@@ -647,7 +648,7 @@ test "a line terminator after return leaves its argument empty" {
 
 test "return keeps a same-line expression or opening parenthesis" {
 	for (const source of ["return value;", "return /* comment */ value;", "return (\nvalue\n);"]) {
-		const pr = parseSource(source);
+		const pr = parseSource(source, createDefineTable());
 		assert pr.ok;
 		const statement = (pr.value.data as ProgramData).programStmts[0];
 		assert statement.kind == NodeKind.ReturnStmt;
@@ -774,7 +775,7 @@ test "assert stmt call" { assert programOk("assert isValid(x);"); }
 test "assert stmt with message" { assert programOk("assert x > 0, \"x must be positive\";"); }
 
 test "assert stmt message parsed" {
-	const pr = parseSource("assert x, \"hello\";");
+	const pr = parseSource("assert x, \"hello\";", createDefineTable());
 	assert pr.ok;
 	const pd = pr.value.data as ProgramData;
 	const d = pd.programStmts[0].data as AssertStmtData;
@@ -782,7 +783,7 @@ test "assert stmt message parsed" {
 }
 
 test "assert stmt no message" {
-	const pr = parseSource("assert x;");
+	const pr = parseSource("assert x;", createDefineTable());
 	assert pr.ok;
 	const pd = pr.value.data as ProgramData;
 	const d = pd.programStmts[0].data as AssertStmtData;
@@ -800,7 +801,7 @@ test "a comment between a for binding and in leaves a for-in" {
 }
 
 test "assert source text leaves out the comments inside the asserted expression" {
-	const pr = parseSource("assert /* c */ a /* c */ > // c\nb;");
+	const pr = parseSource("assert /* c */ a /* c */ > // c\nb;", createDefineTable());
 	assert pr.ok;
 	const pd = pr.value.data as ProgramData;
 	const d = pd.programStmts[0].data as AssertStmtData;
@@ -808,7 +809,7 @@ test "assert source text leaves out the comments inside the asserted expression"
 }
 
 test "a label lands on the loop it names" {
-	const pr = parseSource("out: while (x) { break out; }");
+	const pr = parseSource("out: while (x) { break out; }", createDefineTable());
 	assert pr.ok;
 	const loop = (pr.value.data as ProgramData).programStmts[0];
 	assert loop.kind == NodeKind.WhileStmt;
@@ -819,16 +820,16 @@ test "a label lands on the loop it names" {
 }
 
 test "a label names a for-of" {
-	const pr = parseSource("out: for (const a of b) { }");
+	const pr = parseSource("out: for (const a of b) { }", createDefineTable());
 	assert pr.ok;
 	assert ((pr.value.data as ProgramData).programStmts[0].data as ForOfStmtData).forOfLabel == "out";
 }
 
-test "a label on a block is refused" { assert !parseSource("out: { x; }").ok; }
+test "a label on a block is refused" { assert !parseSource("out: { x; }", createDefineTable()).ok; }
 
-test "a loop takes one label" { assert !parseSource("a: b: while (x) { }").ok; }
+test "a loop takes one label" { assert !parseSource("a: b: while (x) { }", createDefineTable()).ok; }
 
 test "an identifier on the next line is not the label of break" {
-	const pr = parseSource("while (x) { break\nfoo; }");
+	const pr = parseSource("while (x) { break\nfoo; }", createDefineTable());
 	assert pr.ok;
 }

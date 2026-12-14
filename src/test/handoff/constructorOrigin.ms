@@ -12,11 +12,12 @@ import { checkModuleGraph } from "../../checker/orchestrator";
 import { lookupModuleProgram } from "../../checker/instantiate";
 import { MapEntry, createMapProvider, loadModuleGraph, canonicalModulePath } from "../../module/loader";
 import { TypeKind } from "../../ast/node";
+import { createDefineTable } from "../../compiler/defines";
 
 function checkedUnit(source: string, jsBackend: boolean): { program: Node, ctx: CheckerContext } {
 	resetBuildState();
-	const prelude = preludeContextFor("", jsBackend ? ".jms" : ".cms");
-	const pr = parseSource(source);
+	const prelude = preludeContextFor("", jsBackend ? ".jms" : ".cms", createDefineTable());
+	const pr = parseSource(source, createDefineTable());
 	if (!pr.ok) throw new Error("internal: test source does not parse");
 	const ctx = checkProgramWithRegistry(pr.value, null as unknown as ExportRegistry, null as unknown as ModuleGraph, null as unknown as Module, prelude);
 	return { program: pr.value, ctx };

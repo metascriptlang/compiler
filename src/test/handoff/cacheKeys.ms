@@ -3,6 +3,7 @@
 import { writeFile, removeAll, ensureDir, remove } from "std/fs";
 import { join, dirname } from "std/fs/path";
 import { cwd } from "std/process";
+import { createDefineTable } from "../../compiler/defines";
 import { hashContent } from "../../utils/contentHash";
 import { headerModuleSource, createFileSystemProvider, registerHeaderCache, takeHeaderTimings } from "../../module/loader";
 import { headerModuleKey, lookupHeaderModule, storeHeaderModule } from "../../compiler/cache";
@@ -61,9 +62,9 @@ const RUN_TAG = hashContent(`${Date.now()}`).slice(0, 16);
 function headerHitsOfTwoLoads(path: string, between: () => void): int32 {
 	registerHeaderCache(headerModuleKey, lookupHeaderModule, storeHeaderModule);
 	takeHeaderTimings();
-	headerModuleSource(path, createFileSystemProvider(), null, []);
+	headerModuleSource(path, createDefineTable(), createFileSystemProvider(), null, []);
 	between();
-	headerModuleSource(path, createFileSystemProvider(), null, []);
+	headerModuleSource(path, createDefineTable(), createFileSystemProvider(), null, []);
 	return takeHeaderTimings().hits;
 }
 

@@ -9,6 +9,7 @@ import { parseSource } from "../../parser/statements/validation";
 import { formatNode } from "../../compiler/fmt/printer/index";
 import { defaultFormatOptions } from "../../compiler/fmt/options";
 import { checkLossless } from "../../compiler/fmt/lossless";
+import { createDefineTable } from "../../compiler/defines";
 
 function collect(dir: string, out: string[]): void {
 	for (const entry of readDir(dir)) {
@@ -21,7 +22,7 @@ function collect(dir: string, out: string[]): void {
 }
 
 function format(source: string): Result<string, string> {
-	const parsed = parseSource(source);
+	const parsed = parseSource(source, createDefineTable());
 	if (!parsed.ok) return Result.err("parse error: " + parsed.error);
 	const options = defaultFormatOptions();
 	options.source = source;

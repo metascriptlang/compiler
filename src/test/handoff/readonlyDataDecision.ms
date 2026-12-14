@@ -11,12 +11,13 @@ import { Module, ModuleGraph } from "../../module/graph";
 import { resetBuildState } from "../../compiler/buildSession";
 import { lowerConstFold } from "../../transform/coercion/constantFolding";
 import { createTransformContextWithChecker } from "../../transform/context";
+import { createDefineTable } from "../../compiler/defines";
 
 function decisions(source: string, name: string): string {
 	resetBuildState();
-	const pr = parseSource(source);
+	const pr = parseSource(source, createDefineTable());
 	if (!pr.ok) return "parse failed";
-	const cc = checkProgramWithRegistry(pr.value, null as unknown as ExportRegistry, null as unknown as ModuleGraph, null as unknown as Module, preludeContextFor("", ".cms"));
+	const cc = checkProgramWithRegistry(pr.value, null as unknown as ExportRegistry, null as unknown as ModuleGraph, null as unknown as Module, preludeContextFor("", ".cms", createDefineTable()));
 	const find = (program: Node): Node | null => {
 		for (const stmt of (program.data as ProgramData).programStmts) {
 			if (stmt.kind == NodeKind.VariableDecl && (stmt.data as VariableDeclData).declName == name) return stmt;

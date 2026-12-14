@@ -24,6 +24,7 @@ import { flowStart, flowStop } from "../compiler/flows";
 import { lowerOracleOn, lowerRowsOn, lowerSymKeyOf, recordUnitFacts } from "../compiler/transam/lowerReads";
 import { settleReachRows } from "./reachRows";
 import { lateRowKey } from "./raises";
+import { createDefineTable } from "../compiler/defines";
 
 export function functionDeclIsAlive(aliveSet: Readonly<AliveSet>, modulePath: string, node: Readonly<Node>): boolean {
 	if (!aliveSet.computed) return true;
@@ -1906,7 +1907,7 @@ import { liftedOp, resetHookSyms, objectTypeInfoKey } from "../codegen/c/types";
 import { makeSymbol, setFlag } from "./symbol";
 
 function allocationOf(source: string): Node {
-	const parsed = parseSource(source);
+	const parsed = parseSource(source, createDefineTable());
 	if (!parsed.ok) throw new Error(parsed.error);
 	return parsed.value;
 }
@@ -1965,7 +1966,7 @@ function bindIdentifiers(node: Node, name: string, sym: Symbol): void {
 }
 
 test "a generated op is alive through the symbol that references it" {
-	const parsed = parseSource("hookDestroy(); function hookDestroy(): void {} function deadDestroy(): void {}");
+	const parsed = parseSource("hookDestroy(); function hookDestroy(): void {} function deadDestroy(): void {}", createDefineTable());
 	assert parsed.ok;
 	if (!parsed.ok) return;
 	resetHookSyms();
@@ -1985,7 +1986,7 @@ test "a generated op is alive through the symbol that references it" {
 }
 
 test "a function named main is alive only through a reference" {
-	const parsed = parseSource("function main(): void {} function used(): void {} used();");
+	const parsed = parseSource("function main(): void {} function used(): void {} used();", createDefineTable());
 	assert parsed.ok;
 	if (!parsed.ok) return;
 	const stmts = (parsed.value.data as ProgramData).programStmts;
@@ -2000,7 +2001,7 @@ test "a function named main is alive only through a reference" {
 }
 
 function generatedHookProgram(source: string, hookName: string): Node | null {
-	const parsed = parseSource(source);
+	const parsed = parseSource(source, createDefineTable());
 	if (!parsed.ok) return null;
 	const hook = makeSymbol(hookName, SymbolKind.Function, null, false);
 	setFlag(hook, SymbolFlag.GeneratedOp);
@@ -2046,7 +2047,7 @@ test "restricted roots exclude unrelated init but keep complete-module init" {
 }
 
 test "source dependencies keep callees without demanding unlifted runtime ops" {
-	const parsed = parseSource("box(values);");
+	const parsed = parseSource("box(values);", createDefineTable());
 	assert parsed.ok;
 	if (!parsed.ok) return;
 	const stmt = (parsed.value.data as ProgramData).programStmts[0];

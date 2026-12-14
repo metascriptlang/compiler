@@ -5,6 +5,7 @@ import { Node, NodeKind, TypeAnnotationData, createNodeAt } from "../ast/node";
 import { captureType } from "./typeAnnotation";
 import { lex } from "../lexer/lexer";
 import { ParserState, createState, current, advance, peek, peekIndex, tokenAt, skipComments, isAtEnd, addError } from "./cursor";
+import { createDefineTable } from "../compiler/defines";
 
 // Skip balanced <...> generic type parameters (e.g., class Foo<T> or extends Bar<T>)
 // Handles >> and >>> for nested generics like Result<Array<number>>
@@ -253,7 +254,7 @@ export function captureGenericTypeArgs(state: ParserState): string {
 
 function stateOf(input: string): ParserState {
 	const lr = lex(input);
-	return createState(lr.ok ? lr.value : []);
+	return createState(lr.ok ? lr.value : [], createDefineTable());
 }
 
 test "genericCallParenOffset counts offsets without comments" {

@@ -4,62 +4,50 @@
 // intDefineKeepsItsInitializer.
 
 import { compileToC, compileToJSWithStd, raiserErrors, refusedOnEveryBackend } from "../helpers";
-import { getParserDefines, setParserDefines } from "../../parser/context";
-import { createDefineTable, initDefines, applyDefineSwitch } from "../../compiler/defines";
+import { DefineTable, createDefineTable, initDefines, applyDefineSwitch } from "../../compiler/defines";
+import { hostTargetInfo } from "../../checker/types";
 
-function withDefines(switches: string[], run: () => void): void {
-	const saved = getParserDefines();
+function definesWith(switches: string[]): DefineTable {
 	const table = createDefineTable();
 	initDefines(table, "c", "linux", "amd64", "drc", 0);
 	for (const s of switches) applyDefineSwitch(table, s);
-	setParserDefines(table);
-	try {
-		run();
-	} finally {
-		setParserDefines(saved);
-	}
+	return table;
 }
 
 const sized = "@intDefine const N: uint64 = 4;\nlet buf: uint8[N];\nbuf[0] = 1;\n";
 
 function refusedWith(switches: string[], source: string, needle: string): string {
-	let verdict = "never ran";
-	withDefines(switches, (): void => { verdict = refusedOnEveryBackend(source, needle); });
-	return verdict;
+	return refusedOnEveryBackend(source, needle, definesWith(switches));
 }
 
 test "intDefine: no define keeps the initializer, which sizes the array in C" {
-	withDefines([], (): void => {
-		const c = compileToC(sized);
-		assert c.ok;
-		assert c.value.includes("msSizedArray_uint8_t_4");
-	});
+	const defines = definesWith([]);
+	const c = compileToC(sized, hostTargetInfo(), false, false, false, defines);
+	assert c.ok;
+	assert c.value.includes("msSizedArray_uint8_t_4");
 }
 
 test "intDefine: -d:N=6 sizes the array in C, JS and the Raiser" {
-	withDefines(["-d:N=6"], (): void => {
-		const c = compileToC(sized);
-		assert c.ok;
-		assert c.value.includes("msSizedArray_uint8_t_6");
-		assert !c.value.includes("msSizedArray_uint8_t_4");
-		assert compileToJSWithStd(sized).ok;
-		assert raiserErrors(sized) == "";
-	});
+	const defines = definesWith(["-d:N=6"]);
+	const c = compileToC(sized, hostTargetInfo(), false, false, false, defines);
+	assert c.ok;
+	assert c.value.includes("msSizedArray_uint8_t_6");
+	assert !c.value.includes("msSizedArray_uint8_t_4");
+	assert compileToJSWithStd(sized, hostTargetInfo(), false, false, defines).ok;
+	assert raiserErrors(sized, defines) == "";
 }
 
 test "intDefine: a signed const takes a negative define" {
-	withDefines(["-d:N=-3"], (): void => {
-		const src = "@intDefine const N: int8 = 4;\nlet buf: uint8[N + 5];\nbuf[1] = 1;\n";
-		const c = compileToC(src);
-		assert c.ok;
-		assert c.value.includes("msSizedArray_uint8_t_2");
-	});
+	const defines = definesWith(["-d:N=-3"]);
+	const src = "@intDefine const N: int8 = 4;\nlet buf: uint8[N + 5];\nbuf[1] = 1;\n";
+	const c = compileToC(src, hostTargetInfo(), false, false, false, defines);
+	assert c.ok;
+	assert c.value.includes("msSizedArray_uint8_t_2");
 }
 
 test "intDefine: uint64 takes its whole range" {
-	withDefines(["-d:N=18446744073709551615"], (): void => {
-		assert compileToC("@intDefine const N: uint64 = 4;\nconsole.log(`${N}`);\n").ok;
-	});
+	const defines = definesWith(["-d:N=18446744073709551615"]);
+	assert compileToC("@intDefine const N: uint64 = 4;\nconsole.log(`${N}`);\n", hostTargetInfo(), false, false, false, defines).ok;
 }
 
 test "intDefine: a define that is not an integer is refused naming the define and the text" {
@@ -90,17 +78,14 @@ test "intDefine: anything but a module-level integer const with an integer liter
 }
 
 function picked(switches: string[], source: string): string {
-	let verdict = "never ran";
-	withDefines(switches, (): void => {
-		const c = compileToC(source);
-		const js = compileToJSWithStd(source);
-		if (!c.ok) { verdict = "C: " + c.error; return; }
-		if (!js.ok) { verdict = "JS: " + js.error; return; }
-		const inC = c.value.includes("pickedA") ? "A" : c.value.includes("pickedB") ? "B" : "none";
-		const inJs = js.value.includes("pickedA") ? "A" : js.value.includes("pickedB") ? "B" : "none";
-		verdict = inC == inJs ? inC : "C " + inC + " JS " + inJs;
-	});
-	return verdict;
+	const defines = definesWith(switches);
+	const c = compileToC(source, hostTargetInfo(), false, false, false, defines);
+	const js = compileToJSWithStd(source, hostTargetInfo(), false, false, defines);
+	if (!c.ok) return "C: " + c.error;
+	if (!js.ok) return "JS: " + js.error;
+	const inC = c.value.includes("pickedA") ? "A" : c.value.includes("pickedB") ? "B" : "none";
+	const inJs = js.value.includes("pickedA") ? "A" : js.value.includes("pickedB") ? "B" : "none";
+	return inC == inJs ? inC : "C " + inC + " JS " + inJs;
 }
 
 function whenOn(declaration: string, cond: string): string {
@@ -143,12 +128,8 @@ test "intDefine: a bare `when (N)` still asks whether the define is set" {
 
 test "intDefine: a bad define is reported once by the const and the `when` does not add a second error" {
 	for (const bad of ["abc", "999"]) {
-		let count = 0;
-		withDefines(["-d:N=" + bad], (): void => {
-			const c = compileToC(whenOn("@intDefine const N: int8 = 4;", "N == 4"));
-			assert !c.ok;
-			count = c.error.split("@intDefine const 'N'").length - 1;
-		});
-		assert count == 1;
+		const c = compileToC(whenOn("@intDefine const N: int8 = 4;", "N == 4"), hostTargetInfo(), false, false, false, definesWith(["-d:N=" + bad]));
+		assert !c.ok;
+		assert c.error.split("@intDefine const 'N'").length - 1 == 1;
 	}
 }

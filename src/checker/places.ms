@@ -14,6 +14,7 @@ import { carriesPointer, pathOf } from "./varPartitions";
 import { isAddressTaking } from "./pointerAddress";
 import { parseSource } from "../parser/statements/validation";
 import { checkProgram } from "./checkPass";
+import { createDefineTable } from "../compiler/defines";
 
 export enum StepKind {
 	Field,
@@ -726,7 +727,7 @@ export function placeText(p: Place): string {
 }
 
 function probeBody(source: string): Node {
-	const pr = parseSource(source);
+	const pr = parseSource(source, createDefineTable());
 	if (!pr.ok) throw new Error(`probe source does not parse: ${pr.error}`);
 	const ctx = checkProgram(pr.value);
 	for (const e of ctx.errors) { throw new Error(`probe source does not check: ${e.line}:${e.column} ${e.message}`); }

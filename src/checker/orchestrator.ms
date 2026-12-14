@@ -31,6 +31,7 @@ import { opMark, opsFrom, replayOps, KeyedOp, typeKey } from "../codegen/c/types
 import { HeldNote, heldNoteMark, heldNotesFrom, replayHeldNotes, heldNotesText } from "./types";
 import { dbJudgeConsts } from "../compiler/transam/index";
 import { StdUnitInput, StdUnitModule, StdUnitLoaded, replayStdUnitBuildTables, stdUnitRequested, stdUnitStoreOff, processFreshness, engineMark, noteGraphCheck, noteStdUnitRefused, stdUnitKeyText, stdUnitTimeKey, stdUnitReport, loadStdUnit, applyStdUnit, adoptStdUnitTarget, verifyRestoredExports, writeStdUnit } from "./stdUnit";
+import { createDefineTable } from "../compiler/defines";
 
 export class CheckSession {
 	keep: boolean;
@@ -194,10 +195,10 @@ export function checkModuleGraph(graph: ModuleGraph, stdPath: string, backendExt
 	const _tpre0 = performance.now();
 	const resolverConfig = config != null ? config : createDefaultConfig(backendOfExtension(backendExt), stdPath);
 	const holdsPrelude = graphHoldsPrelude(graph);
-	let baseCtx = kept != null ? keptPrelude(kept) : holdsPrelude ? createGraphPreludeContext(db.dispatchRegistry) : hasExtraGlobalImports() ? buildPreludeContext(stdPath, backendExt, db.dispatchRegistry) : preludeContextFor(stdPath, backendExt, db.dispatchRegistry);
+	let baseCtx = kept != null ? keptPrelude(kept) : holdsPrelude ? createGraphPreludeContext(db.dispatchRegistry) : hasExtraGlobalImports() ? buildPreludeContext(stdPath, resolverConfig.defines, backendExt, db.dispatchRegistry) : preludeContextFor(stdPath, backendExt, resolverConfig.defines, db.dispatchRegistry);
 	const preludeOwned = holdsPrelude ? new HashSet<string>() : preludeClosure(graph, resolverConfig);
 	const tPrelude = performance.now() - _tpre0;
-	stampPrelude(baseCtx, targetOs, targetInfo, gcMode, strictNullChecks, appMode, resolverConfig.stdPath);
+	stampPrelude(baseCtx, targetOs, targetInfo, gcMode, strictNullChecks, appMode, resolverConfig);
 	lastPreludeCtx = baseCtx;
 
 	const _tb0 = performance.now();
@@ -226,7 +227,7 @@ export function checkModuleGraph(graph: ModuleGraph, stdPath: string, backendExt
 	const loaded = plan != null ? loadStdUnit(plan.keyText, db, graph) : null;
 	if (loaded != null) {
 		baseCtx = loaded.base;
-		stampPrelude(baseCtx, targetOs, targetInfo, gcMode, strictNullChecks, appMode, resolverConfig.stdPath);
+		stampPrelude(baseCtx, targetOs, targetInfo, gcMode, strictNullChecks, appMode, resolverConfig);
 		lastPreludeCtx = baseCtx;
 		db.preludeCtx = baseCtx;
 		adoptStdUnitTarget(loaded);
@@ -374,13 +375,14 @@ export function checkModuleGraph(graph: ModuleGraph, stdPath: string, backendExt
 	return db.exportRegistry;
 }
 
-function stampPrelude(ctx: CheckerContext, targetOs: string, targetInfo: TargetInfo, gcMode: GcMode, strictNullChecks: boolean, appMode: string, stdRoot: string): void {
+function stampPrelude(ctx: CheckerContext, targetOs: string, targetInfo: TargetInfo, gcMode: GcMode, strictNullChecks: boolean, appMode: string, config: ResolverConfig): void {
 	ctx.targetOs = targetOs;
 	ctx.targetInfo = targetInfo;
+	ctx.defines = config.defines;
 	ctx.gcMode = gcMode;
 	ctx.strictNullChecks = strictNullChecks;
 	ctx.appMode = appMode;
-	ctx.stdRoot = stdRoot;
+	ctx.stdRoot = config.stdPath;
 }
 
 class StdUnitPlan {
@@ -1307,7 +1309,7 @@ function sharedPreludeShape(ctx: CheckerContext): string {
 
 test "a graph check leaves the prelude every build shares as it found it" {
 	resetInstantiationState();
-	const shared = preludeContextFor("", ".cms");
+	const shared = preludeContextFor("", ".cms", createDefineTable());
 	const before = sharedPreludeShape(shared);
 	const entries: MapEntry[] = [];
 	entries.push({ entryPath: "/src/a.ms", entrySource: "const m = new Map<string, int32>();\nm.set(\"k\", 1);\nconst s = new HashSet<string>([\"a\"]);\nconsole.log(m.get(\"k\"), s.size, [1, 2].map((x: int32): int32 => x * 2).length);\n" });

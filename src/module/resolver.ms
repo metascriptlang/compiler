@@ -10,6 +10,7 @@
 // Pure function — no filesystem access. The loader tries candidates in order.
 
 import { dirname, join, normalize, isAbsolute } from "std/fs/path";
+import { DefineTable, createDefineTable } from "../compiler/defines";
 
 // ===== Backend Enum =====
 
@@ -31,6 +32,7 @@ export interface ResolverConfig {
 	extensions: string[];      // ordered extension list [".cms", ".ms", ".ts", ".js"]
 	aliasKeys: string[];       // alias prefixes ["@app", "@lib"]
 	aliasValues: string[];     // alias targets ["./src", "./lib"] (parallel with keys)
+	defines: DefineTable;      // the compile's define table; a parse for this config reads it retargeted to `backend`
 }
 
 // ===== Backend Extension Mapping =====
@@ -86,6 +88,7 @@ export function createDefaultConfig(backend: Backend, stdPath: string): Resolver
 		extensions,
 		aliasKeys: [],
 		aliasValues: [],
+		defines: createDefineTable(),
 	};
 }
 

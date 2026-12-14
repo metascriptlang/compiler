@@ -8,6 +8,7 @@ import { lookupSymbol } from "../../checker/symbol";
 import { hasGenericParams, copyTypeShallow, emptyType, assignType } from "../../checker/types";
 import { cloneNodeForCheck } from "../../monomorphize/clone";
 import { hasError, checkSource } from "./helpers";
+import { createDefineTable } from "../../compiler/defines";
 
 test "generic defaults reject self and forward parameter references" {
 	assert hasError("type Self<T = T> = T;", "previously declared");
@@ -47,7 +48,7 @@ test "generic default reference guard resumes after nested lazy resolution" {
 }
 
 test "checking default clones preserves parse metadata and independent identities" {
-	const parsed = parseSource("type Pair<T = string, U = T> = U;");
+	const parsed = parseSource("type Pair<T = string, U = T> = U;", createDefineTable());
 	assert parsed.ok;
 	const source = (parsed.value.data as ProgramData).programStmts[0];
 	assert source.kind == NodeKind.TypeAliasDecl;

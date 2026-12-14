@@ -6,12 +6,13 @@ import { Module, ModuleGraph } from "../../module/graph";
 import { resetBuildState } from "../../compiler/buildSession";
 import { typeDisplayName } from "../../checker/types";
 import { compileToC, refusedOnEveryBackend } from "../helpers";
+import { createDefineTable } from "../../compiler/defines";
 
 function convertedOperationType(source: string, name: string): string {
 	resetBuildState();
-	const pr = parseSource(source);
+	const pr = parseSource(source, createDefineTable());
 	if (!pr.ok) return "parse failed";
-	checkProgramWithRegistry(pr.value, null as unknown as ExportRegistry, null as unknown as ModuleGraph, null as unknown as Module, preludeContextFor("", ".cms"));
+	checkProgramWithRegistry(pr.value, null as unknown as ExportRegistry, null as unknown as ModuleGraph, null as unknown as Module, preludeContextFor("", ".cms", createDefineTable()));
 	for (const stmt of (pr.value.data as ProgramData).programStmts) {
 		if (stmt.kind != NodeKind.VariableDecl || (stmt.data as VariableDeclData).declName != name) continue;
 		const init = (stmt.data as VariableDeclData).initializer;
@@ -52,6 +53,6 @@ test "asPrecedence: a < after an as type that never closes is a syntax error, no
 }
 
 test "asPrecedence: a ! after an as type is not a non-null assertion of the conversion" {
-	assert !parseSource("const a: int32 = 1;\nconst r = -a as int32!;").ok;
-	assert parseSource("const a: int32 = 1;\nconst r = (-a as int32)!;").ok;
+	assert !parseSource("const a: int32 = 1;\nconst r = -a as int32!;", createDefineTable()).ok;
+	assert parseSource("const a: int32 = 1;\nconst r = (-a as int32)!;", createDefineTable()).ok;
 }

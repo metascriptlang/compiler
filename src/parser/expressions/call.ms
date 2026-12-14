@@ -6,6 +6,7 @@ import { Node, NodeKind, Expression, createNode, CallExprData } from "../../ast/
 import { ParserState, createState, current, advance, isAtEnd, finishNode, expectCloser } from "../cursor";
 import { lex } from "../../lexer/lexer";
 import { parseOk, mockExpr } from "./testUtil";
+import { createDefineTable } from "../../compiler/defines";
 
 
 type ExprResult = Result<Expression, string>;
@@ -54,7 +55,7 @@ export function parseCallExpr(state: ParserState, callee: Expression, exprParser
 function callArgCount(input: string): int32 {
 	const lr = lex(`f${input}`);
 	if (!lr.ok) return -1;
-	const state = createState(lr.value);
+	const state = createState(lr.value, createDefineTable());
 	const calleeToken = current(state);
 	const callee = createNode(NodeKind.Identifier, { name: "f" }, calleeToken);
 	advance(state);
@@ -67,7 +68,7 @@ function callArgCount(input: string): int32 {
 function listCount(input: string): int32 {
 	const lr = lex(`[${input}]`);
 	if (!lr.ok) return -1;
-	const state = createState(lr.value);
+	const state = createState(lr.value, createDefineTable());
 	const open = advance(state);
 	const result = parseExprList(state, open, TokenKind.RBracket, mockExpr);
 	if (!result.ok) return -1;

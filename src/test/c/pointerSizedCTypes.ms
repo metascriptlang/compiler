@@ -2,7 +2,6 @@
 // sizeof folds to what the C type is there, and `cpu32` / `cpu64` name the width.
 
 import { compileProjectToCWithStd, builtModuleC, MapEntry } from "../helpers";
-import { setParserDefines, resetParserDefines } from "../../parser/context";
 import { createDefineTable, applyDefineSwitch } from "../../compiler/defines";
 
 const MAIN = "/proj/main.ms";
@@ -14,10 +13,8 @@ function compileOn(os: string, cpu: string): string {
 	applyDefineSwitch(t, "-d:backend=c");
 	applyDefineSwitch(t, `-d:os=${os}`);
 	applyDefineSwitch(t, `-d:cpu=${cpu}`);
-	setParserDefines(t);
 	const entries: MapEntry[] = [{ entryPath: MAIN, entrySource: USE }];
-	const out = compileProjectToCWithStd(entries, MAIN);
-	resetParserDefines();
+	const out = compileProjectToCWithStd(entries, MAIN, t);
 	return out;
 }
 

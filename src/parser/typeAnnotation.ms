@@ -13,6 +13,7 @@ import { Node, NodeKind, SourceLocation, createNode, createNodeAt, makeLoc, Iden
 import { ParserState, createState, current, advance, peek, tokenAt, skipComments, isAtEnd, skipBalanced, collectTokenText, addError, finishNode, finishToken, markState, restoreTokenCursor } from "./cursor";
 import { skipGenericParams, splitAngleAssign, genericCallParenOffset } from "./generics";
 import { lex } from "../lexer/lexer";
+import { createDefineTable } from "../compiler/defines";
 
 export function distinctMisplacedMessage(line: int32): string {
 	return `'distinct' is only allowed at the start of a type alias right-hand side (type X = distinct Y) at line ${line}`;
@@ -709,7 +710,7 @@ function skipTypeAtom(state: ParserState): void {
 function skipsTo(input: string, expectedKind: TokenKind): boolean {
 	const lr = lex(input);
 	if (!lr.ok) return false;
-	const state = createState(lr.value);
+	const state = createState(lr.value, createDefineTable());
 	skipTypeAnnotation(state);
 	return current(state).kind == expectedKind;
 }
@@ -747,7 +748,7 @@ test "a closer joined to = leaves the =" {
 function unclosedTypeArgsStopAt(input: string, stopKind: TokenKind): boolean {
 	const lr = lex(input);
 	if (!lr.ok) return false;
-	const state = createState(lr.value);
+	const state = createState(lr.value, createDefineTable());
 	skipTypeAnnotation(state);
 	return current(state).kind == stopKind && state.errors.length == 1 && state.errors[0].includes("Expected '>' to close the type arguments");
 }
@@ -852,7 +853,7 @@ test "a conditional type's check and extends types are unions" {
 function annotationText(typeStr: string): string {
 	const lr = lex(typeStr + " = x");
 	if (!lr.ok) return "";
-	const state = createState(lr.value);
+	const state = createState(lr.value, createDefineTable());
 	return captureTypeText(state);
 }
 
@@ -884,7 +885,7 @@ test "a type operator keeps its space before a bracketed operand" {
 function typeExprKind(typeStr: string): NodeKind {
 	const lr = lex(typeStr + " = x");
 	if (!lr.ok) return NodeKind.Program;
-	const state = createState(lr.value);
+	const state = createState(lr.value, createDefineTable());
 	const node = parseTypeExpr(state);
 	return node.kind;
 }
@@ -892,7 +893,7 @@ function typeExprKind(typeStr: string): NodeKind {
 function typeExprName(typeStr: string): string {
 	const lr = lex(typeStr + " = x");
 	if (!lr.ok) return "";
-	const state = createState(lr.value);
+	const state = createState(lr.value, createDefineTable());
 	const node = parseTypeExpr(state);
 	if (node.kind != NodeKind.Identifier) return "";
 	return (node.data as IdentifierData).name;
@@ -920,7 +921,7 @@ test "readonly type operator preserves the positioned array element" {
 	const lr = lex("readonly Item[]");
 	assert lr.ok;
 	if (!lr.ok) return;
-	const state = createState(lr.value);
+	const state = createState(lr.value, createDefineTable());
 	const node = parseTypeExpr(state);
 	assert node.kind == NodeKind.TypeArray;
 	const element = (node.data as TypeArrayData).typExprElement;
@@ -938,7 +939,7 @@ test "generic call lookahead consumes tuple array type arguments" {
 	const lr = lex("<[int32, string][]>(values)");
 	assert lr.ok;
 	if (!lr.ok) return;
-	const state = createState(lr.value);
+	const state = createState(lr.value, createDefineTable());
 	assert isGenericCallAhead(state);
 	assert state.position == 0;
 }
@@ -946,7 +947,7 @@ test "generic call lookahead consumes tuple array type arguments" {
 function genericCallAhead(typeArgsThenCall: string): boolean {
 	const lr = lex("f" + typeArgsThenCall);
 	if (!lr.ok) return false;
-	const state = createState(lr.value);
+	const state = createState(lr.value, createDefineTable());
 	advance(state);
 	const ahead = isGenericCallAhead(state);
 	return ahead && state.position == 1;
@@ -984,7 +985,7 @@ test "typeExpr object type" {
 test "typeExpr generic has positioned base" {
 	const lr = lex("Result<Node, string> = x");
 	if (!lr.ok) { assert false; return; }
-	const state = createState(lr.value);
+	const state = createState(lr.value, createDefineTable());
 	const node = parseTypeExpr(state);
 	assert node.kind == NodeKind.TypeGeneric;
 	const d = node.data as TypeGenericData;
@@ -1029,7 +1030,7 @@ test "index signature in generic arg" {
 function parseIndexSig(typeStr: string): Node {
 	const lr = lex(typeStr + " = x");
 	if (!lr.ok) return null as unknown as Node;
-	const state = createState(lr.value);
+	const state = createState(lr.value, createDefineTable());
 	return parseTypeExpr(state);
 }
 
@@ -1068,7 +1069,7 @@ test "non-index-sig object type has null index fields" {
 function typeExprErrors(typeStr: string): string[] {
 	const lr = lex(typeStr);
 	if (!lr.ok) return ["lex"];
-	const state = createState(lr.value);
+	const state = createState(lr.value, createDefineTable());
 	parseTypeExpr(state);
 	return state.errors;
 }
@@ -1087,7 +1088,7 @@ test "a function type refuses a required parameter after an optional one" {
 function functionTypeParamNames(typeStr: string): string {
 	const lr = lex(typeStr + " = x");
 	if (!lr.ok) return "";
-	const state = createState(lr.value);
+	const state = createState(lr.value, createDefineTable());
 	const node = parseTypeExpr(state);
 	if (node.kind != NodeKind.TypeFunction) return "";
 	return (node.data as TypeFunctionData).typExprParamNames.join("|");
@@ -1111,7 +1112,7 @@ test "a typeof operand is located at its own token, not at a comment before it" 
 	const lr = lex("typeof /* c */ x = y");
 	assert lr.ok;
 	if (!lr.ok) return;
-	const node = parseTypeExpr(createState(lr.value));
+	const node = parseTypeExpr(createState(lr.value, createDefineTable()));
 	assert node.kind == NodeKind.Identifier;
 	assert (node.data as IdentifierData).name == "x";
 	assert node.location.column == lr.value[2].column;
@@ -1120,7 +1121,7 @@ test "a typeof operand is located at its own token, not at a comment before it" 
 test "positioned capture ends at the same conditional boundary as its scanner" {
 	const lr = lex("List<int32> ? one : two");
 	assert lr.ok;
-	const state = createState(lr.value);
+	const state = createState(lr.value, createDefineTable());
 	const captured = captureType(state, true);
 	assert captured.text == "List<int32>";
 	assert current(state).kind == TokenKind.Question;
@@ -1136,7 +1137,7 @@ test "a literal type keeps its array suffix in the positioned tree, as a name do
 		const lr = lex(written + " = value");
 		assert lr.ok;
 		if (!lr.ok) return;
-		const captured = captureType(createState(lr.value));
+		const captured = captureType(createState(lr.value, createDefineTable()));
 		assert captured.expr.kind == NodeKind.TypeArray;
 		const leaf = (captured.expr.data as TypeArrayData).typExprElement;
 		assert leaf.kind == NodeKind.Identifier;
@@ -1145,7 +1146,7 @@ test "a literal type keeps its array suffix in the positioned tree, as a name do
 	const nested = lex("\"a\"[][] = value");
 	assert nested.ok;
 	if (!nested.ok) return;
-	const outer = captureType(createState(nested.value)).expr;
+	const outer = captureType(createState(nested.value, createDefineTable())).expr;
 	assert outer.kind == NodeKind.TypeArray;
 	assert (outer.data as TypeArrayData).typExprElement.kind == NodeKind.TypeArray;
 }
@@ -1153,12 +1154,12 @@ test "a literal type keeps its array suffix in the positioned tree, as a name do
 test "ordinary capture retains optional markers and unnamed function parameters" {
 	const optional = lex("int32? = value");
 	assert optional.ok;
-	const optionalState = createState(optional.value);
+	const optionalState = createState(optional.value, createDefineTable());
 	assert captureType(optionalState).text == "int32?";
 	assert current(optionalState).kind == TokenKind.Assign;
 	const routine = lex("(f: (x: int32) => int32) => int32 = value");
 	assert routine.ok;
-	const routineState = createState(routine.value);
+	const routineState = createState(routine.value, createDefineTable());
 	const captured = captureType(routineState);
 	assert captured.expr.kind == NodeKind.TypeFunction;
 	assert (captured.expr.data as TypeFunctionData).typExprParams[0].kind == NodeKind.TypeFunction;
@@ -1168,7 +1169,7 @@ test "ordinary capture retains optional markers and unnamed function parameters"
 test "conditional-delimited capture reports its original type errors" {
 	const lr = lex("(first?: int32, second: int32) => int32 = value");
 	assert lr.ok;
-	const state = createState(lr.value);
+	const state = createState(lr.value, createDefineTable());
 	captureType(state, true);
 	assert state.errors.length == 1;
 	assert state.errors[0].indexOf("A required parameter cannot follow an optional parameter") >= 0;
@@ -1205,7 +1206,7 @@ test "positioned capture restores nested callback endpoints and spans" {
 	]) {
 		const tokens = lex(annotation + " = value");
 		assert tokens.ok;
-		const state = createState(tokens.value);
+		const state = createState(tokens.value, createDefineTable());
 		const captured = captureType(state);
 		assert captured.text == annotation;
 		assert current(state).kind == TokenKind.Assign;
@@ -1227,7 +1228,7 @@ test "positioned capture restores parenthesized array endpoints and spans" {
 	]) {
 		const tokens = lex(annotation + "; const after = 1;");
 		assert tokens.ok;
-		const state = createState(tokens.value);
+		const state = createState(tokens.value, createDefineTable());
 		const captured = captureType(state);
 		assert current(state).kind == TokenKind.Semicolon;
 		assert state.errors.length == 0;
@@ -1247,10 +1248,10 @@ test "positioned capture preserves splits made by its first scan" {
 	const scannedTokens = lex(source);
 	const capturedTokens = lex(source);
 	assert scannedTokens.ok && capturedTokens.ok;
-	const scanned = createState(scannedTokens.value);
+	const scanned = createState(scannedTokens.value, createDefineTable());
 	skipTypeAnnotation(scanned);
 	assert scanned.splits.length > 0;
-	const state = createState(capturedTokens.value);
+	const state = createState(capturedTokens.value, createDefineTable());
 	captureType(state);
 	assert current(state).kind == TokenKind.Assign;
 	assert state.splits.length == scanned.splits.length;
@@ -1268,11 +1269,11 @@ test "positioned capture retains committed diagnostics and recovery state" {
 		const directTokens = lex(source);
 		const capturedTokens = lex(source);
 		assert directTokens.ok && capturedTokens.ok;
-		const direct = createState(directTokens.value);
+		const direct = createState(directTokens.value, createDefineTable());
 		parseTypeExpr(direct, leavesQuestion);
 		assert direct.errors.length == 1;
 		assert direct.panicMode;
-		const state = createState(capturedTokens.value);
+		const state = createState(capturedTokens.value, createDefineTable());
 		captureType(state, leavesQuestion);
 		assert state.errors.length == direct.errors.length;
 		assert state.errors[0] == direct.errors[0];

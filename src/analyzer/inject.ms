@@ -54,6 +54,7 @@ import { checkSource, checkProgram } from "../checker/checkPass";
 import { parseSource } from "../parser/statements/validation";
 import { liftDestructors, sinkRunsUserOnMove, userHookOf } from "../transform/lowering/destructorLifting";
 import { checkedCtx, bindCStd } from "../transform/testUtil";
+import { createDefineTable } from "../compiler/defines";
 
 // ===== DRC Modes (standard ProcessMode parity) =====
 
@@ -3684,7 +3685,7 @@ function nodeKinds(root: Node): string {
 }
 
 test "injectProgram adds no statement, temporary or hook call to a program of primitives" {
-	const parsed = parseSource("const x = 1;\nlet y: number = x + 2;\ny = y * x;\nfunction add(a: int32, b: int32): int32 { const s = a + b; return s; }\nlet flag = add(1, 2) > 2 && y > 0;\nfor (let i = 0; i < 3; i += 1) { if (flag) y += i; }\n");
+	const parsed = parseSource("const x = 1;\nlet y: number = x + 2;\ny = y * x;\nfunction add(a: int32, b: int32): int32 { const s = a + b; return s; }\nlet flag = add(1, 2) > 2 && y > 0;\nfor (let i = 0; i < 3; i += 1) { if (flag) y += i; }\n", createDefineTable());
 	assert parsed.ok;
 	const program = parsed.value;
 	const tctx = checkedCtx(checkProgram(program));
@@ -4020,7 +4021,7 @@ test "finally-protected var blocks move in isLastReadSafe" {
 }
 
 test "finally-protected root blocks field move in isLastReadFieldSafe" {
-	const parsed = parseSource("struct Obj { f: string; } const exemplar: Obj = { f: \"\" };");
+	const parsed = parseSource("struct Obj { f: string; } const exemplar: Obj = { f: \"\" };", createDefineTable());
 	assert parsed.ok;
 	const tctx = checkedCtx(checkProgram(parsed.value));
 	liftDestructors(parsed.value, tctx, true);

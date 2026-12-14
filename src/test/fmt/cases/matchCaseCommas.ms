@@ -14,6 +14,7 @@ import { assertFmtLossless, assertFmtPreservesAst } from "../roundtrip";
 import { parseSource } from "../../../parser/statements/validation";
 import { formatNode } from "../../../compiler/fmt/printer/index";
 import { defaultFormatOptions } from "../../../compiler/fmt/options";
+import { createDefineTable } from "../../../compiler/defines";
 
 const LOOP = "let n: int32 = 0;\nfor (let i: int32 = 0; i < 4; i++) {\n";
 
@@ -32,7 +33,7 @@ test "fmt: expression arms keep the commas as written" {
 }
 
 test "fmt: a match printed without its source separates expression arms" {
-	const parsed = parseSource("const k: int32 = 2;\nconst s = match (k) {\n\t1 => \"one\"\n\t_ => \"many\"\n};\n");
+	const parsed = parseSource("const k: int32 = 2;\nconst s = match (k) {\n\t1 => \"one\"\n\t_ => \"many\"\n};\n", createDefineTable());
 	assert parsed.ok;
 	if (parsed.ok) {
 		const out = formatNode(parsed.value, defaultFormatOptions());

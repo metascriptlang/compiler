@@ -5,7 +5,7 @@
 import { Node, Symbol, SymbolKind, SymbolFlag, SymbolState, Type, createNode, NodeKind, ProgramData, FunctionDeclData, ClassDeclData, MethodDeclData, ExportDeclData, DecoratedDeclData, CallExprData, makeLoc, BuiltinKind, TypeKind } from "../../ast/node";
 import { forEachChild } from "../../ast/visitor";
 import { parseSource } from "../../parser/statements/validation";
-import { parseAsBuildOf } from "../../parser/context";
+import { definesForBackend } from "../../parser/context";
 import { checkProgram, checkProgramOnPrelude, preludeBuilding, standalonePreludeCtx, checkProgramWithRegistry, checkProgramWithRegistryCancellable, buildPreludeContext, loadPreludeStdModule, registerSeedSymbols, clearSeedSymbols } from "../../checker/checkPass";
 import { DispatchRegistry, DispatchReadSink, createDispatchRegistry, dispatchRegistryVersion, dispatchFamilyMembers, installDispatchObserver, installDispatchReadSink, dispatchRecordMethod, dispatchDeclaredEntry, forgetDispatchOfModule, placeDispatchOfModule, CheckerContext, CheckerError, CancelCtx, ExtensionMethod, Severity, addError, setEngineCheckMode, declareReplica, forgetReplica, isPreludeExport, stdSymbol, extensionsOf, getExtReceiverType, getStaticExtTypeName, extractGenericNames, findAllExtensionsByName } from "../../checker/context";
 import { sameType } from "../../checker/compat";
@@ -51,11 +51,12 @@ import { registerTypeQueryHostFns } from "../../compiler/meta/typeQuery";
 import { callWithComptimeHostPolicy, observeComptimeRuns } from "../../compiler/meta/hostPolicy";
 import { recordBodyRead, installBodyReadSink } from "../../checker/bodyReads";
 import { unwrapDecl } from "../../checker/visibility";
+import { DefineTable, createDefineTable } from "../../compiler/defines";
 
 // --- Full Pipeline API ---
 
 export function evalSourceFull(code: string): RaiserContext {
-	const parseResult = parseSource(code);
+	const parseResult = parseSource(code, createDefineTable());
 	if (!parseResult.ok) return createContext(null);
 	return evalASTFull(parseResult.value, compileHostRoutines(null));
 }
@@ -75,13 +76,19 @@ export function evalSourceFull(code: string): RaiserContext {
 // does not run in the VM. Cached — built once per process.
 let _raiserPreludeCtx: CheckerContext | null = null;
 let _raiserPreludeBuilding = false;
+
+function engineDefines(): DefineTable {
+	const outer = getComptimeOuterCtx();
+	return definesForBackend(outer != null && outer.preludeCtx != null ? outer.preludeCtx.defines : createDefineTable(), "raiser");
+}
+
 function raiserPreludeCtx(): CheckerContext {
 	if (_raiserPreludeCtx == null) {
 		if (_raiserPreludeBuilding) throw new Error("internal: a @comptime block in a module the Raiser prelude loads asked for the Raiser prelude while it was being built");
 		const root = resolveRuntimeDir();
 		const stdPath = root != "" ? join(root, "std") : "";
 		_raiserPreludeBuilding = true;
-		_raiserPreludeCtx = heldForProcess((): CheckerContext => keepingComptimeOuter((): CheckerContext => underLiftedOps(_engine != null ? _engine.lifted : freshLiftedOps(), (): CheckerContext => withDuVariantsApart((): CheckerContext => buildPreludeContext(stdPath, ".rms")))));
+		_raiserPreludeCtx = heldForProcess((): CheckerContext => keepingComptimeOuter((): CheckerContext => underLiftedOps(_engine != null ? _engine.lifted : freshLiftedOps(), (): CheckerContext => withDuVariantsApart((): CheckerContext => buildPreludeContext(stdPath, engineDefines(), ".rms")))));
 		_raiserPreludeBuilding = false;
 	}
 	return _raiserPreludeCtx;
@@ -1097,7 +1104,7 @@ function sourceDeclOf(sym: Symbol): Node | null {
 		const outer = getComptimeOuterCtx();
 		const mod = outer != null && outer.graph != null ? findModule(outer.graph, sym.modulePath) : null;
 		if (mod == null) return null;
-		const parsed = parseAsBuildOf("raiser", () => parseSource(mod.source));
+		const parsed = parseSource(mod.source, engineDefines());
 		if (!parsed.ok) return null;
 		program = parsed.value;
 		_engine.sources.set(sym.modulePath, program);
@@ -1353,7 +1360,7 @@ export function evalProgramViaEngine(program: Node, token: CheckerContext, fnNam
 // --- Test helper ---
 
 function evalFull(code: string): RaiserContext {
-	const parseResult = parseSource(code);
+	const parseResult = parseSource(code, createDefineTable());
 	if (!parseResult.ok) {
 		unreachable;
 		return createContext(null);
@@ -1362,7 +1369,7 @@ function evalFull(code: string): RaiserContext {
 }
 
 function compileLowered(code: string, routines: HostRoutines): RaiserModule {
-	const parseResult = parseSource(code);
+	const parseResult = parseSource(code, createDefineTable());
 	if (!parseResult.ok) { unreachable; }
 	const program = parseResult.value;
 	const checkerCtx = checkProgram(program);
@@ -1409,7 +1416,7 @@ function heldStdRoutine(path: string, name: string): Symbol {
 }
 
 function buildRoutineBeside(keep: Node[], held: Symbol, source: string): Symbol {
-	const parsed = parseSource(source);
+	const parsed = parseSource(source, engineDefines());
 	if (!parsed.ok) { unreachable; }
 	const sym = makeSymbolState(held.name, SymbolKind.Function, null, false, SymbolState.Shaped);
 	keep.push(parsed.value);
@@ -1697,14 +1704,14 @@ test "engine: a class's display holds the ids of its ancestors by depth, and a l
 }
 
 test "engine: a class appended to the live image after its ancestors keeps their ids" {
-	const outerPr = parseSource("class A { a: int32 = 1; } class B extends A { } class C extends B { } class D extends A { }");
+	const outerPr = parseSource("class A { a: int32 = 1; } class B extends A { } class C extends B { } class D extends A { }", createDefineTable());
 	assert outerPr.ok;
 	const outerCtx = checkProgram(outerPr.value);
-	const first = parseSource("export function __first(): number { const b: A = new B(); return (b instanceof A ? 1 : 0) + (b instanceof C ? 2 : 0); }");
+	const first = parseSource("export function __first(): number { const b: A = new B(); return (b instanceof A ? 1 : 0) + (b instanceof C ? 2 : 0); }", createDefineTable());
 	assert first.ok;
 	const r1 = compileMacroIntoEngine(first.value, outerCtx, "__first", outerCtx);
 	assert r1.errors.length == 0, r1.errors.length > 0 ? r1.errors[0].message : "";
-	const later = parseSource("export function __later(): number { const c: A = new C(); const d: A = new D(); return (c instanceof A ? 1 : 0) + (c instanceof B ? 2 : 0) + (c instanceof D ? 4 : 0) + (d instanceof B ? 8 : 0) + (d instanceof A ? 16 : 0); }");
+	const later = parseSource("export function __later(): number { const c: A = new C(); const d: A = new D(); return (c instanceof A ? 1 : 0) + (c instanceof B ? 2 : 0) + (c instanceof D ? 4 : 0) + (d instanceof B ? 8 : 0) + (d instanceof A ? 16 : 0); }", createDefineTable());
 	assert later.ok;
 	const r2 = compileMacroIntoEngine(later.value, outerCtx, "__later", outerCtx);
 	assert r2.errors.length == 0, r2.errors.length > 0 ? r2.errors[0].message : "";
@@ -1719,14 +1726,14 @@ test "engine: a class appended to the live image after its ancestors keeps their
 
 test "engine: each constructor body runs for the new that picks it, in the program that first names its class and in a later one" {
 	const outerPr = parseSource("class P { x: int32 = 1; constructor() { this.x = 2; } constructor(x: int32) { this.x = x + 10; } }"
-		+ " class G<V> { items: V[] = []; constructor() {} constructor(v: V) { this.items.push(v); } }");
+		+ " class G<V> { items: V[] = []; constructor() {} constructor(v: V) { this.items.push(v); } }", createDefineTable());
 	assert outerPr.ok;
 	const outerCtx = checkProgram(outerPr.value);
-	const first = parseSource("export function __first(): int32 { return new P().x * 10 + (new G<int32>().items.length as int32); }");
+	const first = parseSource("export function __first(): int32 { return new P().x * 10 + (new G<int32>().items.length as int32); }", createDefineTable());
 	assert first.ok;
 	const r1 = compileMacroIntoEngine(first.value, outerCtx, "__first", outerCtx);
 	assert r1.errors.length == 0, r1.errors.length > 0 ? r1.errors[0].message : "";
-	const later = parseSource("export function __later(): int32 { return new P(5).x * 10 + (new G<int32>(7).items.length as int32) + (new G<int32>().items.length as int32); }");
+	const later = parseSource("export function __later(): int32 { return new P(5).x * 10 + (new G<int32>(7).items.length as int32) + (new G<int32>().items.length as int32); }", createDefineTable());
 	assert later.ok;
 	const r2 = compileMacroIntoEngine(later.value, outerCtx, "__later", outerCtx);
 	assert r2.errors.length == 0, r2.errors.length > 0 ? r2.errors[0].message : "";
@@ -2786,7 +2793,7 @@ test "null === 0 is false (kind differs)" {
 
 // Helper: parse → check → codegen → execute (no transforms)
 function evalRaiserDirect(code: string): RaiserContext {
-	const parseResult = parseSource(code);
+	const parseResult = parseSource(code, createDefineTable());
 	if (!parseResult.ok) {
 		unreachable;
 		return createContext(null);
@@ -2926,7 +2933,7 @@ return k;
 // used to overwrite _lastEngineCheckErrors before compileMacroIntoEngine
 // read it — swallowing the wrapper's member error entirely.
 test "engine: macro body errors survive on-demand helper compiles" {
-	const outerPr = parseSource("export function helper(x: number): number { return x; }");
+	const outerPr = parseSource("export function helper(x: number): number { return x; }", createDefineTable());
 	assert outerPr.ok;
 	const outerCtx = checkProgram(outerPr.value);
 	const wrapperPr = parseSource(`
@@ -2934,7 +2941,7 @@ function __macroBody(t: string): number {
 	const z = t.noSuchMemberAnywhere;
 	return helper(1);
 }
-`);
+`, createDefineTable());
 	assert wrapperPr.ok;
 	const r = compileMacroIntoEngine(wrapperPr.value, outerCtx, "__macroBody", outerCtx);
 	let found = false;
@@ -2945,21 +2952,21 @@ function __macroBody(t: string): number {
 }
 
 test "engine: macros called from two modules of one graph share one engine" {
-	const outerPr = parseSource("export function helper(x: number): number { return x; }");
+	const outerPr = parseSource("export function helper(x: number): number { return x; }", createDefineTable());
 	assert outerPr.ok;
 	const first = checkProgram(outerPr.value);
-	const otherPr = parseSource("export const other = 1;");
+	const otherPr = parseSource("export const other = 1;", createDefineTable());
 	assert otherPr.ok;
 	const second = checkProgram(otherPr.value);
 	const graph = createModuleGraph();
 	first.moduleGraph = graph;
 	second.moduleGraph = graph;
-	const wrapperA = parseSource("function __macroBody(): number { return helper(1); }");
+	const wrapperA = parseSource("function __macroBody(): number { return helper(1); }", createDefineTable());
 	assert wrapperA.ok;
 	const a = compileMacroIntoEngine(wrapperA.value, first, "__macroBody", first);
 	assert a.errors.length == 0;
 	const engine = _engine;
-	const wrapperB = parseSource("function __macroBody(): number { return helper(2); }");
+	const wrapperB = parseSource("function __macroBody(): number { return helper(2); }", createDefineTable());
 	assert wrapperB.ok;
 	const b = compileMacroIntoEngine(wrapperB.value, second, "__macroBody", first);
 	assert b.errors.length == 0;
@@ -3162,7 +3169,7 @@ test "engine: a field of a receiver whose type fixes its layout is read and writ
 }
 
 test "engine: a macro wire class has no layout, so its fields are read by name, and a user class keeps its own" {
-	const pr = parseSource("class Wire { kind: int32 = 0; name: string = ''; } class Plain { kind: int32 = 0; } export interface Opaque { kind: int32; }");
+	const pr = parseSource("class Wire { kind: int32 = 0; name: string = ''; } class Plain { kind: int32 = 0; } export interface Opaque { kind: int32; }", createDefineTable());
 	assert pr.ok;
 	const ctx = checkProgram(pr.value);
 	const wire = lookupSymbol(ctx.table, "Wire");

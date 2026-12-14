@@ -23,6 +23,7 @@ import { validateTypedAST } from "../../checker/validate";
 import { Node, NodeKind, ProgramData, FunctionDeclData, MethodDeclData, ClassDeclData, ArrowFunctionData, FunctionExprData, CallExprData, IdentifierData, BlockStmtData, VariableDeclData, ExprStmtData, ReturnStmtData, IfStmtData, WhileStmtData, BinaryExprData, MemberExprData, NewExprData } from "../../ast/node";
 import { createMapProvider, loadModuleGraph, canonicalModulePath, MapEntry } from "../../module/loader";
 import { findModule } from "../../module/graph";
+import { createDefineTable } from "../../compiler/defines";
 
 export interface CheckResult {
 	program: Node;
@@ -51,7 +52,7 @@ export function checkOnlyEdited(source: string, edit: (program: Node) => void): 
 		return { program: null as unknown as Node, ctx: null as unknown as CheckerContext, errors: ["module not found"] };
 	}
 
-	const pr = parseSource(mod.source);
+	const pr = parseSource(mod.source, createDefineTable());
 	if (!pr.ok) {
 		return { program: null as unknown as Node, ctx: null as unknown as CheckerContext, errors: ["parse: " + pr.error] };
 	}

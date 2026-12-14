@@ -60,6 +60,7 @@ import { analyzeProgram } from "../../analyzer/index";
 import { WriteSummaries, createRoutineDecls, createWriteSummaries } from "../../analyzer/writeEffects";
 import { CheckerContext, GcMode, ExportedSymInfo, DispatchRegistry, createDispatchRegistry, dispatchEntryFor } from "../../checker/context";
 import { unboxFloat } from "../../raiser/marshal";
+import { createDefineTable } from "../../compiler/defines";
 
 registerCoreParsers();
 
@@ -1181,7 +1182,7 @@ function runProgram(program: Node, dispatchRegistry: DispatchRegistry): RaiserCo
 // --- Test helper ---
 
 function evalRaiser(code: string): RaiserContext {
-	const parseResult = parseSource(code);
+	const parseResult = parseSource(code, createDefineTable());
 	if (!parseResult.ok) {
 		unreachable;
 		return createContext(null);
@@ -1191,7 +1192,7 @@ function evalRaiser(code: string): RaiserContext {
 }
 
 function evalLowered(code: string): RaiserContext {
-	const parseResult = parseSource(code);
+	const parseResult = parseSource(code, createDefineTable());
 	if (!parseResult.ok) {
 		unreachable;
 		return createContext(null);
@@ -2311,7 +2312,7 @@ test "trap: new without constructor errors at runtime" {
 }
 
 function directCallReturnMismatches(code: string): int32 {
-	const parseResult = parseSource(code);
+	const parseResult = parseSource(code, createDefineTable());
 	if (!parseResult.ok) {
 		unreachable;
 		return -1;

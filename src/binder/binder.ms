@@ -5,6 +5,7 @@
 
 import { parseSource } from "../parser/statements/validation";
 import { isAssignOp, isLogicalAssignOp } from "../ast/operators";
+import { createDefineTable } from "../compiler/defines";
 import {
 	Node, NodeKind, NodeFlag,
 	FlowNode, FlowFlag, FlowList,
@@ -1115,7 +1116,7 @@ const testKept: Node[] = [];
 const testFlows: FlowNode[] = [];
 
 function bindSource(input: string): Node {
-	const pr = parseSource(input);
+	const pr = parseSource(input, createDefineTable());
 	if (!pr.ok) return null as unknown as Node;
 	const program = pr.value;
 	bindFlowGraph(program, testKept, testFlows);

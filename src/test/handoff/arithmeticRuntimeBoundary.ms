@@ -11,6 +11,7 @@ import { createTransformContextWithChecker } from "../../transform/context";
 import { Module, ModuleGraph } from "../../module/graph";
 import { resetBuildState } from "../../compiler/buildSession";
 import { SymbolFlag, hasFlag } from "../../checker/symbol";
+import { createDefineTable } from "../../compiler/defines";
 
 function returnValue(source: string): Node | null {
 	const fn = findFnDecl(fullPipeline(source), "probe");
@@ -166,8 +167,8 @@ test "a pointer difference keeps its operator" {
 
 function loweredWithRangeChecks(source: string, rangeChecks: boolean): Node {
 	resetBuildState();
-	const prelude = preludeContextFor("", ".cms");
-	const pr = parseSource(source);
+	const prelude = preludeContextFor("", ".cms", createDefineTable());
+	const pr = parseSource(source, createDefineTable());
 	if (!pr.ok) throw new Error("probe does not parse: " + source);
 	const ctx = checkProgramWithRegistry(
 		pr.value,

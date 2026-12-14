@@ -6,6 +6,7 @@ import { Node, NodeFlag, Type, SourceLocation } from "../../ast/node";
 import { FieldSink, nodeFields } from "../../ast/fieldspec";
 import { startsType } from "./printer/types";
 import { groupsOptionalChain } from "./printer/callbacks";
+import { createDefineTable } from "../defines";
 
 function isCloser(kind: TokenKind): boolean {
 	return match (kind) {
@@ -311,8 +312,8 @@ function treeShape(root: Node): string {
 }
 
 function sameTrees(source: string, formatted: string, first: string): Result<void, string> {
-	const x = parseSource(source);
-	const y = parseSource(formatted);
+	const x = parseSource(source, createDefineTable());
+	const y = parseSource(formatted, createDefineTable());
 	if (!x.ok || !y.ok) return Result.err("fmt rewrites tokens, " + first + ", and the source or the output does not parse");
 	if (treeShape(x.value) != treeShape(y.value)) return Result.err("fmt changes the meaning of the program, " + first);
 	return Result.ok(null);

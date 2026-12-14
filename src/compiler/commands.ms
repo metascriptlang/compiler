@@ -25,6 +25,7 @@ import { defaultFormatOptions, applyFmtSection } from "./fmt/options";
 import { formatNode } from "./fmt/printer/index";
 import { checkLossless } from "./fmt/lossless";
 import { FmtSection } from "./buildConfig";
+import { DefineTable, createDefineTable } from "./defines";
 
 // -- dump-tokens --
 
@@ -43,10 +44,10 @@ export function cmdDumpTokens(filePath: string): void {
 
 // -- dump-ast --
 
-export function cmdDumpAst(filePath: string): void {
+export function cmdDumpAst(filePath: string, defines: DefineTable): void {
 	registerCoreParsers();
 	const source = readSource(filePath);
-	const result = parseSource(source);
+	const result = parseSource(source, defines);
 	if (!result.ok) {
 		console.log(error("parse error") + ": " + result.error);
 		exit(1);
@@ -68,13 +69,13 @@ export function cmdCheck(filePath: string, opts: CliOptions): void {
 
 // -- pipeline --
 
-export function cmdPipeline(filePath: string): void {
+export function cmdPipeline(filePath: string, defines: DefineTable): void {
 	const source = readSource(filePath);
 	console.log(bold("Pipeline") + " " + path(filePath));
 
 	// Phase 1: Parse
 	console.log("\n" + cyan("[1/5]") + " Parse...");
-	const parseResult = parseSource(source);
+	const parseResult = parseSource(source, defines);
 	if (!parseResult.ok) {
 		console.log("  " + error("FAILED") + ": " + parseResult.error);
 		exit(1);
@@ -148,7 +149,7 @@ function fmtFile(filePath: string, opts: CliOptions, fmtCfg: FmtSection): boolea
 		return false;
 	}
 	const source = read.value;
-	const result = parseSource(source);
+	const result = parseSource(source, createDefineTable());
 	if (!result.ok) {
 		console.log(error("parse error") + ": " + result.error + " in " + path(filePath));
 		return false;

@@ -14,22 +14,23 @@ import { createTransformContextWithChecker } from "../../transform/context";
 import { Node, NodeKind, ProgramData, FunctionDeclData } from "../../ast/node";
 import { Module, ModuleGraph } from "../../module/graph";
 import { resetBuildState } from "../../compiler/buildSession";
+import { createDefineTable } from "../../compiler/defines";
 
 export function checkSource(source: string): CheckerContext {
 	resetBuildState();
-	const prelude = preludeContextFor("", ".cms");
+	const prelude = preludeContextFor("", ".cms", createDefineTable());
 	// Single-source check: one pass with null graph/mod so top-level symbols land
 	// in the returned ctx.table. The graph two-pass path registers them in the
 	// export registry instead, leaving ctx.table empty for introspection.
-	const pr = parseSource(source);
+	const pr = parseSource(source, createDefineTable());
 	if (!pr.ok) return null as unknown as CheckerContext;
 	return checkProgramWithRegistry(pr.value, null as unknown as ExportRegistry, null as unknown as ModuleGraph, null as unknown as Module, prelude);
 }
 
 export function fullPipeline(source: string): Node {
 	resetBuildState();
-	const prelude = preludeContextFor("", ".cms");
-	const pr = parseSource(source);
+	const prelude = preludeContextFor("", ".cms", createDefineTable());
+	const pr = parseSource(source, createDefineTable());
 	if (!pr.ok) return null as unknown as Node;
 	const ctx = checkProgramWithRegistry(pr.value, null as unknown as ExportRegistry, null as unknown as ModuleGraph, null as unknown as Module, prelude);
 	validateTypedAST(ctx, pr.value);

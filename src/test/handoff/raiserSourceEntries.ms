@@ -12,9 +12,10 @@ import { createRaiserFunction, createRaiserModule } from "../../raiser/module";
 import { RaiserOpcode, RaiserRegClass, raiserABC } from "../../raiser/bytecode";
 import { createVM, vmCallFunction } from "../../raiser/vm";
 import { raiserInt, heapObjectGetField, rcDecref } from "../../raiser/value";
+import { createDefineTable } from "../../compiler/defines";
 
 function lowered(source: string): Node {
-	const parsed = parseSource(source);
+	const parsed = parseSource(source, createDefineTable());
 	if (!parsed.ok) throw new Error("source did not parse");
 	const ctx = checkProgram(parsed.value);
 	if (hasErrors(ctx)) throw new Error("source did not check");
@@ -25,7 +26,7 @@ test "packed source entries: exported boxed entry returns the complete source re
 	const parsed = parseSource(`
 		struct Pair { x: int64; y: int64; }
 		@noinline export function make(n: int64): Pair { return { x: n, y: n + 1 }; }
-	`);
+	`, createDefineTable());
 	assert parsed.ok;
 	const ctx = checkProgram(parsed.value);
 	assert !hasErrors(ctx);

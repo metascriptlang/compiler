@@ -29,6 +29,7 @@ import { parseSource } from "../../parser/statements/validation";
 // ===== Imports from std/hash =====
 
 import { djb2 } from "std/hash";
+import { createDefineTable } from "../defines";
 export function taHashString(s: string): int64 { return djb2(s); }
 
 // ===== Exact AST rendering =====
@@ -632,7 +633,7 @@ test "single char" {
 
 test "the streamed digest of a node is the digest of its text" {
 	for (const source of ["const a = [1, 2];", "function f(x: int32, s: string): string { const e = -4096 + 7; return `${s}é\u00e9ü` + x; }", "class C { n: int64 = 1234567890123; m(): float64 { return 1.5e3; } }"]) {
-		const r = parseSource(source);
+		const r = parseSource(source, createDefineTable());
 		assert r.ok, source;
 		const text = nodeText(r.value);
 		assert nodeDigest(r.value) == `${taHashString(text)}.${text.length}`, source;
@@ -653,8 +654,8 @@ test "rendered tokens delimit themselves, so a split moved between two strings o
 
 test "same AST same hash" {
 
-	const r1 = parseSource("const x = 1;");
-	const r2 = parseSource("const x = 1;");
+	const r1 = parseSource("const x = 1;", createDefineTable());
+	const r2 = parseSource("const x = 1;", createDefineTable());
 	assert r1.ok;
 	assert r2.ok;
 	assert nodeText(r1.value) == nodeText(r2.value);
@@ -662,8 +663,8 @@ test "same AST same hash" {
 
 test "comment-only change same hash" {
 
-	const r1 = parseSource("const x = 1;");
-	const r2 = parseSource("const x = 1; // comment");
+	const r1 = parseSource("const x = 1;", createDefineTable());
+	const r2 = parseSource("const x = 1; // comment", createDefineTable());
 	assert r1.ok;
 	assert r2.ok;
 	assert nodeText(r1.value) == nodeText(r2.value);
@@ -671,8 +672,8 @@ test "comment-only change same hash" {
 
 test "different code different hash" {
 
-	const r1 = parseSource("const x = 1;");
-	const r2 = parseSource("const x = 2;");
+	const r1 = parseSource("const x = 1;", createDefineTable());
+	const r2 = parseSource("const x = 2;", createDefineTable());
 	assert r1.ok;
 	assert r2.ok;
 	assert nodeText(r1.value) != nodeText(r2.value);
@@ -680,21 +681,21 @@ test "different code different hash" {
 
 test "different identifier different hash" {
 
-	const r1 = parseSource("const x = 1;");
-	const r2 = parseSource("const y = 1;");
+	const r1 = parseSource("const x = 1;", createDefineTable());
+	const r2 = parseSource("const y = 1;", createDefineTable());
 	assert r1.ok;
 	assert r2.ok;
 	assert nodeText(r1.value) != nodeText(r2.value);
 }
 
 function parseHash(source: string): string {
-	const r = parseSource(source);
+	const r = parseSource(source, createDefineTable());
 	if (!r.ok) throw new Error("parse failed: " + source);
 	return nodeText(r.value);
 }
 
 function surfaceHash(source: string): string {
-	const r = parseSource(source);
+	const r = parseSource(source, createDefineTable());
 	if (!r.ok) throw new Error("parse failed: " + source);
 	return surfaceText(r.value);
 }
@@ -745,7 +746,7 @@ test "hash sees arrow default" {
 test "hash sees loop labels a transform sets" {
 	const sources = ["while (true) { }", "for (let i = 0; i < 1; i++) { }", "for (const x of y) { }", "for (const k in y) { }", "do { } while (true);"];
 	for (const source of sources) {
-		const r = parseSource(source);
+		const r = parseSource(source, createDefineTable());
 		if (!r.ok) throw new Error("parse failed: " + source);
 		const stmt = (r.value.data as ProgramData).programStmts[0];
 		const before = nodeText(r.value);
@@ -791,7 +792,7 @@ test "hash sees optional field marker" {
 }
 
 test "hash sees parser flags and ignores checker flags" {
-	const r = parseSource("function f(): void {}");
+	const r = parseSource("function f(): void {}", createDefineTable());
 	if (!r.ok) throw new Error("parse failed");
 	const fn = (r.value.data as ProgramData).programStmts[0];
 	const before = nodeText(r.value);
@@ -802,7 +803,7 @@ test "hash sees parser flags and ignores checker flags" {
 }
 
 test "hash sees try clause flag" {
-	const r = parseSource("try { f(); } catch (e) { g(); }");
+	const r = parseSource("try { f(); } catch (e) { g(); }", createDefineTable());
 	if (!r.ok) throw new Error("parse failed");
 	const t = (r.value.data as ProgramData).programStmts[0];
 	const before = nodeText(r.value);
@@ -811,7 +812,7 @@ test "hash sees try clause flag" {
 }
 
 test "hash sees number literal bit pattern" {
-	const r = parseSource("const a = 1;");
+	const r = parseSource("const a = 1;", createDefineTable());
 	if (!r.ok) throw new Error("parse failed");
 	const decl = (r.value.data as ProgramData).programStmts[0];
 	const init = (decl.data as VariableDeclData).initializer;

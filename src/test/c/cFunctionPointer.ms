@@ -1,5 +1,4 @@
 import { compileToC, compileProjectToC, MapEntry } from "../helpers";
-import { setParserDefines, resetParserDefines } from "../../parser/context";
 import { createDefineTable, applyDefineSwitch } from "../../compiler/defines";
 
 const HEADER = "test/cFunctionPointer/sort.h";
@@ -18,10 +17,8 @@ function compileC(main: string): string {
 	applyDefineSwitch(t, "-d:c");
 	applyDefineSwitch(t, "-d:cpu=amd64");
 	applyDefineSwitch(t, "-d:backend=c");
-	setParserDefines(t);
 	const entries: MapEntry[] = [{ entryPath: HEADER, entrySource: SORT }, { entryPath: MAIN, entrySource: main }];
-	const out = compileProjectToC(entries, MAIN);
-	resetParserDefines();
+	const out = compileProjectToC(entries, MAIN, t);
 	return out;
 }
 
@@ -129,10 +126,8 @@ function compileConstSlots(main: string): string {
 	applyDefineSwitch(t, "-d:c");
 	applyDefineSwitch(t, "-d:cpu=amd64");
 	applyDefineSwitch(t, "-d:backend=c");
-	setParserDefines(t);
 	const entries: MapEntry[] = [{ entryPath: CONST_SLOTS_HEADER, entrySource: CONST_SLOTS }, { entryPath: MAIN, entrySource: main }];
-	const out = compileProjectToC(entries, MAIN);
-	resetParserDefines();
+	const out = compileProjectToC(entries, MAIN, t);
 	return out;
 }
 

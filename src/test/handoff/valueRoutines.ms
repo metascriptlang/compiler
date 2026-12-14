@@ -10,11 +10,12 @@ import { CheckerContext, ExportRegistry, hasErrors } from "../../checker/context
 import { Node, NodeKind, ProgramData, FunctionDeclData, BlockStmtData, ReturnStmtData, CallExprData, UnaryExprData, BinaryExprData, ExprStmtData } from "../../ast/node";
 import { Module, ModuleGraph } from "../../module/graph";
 import { resetBuildState } from "../../compiler/buildSession";
+import { createDefineTable } from "../../compiler/defines";
 
 function checkedBody(source: string, fnName: string): Node[] {
 	resetBuildState();
-	const prelude = preludeContextFor("", ".cms");
-	const pr = parseSource(source);
+	const prelude = preludeContextFor("", ".cms", createDefineTable());
+	const pr = parseSource(source, createDefineTable());
 	if (!pr.ok) return [];
 	const ctx: CheckerContext = checkProgramWithRegistry(pr.value, null as unknown as ExportRegistry, null as unknown as ModuleGraph, null as unknown as Module, prelude);
 	if (hasErrors(ctx)) return [];

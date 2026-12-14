@@ -7,13 +7,14 @@ import { checkProgram } from "../../checker/checkPass";
 import { hasErrors } from "../../checker/context";
 import { Node, NodeKind, ProgramData } from "../../ast/node";
 import { isJsSideCode } from "../../checker/sendable";
+import { createDefineTable } from "../../compiler/defines";
 import {
 	wasmFunctionNames,
 	withoutWasmFunctions,
 } from "../../compiler/wasmBoundary/placement";
 
 function parsed(src: string): Node {
-	const pr = parseSource(src);
+	const pr = parseSource(src, createDefineTable());
 	if (!pr.ok) throw new Error(
 		`internal: test source failed to parse: ${pr.error}`,
 	);

@@ -28,6 +28,7 @@ import { stmtCountAfter, firstStmtKindAfter, firstExprKindAfter } from "../testU
 import { tryLowerPromiseBuiltin } from "../lowering/promiseLower";
 import { promiseSettleStmts, promiseFailStmts } from "../lowering/asyncBridge";
 import { evictHelperName } from "./nativeLower";
+import { createDefineTable } from "../../compiler/defines";
 
 // ===== Main Entry Point =====
 
@@ -464,12 +465,12 @@ import { ProgramData, ExprStmtData } from "../../ast/node";
 // Returns the callee name of the first CallExpr in user code after lowering.
 function preludeLowerCallee(preludeSrc: string, userSrc: string): string {
 	const ctx = createContext();
-	const ppr = parseSource(preludeSrc);
+	const ppr = parseSource(preludeSrc, createDefineTable());
 	if (!ppr.ok) return "PRELUDE_PARSE_ERR";
 	runThreePasses(ctx, ppr.value);
 
 	openScope(ctx.table, ScopeKind.Module);
-	const upr = parseSource(userSrc);
+	const upr = parseSource(userSrc, createDefineTable());
 	if (!upr.ok) return "USER_PARSE_ERR";
 	runThreePasses(ctx, upr.value);
 
@@ -540,11 +541,11 @@ test "passthrough if stmt" { assert firstStmtKindAfter("if (x) {}", lowerBuiltin
 // Returns the NodeKind of the first ExprStmt's expression after lowering.
 function preludeLowerExprKind(preludeSrc: string, userSrc: string): NodeKind {
 	const ctx = createContext();
-	const ppr = parseSource(preludeSrc);
+	const ppr = parseSource(preludeSrc, createDefineTable());
 	if (!ppr.ok) return NodeKind.NumberLiteral;
 	runThreePasses(ctx, ppr.value);
 	openScope(ctx.table, ScopeKind.Module);
-	const upr = parseSource(userSrc);
+	const upr = parseSource(userSrc, createDefineTable());
 	if (!upr.ok) return NodeKind.NumberLiteral;
 	runThreePasses(ctx, upr.value);
 	const tctx = createTransformContextWithChecker(ctx);

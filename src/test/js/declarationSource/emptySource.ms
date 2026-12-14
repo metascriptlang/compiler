@@ -13,7 +13,6 @@ import {
 } from "../../../compiler/transam/index";
 import { getInputId, getFileChangedAt } from "../../../compiler/transam/fileInput";
 import { createDefineTable, initDefines } from "../../../compiler/defines";
-import { getParserDefines, setParserDefines } from "../../../parser/context";
 import { errorCount } from "../../../checker/context";
 import { checkModuleGraph } from "../../../checker/orchestrator";
 import { lookupModuleCtx, resetInstantiationState } from "../../../checker/instantiate";
@@ -118,12 +117,10 @@ test "a warm negative source dependency becomes a present empty module" {
 }
 
 test "tracked empty header reads preserve missing-to-empty companion invalidation" {
-	const saved = getParserDefines();
 	const defines = createDefineTable();
 	initDefines(defines, "c", "linux", "amd64", "drc", 0);
-	setParserDefines(defines);
-	defer setParserDefines(saved);
 	const db = createTransAmDb();
+	db.resolverConfig.defines = defines;
 	const header = "/emptySourceHeader/empty.h";
 	const companion = "/emptySourceHeader/empty.c";
 	dbSetFileText(db, header, "");

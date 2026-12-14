@@ -19,7 +19,7 @@ import { checkFieldDecoratorNames } from "./decoratorHelpers";
 import { getIdentId } from "./idents";
 import { proxyAtExtern } from "./proxy";
 import { findChar, splitTopLevel, parseIntStr, bareAfterDelim, optionalizeTypeString } from "../utils/string";
-import { findCallTypeArg, getParserDefines } from "../parser/context";
+import { findCallTypeArg } from "../parser/context";
 import { createState, isAtEnd } from "../parser/cursor";
 import { definedValue } from "../compiler/defines";
 import { headerTarget } from "../module/loader";
@@ -667,7 +667,7 @@ function bindDimensionNames(expr: Node, ctx: CheckerContext): boolean {
 function constArrayDimension(text: string, ctx: CheckerContext, line: int32, col: int32): int32 {
 	const tokens = lex(text);
 	if (!tokens.ok) return -1;
-	const state = createState(tokens.value);
+	const state = createState(tokens.value, ctx.defines);
 	const parsed = parseExpressionFromState(state);
 	if (!parsed.ok || !isAtEnd(state) || !bindDimensionNames(parsed.value, ctx)) return -1;
 	const folded = constantLiteralOf(parsed.value, 0);
@@ -3060,7 +3060,7 @@ export function resolveInterface(ctx: CheckerContext, node: Node): void {
 	target.typeNames = mergedNames;
 	target.typeChildren = mergedTypes;
 	target.typeFlags = (0 as BitSet<TypeFlag>).incl(TypeFlag.IsStruct);
-	if (hasFlag(sym, SymbolFlag.ImportC)) target.typeFlags = target.typeFlags.union(translatedLayout(sym.nativeName, d));
+	if (hasFlag(sym, SymbolFlag.ImportC)) target.typeFlags = target.typeFlags.union(translatedLayout(ctx, sym.nativeName, d));
 	for (const name of d.interfaceOptionalFields) optionalFields.push(name);
 	target.optionalFields = optionalFields.length > 0 ? optionalFields : null;
 	if (sym.symbolType.kind == TypeKind.Struct && parentTypes.length == 1 && isValueStructDecl(parentTypes[0])) target.typeExtra = parentTypes[0];
@@ -3084,10 +3084,10 @@ export function resolveInterface(ctx: CheckerContext, node: Node): void {
 	}
 }
 
-function translatedLayout(cName: string, d: InterfaceDeclData): BitSet<TypeFlag> {
+function translatedLayout(ctx: CheckerContext, cName: string, d: InterfaceDeclData): BitSet<TypeFlag> {
 	const none = 0 as BitSet<TypeFlag>;
-	if (d.interfaceFields.length == 0 || definedValue(getParserDefines(), "backend") != "c") return none;
-	const t = headerTarget();
+	if (d.interfaceFields.length == 0 || definedValue(ctx.defines, "backend") != "c") return none;
+	const t = headerTarget(ctx.defines);
 	if (t == null) return none;
 	const key = completeStructKey(`${t.os}-${t.cpu}`, cName, d.interfaceFields, d.interfaceFieldTypes);
 	if (isCompleteStruct(key)) return none.incl(TypeFlag.CompleteStruct);

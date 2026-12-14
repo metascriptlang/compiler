@@ -5,8 +5,8 @@
 // The running consumer is corpus threadLocalKeepsEachThreadsValue.
 
 import { compileToC, compileToCWithStd, compileToJS, compileProjectToC, MapEntry } from "../helpers";
-import { setParserDefines, resetParserDefines } from "../../parser/context";
 import { createDefineTable, applyDefineSwitch } from "../../compiler/defines";
+import { hostTargetInfo } from "../../checker/types";
 
 const USE = "\nfunction bump(): int32 { hits += 1; return hits; }\nconst n = bump();\n";
 
@@ -116,9 +116,7 @@ test "C: a @threadLocal extern let inside a when block is accepted" {
 	const defines = createDefineTable();
 	applyDefineSwitch(defines, "-d:c");
 	applyDefineSwitch(defines, "-d:cpu=amd64");
-	setParserDefines(defines);
-	const c = compileToC("when (c) {\n\t@threadLocal" + C_ERRNO + "}\nfunction fail(): int32 { cErr = 2; return cErr; }\nconst n = fail();\n");
-	resetParserDefines();
+	const c = compileToC("when (c) {\n\t@threadLocal" + C_ERRNO + "}\nfunction fail(): int32 { cErr = 2; return cErr; }\nconst n = fail();\n", hostTargetInfo(), false, false, false, defines);
 	assert c.ok, c.ok ? "" : c.error;
 	assert c.value.contains("(errno = 2)"), c.value;
 }

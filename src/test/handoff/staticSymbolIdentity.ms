@@ -6,6 +6,7 @@ import { Node, NodeKind, ProgramData, Symbol, SymbolKind, SymbolFlag } from "../
 import { hasSymbolKey, symbolKey, makeSymbol, setFlag } from "../../checker/symbol";
 import { int32Type } from "../../checker/types";
 import { RowWriter, HomeTable } from "../../checker/rowCodec";
+import { createDefineTable } from "../../compiler/defines";
 
 function staticFixture(source: string, path: string = "/identity/lib.ms"): { ctx: CheckerContext, program: Node, fields: Symbol[] } {
 	const parsed = parseInput(source);
@@ -17,7 +18,7 @@ function staticFixture(source: string, path: string = "/identity/lib.ms"): { ctx
 	addModule(graph, mod);
 	graph.loadOrder.push(path);
 	const ctx = checkProgramWithRegistry(parsed.value, createExportRegistry(), graph, mod,
-		preludeContextFor("", ".cms"));
+		preludeContextFor("", ".cms", createDefineTable()));
 	for (const error of ctx.errors) {
 		if (error.severity == Severity.Error) throw new Error(error.message);
 	}

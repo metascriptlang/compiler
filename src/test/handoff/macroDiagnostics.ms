@@ -11,6 +11,7 @@ import { cwd } from "std/process";
 import { registerHostFn, HostCapability, RaiserHostFn } from "../../raiser/hostRegistry";
 import { RaiserValue } from "../../raiser/value";
 import { HostCall } from "../../raiser/vm";
+import { createDefineTable } from "../../compiler/defines";
 
 test "macro diagnostics: rejection crosses frames once and cannot be caught" {
 	const bodies = [
@@ -296,7 +297,7 @@ test "macro std tiers: a std class the engine checks again for a macro stays not
 }
 
 function bufferNotedByPrelude(): boolean {
-	const prelude = preludeContextFor(join(resolveRuntimeDir(), "std"), ".cms");
+	const prelude = preludeContextFor(join(resolveRuntimeDir(), "std"), ".cms", createDefineTable());
 	const parent = stdSymbol(prelude, "Uint8Array");
 	const buffer = stdSymbol(prelude, "Buffer");
 	if (parent == null || buffer == null) return false;

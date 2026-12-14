@@ -26,9 +26,10 @@ import { Node, NodeKind, NodeFlag,
 import { formatNode } from "../../compiler/fmt/printer/index";
 import { defaultFormatOptions } from "../../compiler/fmt/options";
 import { checkLossless } from "../../compiler/fmt/lossless";
+import { createDefineTable } from "../../compiler/defines";
 
 export function fmt(source: string): string {
-	const parsed = parseSource(source);
+	const parsed = parseSource(source, createDefineTable());
 	if (!parsed.ok) return "";
 	const opts = defaultFormatOptions();
 	opts.source = source;
@@ -371,7 +372,7 @@ function shapeList(nodes: Node[]): string {
 // Run source through fmt and assert AST shape is preserved.
 // Throws (via assert false) with a diff dump on mismatch.
 export function assertFmtPreservesAst(source: string): boolean {
-	const parsedA = parseSource(source);
+	const parsedA = parseSource(source, createDefineTable());
 	if (!parsedA.ok) {
 		console.log("INPUT FAILED TO PARSE: " + parsedA.error);
 		console.log("source: " + source);
@@ -386,7 +387,7 @@ export function assertFmtPreservesAst(source: string): boolean {
 		return false;
 	}
 
-	const parsedB = parseSource(formatted);
+	const parsedB = parseSource(formatted, createDefineTable());
 	if (!parsedB.ok) {
 		console.log("FORMATTED OUTPUT FAILED TO PARSE: " + parsedB.error);
 		console.log("source:    " + source);

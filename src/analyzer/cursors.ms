@@ -43,6 +43,7 @@ import { RcInfo, classifyType } from "./classify";
 import { isAwaitable, isReadonlyView, withoutReadonlyView, ownedEdgeOf, isSinkTypeForParam } from "../checker/types";
 import { skipConvDfa } from "./alias";
 import { checkedScalarTarget } from "../transform/native/intCheckInject";
+import { createDefineTable } from "../compiler/defines";
 
 // ===== VarFlag (per-variable analysis flags) =====
 
@@ -1500,7 +1501,7 @@ function noteCursorsAcrossCallbacks(w: WriteEffects, p: Partitions, chosen: Symb
 // ===== Tests =====
 
 function inferredIn(input: string, pick: (stmts: Node[]) => Node): Node {
-	const result = parseSource(input);
+	const result = parseSource(input, createDefineTable());
 	if (!result.ok) return null as unknown as Node;
 	const prog = result.value;
 	const checker = checkProgram(prog);

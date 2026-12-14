@@ -23,7 +23,6 @@ import {
 import {
 	BuildConfig, BuildSection, DefinesSection, ResolveSection, defaultBuildSection, defaultResolveSection, loadBuildConfig, validateCacheDirectory,
 } from "./buildConfig";
-import { getParserDefines, setParserDefines } from "../parser/context";
 import { ProjectConfig, newProjectConfig, installProjectConfig, addGlobalImport, addModulePass, hasModulePass, extraGlobalImports, setExtraGlobalImports } from "../checker/prelude";
 import { setDefaultLoopLimit } from "../raiser/vm";
 import { TargetInfo, hostTargetInfo, floatInt64Align } from "../checker/types";
@@ -484,7 +483,6 @@ export function projectRootOf(opts: CliOptions): string {
 // command line's -d: switches, then globalImports and their module passes.
 export function applyProjectConfig(opts: CliOptions, root: string, overlay: ProjectOverlay | null = null): Result<BuildConfig, string> {
 	const projectRoot = root == "" || isAbsolute(root) ? root : normalize(join(cwd(), root));
-	setParserDefines(opts.defines);
 	opts.projectRoot = projectRoot;
 	const buildMsPath = join(projectRoot, "build.ms");
 	const config = loadBuildConfig(projectRoot != "" ? buildMsPath : "", false);
@@ -1625,7 +1623,6 @@ test "unsafe selected environment cache paths fail with the variable name" {
 test "invalid project cache declarations fail even under CLI and environment overrides" {
 	withCacheEnvironment(() => {
 		const project = normalize(join(cwd(), `out/test/cacheConfig${Date.now()}`));
-		const parserDefines = getParserDefines();
 		try {
 			const made = ensureDir(project);
 			assert made.ok;
@@ -1648,7 +1645,6 @@ test "invalid project cache declarations fail even under CLI and environment ove
 				}
 			}
 		} finally {
-			setParserDefines(parserDefines);
 			removeAll(project);
 		}
 	});
@@ -1657,7 +1653,6 @@ test "invalid project cache declarations fail even under CLI and environment ove
 test "a relative project root reads its globalImports and projectDir from the working directory" {
 	const rel = `out/test/relativeRoot${Date.now()}`;
 	const project = normalize(join(cwd(), rel));
-	const parserDefines = getParserDefines();
 	try {
 		assert ensureDir(join(project, "src")).ok;
 		assert writeFile(join(project, "build.ms"), 'const config = { globalImports: ["./src/prelude"] };').ok;
@@ -1668,14 +1663,12 @@ test "a relative project root reads its globalImports and projectDir from the wo
 		assert definedValue(opts.defines, "projectDir") == project;
 	} finally {
 		setExtraGlobalImports([]);
-		setParserDefines(parserDefines);
 		removeAll(project);
 	}
 }
 
 test "a host overlay adds its module passes after build.ms's and its defines under them, and refuses a define msc owns" {
 	const project = normalize(join(cwd(), `out/test/overlay${Date.now()}`));
-	const parserDefines = getParserDefines();
 	try {
 		assert ensureDir(project).ok;
 		assert writeFile(join(project, "build.ms"), 'const config = { globalImports: [{ from: "./pass", modulePass: "tag" }], defines: { shared: "project" } };').ok;
@@ -1697,7 +1690,6 @@ test "a host overlay adds its module passes after build.ms's and its defines und
 		if (!owned.ok) assert owned.error.startsWith("the host's project overlay: define 'os'"), owned.error;
 	} finally {
 		installProjectConfig(newProjectConfig());
-		setParserDefines(parserDefines);
 		removeAll(project);
 	}
 }

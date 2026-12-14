@@ -22,7 +22,6 @@ import { ExportedSymInfo, isNativePattern } from "../../checker/context";
 import { RoutineFlag, routineFlagSet, parentClassSymOf } from "../../checker/symbol";
 import { createFunction } from "../../checker/types";
 import { jsMethodMemberName } from "../../codegen/js/expressions";
-import { getParserDefines, setParserDefines } from "../../parser/context";
 import { parseSource } from "../../parser/statements/validation";
 import "../../parser/statements/core";
 import { exists, readFile } from "std/fs";
@@ -131,19 +130,13 @@ export function namesDeclaredUnder(
 	source: string,
 	defines: DefineTable,
 ): Result<string[], string> {
-	const saved = getParserDefines();
-	setParserDefines(defines);
-	try {
-		const parsed = parseSource(source);
-		if (!parsed.ok) return Result.err(parsed.error);
-		const names: string[] = [];
-		for (const stmt of (parsed.value.data as ProgramData).programStmts) {
-			for (const name of boundNames(bareDecl(stmt).decl)) names.push(name);
-		}
-		return Result.ok(names);
-	} finally {
-		setParserDefines(saved);
+	const parsed = parseSource(source, defines);
+	if (!parsed.ok) return Result.err(parsed.error);
+	const names: string[] = [];
+	for (const stmt of (parsed.value.data as ProgramData).programStmts) {
+		for (const name of boundNames(bareDecl(stmt).decl)) names.push(name);
 	}
+	return Result.ok(names);
 }
 
 function declName(decl: Node): string {

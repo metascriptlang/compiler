@@ -8,9 +8,10 @@ import {
 } from "../../monomorphize/clone";
 import { stringType } from "../../checker/types";
 import { makeSymbol } from "../../checker/symbol";
+import { createDefineTable } from "../../compiler/defines";
 
 function parsedDefaultDeclaration(): Node {
-	const parsed = parseSource("type Pair<T, U = { items: T[] }> = U;");
+	const parsed = parseSource("type Pair<T, U = { items: T[] }> = U;", createDefineTable());
 	if (!parsed.ok) throw new Error(parsed.error);
 	return (parsed.value.data as ProgramData).programStmts[0];
 }

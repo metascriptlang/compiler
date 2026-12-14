@@ -13,6 +13,7 @@ import { parseSource } from "../../parser/statements/validation";
 import { checkProgramWithRegistry, preludeContextFor } from "../../checker/checkPass";
 import { CheckerContext, ExportRegistry } from "../../checker/context";
 import { resetBuildState } from "../../compiler/buildSession";
+import { createDefineTable } from "../../compiler/defines";
 
 const phantomSource = `
 function phantom<T>(value: int32): int32 { return value + 1; }
@@ -150,7 +151,7 @@ function right(): int32 { type Token = distinct int32; const box = new Box<Token
 }
 
 function mintedMap(prelude: CheckerContext): Node {
-	const pr = parseSource("const m = new Map<string, int32>();\nm.set(\"k\", 1);\n");
+	const pr = parseSource("const m = new Map<string, int32>();\nm.set(\"k\", 1);\n", createDefineTable());
 	if (!pr.ok) throw new Error("the Map source does not parse");
 	const ctx = checkProgramWithRegistry(pr.value, null as unknown as ExportRegistry, null as unknown as ModuleGraph, null as unknown as Module, prelude);
 	if (ctx.errors.length > 0) throw new Error(ctx.errors[0].message);
@@ -163,7 +164,7 @@ function mintedMap(prelude: CheckerContext): Node {
 
 test "instanceHookIdentity: a constructor of a class instance two modules minted places onto the emitted instance's constructor" {
 	resetBuildState();
-	const prelude = preludeContextFor("", ".cms");
+	const prelude = preludeContextFor("", ".cms", createDefineTable());
 	const emitted = mintedMap(prelude);
 	const duplicate = mintedMap(prelude);
 	assert emitted.resolvedSym != duplicate.resolvedSym;

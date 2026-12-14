@@ -2,7 +2,7 @@
 // Uses AST parsing to extract config from build.ms (no Raiser VM needed).
 
 import { platform } from "std/process";
-import { memoryModeOnTarget } from "./defines";
+import { memoryModeOnTarget, createDefineTable } from "./defines";
 import { ensureDir, writeFile, removeAll } from "std/fs";
 import { System, exists, readFile } from "../utils/system";
 import { registerCoreParsers } from "../parser/statements/core";
@@ -880,7 +880,7 @@ export function parseBuildSettings(source: string): Result<BuildSettings, string
 		_parsersRegistered = true;
 	}
 	const modifiers: SourceLocation[] = [];
-	const program = try parseSource(source, modifiers);
+	const program = try parseSource(source, createDefineTable(), modifiers);
 	return Result.ok(selectBuildSettings(program, modifiers));
 }
 

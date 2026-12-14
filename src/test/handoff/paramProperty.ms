@@ -3,9 +3,10 @@
 import { strictErrorCount, hasError } from "./helpers";
 import { parseSource } from "../../parser/statements/validation";
 import "../../parser/statements/core";
+import { createDefineTable } from "../../compiler/defines";
 
 function parseRefusal(src: string, needle: string): boolean {
-	const pr = parseSource(src);
+	const pr = parseSource(src, createDefineTable());
 	return !pr.ok && pr.error.indexOf(needle) >= 0;
 }
 
@@ -35,7 +36,7 @@ test "a parameter property with the name of a declared field is a duplicate memb
 test "a modifier outside a constructor is refused" {
 	assert parseRefusal("function f(public x: int32): int32 { return x; }", "only allowed in a constructor");
 	assert parseRefusal("class K { m(private x: int32): int32 { return x; } }", "only allowed in a constructor");
-	assert !parseSource("const f = (public x: int32): int32 => x;").ok;
+	assert !parseSource("const f = (public x: int32): int32 => x;", createDefineTable()).ok;
 }
 
 test "the readonly parameter modifier is refused outside a constructor" {

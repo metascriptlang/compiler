@@ -14,7 +14,7 @@ import { installCompileTimeReadSink, compileTimeValueNow } from "../meta/compile
 import { flowStart, flowStop, flowTally } from "../flows";
 import { TaAbsentProbes, createAbsentProbes, enterCheckProbes, leaveCheckProbes, knownAbsentAt, recordAbsentAt, recordDiskProbe, recordModuleResolution, boundOnReadAt, recordBoundOnReadAt } from "./absentProbes";
 import { ResolverConfig, createDefaultConfig, resolveImportWithConfig, Backend, backendName } from "../../module/resolver";
-import { parseAsBuildOf, getParserDefines, setParserDefines } from "../../parser/context";
+import { definesForBackend } from "../../parser/context";
 import { CheckerContext, CheckerError, CancelCtx, createContext, createContextWithCache, nextDisamb, extensionsOf, isCancelled } from "../../checker/context";
 import type { CheckSession } from "../../checker/orchestrator";
 import { lookupLocal, lookupSymbol, defineSymbolAs, builtinKindName, openScope, ScopeKind, forgetImmutableModuleConst, markImmutableModuleConst } from "../../checker/symbol";
@@ -128,7 +128,7 @@ export function dbBindGraph(db: TransAmDb, graph: ModuleGraph): void {
 	flowStop("bind.reads", fReads);
 	flowTally("bind.readPaths", db.externalReads.paths.length);
 	const fValues = flowStart();
-	for (const key of db.externalValues.paths) dbSetFileText(db, compileTimeValueInput(key), compileTimeValueNow(key));
+	for (const key of db.externalValues.paths) dbSetFileText(db, compileTimeValueInput(key), compileTimeValueNow(key, db.resolverConfig.defines));
 	flowStop("bind.values", fValues);
 	flowTally("bind.valueKeys", db.externalValues.paths.length);
 	const fFiles = flowStart();
@@ -171,7 +171,7 @@ export function dbEnsurePrelude(db: TransAmDb): void {
 function dbPrelude(db: TransAmDb): CheckerContext {
 	const held = db.preludeCtx;
 	if (held != null) return held;
-	const made = preludeContextFor(db.stdPath, ".cms", db.dispatchRegistry);
+	const made = preludeContextFor(db.stdPath, ".cms", db.resolverConfig.defines, db.dispatchRegistry);
 	db.preludeCtx = made;
 	return made;
 }
@@ -627,7 +627,7 @@ export function dbPreprocess(db: TransAmDb, filePath: string): string {
 	if (graphMod != null && graphMod.source != "") {
 		out = graphMod.source;
 	} else if (filePath.endsWith(".h")) {
-		out = headerModuleSource(filePath, createTaSourceProvider(db, -1), null, []);
+		out = headerModuleSource(filePath, db.resolverConfig.defines, createTaSourceProvider(db, -1), null, []);
 	}
 
 	let changedAt = db.revision.value;
@@ -716,7 +716,7 @@ function parseSource(db: TransAmDb, filePath: string, source: string): ParsedMod
 	// Use lenient parse: LSP needs partial ASTs from incomplete code (e.g. "config.")
 	const graphLoaded = db.graph != null && findModule(db.graph, filePath) != null;
 	const lexed = takeLex(db.lexAhead, getFileId(db.fileInput, filePath), source);
-	const parseResult = graphLoaded ? parseAsBuildOf(backendName(db.resolverConfig.backend), () => parseModuleLexedLenient(lexed)) : parseModuleLexedLenient(lexed);
+	const parseResult = parseModuleLexedLenient(lexed, graphLoaded ? definesForBackend(db.resolverConfig.defines, backendName(db.resolverConfig.backend)) : db.resolverConfig.defines);
 	return parseResult.ok ? parseResult.value : null;
 }
 
@@ -811,7 +811,7 @@ function dbRefreshExternalRead(db: TransAmDb, path: string): void {
 
 function dbRecordExternalRead(db: TransAmDb, key: string, isValue: boolean): void {
 	const input = isValue ? compileTimeValueInput(key) : key;
-	if (isValue && noteExternalRead(db.externalValues, key) && getFileId(db.fileInput, input) < 0) dbSetFileText(db, input, compileTimeValueNow(key));
+	if (isValue && noteExternalRead(db.externalValues, key) && getFileId(db.fileInput, input) < 0) dbSetFileText(db, input, compileTimeValueNow(key, db.resolverConfig.defines));
 	if (!isValue && noteExternalRead(db.externalReads, key)) dbEnsureFileLoaded(db, key);
 	recordDependency(db.depStack, createQueryKey(TaQueryKind.FileText, getInputId(db.fileInput, input, db.revision.value)));
 }
@@ -1342,6 +1342,7 @@ function createTempCollectContext(db: TransAmDb, modulePath: string): CheckerCon
 	const ctx = createContextWithCache(prelude.table.identCache, db.dispatchRegistry);
 	ctx.modulePath = modulePath;
 	ctx.session = db.session;
+	ctx.defines = db.resolverConfig.defines;
 	openModuleScope(ctx, prelude, globalImportsLayer(db, checkGlobalImports(db, modulePath, [])));
 	return ctx;
 }
@@ -1352,6 +1353,7 @@ function preludeModuleCollectContext(db: TransAmDb, prelude: CheckerContext, mod
 	const ctx = createContext(db.dispatchRegistry);
 	ctx.modulePath = modulePath;
 	ctx.session = db.session;
+	ctx.defines = db.resolverConfig.defines;
 	for (const kind of intrinsicBuiltins) {
 		const name = builtinKindName(kind);
 		const sym = lookupSymbol(prelude.table, name);
@@ -2256,7 +2258,7 @@ export function dbAnalyze(db: TransAmDb, filePath: string): Node | null {
 
 	// Fresh parse for transform — checker already mutated its own copy
 	// (enum MemberExpr → Identifier), and transforms also mutate the AST.
-	const analyzeParse = parseSource(dbPreprocess(db, filePath));
+	const analyzeParse = parseSource(dbPreprocess(db, filePath), db.resolverConfig.defines);
 	if (!analyzeParse.ok) return null;
 	const program = analyzeParse.value;
 
@@ -2287,7 +2289,7 @@ export function dbTransform(db: TransAmDb, filePath: string): Node | null {
 	if (checkerCtx == null) return null;
 
 	// Fresh parse — checker mutates AST, transforms also mutate
-	const txParse = parseSource(dbPreprocess(db, filePath));
+	const txParse = parseSource(dbPreprocess(db, filePath), db.resolverConfig.defines);
 	if (!txParse.ok) return null;
 	const program = txParse.value;
 
@@ -2746,7 +2748,7 @@ test "an import walk lexes on the pool each module it does not parse next, and p
 	assert db.lexAhead.pooled == 2, `${db.lexAhead.pooled} lexes taken from the pool, expected b and c`;
 	assert db.lexAhead.lexes.length == 0;
 	for (const t of texts) {
-		const here = parseModuleLexedLenient(lex(t[1]));
+		const here = parseModuleLexedLenient(lex(t[1]), db.resolverConfig.defines);
 		assert here.ok;
 		assert nodeText(dbParse(db, `${root}/${t[0]}.ms`)) == nodeText(here.value.program), `${t[0]} parsed otherwise from the pool's tokens`;
 	}
@@ -4855,28 +4857,24 @@ function firstStmtOf(db: TransAmDb, path: string): NodeKind {
 	return (program.data as ProgramData).programStmts[0].kind;
 }
 
-test "a graph module the db parses again is read as a build of the graph's backend, not of the process defines" {
+test "a graph module the db parses again is read as a build of the graph's backend, not of the config's defines" {
 	const source = "when (c) { function onC(): void {} } else { const notC = 1; }";
-	const saved = getParserDefines();
 	const onC = createDefineTable();
 	initDefines(onC, "c", "linux", "x86_64", "drc", 0);
-	setParserDefines(onC);
-	try {
-		for (const backend of [Backend.Raiser, Backend.JS]) {
-			const db = createTransAmDb();
-			dbSetResolverConfig(db, createDefaultConfig(backend, ""));
-			const graph = createModuleGraph();
-			const seeded = createModule("/seeded/m.ms");
-			seeded.rawSource = source;
-			seeded.source = source;
-			addModule(graph, seeded);
-			graph.loadOrder.push(seeded.path);
-			dbBindGraph(db, graph);
-			assert firstStmtOf(db, "/seeded/m.ms") == NodeKind.VariableDecl, "a seeded module parsed with the C branch";
-			dbSetFileText(db, "/edited/m.ms", source);
-			assert firstStmtOf(db, "/edited/m.ms") == NodeKind.FunctionDecl, "a file outside the graph keeps the process defines";
-		}
-	} finally {
-		setParserDefines(saved);
+	for (const backend of [Backend.Raiser, Backend.JS]) {
+		const db = createTransAmDb();
+		const config = createDefaultConfig(backend, "");
+		config.defines = onC;
+		dbSetResolverConfig(db, config);
+		const graph = createModuleGraph();
+		const seeded = createModule("/seeded/m.ms");
+		seeded.rawSource = source;
+		seeded.source = source;
+		addModule(graph, seeded);
+		graph.loadOrder.push(seeded.path);
+		dbBindGraph(db, graph);
+		assert firstStmtOf(db, "/seeded/m.ms") == NodeKind.VariableDecl, "a seeded module parsed with the C branch";
+		dbSetFileText(db, "/edited/m.ms", source);
+		assert firstStmtOf(db, "/edited/m.ms") == NodeKind.FunctionDecl, "a file outside the graph keeps the config's defines";
 	}
 }

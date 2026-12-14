@@ -72,7 +72,6 @@ import { engineCompiledNames } from "../codegen/raiser/eval";
 import { comptimeRunCount } from "../compiler/meta/hostPolicy";
 import { ModuleGraph, findModule } from "../module/graph";
 import { ResolverConfig } from "../module/resolver";
-import { getParserDefines } from "../parser/context";
 import { defineIdentity } from "../compiler/defines";
 import { globalCacheRoot } from "../utils/cachePaths";
 import { resolveRuntimeDir } from "../utils/path";
@@ -109,6 +108,7 @@ export const CHECKER_CONTEXT_FIELD_ROLES: { [K in keyof CheckerContext]-?: Field
 	gcMode: encodedAs("scalar row 0"),
 	targetOs: encodedAs("scalar row 0"),
 	targetInfo: derivedAs("the base's TargetInfo, stamped by checkModuleGraph and copied into each module context as injectPrelude copies it"),
+	defines: derivedAs("the base's define table, stamped by checkModuleGraph and copied into each module context as targetInfo is; the unit key names its identity"),
 	appMode: encodedAs("scalar row 0"),
 	stdRoot: encodedAs("scalar row 0"),
 	currentFunction: encodedAs("reference row 1"),
@@ -462,7 +462,7 @@ export function stdUnitKeyText(graph: ModuleGraph, config: ResolverConfig, targe
 		`gc=${gcMode as int32}`,
 		`strictNull=${strictNullChecks ? 1 : 0}`,
 		`app=${appMode}`,
-		`defines=${defineIdentity(getParserDefines())}`,
+		`defines=${defineIdentity(config.defines)}`,
 		`imports=${defaultGlobalImports().join(",")}`,
 		`extra=${extraGlobalImports().join(",")}`,
 		`passes=${modulePassIdentity()}`,
@@ -2885,7 +2885,10 @@ export function applyStdUnit(loaded: StdUnitLoaded, db: TransAmDb, graph: Module
 }
 
 export function adoptStdUnitTarget(loaded: StdUnitLoaded): void {
-	for (const m of loaded.modules) m.ctx.targetInfo = loaded.base.targetInfo;
+	for (const m of loaded.modules) {
+		m.ctx.targetInfo = loaded.base.targetInfo;
+		m.ctx.defines = loaded.base.defines;
+	}
 }
 
 export function verifyRestoredExports(loaded: StdUnitLoaded, path: string, names: string[]): void {

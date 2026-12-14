@@ -3,6 +3,7 @@
 import { Token, TokenKind, tokenKindToString } from "../lexer/token";
 import { lex } from "../lexer/lexer";
 import { Node, SourceLocation, makeLoc } from "../ast/node";
+import { DefineTable, createDefineTable } from "../compiler/defines";
 
 // ===== Parser State =====
 
@@ -27,6 +28,7 @@ export class ParserState {
 	intDefineConstTexts: Map<string, string>;
 	whenReadNames: string[];
 	whenReadLocations: SourceLocation[];
+	defines: DefineTable; // the compile's define table every `when` in this parse is resolved against
 }
 
 export interface TokenSplit {
@@ -34,8 +36,8 @@ export interface TokenSplit {
 	original: Token;
 }
 
-export function createState(tokens: Token[]): ParserState {
-	return { tokens, position: 0, errors: [], panicMode: false, pendingTypeArg: "", noBareArrow: 0, noArrowReturnType: 0, trailingDecls: [], splits: [], sawImportCall: false, typeOnlySpecifiers: null, intDefineConstTexts: new Map<string, string>(), whenReadNames: [], whenReadLocations: [] };
+export function createState(tokens: Token[], defines: DefineTable): ParserState {
+	return { tokens, defines, position: 0, errors: [], panicMode: false, pendingTypeArg: "", noBareArrow: 0, noArrowReturnType: 0, trailingDecls: [], splits: [], sawImportCall: false, typeOnlySpecifiers: null, intDefineConstTexts: new Map<string, string>(), whenReadNames: [], whenReadLocations: [] };
 }
 
 export interface ParserMark {
@@ -354,7 +356,7 @@ export function parenGroupThen(state: ParserState, offset: int32, follow: TokenK
 
 function stateOf(input: string): ParserState {
 	const lr = lex(input);
-	return createState(lr.ok ? lr.value : []);
+	return createState(lr.ok ? lr.value : [], createDefineTable());
 }
 
 test "peek skips comments at every offset" {

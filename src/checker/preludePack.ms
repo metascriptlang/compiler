@@ -56,8 +56,7 @@ import {
 } from "./rowCodec";
 import { resolveArgv0 } from "../utils/path";
 import { globalCacheRoot } from "../utils/cachePaths";
-import { getParserDefines, setParserDefines } from "../parser/context";
-import { defineIdentity, createDefineTable, defineSymbol } from "../compiler/defines";
+import { DefineTable, defineIdentity, createDefineTable, defineSymbol } from "../compiler/defines";
 import { defaultGlobalImports, setExtraGlobalImports } from "./prelude";
 import { readFile, readFileBytes, writeFile, exists, remove, removeAll, ensureDir } from "std/fs";
 import { env, argv } from "std/process";
@@ -123,9 +122,9 @@ function stdTreeHash(stdPath: string): string {
 	return _stdTreeHash;
 }
 
-export function preludePackKey(stdPath: string, backendExt: string): string {
+export function preludePackKey(stdPath: string, backendExt: string, defines: DefineTable): string {
 	const _k0 = performance.now();
-	const k = hashContent(`${stdPath}|${backendExt}|${defaultGlobalImports().join("|")}|${defineIdentity(getParserDefines())}|${toolStamp()}`);
+	const k = hashContent(`${stdPath}|${backendExt}|${defaultGlobalImports().join("|")}|${defineIdentity(defines)}|${toolStamp()}`);
 	_keyMs = _keyMs + (performance.now() - _k0);
 	return k;
 }
@@ -683,7 +682,7 @@ test "preludePack: write then load reconstructs symbols, types, nodes, exts, dir
 		registerExtension(ctx.extensionRegistry, createExtMethod("pkExt", "std/pk/test.ms", true, sym, 0));
 		ctx.compilerFuncs.set("pkRuntimeName", sym);
 
-		const key = preludePackKey("stdpath-should-not-matter-for-roundtrip", ".test");
+		const key = preludePackKey("stdpath-should-not-matter-for-roundtrip", ".test", createDefineTable());
 		assert packRoot().startsWith("out/test/"), `a pack test reached the machine-wide cache: ${packRoot()}`;
 		writePreludePack(key, PK_STAMP, ctx, emptyPreludeTables());
 		const loaded = tryLoadPreludePack(key, PK_STAMP);
@@ -749,7 +748,7 @@ test "preludePack: a macro symbol keeps its MacroDecl declaration node" {
 		const body = createNodeAt(NodeKind.BlockStmt, { statements: noStmts } as NodeData, makeLoc(3, 1));
 		const decl = createNodeAt(NodeKind.MacroDecl, { macroDeclName: "pkMacro", macroDeclParams: ["value"], macroDeclParamTypes: ["Node"], macroDeclTypeParams: "", macroDeclReturnType: "Node", macroDeclBody: body } as NodeData, makeLoc(2, 1));
 		sym.declNode = decl;
-		const key = preludePackKey("macro-decl", ".test");
+		const key = preludePackKey("macro-decl", ".test", createDefineTable());
 		writePreludePack(key, PK_STAMP, ctx, emptyPreludeTables());
 		const loaded = tryLoadPreludePack(key, PK_STAMP);
 		assert loaded != null;
@@ -787,7 +786,7 @@ test "preludePack: generic defaults and parameter identity survive cold and warm
 		decl.genericDefaults = [null, annotation];
 		sym.declNode = decl;
 		sym.typeParams = [t, k];
-		const key = preludePackKey("type-params", ".test");
+		const key = preludePackKey("type-params", ".test", createDefineTable());
 		assert tryLoadPreludePack(key, PK_STAMP) == null;
 		writePreludePack(key, PK_STAMP, ctx, emptyPreludeTables());
 		const loaded = tryLoadPreludePack(key, PK_STAMP);
@@ -853,7 +852,7 @@ test "preludePack: a generic instance keeps the generic it was instantiated from
 		reachedOnlyByLink.instantiatedFrom = unlisted;
 		reachedOnlyByLink.nameId = getIdentId(ctx.table.identCache, reachedOnlyByLink.name);
 		(ctx.table.current.symbols as Map<int32, Symbol>).set(reachedOnlyByLink.nameId, reachedOnlyByLink);
-		const key = preludePackKey("instantiated-from", ".test");
+		const key = preludePackKey("instantiated-from", ".test", createDefineTable());
 		writePreludePack(key, PK_STAMP, ctx, emptyPreludeTables());
 		const loaded = tryLoadPreludePack(key, PK_STAMP);
 		assert loaded != null;
@@ -885,7 +884,7 @@ test "preludePack: a symbol keeps the flags above bit 31" {
 		setFlag(sym, SymbolFlag.ActorKeptParam);
 		sym.nameId = getIdentId(ctx.table.identCache, sym.name);
 		(ctx.table.current.symbols as Map<int32, Symbol>).set(sym.nameId, sym);
-		const key = preludePackKey("high-flags", ".test");
+		const key = preludePackKey("high-flags", ".test", createDefineTable());
 		writePreludePack(key, PK_STAMP, ctx, emptyPreludeTables());
 		const loaded = tryLoadPreludePack(key, PK_STAMP);
 		assert loaded != null;
@@ -910,7 +909,7 @@ test "preludePack: a hit links a class and its constructor routine both ways and
 		(ctx.table.current.symbols as Map<int32, Symbol>).set(owner.nameId, owner);
 		const tables = emptyPreludeTables();
 		tables.ctorRoutines.push({ owner, routine });
-		const key = preludePackKey("ctor-routine", ".test");
+		const key = preludePackKey("ctor-routine", ".test", createDefineTable());
 		writePreludePack(key, PK_STAMP, ctx, tables);
 		const outer = startCtorCapture();
 		const loaded = tryLoadPreludePack(key, PK_STAMP);
@@ -938,7 +937,7 @@ test "preludePack: a node keeps a flag in bit 63" {
 		const node = createNodeAt(NodeKind.Program, { programStmts: [] } as NodeData, makeLoc(1, 1));
 		node.flags = node.flags.incl(NodeFlag.PlainRelease).incl(NodeFlag.Sem);
 		sym.declNode = node;
-		const key = preludePackKey("node-high-flag", ".test");
+		const key = preludePackKey("node-high-flag", ".test", createDefineTable());
 		writePreludePack(key, PK_STAMP, ctx, emptyPreludeTables());
 		const loaded = tryLoadPreludePack(key, PK_STAMP);
 		assert loaded != null;
@@ -978,7 +977,7 @@ test "preludePack: exhaustive per-kind node roundtrip" {
 		}
 		const program = createNodeAt(NodeKind.Program, { programStmts: samples } as NodeData, makeLoc(1, 1));
 		sym.declNode = program;
-		const key = preludePackKey("kind-roundtrip", ".test");
+		const key = preludePackKey("kind-roundtrip", ".test", createDefineTable());
 		writePreludePack(key, PK_STAMP, ctx, emptyPreludeTables());
 		const loaded = tryLoadPreludePack(key, PK_STAMP);
 		assert loaded != null;
@@ -1026,7 +1025,7 @@ test "preludePack: escaped and unicode names, negative and large int fields surv
 		sym.nameId = getIdentId(ctx.table.identCache, name);
 		(ctx.table.current.symbols as Map<int32, Symbol>).set(sym.nameId, sym);
 
-		const key = preludePackKey("escape-and-range-probe", ".test");
+		const key = preludePackKey("escape-and-range-probe", ".test", createDefineTable());
 		assert packRoot().startsWith("out/test/"), `a pack test reached the machine-wide cache: ${packRoot()}`;
 		writePreludePack(key, PK_STAMP, ctx, emptyPreludeTables());
 		const loaded = tryLoadPreludePack(key, PK_STAMP);
@@ -1077,7 +1076,7 @@ test "preludePack: escaped and unicode names, negative and large int fields surv
 test "preludePack: corrupt entry is a miss" {
 	const prevHome = pkEnterPrivateCache();
 	try {
-		const key = preludePackKey("corrupt-probe", ".test");
+		const key = preludePackKey("corrupt-probe", ".test", createDefineTable());
 		const root = packRoot();
 		if (root != "") {
 			ensureDir(root);
@@ -1094,7 +1093,7 @@ test "preludePack: corrupt entry is a miss" {
 test "preludePack: a pack whose rows changed under an intact seal line is a miss, and its rewrite loads" {
 	const prevHome = pkEnterPrivateCache();
 	try {
-		const key = preludePackKey("seal-probe", ".test");
+		const key = preludePackKey("seal-probe", ".test", createDefineTable());
 		writePreludePack(key, PK_STAMP, pkCtxWithOneSym(), emptyPreludeTables());
 		const path = `${packRoot()}/${key}.pk`;
 		const sealed = try readFile(path) catch "";
@@ -1111,15 +1110,15 @@ test "preludePack: a pack whose rows changed under an intact seal line is a miss
 
 test "preludePack: the key ignores build.ms extras — the pack holds std only" {
 	setExtraGlobalImports([]);
-	const bare = preludePackKey("key-extras-probe", ".keytest");
+	const bare = preludePackKey("key-extras-probe", ".keytest", createDefineTable());
 	setExtraGlobalImports(["/probe/converters"]);
-	const withExtra = preludePackKey("key-extras-probe", ".keytest");
+	const withExtra = preludePackKey("key-extras-probe", ".keytest", createDefineTable());
 	setExtraGlobalImports([]);
 	assert bare == withExtra;
 }
 
 test "preludePack: the key follows the std PATH — the rows it guards are absolute paths into one tree" {
-	assert preludePackKey("/one/std", ".keytest") != preludePackKey("/two/std", ".keytest");
+	assert preludePackKey("/one/std", ".keytest", createDefineTable()) != preludePackKey("/two/std", ".keytest", createDefineTable());
 }
 
 test "preludePack: interleaved compilers keep their typed preludes" {
@@ -1131,11 +1130,11 @@ test "preludePack: interleaved compilers keep their typed preludes" {
 	let secondKey = "";
 	try {
 		_toolStamp = "compiler-a";
-		firstKey = preludePackKey("stamp-probe", ".test");
+		firstKey = preludePackKey("stamp-probe", ".test", createDefineTable());
 		const firstStamp = preludePackStamp("stamp-probe");
 		writePreludePack(firstKey, firstStamp, pkCtxWithOneSym(), emptyPreludeTables());
 		_toolStamp = "compiler-b";
-		secondKey = preludePackKey("stamp-probe", ".test");
+		secondKey = preludePackKey("stamp-probe", ".test", createDefineTable());
 		const secondStamp = preludePackStamp("stamp-probe");
 		const second = pkCtxWithOneSym();
 		const secondSym = second.table.current.symbols.get(getIdentId(second.table.identCache, "pkStampFn"));
@@ -1143,7 +1142,7 @@ test "preludePack: interleaved compilers keep their typed preludes" {
 		writePreludePack(secondKey, secondStamp, second, emptyPreludeTables());
 		assert tryLoadPreludePack(firstKey, secondStamp) == null;
 		_toolStamp = "compiler-a";
-		const first = tryLoadPreludePack(preludePackKey("stamp-probe", ".test"), preludePackStamp("stamp-probe"));
+		const first = tryLoadPreludePack(preludePackKey("stamp-probe", ".test", createDefineTable()), preludePackStamp("stamp-probe"));
 		assert first != null;
 		if (first != null) {
 			const sym = first.table.current.symbols.get(getIdentId(first.table.identCache, "pkStampFn"));
@@ -1151,7 +1150,7 @@ test "preludePack: interleaved compilers keep their typed preludes" {
 			if (sym != null) assert sym.symbolType.kind == TypeKind.Int32;
 		}
 		_toolStamp = "compiler-b";
-		const other = tryLoadPreludePack(preludePackKey("stamp-probe", ".test"), preludePackStamp("stamp-probe"));
+		const other = tryLoadPreludePack(preludePackKey("stamp-probe", ".test", createDefineTable()), preludePackStamp("stamp-probe"));
 		assert other != null;
 		if (other != null) {
 			const sym = other.table.current.symbols.get(getIdentId(other.table.identCache, "pkStampFn"));
@@ -1171,7 +1170,7 @@ test "preludePack: interleaved compilers keep their typed preludes" {
 test "preludePack: a load leaves a peer's in-flight write alone" {
 	const prevHome = pkEnterPrivateCache();
 	try {
-		const key = preludePackKey("inflight-probe", ".test");
+		const key = preludePackKey("inflight-probe", ".test", createDefineTable());
 		const root = packRoot();
 		ensureDir(root);
 		tryLoadPreludePack(key, PK_STAMP);
@@ -1197,7 +1196,7 @@ test "preludePack: a format keeps a peer's pack and in-flight write" {
 		writeFile(marker, "MSPK0");
 		writeFile(peer, "peer-owned pack");
 		writeFile(pending, "peer-owned in-flight write");
-		const key = preludePackKey("format-probe", ".test");
+		const key = preludePackKey("format-probe", ".test", createDefineTable());
 		writePreludePack(key, PK_STAMP, pkCtxWithOneSym(), emptyPreludeTables());
 		assert tryLoadPreludePack(key, PK_STAMP) != null;
 		const own = packRoot();
@@ -1227,16 +1226,11 @@ test "preludePack: a format keeps a peer's pack and in-flight write" {
 	}
 }
 
-test "the prelude pack key moves with the parser defines" {
-	const saved = getParserDefines();
-	setParserDefines(createDefineTable());
-	const plain = preludePackKey("/std", ".cms");
+test "the prelude pack key moves with the defines" {
+	const plain = preludePackKey("/std", ".cms", createDefineTable());
 	const solana = createDefineTable();
 	defineSymbol(solana, "solana", "true");
-	setParserDefines(solana);
-	const keyed = preludePackKey("/std", ".cms");
-	setParserDefines(saved);
-	assert plain != keyed;
+	assert plain != preludePackKey("/std", ".cms", solana);
 }
 
 test "a pack is written even when the collector removed its emptied format directory after the writer created it" {

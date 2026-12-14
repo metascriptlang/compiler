@@ -6,6 +6,7 @@ import { parseSource } from "../../parser/statements/validation";
 import "../../parser/statements/core";
 import { formatNode } from "../../compiler/fmt/printer/index";
 import { defaultFormatOptions } from "../../compiler/fmt/options";
+import { createDefineTable } from "../../compiler/defines";
 
 
 test "E2E C: class with new" {
@@ -173,7 +174,7 @@ test "E2E C: an accessor's shape is checked where it is declared" {
 }
 
 function fmtSource(source: string): string {
-	const parsed = parseSource(source);
+	const parsed = parseSource(source, createDefineTable());
 	if (!parsed.ok) return "";
 	const opts = defaultFormatOptions();
 	opts.source = source;

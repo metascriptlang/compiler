@@ -19,7 +19,6 @@ import {
 } from "../../wasmBoundary/jsCalls";
 import { wasmHalfDefinesOf } from "../../wasmBoundary/placementBuild";
 import { TransAmDb, dbGetCheckedProgram } from "../../transam/index";
-import { getParserDefines } from "../../../parser/context";
 import { dbGetSource } from "./shared";
 
 export interface BoundaryHint {
@@ -43,7 +42,7 @@ function sameDeclarationSite(a: Node, b: Node): boolean {
 }
 
 function jsObjectsOf(db: TransAmDb, ctx: CheckerContext): JsObjectOf {
-	const wasmDefines = wasmHalfDefinesOf(getParserDefines(), 0);
+	const wasmDefines = wasmHalfDefinesOf(db.resolverConfig.defines, 0);
 	const wasmNamesOf = (path: string): Result<string[], string> =>
 		wasmNamesOfModule(path, dbGetSource(db, path), wasmDefines);
 	const jsOnlyOf = (sym: Symbol, decl: Node): JsOnlyDecl | null => {

@@ -80,6 +80,7 @@ import {
 } from "../../raiser/value";
 import { bigToString } from "../../raiser/bigint";
 import { allocWireObject, wireGet, wireSet, WIRE_LOC, WIRE_SYMBOL } from "../../raiser/wire";
+import { createDefineTable } from "../defines";
 
 // ===== Synthetic location/token helpers =====
 
@@ -2975,7 +2976,7 @@ function locsText(locs: SourceLocation[] | null): string {
 }
 
 test "round-trip JSXElement keeps every segment position of a plain and a dotted tag" {
-	const parsed = parseSource("const v = <View/>;\nconst w = <N.View/>;\n");
+	const parsed = parseSource("const v = <View/>;\nconst w = <N.View/>;\n", createDefineTable());
 	assert parsed.ok;
 	const elements: Node[] = [];
 	jsxElementsIn(parsed.value, elements);
@@ -3038,7 +3039,7 @@ test "round-trip keeps every position the parser wrote on declarations, paramete
 		"for (const item of [1, 2]) { console.log(item.toString()); }",
 		"try { h(); } catch (e) { other(); }",
 		"const f = (z: number): number => z + 1;",
-	].join("\n") + "\n");
+	].join("\n") + "\n", createDefineTable());
 	assert parsed.ok;
 	const before: string[] = [];
 	writtenPositions(parsed.value, before);

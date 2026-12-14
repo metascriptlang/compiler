@@ -16,6 +16,7 @@ import { parseSource } from "../../parser/statements/validation";
 import { writePreludePack, tryLoadPreludePack, packRoot, emptyPreludeTables } from "../../checker/preludePack";
 import { resolveRuntimeDir } from "../../utils/path";
 import { checkedRowPayload, publishRows } from "../../utils/stampDirs";
+import { createDefineTable } from "../../compiler/defines";
 
 const STAMP = "pack-parity-stamp";
 const KEY = "pack-parity-key";
@@ -123,7 +124,7 @@ test "a pack read back holds the symbols, types, declaration trees and tables of
 	env.set("HOME", `out/test/preludePackParity.${performance.now()}`);
 	try {
 		assert packRoot() != "";
-		const fresh = checkPreludeFromSource(join(resolveRuntimeDir(), "std"), ".rms");
+		const fresh = checkPreludeFromSource(join(resolveRuntimeDir(), "std"), ".rms", createDefineTable());
 		writePreludePack(KEY, STAMP, fresh, emptyPreludeTables());
 		const path = `${packRoot()}/${KEY}.pk`;
 		const loaded = tryLoadPreludePack(KEY, STAMP);
@@ -178,7 +179,7 @@ test "a std module loaded after the pack resolves its imports as it does after t
 	env.set("HOME", `out/test/preludePackLateModule.${performance.now()}`);
 	try {
 		const std = join(resolveRuntimeDir(), "std");
-		const fresh = checkPreludeFromSource(std, ".rms");
+		const fresh = checkPreludeFromSource(std, ".rms", createDefineTable());
 		writePreludePack(KEY, STAMP, fresh, emptyPreludeTables());
 		const loaded = tryLoadPreludePack(KEY, STAMP);
 		assert loaded != null;
@@ -206,7 +207,7 @@ test "a prelude pack replays dispatch into independent compilation owners" {
 		assert packRoot() != "";
 		const parsed = parseSource(
 			"export class Base { value(): int32 { return 1; } }\n" +
-			"export class Child extends Base { override value(): int32 { return 2; } }");
+			"export class Child extends Base { override value(): int32 { return 2; } }", createDefineTable());
 		assert parsed.ok;
 		const source = createDispatchRegistry();
 		const outer = startDispatchCapture(source);

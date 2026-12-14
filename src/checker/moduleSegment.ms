@@ -1294,7 +1294,7 @@ class CheckedPair {
 		this.graph = loadModuleGraph("/s/app.ms", createMapProvider(entries));
 		this.db = createTransAmDb();
 		this.graph.dispatchRegistry = this.db.dispatchRegistry;
-		this.base = preludeContextFor(this.db.stdPath, ".cms", this.db.dispatchRegistry);
+		this.base = preludeContextFor(this.db.stdPath, ".cms", this.db.resolverConfig.defines, this.db.dispatchRegistry);
 		this.db.preludeCtx = this.base;
 		dbBindGraph(this.db, this.graph);
 	}

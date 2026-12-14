@@ -1,5 +1,6 @@
 import { platform } from "std/process";
 import { DispatchRegistry, DispatchRecords, DispatchReadSink, DispMethodEntry, createDispatchRegistry } from "./dispatchRegistry";
+import { DefineTable, createDefineTable } from "../compiler/defines";
 export { DispatchRegistry, DispatchRecords, DispatchReadSink, DispMethodEntry, createDispatchRegistry } from "./dispatchRegistry";
 import { sameDeclaredSym, isNumeric, peelThrough, PEEL_ALIAS, TargetInfo, hostTargetInfo, unknownRefusal, UnknownRefusal, noneType, inferredType, isUnresolvedType, hasGenericParams, unifyType, createUnifyBindings, typeNameOf, typeDisplayName, createFunction, getMinArity, setMinArity, withoutReadonlyView, createReadonlyView, classParentOf, declaredBasesOf, classDeclaredParentOf, distinctWidenBody, isArrayShaped, sameGenericBaseKey } from "./types";
 import { isUnnamedShape, isAssignable, sameType, isReinterpretUnsafe, scoreCandidatePriority, cmpCandidates, isNoMatch, emptyCandidateScore, typeRelation, TypeRelation } from "./compat";
@@ -1827,6 +1828,7 @@ export class CheckerContext {
 	                               // Values: "linux"|"macos"|"windows"|"freebsd"|"bare"|"solana"|"wasm"|"emcc".
 	                               // Cross-compile detected via `targetOs !== platform`.
 	targetInfo: TargetInfo;
+	defines: DefineTable;          // the compile's define table (-d switches, backend, os, cpu), stamped on the base like targetInfo
 	appMode: string;
 	stdRoot: string;
 	currentFunction: Symbol | null;   // innermost function (for return type validation)
@@ -1947,6 +1949,7 @@ export function createContext(dispatchRegistry: DispatchRegistry = createDispatc
 		gcMode: GcMode.Drc,
 		targetOs: platform,
 		targetInfo: hostTargetInfo(),
+		defines: createDefineTable(),
 		appMode: "console",
 		stdRoot: "",
 		currentFunction: null,

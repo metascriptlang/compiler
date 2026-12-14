@@ -16,6 +16,7 @@ import {
 	assertAllFormatted,
 } from "../../../compiler/fmt/comments";
 import { astShape } from "../roundtrip";
+import { createDefineTable } from "../../../compiler/defines";
 
 function allNodes(node: Node, out: Node[]): void {
 	out.push(node);
@@ -33,7 +34,7 @@ function ownerOf(comments: Comments, nodes: Node[], c: SourceComment): string {
 }
 
 function decorated(source: string, nodes: Node[]): Comments {
-	const parsed = parseSource(source);
+	const parsed = parseSource(source, createDefineTable());
 	if (!parsed.ok) throw new Error("parse: " + parsed.error);
 	const tokens = lex(source);
 	if (!tokens.ok) throw new Error("lex: " + tokens.error);

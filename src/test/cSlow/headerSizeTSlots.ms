@@ -3,7 +3,6 @@
 // a header function-pointer parameter. Sibling of headerScalarRefusal, whose harness this copies.
 
 import { compileProjectToC, MapEntry } from "../helpers";
-import { setParserDefines, resetParserDefines } from "../../parser/context";
 import { createDefineTable, applyDefineSwitch } from "../../compiler/defines";
 
 const HEADER = "test/headerSizeTSlots/cb.h";
@@ -20,10 +19,8 @@ function compileOn(os: string, cpu: string): string {
 	applyDefineSwitch(t, "-d:backend=c");
 	applyDefineSwitch(t, `-d:os=${os}`);
 	applyDefineSwitch(t, `-d:cpu=${cpu}`);
-	setParserDefines(t);
 	const entries: MapEntry[] = [{ entryPath: HEADER, entrySource: CB }, { entryPath: MAIN, entrySource: USE }];
-	const out = compileProjectToC(entries, MAIN);
-	resetParserDefines();
+	const out = compileProjectToC(entries, MAIN, t);
 	return out;
 }
 

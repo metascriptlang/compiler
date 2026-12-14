@@ -8,6 +8,7 @@ import { angleCloserWidth } from "../generics";
 import { parseParamList, extractParamNames, extractParamTypes, captureOptionalType, getLastTypeExpr, getLastParamTypeExprs, getLastParamLocations, getLastParamPatterns, prependParamPatterns, getLastParsedDefaults, getLastParamsClosed, isIdentLike, liftParamModifiers } from "../util";
 import { lex } from "../../lexer/lexer";
 import { parseOk, mockExpr, exprNode } from "./testUtil";
+import { createDefineTable } from "../../compiler/defines";
 
 
 type ExprResult = Result<Expression, string>;
@@ -280,14 +281,14 @@ function mockBlock(state: ParserState): ExprResult {
 function checkArrow(input: string): boolean {
 	const lr = lex(input);
 	if (!lr.ok) return false;
-	const state = createState(lr.value);
+	const state = createState(lr.value, createDefineTable());
 	return isArrowFunction(state);
 }
 
 function arrowOk(input: string): boolean {
 	const lr = lex(input);
 	if (!lr.ok) return false;
-	const state = createState(lr.value);
+	const state = createState(lr.value, createDefineTable());
 	const result = parseArrowFunction(state, mockExpr, mockBlock, "");
 	return result.ok;
 }
@@ -295,7 +296,7 @@ function arrowOk(input: string): boolean {
 function arrowParamCount(input: string): int32 {
 	const lr = lex(input);
 	if (!lr.ok) return -1;
-	const state = createState(lr.value);
+	const state = createState(lr.value, createDefineTable());
 	const result = parseArrowFunction(state, mockExpr, mockBlock, "");
 	if (!result.ok) return -1;
 	const data = result.value.data as ArrowFunctionData;

@@ -18,6 +18,7 @@ import { parseTemplateLiteral } from "./template";
 import { parseBlockStmt } from "../statements/core";
 import { tryParseLiteralKeyword, numberLiteralNode } from "./util";
 import { parseOk, exprKind, exprNode, exprOp, binLeftKind, binRightKind } from "./testUtil";
+import { createDefineTable } from "../../compiler/defines";
 
 
 type ExprResult = Result<Expression, string>;
@@ -25,7 +26,7 @@ type ExprResult = Result<Expression, string>;
 // ===== Main Parse Functions =====
 
 export function parseExpression(tokens: Token[]): ExprResult {
-	const state = createState(tokens);
+	const state = createState(tokens, createDefineTable());
 	return parseExprWithPrec(state, 0);
 }
 
@@ -932,7 +933,7 @@ test "** right assoc" { assert parseOk("a ** b ** c"); }
 function parseError(src: string): string {
 	const lr = lex(src);
 	if (!lr.ok) return lr.error;
-	const state = createState(lr.value);
+	const state = createState(lr.value, createDefineTable());
 	const pr = parseExprWithPrec(state, 0);
 	if (state.errors.length > 0) return state.errors[0];
 	return pr.ok ? "" : pr.error;

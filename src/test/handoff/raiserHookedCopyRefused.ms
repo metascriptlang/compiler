@@ -7,6 +7,7 @@ import { expandMacros } from "../../compiler/meta/expand";
 import { evaluateComptimeBlocks } from "../../compiler/meta/comptime";
 import { lowerForRaiser } from "../../codegen/raiser/rgen";
 import { ModuleGraph, Module } from "../../module/graph";
+import { createDefineTable } from "../../compiler/defines";
 
 const UNION = `struct A { kind: "a"; s: string; }
 struct B { kind: "b"; v: int32[]; }
@@ -20,9 +21,9 @@ const UNION_ARRAY = `const xs: U[] = [{ kind: "a", s: "x".repeat(3) } as A, { ki
 
 function raiserAnalyzedErrors(source: string): string {
 	resetBuildState();
-	const pr = parseSource(source);
+	const pr = parseSource(source, createDefineTable());
 	if (!pr.ok) return "parse failed: " + pr.error;
-	const ctx: CheckerContext = checkProgramWithRegistry(pr.value, null as unknown as ExportRegistry, null as unknown as ModuleGraph, null as unknown as Module, preludeContextFor("", ".rms"));
+	const ctx: CheckerContext = checkProgramWithRegistry(pr.value, null as unknown as ExportRegistry, null as unknown as ModuleGraph, null as unknown as Module, preludeContextFor("", ".rms", createDefineTable()));
 	if (!hasErrors(ctx)) lowerForRaiser(evaluateComptimeBlocks(expandMacros(pr.value, ctx)), ctx);
 	let text = "";
 	for (const e of ctx.errors) {

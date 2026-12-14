@@ -16,8 +16,8 @@ import { IdentCache, createIdentCache, getIdentId } from "./idents";
 import { Module, ModuleGraph, createModuleGraph, createModule } from "../module/graph";
 import { readFile, writeFile, ensureDir, isFile, removeAll } from "std/fs";
 import { env, cwd } from "std/process";
-import { parseAsBuildOf, getParserDefines, setParserDefines } from "../parser/context";
-import { createDefineTable, defineSymbol as defineBuildSymbol } from "../compiler/defines";
+import { definesForBackend } from "../parser/context";
+import { DefineTable, createDefineTable, defineSymbol as defineBuildSymbol } from "../compiler/defines";
 import { backendName, backendOfExtension } from "../module/resolver";
 import { resolveRuntimeDir, isBuiltinStubHeader } from "../utils/path";
 import { join, normalize, isAbsolute } from "std/fs/path";
@@ -4500,7 +4500,7 @@ function loadPreludeOne(ctx: CheckerContext, stdSpecifier: string, stdPath: stri
 	const src = found.source;
 	if (ctx.ownModules.has(resolvedPath)) return;
 	if (src.length > 0) {
-		const pr = parseSource(src);
+		const pr = parseSource(src, definesForBackend(ctx.defines, backendName(backendOfExtension(backendExt))));
 		if (pr.ok) {
 			ctx.outOfTree.push(pr.value);
 			// modulePath must be set BEFORE sub-module loading so relative
@@ -4662,7 +4662,7 @@ function loadPreludeSubModules(ctx: CheckerContext, program: Node, indexPath: st
 			loadPreludeOne(ctx, preludeSpecifier, stdPath, backendExt);
 			continue;
 		}
-		const subPr = parseSource(subSrc);
+		const subPr = parseSource(subSrc, definesForBackend(ctx.defines, backendName(backendOfExtension(backendExt))));
 		if (!subPr.ok) continue;
 		// Recurse: pre-load THIS sub-module's own prelude-resolvable imports
 		// before running its 3 passes. Ensures e.g. std/serialize/json/decode's import
@@ -4729,8 +4729,8 @@ function loadPreludeSubModules(ctx: CheckerContext, program: Node, indexPath: st
 //
 // BUILD-PERF Phase A1: a disk pack (checker/preludePack.ms) short-circuits the
 // whole load on a warm stamp — see the pack module for the lazy AST rules.
-export function buildPreludeContext(stdPath: string, backendExt: string = ".cms", dispatchRegistry: DispatchRegistry = createDispatchRegistry()): CheckerContext {
-	return asPreludeBuild(backendExt, () => buildPreludeUnderDefines(stdPath, backendExt, dispatchRegistry)).ctx;
+export function buildPreludeContext(stdPath: string, defines: DefineTable, backendExt: string = ".cms", dispatchRegistry: DispatchRegistry = createDispatchRegistry()): CheckerContext {
+	return asPreludeBuild(backendExt, defines, (parseTable: DefineTable) => buildPreludeUnderDefines(stdPath, backendExt, dispatchRegistry, parseTable)).ctx;
 }
 
 // A std module outside the prelude list joins a built prelude as the build loads a submodule: parsed
@@ -4738,8 +4738,8 @@ export function buildPreludeContext(stdPath: string, backendExt: string = ".cms"
 // So a backend tier (the Raiser's .rms) can serve a routine its build checked from another tier.
 export function loadPreludeStdModule(ctx: CheckerContext, specifier: string, stdPath: string, backendExt: string): void {
 	if (stdPath == "") return;
-	asPreludeBuild(backendExt, (): void => {
-		const pr = parseSource(`import "${specifier}";`);
+	asPreludeBuild(backendExt, ctx.defines, (parseTable: DefineTable): void => {
+		const pr = parseSource(`import "${specifier}";`, parseTable);
 		if (!pr.ok) return;
 		const current = ctx.table.current;
 		ctx.table.current = globalScope(ctx.table);
@@ -4751,18 +4751,18 @@ export function loadPreludeStdModule(ctx: CheckerContext, specifier: string, std
 	});
 }
 
-export function checkPreludeFromSource(stdPath: string, backendExt: string): CheckerContext {
-	return asPreludeBuild(backendExt, () => checkPreludeSource(stdPath, backendExt));
+export function checkPreludeFromSource(stdPath: string, backendExt: string, defines: DefineTable): CheckerContext {
+	return asPreludeBuild(backendExt, defines, (parseTable: DefineTable) => checkPreludeSource(stdPath, backendExt, parseTable));
 }
 
-function asPreludeBuild<T>(backendExt: string, check: () => T): T {
+function asPreludeBuild<T>(backendExt: string, defines: DefineTable, check: (parseTable: DefineTable) => T): T {
 	_preludeBuilds++;
 	defer _preludeBuilds--;
-	return parseAsBuildOf(backendName(backendOfExtension(backendExt)), check);
+	return check(definesForBackend(defines, backendName(backendOfExtension(backendExt))));
 }
 
-function buildPreludeUnderDefines(stdPath: string, backendExt: string, dispatchRegistry: DispatchRegistry): SharedPrelude {
-	const packKey = preludePackKey(stdPath, backendExt);
+function buildPreludeUnderDefines(stdPath: string, backendExt: string, dispatchRegistry: DispatchRegistry, defines: DefineTable): SharedPrelude {
+	const packKey = preludePackKey(stdPath, backendExt, defines);
 	const packStamp = preludePackStamp(stdPath);
 	const duMark = duVariantMark();
 	const outerCtors = startCtorCapture();
@@ -4777,13 +4777,14 @@ function buildPreludeUnderDefines(stdPath: string, backendExt: string, dispatchR
 	try {
 		const loaded = tryLoadPreludePack(packKey, packStamp, dispatchRegistry);
 		packed = loaded != null;
-		ctx = loaded ?? checkPreludeSource(stdPath, backendExt, dispatchRegistry);
+		ctx = loaded ?? checkPreludeSource(stdPath, backendExt, defines, dispatchRegistry);
 	} finally {
 		tables.dispatch = endDispatchCapture(dispatchRegistry, outerDispatch);
 		tables.ctorRoutines = endCtorCapture(outerCtors);
 		tables.duVariants = duVariantsFrom(duMark);
 	}
 	if (ctx == null) throw new Error("internal: prelude build produced no context");
+	ctx.defines = defines;
 	// Always write (best-effort): the pack captures whatever scope the fresh
 	// check produced — including its silently-ignored baseCtx errors (e.g. the
 	// pre-existing `Map.set` unresolved-extension diagnostics); the key already
@@ -4799,9 +4800,10 @@ export function createGraphPreludeContext(dispatchRegistry: DispatchRegistry = c
 	return ctx;
 }
 
-function checkPreludeSource(stdPath: string, backendExt: string, dispatchRegistry: DispatchRegistry = createDispatchRegistry()): CheckerContext {
+function checkPreludeSource(stdPath: string, backendExt: string, defines: DefineTable, dispatchRegistry: DispatchRegistry = createDispatchRegistry()): CheckerContext {
 	const imps = defaultGlobalImports();
 	const ctx = createContextWithCache(createIdentCache(), dispatchRegistry);
+	ctx.defines = defines;
 	ctx.extensionRegistry = createExtensionRegistry();
 	const stdRoot = stdPath != "" ? stdPath : join(cwd(), "std");
 	ctx.stdRoot = stdRoot;
@@ -4869,6 +4871,7 @@ export function injectPrelude(ctx: CheckerContext, preludeCtx: CheckerContext): 
 	// the checker API.
 	ctx.targetOs = preludeCtx.targetOs;
 	ctx.targetInfo = preludeCtx.targetInfo;
+	ctx.defines = preludeCtx.defines;
 	ctx.appMode = preludeCtx.appMode;
 	ctx.strictNullChecks = preludeCtx.strictNullChecks;
 	// @passL/@link go directly to global linkState — no per-module merge needed
@@ -5140,20 +5143,21 @@ export function preludeBuilding(): boolean {
 	return _preludeBuilds > 0;
 }
 
-export function preludeContextFor(stdPath: string, backendExt: string, dispatchRegistry: DispatchRegistry = createDispatchRegistry()): CheckerContext {
-	const key = preludePackKey(stdPath, backendExt);
+export function preludeContextFor(stdPath: string, backendExt: string, defines: DefineTable, dispatchRegistry: DispatchRegistry = createDispatchRegistry()): CheckerContext {
+	const key = preludePackKey(stdPath, backendExt, defines);
 	let shared = _preludeCtxByKey.get(key);
 	if (shared == null) {
 		if (_preludeKeysBuilding.has(key)) throw new Error(`internal: the ${backendExt} prelude of ${stdPath} was asked for while it was being built`);
 		_preludeKeysBuilding.add(key);
 		defer _preludeKeysBuilding.delete(key);
-		const built = heldForProcess(() => asPreludeBuild(backendExt, () => buildPreludeUnderDefines(stdPath, backendExt, createDispatchRegistry())));
+		const built = heldForProcess(() => asPreludeBuild(backendExt, defines, (parseTable: DefineTable) => buildPreludeUnderDefines(stdPath, backendExt, createDispatchRegistry(), parseTable)));
 		_preludeCtxByKey.set(key, built);
 		shared = built;
 	}
 	replayPreludeTables(shared.tables, dispatchRegistry);
 	const view = packContentView(shared.ctx, dispatchRegistry);
 	view.stdRoot = stdPath;
+	view.defines = defines;
 	return view;
 }
 
@@ -5218,7 +5222,7 @@ function packContentView(shared: CheckerContext, dispatchRegistry: DispatchRegis
 export function standalonePreludeCtx(backendExt: string = ".cms"): CheckerContext {
 	const root = resolveRuntimeDir();
 	const stdPath = root != "" ? join(root, "std") : "";
-	return preludeContextFor(stdPath, backendExt);
+	return preludeContextFor(stdPath, backendExt, createDefineTable());
 }
 
 // Convenience wrapper — creates empty registry. For inline tests and CLI tools
@@ -5273,7 +5277,7 @@ registerUndefinedVariableMessage(undefinedVariableMessage);
 // ===== Tests =====
 
 export function checkSource(input: string): CheckerContext {
-	const pr = parseSource(input);
+	const pr = parseSource(input, createDefineTable());
 	if (!pr.ok) return createContext();
 	return checkProgram(pr.value);
 }
@@ -5291,7 +5295,7 @@ function checkErrors(input: string): number {
 test "a check outside a module graph hands compile-time evaluation no other compilation's modules" {
 	for (const js of [false, true]) {
 		setOuterCheckContext(createExportRegistry(), createModuleGraph(), createModule("/other/main.ms"), standalonePreludeCtx());
-		const pr = parseSource("const x = 1;");
+		const pr = parseSource("const x = 1;", createDefineTable());
 		assert pr.ok;
 		if (js) checkProgramJs(pr.value);
 		else checkProgram(pr.value);
@@ -5302,24 +5306,18 @@ test "a check outside a module graph hands compile-time evaluation no other comp
 }
 
 test "the shared prelude is kept per define set, as its pack is, and the same defines reuse it" {
-	const saved = getParserDefines();
-	try {
-		const std = resolveRuntimeDir() != "" ? join(resolveRuntimeDir(), "std") : "";
-		setParserDefines(createDefineTable());
-		const _first = standalonePreludeCtx();
-		const kept = _preludeCtxByKey.size;
-		const reused = _preludeCtxByKey.get(preludePackKey(std, ".cms"));
-		const _again = standalonePreludeCtx();
-		assert _preludeCtxByKey.size == kept;
-		assert _preludeCtxByKey.get(preludePackKey(std, ".cms")) == reused;
-		const solana = createDefineTable();
-		defineBuildSymbol(solana, "solana", "true");
-		setParserDefines(solana);
-		const _other = standalonePreludeCtx();
-		assert _preludeCtxByKey.size == kept + 1;
-	} finally {
-		setParserDefines(saved);
-	}
+	const std = resolveRuntimeDir() != "" ? join(resolveRuntimeDir(), "std") : "";
+	const none = createDefineTable();
+	const _first = preludeContextFor(std, ".cms", none);
+	const kept = _preludeCtxByKey.size;
+	const reused = _preludeCtxByKey.get(preludePackKey(std, ".cms", none));
+	const _again = preludeContextFor(std, ".cms", createDefineTable());
+	assert _preludeCtxByKey.size == kept;
+	assert _preludeCtxByKey.get(preludePackKey(std, ".cms", none)) == reused;
+	const solana = createDefineTable();
+	defineBuildSymbol(solana, "solana", "true");
+	const _other = preludeContextFor(std, ".cms", solana);
+	assert _preludeCtxByKey.size == kept + 1;
 }
 
 test "variable decl" {
@@ -6400,7 +6398,7 @@ test "flow: string DU narrowing produces correct variant" {
 		+ "  if (s.kind === \"circle\") { return s.radius; }\n"
 		+ "  return 0;\n"
 		+ "}\n";
-	const pr = parseSource(src);
+	const pr = parseSource(src, createDefineTable());
 	assert pr.ok;
 	const program = pr.value;
 	// checkProgram runs collect + resolve + bindFlowGraph + check
@@ -6437,7 +6435,7 @@ test "flow: string DU negative narrowing (else branch)" {
 		+ "  if (s.kind === \"circle\") { return 1; }\n"
 		+ "  return s.side;\n"
 		+ "}\n";
-	const pr = parseSource(src);
+	const pr = parseSource(src, createDefineTable());
 	assert pr.ok;
 	const program = pr.value;
 	checkProgram(program);
@@ -6470,7 +6468,7 @@ test "flow: string DU negative narrowing (else branch)" {
 test "flow: no narrowing returns declared type" {
 	// A plain reference with no conditional context should get the declared type back.
 	const src = "function f(x: number): number { return x; }\n";
-	const pr = parseSource(src);
+	const pr = parseSource(src, createDefineTable());
 	assert pr.ok;
 	const program = pr.value;
 	checkProgram(program);
@@ -6491,7 +6489,7 @@ test "flow: while loop preserves narrowing in body" {
 		+ "  while (x.length > 0) { const y = x; return y; }\n"
 		+ "  return \"\";\n"
 		+ "}\n";
-	const pr = parseSource(src);
+	const pr = parseSource(src, createDefineTable());
 	assert pr.ok;
 	const program = pr.value;
 	checkProgram(program);
@@ -6524,7 +6522,7 @@ test "flow: narrowing inside loop body via discriminant check" {
 		+ "  }\n"
 		+ "  return total;\n"
 		+ "}\n";
-	const pr = parseSource(src);
+	const pr = parseSource(src, createDefineTable());
 	assert pr.ok;
 	const program = pr.value;
 	checkProgram(program);
@@ -6565,7 +6563,7 @@ test "flow: nested loops don't infinite-recurse" {
 		+ "  }\n"
 		+ "  return i;\n"
 		+ "}\n";
-	const pr = parseSource(src);
+	const pr = parseSource(src, createDefineTable());
 	assert pr.ok;
 	const program = pr.value;
 	checkProgram(program);
@@ -6591,7 +6589,7 @@ test "flow: do-while narrowing inside body" {
 		+ "  } while (i < shapes.length);\n"
 		+ "  return total;\n"
 		+ "}\n";
-	const pr = parseSource(src);
+	const pr = parseSource(src, createDefineTable());
 	assert pr.ok;
 	const program = pr.value;
 	checkProgram(program);
@@ -6623,7 +6621,7 @@ test "flow: classic for loop narrowing inside body" {
 		+ "  }\n"
 		+ "  return total;\n"
 		+ "}\n";
-	const pr = parseSource(src);
+	const pr = parseSource(src, createDefineTable());
 	assert pr.ok;
 	const program = pr.value;
 	checkProgram(program);
@@ -6663,7 +6661,7 @@ test "flow: narrowing survives across loop back-edge" {
 		+ "  }\n"
 		+ "  return i;\n"
 		+ "}\n";
-	const pr = parseSource(src);
+	const pr = parseSource(src, createDefineTable());
 	assert pr.ok;
 	const program = pr.value;
 	checkProgram(program);
@@ -6696,7 +6694,7 @@ test "flow: break inside loop preserves post-loop flow" {
 		+ "  }\n"
 		+ "  return i;\n"
 		+ "}\n";
-	const pr = parseSource(src);
+	const pr = parseSource(src, createDefineTable());
 	assert pr.ok;
 	const program = pr.value;
 	checkProgram(program);
@@ -6722,7 +6720,7 @@ test "flow: reassignment inside loop does not hang" {
 		+ "  }\n"
 		+ "  return i;\n"
 		+ "}\n";
-	const pr = parseSource(src);
+	const pr = parseSource(src, createDefineTable());
 	assert pr.ok;
 	const program = pr.value;
 	checkProgram(program);
@@ -6742,7 +6740,7 @@ test "flow: switch clause narrows DU" {
 		+ "    default: { return 0; }\n"
 		+ "  }\n"
 		+ "}\n";
-	const pr = parseSource(src);
+	const pr = parseSource(src, createDefineTable());
 	assert pr.ok;
 	const program = pr.value;
 	checkProgram(program);
@@ -6780,7 +6778,7 @@ test "flow: typeof narrows union to primitive" {
 		+ "  if (typeof x === \"number\") { return x; }\n"
 		+ "  return 0;\n"
 		+ "}\n";
-	const pr = parseSource(src);
+	const pr = parseSource(src, createDefineTable());
 	assert pr.ok;
 	const program = pr.value;
 	checkProgram(program);
@@ -6802,7 +6800,7 @@ test "flow: typeof negation in else" {
 		+ "  if (typeof x === \"number\") { return \"n\"; }\n"
 		+ "  return x;\n"
 		+ "}\n";
-	const pr = parseSource(src);
+	const pr = parseSource(src, createDefineTable());
 	assert pr.ok;
 	const program = pr.value;
 	checkProgram(program);
@@ -6830,7 +6828,7 @@ test "flow: enum DU narrowing via match-syntax discriminated union" {
 		+ "  if (v.kind === K.A) { return v.x; }\n"
 		+ "  return 0;\n"
 		+ "}\n";
-	const pr = parseSource(src);
+	const pr = parseSource(src, createDefineTable());
 	assert pr.ok;
 	const program = pr.value;
 	checkProgram(program);
@@ -7260,7 +7258,7 @@ test "directive arg: undefined Identifier silently skipped (no crash)" {
 }
 
 function checkedStmts(input: string): Node[] {
-	const pr = parseSource(input);
+	const pr = parseSource(input, createDefineTable());
 	if (!pr.ok) return [];
 	checkProgram(pr.value);
 	return (pr.value.data as ProgramData).programStmts;
@@ -7346,7 +7344,7 @@ function freshPreludeOf(stdPath: string, ext: string): FreshPrelude {
 	const outer = templateGensymMark();
 	try {
 		rewindTemplateGensym(41);
-		const ctx = buildPreludeContext(stdPath, ext);
+		const ctx = buildPreludeContext(stdPath, createDefineTable(), ext);
 		const fresh: FreshPrelude = { ctx, gensymLeft: templateGensymMark() };
 		freshPreludes.set(key, fresh);
 		return fresh;
@@ -7384,7 +7382,7 @@ test "a prelude module's named import binds the exporting backend file's functio
 }
 
 test "a prelude checked from the relative std root names its modules as the absolute root does" {
-	const relative = checkPreludeFromSource("", ".cms");
+	const relative = checkPreludeFromSource("", ".cms", createDefineTable());
 	const absolute = freshPreludeOf(join(cwd(), "std"), ".cms").ctx;
 	assert relative.ownModules.size > 0 && relative.ownModules.size == absolute.ownModules.size;
 	for (const path of relative.ownModules) assert absolute.ownModules.has(path), path;
@@ -7395,13 +7393,13 @@ test "a prelude checked from the relative std root names its modules as the abso
 test "a prelude checked from source registers its module views in a registry of its own, so the build's module of the same path stays registered" {
 	const std = join(resolveRuntimeDir(), "std");
 	let structPath = "";
-	for (const path of checkPreludeFromSource(std, ".rms").preludeModuleScopes.keys()) if (path.endsWith("core/struct.ms")) structPath = path;
+	for (const path of checkPreludeFromSource(std, ".rms", createDefineTable()).preludeModuleScopes.keys()) if (path.endsWith("core/struct.ms")) structPath = path;
 	assert structPath != "";
 	const decoy = createContext();
 	decoy.modulePath = structPath;
 	const outer = swapModuleCtxRegistry(createModuleCtxRegistry());
 	registerModuleCtx(structPath, decoy);
-	const prelude = checkPreludeFromSource(std, ".rms");
+	const prelude = checkPreludeFromSource(std, ".rms", createDefineTable());
 	const after = lookupModuleCtx(structPath);
 	swapModuleCtxRegistry(outer);
 	assert after == decoy;
@@ -7409,14 +7407,14 @@ test "a prelude checked from source registers its module views in a registry of 
 }
 
 function pendingCountOfCheck(prelude: CheckerContext, src: string): int32 {
-	const pr = parseSource(src);
+	const pr = parseSource(src, createDefineTable());
 	if (!pr.ok) return -1;
 	const ctx = checkProgramWithRegistry(pr.value, null as unknown as ExportRegistry, null as unknown as ModuleGraph, null as unknown as Module, prelude);
 	return hasErrors(ctx) ? -1 : ctx.generatedInstances.length;
 }
 
 test "an instance requested from inside a prelude generic body stays with the requesting module, so a second check against the same prelude queues it again" {
-	const prelude = buildPreludeContext(join(resolveRuntimeDir(), "std"));
+	const prelude = buildPreludeContext(join(resolveRuntimeDir(), "std"), createDefineTable());
 	const scopeSize = prelude.table.current.symbols.size;
 	for (const src of ["const m = new Map<string, int32>();\nm.set(\"k\", 1);\n", "const s = new HashSet<string>([\"a\"]);\nconsole.log(s.size);\n"]) {
 		const first = pendingCountOfCheck(prelude, src);
@@ -7429,7 +7427,7 @@ test "an instance requested from inside a prelude generic body stays with the re
 
 test "promoting a module into the prelude every build shares is an internal error" {
 	const ctx = createContext();
-	promoteModuleIntoPrelude(preludeContextFor("", ".cms"), ctx);
+	promoteModuleIntoPrelude(preludeContextFor("", ".cms", createDefineTable()), ctx);
 	assert hasErrors(ctx);
 	assert ctx.errors[0].message.startsWith("internal:");
 }
@@ -7442,7 +7440,7 @@ function preludeOfModules(dir: string, sources: string[][]): CheckerContext {
 		ensureDir(`${std}/core/${s[0]}`);
 		writeFile(`${std}/core/${s[0]}/index.cms`, s[1]);
 	}
-	const ctx = checkPreludeFromSource(std, ".cms");
+	const ctx = checkPreludeFromSource(std, ".cms", createDefineTable());
 	removeAll(preludeOrderRoot);
 	return ctx;
 }
@@ -7458,7 +7456,7 @@ test "an in-process prelude is parsed as the build its extension names" {
 	const source = "when (c) { export const viaC = 1; }\nwhen (js) { export const viaJs = 1; }\nwhen (raiser) { export const viaRaiser = 1; }\n";
 	for (const build of [[".cms", "viaC"], [".jms", "viaJs"], [".rms", "viaRaiser"]]) {
 		writeFile(`${std}/core/date/index${build[0]}`, source);
-		for (const ctx of [buildPreludeContext(std, build[0]), checkPreludeFromSource(std, build[0])]) {
+		for (const ctx of [buildPreludeContext(std, createDefineTable(), build[0]), checkPreludeFromSource(std, build[0], createDefineTable())]) {
 			for (const name of ["viaC", "viaJs", "viaRaiser"]) {
 				assert preludeExports(ctx, name) == (name == build[1]), `${build[0]} prelude: ${name}`;
 			}
@@ -7536,7 +7534,7 @@ test "a module of the prelude build binds an aliased prelude import to that prel
 	writeFile(`${std}/core/date/index.ms`, "import { setTimeout as setTimer } from \"std/core/system\";\nexport { clip } from \"./clock\";\nexport function later(): number { return setTimer(() => {}, 7.0); }\n");
 	writeFile(`${std}/core/date/clock.ms`, "import { setTimeout as setTimer, TICK as tick, Timer as Clock } from \"std/core/system\";\nexport function setTimeout(on: boolean): boolean { return on; }\nexport function clip(c: Clock): number { return c.id + tick + setTimer(() => {}, 1.0); }\n");
 	for (const ext of [".cms", ".rms"]) {
-		const ctx = checkPreludeFromSource(std, ext);
+		const ctx = checkPreludeFromSource(std, ext, createDefineTable());
 		assert ctx.errors.length == 0, ctx.errors.length > 0 ? `${ext} ${ctx.errors[0].message}` : "";
 		assert preludeExports(ctx, "later") && preludeExports(ctx, "clip"), ext;
 		const timer = lookupSymbol(ctx.table, "setTimeout");

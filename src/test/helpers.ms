@@ -48,6 +48,7 @@ import { writeFile, ensureDir, removeAll, readFile, readDir } from "std/fs";
 // macros encountered in compileToC sources actually expand. Without this,
 // any macro invocation fails check with "evaluator unavailable".
 import "../codegen/raiser/eval";
+import { DefineTable, createDefineTable } from "../compiler/defines";
 
 export { MapEntry } from "../module/loader";
 
@@ -80,14 +81,14 @@ function checkedUnit(path: string): CheckedUnit | null {
 function loadFailure(mod: Module, where: string = ""): string {
 	for (const e of mod.errors) {
 		if (e.severity != ErrorSeverity.Error) continue;
-		const pr = parseSource(mod.source);
+		const pr = parseSource(mod.source, createDefineTable());
 		return pr.ok ? `load${where}: ${e.message}` : `parse${where}: ${pr.error}`;
 	}
 	return "";
 }
 
 function uncheckedError(mod: Module): string {
-	const pr = parseSource(mod.source);
+	const pr = parseSource(mod.source, createDefineTable());
 	return pr.ok ? `internal: ${mod.path} was not checked by the graph phase` : `parse: ${pr.error}`;
 }
 
@@ -108,30 +109,36 @@ function placeOwnedInstances(units: CheckedUnit[], classesBesideGeneric: boolean
 }
 
 // A danger build classifies as a release build: owned cycles are not checked.
-export function compileToC(source: string, target: TargetInfo = hostTargetInfo(), manualGc: boolean = false, lowerAccess: boolean = false, danger: boolean = false): CompileResult {
+function bareConfig(defines: DefineTable): ResolverConfig {
+	const config = createDefaultConfig(Backend.C, "");
+	config.defines = defines;
+	return config;
+}
+
+export function compileToC(source: string, target: TargetInfo = hostTargetInfo(), manualGc: boolean = false, lowerAccess: boolean = false, danger: boolean = false, defines: DefineTable = createDefineTable()): CompileResult {
 	setOwnedCycleCheck(!danger);
 	try {
-		return compileToCIn(source, target, manualGc, lowerAccess, danger);
+		return compileToCIn(source, target, manualGc, lowerAccess, danger, defines);
 	} finally {
 		setOwnedCycleCheck(true);
 	}
 }
 
-function compileToCIn(source: string, target: TargetInfo, manualGc: boolean, lowerAccess: boolean, danger: boolean): CompileResult {
+function compileToCIn(source: string, target: TargetInfo, manualGc: boolean, lowerAccess: boolean, danger: boolean, defines: DefineTable): CompileResult {
 	resetBuildState();
 	// loadModule canonicalizes the entry path to absolute (loader.ms:393) —
 	// findModule uses string equality, so we must canonicalize here too.
 	const modPath = canonicalModulePath(null, "test/e2e.ms");
 	const entries: MapEntry[] = [{ entryPath: modPath, entrySource: source }];
 	const provider = createMapProvider(entries);
-	const graph = loadModuleGraph(modPath, provider);
+	const graph = loadModuleGraph(modPath, provider, defines);
 
 	const mod = findModule(graph, modPath);
 	if (mod == null) return Result.err("module not found");
 	const loadErr = loadFailure(mod);
 	if (loadErr != "") return Result.err(loadErr);
 
-	checkModuleGraph(graph, "", ".cms", platform, target);
+	checkModuleGraph(graph, "", ".cms", platform, target, GcMode.Drc, bareConfig(defines));
 
 	const unit = checkedUnit(modPath);
 	if (unit == null) return Result.err(uncheckedError(mod));
@@ -320,7 +327,7 @@ export function compileToJS(source: string, target: TargetInfo = hostTargetInfo(
 // compileToJS with the JS prelude read from disk: a lowering that synthesizes a call to a
 // prelude routine (a string for-of's byte reads, a bigint conversion) needs the routine declared.
 // `stdModule` places the source in the std tree, for what only std may write.
-export function compileToJSWithStd(source: string, target: TargetInfo = hostTargetInfo(), danger: boolean = false, stdModule: boolean = false): CompileResult {
+export function compileToJSWithStd(source: string, target: TargetInfo = hostTargetInfo(), danger: boolean = false, stdModule: boolean = false, defines: DefineTable = createDefineTable()): CompileResult {
 	resetBuildState();
 	const root = resolveRuntimeDir();
 	const stdPath = root != "" ? join(root, "std") : "std";
@@ -329,6 +336,7 @@ export function compileToJSWithStd(source: string, target: TargetInfo = hostTarg
 	const provider = createMapProvider(entries);
 	provider.useFileSystem = true;
 	const config = createDefaultConfig(Backend.JS, stdPath);
+	config.defines = defines;
 	const graph = loadModuleGraphWithConfig(modPath, provider, config);
 
 	const mod = findModule(graph, modPath);
@@ -336,7 +344,7 @@ export function compileToJSWithStd(source: string, target: TargetInfo = hostTarg
 	const loadErr = loadFailure(mod);
 	if (loadErr != "") return Result.err(loadErr);
 
-	checkModuleGraph(graph, stdPath, ".jms", platform, target);
+	checkModuleGraph(graph, stdPath, ".jms", platform, target, GcMode.Drc, config);
 
 	const unit = checkedUnit(modPath);
 	if (unit == null) return Result.err(uncheckedError(mod));
@@ -400,11 +408,11 @@ export function compileToJSBare(source: string, target: TargetInfo = hostTargetI
 	return Result.ok(stripRuntimeMangle(r.value));
 }
 
-export function raiserErrors(source: string): string {
+export function raiserErrors(source: string, defines: DefineTable = createDefineTable()): string {
 	resetBuildState();
-	const pr = parseSource(source);
+	const pr = parseSource(source, defines);
 	if (!pr.ok) return "parse failed: " + pr.error;
-	const ctx: CheckerContext = checkProgramWithRegistry(pr.value, null as unknown as ExportRegistry, null as unknown as ModuleGraph, null as unknown as Module, preludeContextFor("", ".rms"));
+	const ctx: CheckerContext = checkProgramWithRegistry(pr.value, null as unknown as ExportRegistry, null as unknown as ModuleGraph, null as unknown as Module, preludeContextFor("", ".rms", defines));
 	if (!hasErrors(ctx)) transformForRaiser(evaluateComptimeBlocks(expandMacros(pr.value, ctx)), ctx);
 	let text = "";
 	for (const e of ctx.errors) {
@@ -413,12 +421,12 @@ export function raiserErrors(source: string): string {
 	return text;
 }
 
-export function refusedOnEveryBackend(source: string, needle: string): string {
-	const c = compileToC(source);
+export function refusedOnEveryBackend(source: string, needle: string, defines: DefineTable = createDefineTable()): string {
+	const c = compileToC(source, hostTargetInfo(), false, false, false, defines);
 	if (c.ok || !c.error.includes(needle)) return "C: " + (c.ok ? "accepted" : c.error);
-	const js = compileToJSWithStd(source);
+	const js = compileToJSWithStd(source, hostTargetInfo(), false, false, defines);
 	if (js.ok || !js.error.includes(needle)) return "JS: " + (js.ok ? "accepted" : js.error);
-	const raiser = raiserErrors(source);
+	const raiser = raiserErrors(source, defines);
 	if (!raiser.includes(needle)) return "Raiser: " + (raiser == "" ? "accepted" : raiser);
 	return "";
 }
@@ -478,7 +486,7 @@ export function lastEmissionCreated(): int32[] {
 
 // Compile project to C — same pipeline as compile.ms:
 // checkModuleGraph (2-phase) → per-module transform → computeAliveSet (post-transform DCE) → codegen
-export function compileProjectToC(entries: MapEntry[], entryPath: string): string {
+export function compileProjectToC(entries: MapEntry[], entryPath: string, defines: DefineTable = createDefineTable()): string {
 	resetBuildState();
 	// Map-provider keys must be canonical: loadModule canonicalizes every path and
 	// relative imports resolve to absolute, so a raw key like "src/doc.ms" never
@@ -492,7 +500,7 @@ export function compileProjectToC(entries: MapEntry[], entryPath: string): strin
 	}
 	entryPath = canonicalModulePath(null, entryPath);
 	const provider = createMapProvider(canonEntries);
-	const graph = loadModuleGraph(entryPath, provider);
+	const graph = loadModuleGraph(entryPath, provider, defines);
 	if (graph.errors.length > 0) {
 		let msg = "ERROR: graph:";
 		for (const e of graph.errors) {
@@ -507,7 +515,7 @@ export function compileProjectToC(entries: MapEntry[], entryPath: string): strin
 		if (loadErr != "") return `ERROR: ${loadErr}`;
 	}
 
-	checkModuleGraph(graph, "");
+	checkModuleGraph(graph, "", ".cms", platform, hostTargetInfo(), GcMode.Drc, bareConfig(defines));
 
 	const units: CheckedUnit[] = [];
 	for (const modPath of graph.loadOrder) {
@@ -627,14 +635,14 @@ export function checkProjectDiagnostics(entries: MapEntry[], entryPath: string):
 	if (mod == null) return messages;
 	const loadErr = loadFailure(mod);
 	if (loadErr != "") {
-		const pr = parseSource(mod.source);
+		const pr = parseSource(mod.source, createDefineTable());
 		messages.push(pr.ok ? loadErr : `${pr.error}`);
 		return messages;
 	}
 	checkModuleGraph(graph, stdPath);
 	const unit = checkedUnit(entryPath);
 	if (unit == null) {
-		const pr = parseSource(mod.source);
+		const pr = parseSource(mod.source, createDefineTable());
 		messages.push(pr.ok ? `internal: ${entryPath} was not checked by the graph phase` : `${pr.error}`);
 		return messages;
 	}
@@ -642,7 +650,7 @@ export function checkProjectDiagnostics(entries: MapEntry[], entryPath: string):
 	return messages;
 }
 
-export function compileProjectToCWithStd(entries: MapEntry[], entryPath: string): string {
+export function compileProjectToCWithStd(entries: MapEntry[], entryPath: string, defines: DefineTable = createDefineTable()): string {
 	resetBuildState();
 	const canonEntries: MapEntry[] = [];
 	for (const e of entries) {
@@ -654,6 +662,7 @@ export function compileProjectToCWithStd(entries: MapEntry[], entryPath: string)
 	const root = resolveRuntimeDir();
 	const stdPath = root != "" ? join(root, "std") : "std";
 	const config = createDefaultConfig(Backend.C, stdPath);
+	config.defines = defines;
 	const graph = loadProjectGraph(entryPath, provider, config);
 	if (graph.errors.length > 0) {
 		let msg = "ERROR: graph:";
@@ -670,7 +679,7 @@ export function compileProjectToCWithStd(entries: MapEntry[], entryPath: string)
 		if (loadErr != "") return `ERROR: ${loadErr}`;
 	}
 
-	checkModuleGraph(graph, stdPath);
+	checkModuleGraph(graph, stdPath, ".cms", platform, hostTargetInfo(), GcMode.Drc, config);
 
 	const units: CheckedUnit[] = [];
 	for (const modPath of graph.loadOrder) {
@@ -733,7 +742,7 @@ export function compileProjectToCWithStd(entries: MapEntry[], entryPath: string)
 }
 
 // Compile project to JS
-export function compileProjectToJS(entries: MapEntry[], entryPath: string): string {
+export function compileProjectToJS(entries: MapEntry[], entryPath: string, defines: DefineTable = createDefineTable()): string {
 	resetBuildState();
 	// Canonicalize map keys so relative imports resolve — see compileProjectToC.
 	const canonEntries: MapEntry[] = [];
@@ -742,7 +751,7 @@ export function compileProjectToJS(entries: MapEntry[], entryPath: string): stri
 	}
 	entryPath = canonicalModulePath(null, entryPath);
 	const provider = createMapProvider(canonEntries);
-	const graph = loadModuleGraph(entryPath, provider);
+	const graph = loadModuleGraph(entryPath, provider, defines);
 	if (graph.errors.length > 0) {
 		let msg = "ERROR: graph:";
 		for (const e of graph.errors) {
@@ -757,7 +766,7 @@ export function compileProjectToJS(entries: MapEntry[], entryPath: string): stri
 		if (loadErr != "") return `ERROR: ${loadErr}`;
 	}
 
-	checkModuleGraph(graph, "");
+	checkModuleGraph(graph, "", ".cms", platform, hostTargetInfo(), GcMode.Drc, bareConfig(defines));
 	return emitJSTwoPhase(graph, null, canonEntries);
 }
 

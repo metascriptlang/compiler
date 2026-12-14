@@ -4,6 +4,7 @@ import "../parser/statements/core";
 import { System, exists, readFile } from "../utils/system";
 import { dirname, join, normalize } from "std/fs/path";
 import { resolveRuntimeDir } from "../utils/path";
+import { createDefineTable } from "../compiler/defines";
 
 export const TIER_EXTENSIONS: readonly string[] = [".cms", ".jms"];
 export const TIER_NAMES: readonly string[] = ["C", "JS"];
@@ -24,7 +25,7 @@ const REEXPORT_DEPTH_LIMIT: int32 = 8;
 function exportsName(system: Readonly<System> | null, path: string, name: string, depth: int32 = 0): boolean {
 	const source = readFile(system, path);
 	if (!source.ok) return false;
-	const parsed = parseSource(source.value);
+	const parsed = parseSource(source.value, createDefineTable());
 	if (!parsed.ok) return false;
 	for (const stmt of (parsed.value.data as ProgramData).programStmts) {
 		if (exportedName(stmt) == name) return true;

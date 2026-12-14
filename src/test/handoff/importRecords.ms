@@ -10,8 +10,7 @@ import { createFileSystemProvider, registerHeaderCache, loadModule, useImportRec
 import { createModuleGraph, ModuleGraph, findModule } from "../../module/graph";
 import { createDefaultConfig, Backend } from "../../module/resolver";
 import { headerModuleKey, lookupHeaderModule, storeHeaderModule } from "../../compiler/cache";
-import { getParserDefines, setParserDefines } from "../../parser/context";
-import { createDefineTable, initDefines, applyDefineSwitch } from "../../compiler/defines";
+import { DefineTable, createDefineTable, initDefines, applyDefineSwitch } from "../../compiler/defines";
 
 const RUN_TAG = hashContent(`${Date.now()}`).slice(0, 16);
 
@@ -38,9 +37,10 @@ class Load {
 	report: string = "";
 }
 
-function load(dir: string, records: boolean): Load {
+function load(dir: string, records: boolean, defines: DefineTable = createDefineTable()): Load {
 	registerHeaderCache(headerModuleKey, lookupHeaderModule, storeHeaderModule);
 	const config = createDefaultConfig(Backend.C, "");
+	config.defines = defines;
 	const out = new Load();
 	const before = moduleParseCount();
 	useImportRecords(records, config);
@@ -94,28 +94,20 @@ test "an import added under a define is a miss when the define changes" {
 	privateStore("Define");
 	const dir = chain("Define");
 	put(dir, "m1.ms", `import { v2 } from "./m2";\nwhen (probeFlag) {\n\timport { v4 } from "./m4";\n}\nexport const v1 = 1; // ${RUN_TAG}\n`);
-	const saved = getParserDefines();
-	try {
-		const flagged = createDefineTable();
-		initDefines(flagged, "c", "linux", "amd64", "drc", 0);
-		applyDefineSwitch(flagged, "-d:probeFlag");
-		const plain = createDefineTable();
-		initDefines(plain, "c", "linux", "amd64", "drc", 0);
-		setParserDefines(flagged);
-		const first = load(dir, true);
-		assert first.misses == 5 && first.hits == 0;
-		setParserDefines(plain);
-		const other = load(dir, true);
-		assert other.misses == 5 && other.hits == 0;
-		assert shape(other) == shape(load(dir, false));
-		assert shape(other) != shape(first);
-		setParserDefines(flagged);
-		const again = load(dir, true);
-		assert again.hits == 5 && again.parses == 0;
-		assert shape(again) == shape(first);
-	} finally {
-		setParserDefines(saved);
-	}
+	const flagged = createDefineTable();
+	initDefines(flagged, "c", "linux", "amd64", "drc", 0);
+	applyDefineSwitch(flagged, "-d:probeFlag");
+	const plain = createDefineTable();
+	initDefines(plain, "c", "linux", "amd64", "drc", 0);
+	const first = load(dir, true, flagged);
+	assert first.misses == 5 && first.hits == 0;
+	const other = load(dir, true, plain);
+	assert other.misses == 5 && other.hits == 0;
+	assert shape(other) == shape(load(dir, false, plain));
+	assert shape(other) != shape(first);
+	const again = load(dir, true, flagged);
+	assert again.hits == 5 && again.parses == 0;
+	assert shape(again) == shape(first);
 }
 
 function spoil(dir: string): int32 {

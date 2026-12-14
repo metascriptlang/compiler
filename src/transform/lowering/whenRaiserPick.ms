@@ -3,6 +3,7 @@ import { walkNode } from "../walker";
 import { lex } from "../../lexer/lexer";
 import { createState } from "../../parser/cursor";
 import { parseProgram } from "../../parser/statements/core";
+import { createDefineTable } from "../../compiler/defines";
 
 export function pickWhenRaiser(program: Node, raiserBranch: boolean): Node {
 	return walkNode(program, (n: Node): Node => {
@@ -30,7 +31,7 @@ function calleeNamesIn(program: Node): string[] {
 function parsed(src: string): { program: Node, errors: string[] } {
 	const lr = lex(src);
 	if (!lr.ok) throw new Error(lr.error);
-	const state = createState(lr.value);
+	const state = createState(lr.value, createDefineTable());
 	const program = parseProgram(state);
 	if (!program.ok) throw new Error(program.error);
 	return { program: program.value, errors: state.errors };

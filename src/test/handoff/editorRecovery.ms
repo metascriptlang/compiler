@@ -1,9 +1,10 @@
 import { parseSourceLenient } from "../../parser/statements/validation";
 import "../../parser/statements/core";
 import { sgDetectCompletionContext, SgCompletionKind } from "../../checker/suggest";
+import { createDefineTable } from "../../compiler/defines";
 
 test "editor recovery: absent declaration children do not change an earlier completion context" {
-	const baseline = parseSourceLenient("conv\n");
+	const baseline = parseSourceLenient("conv\n", createDefineTable());
 	assert baseline.ok;
 	const baselineTree = baseline.value;
 	assert sgDetectCompletionContext(baselineTree, 1, 5) == SgCompletionKind.Identifier;
@@ -15,7 +16,7 @@ test "editor recovery: absent declaration children do not change an earlier comp
 		"let first: uin\nlet second: string",
 	];
 	for (const declaration of declarations) {
-		const parsed = parseSourceLenient("conv\n" + declaration + "\n");
+		const parsed = parseSourceLenient("conv\n" + declaration + "\n", createDefineTable());
 		assert parsed.ok, declaration;
 		const tree = parsed.value;
 		assert sgDetectCompletionContext(tree, 1, 5) == SgCompletionKind.Identifier, declaration;
@@ -31,7 +32,7 @@ function contextAtMarker(marked: string): SgCompletionKind {
 	const offset = marked.indexOf("$");
 	const source = marked.replace("$", "");
 	const before = marked.slice(0, offset).split("\n");
-	const parsed = parseSourceLenient(source);
+	const parsed = parseSourceLenient(source, createDefineTable());
 	if (!parsed.ok) {
 		throw new Error(`Cannot parse boundary ${marked}: ${parsed.error}`);
 	}

@@ -10,11 +10,12 @@ import { CheckerContext, createContext } from "../checker/context";
 import { standalonePreludeCtx, checkProgram } from "../checker/checkPass";
 import { bindCompilerFuncs } from "./util";
 import "../compiler/meta/comptime";
+import { createDefineTable } from "../compiler/defines";
 
 export function parseInput(input: string): Result<Node, string> {
 	const lr = lex(input);
 	if (!lr.ok) return Result.err(lr.error);
-	return parseProgram(createState(lr.value));
+	return parseProgram(createState(lr.value, createDefineTable()));
 }
 
 function bindStdFuncs(checkerCtx: CheckerContext): void {

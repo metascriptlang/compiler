@@ -3,9 +3,10 @@ import "../../../parser/statements/core";
 import { NodeKind } from "../../../ast/node";
 import { defaultFormatOptions } from "../../../compiler/fmt/options";
 import { formatRunEdits, rangeStatements, StatementRun } from "../../../compiler/fmt/edit";
+import { createDefineTable } from "../../../compiler/defines";
 
 function runAt(source: string, line: int32, column: int32): StatementRun | null {
-	const parsed = parseSource(source);
+	const parsed = parseSource(source, createDefineTable());
 	if (!parsed.ok) throw new Error(parsed.error);
 	const run = rangeStatements(parsed.value, { line, column }, { line, column });
 	if (!run.ok) throw new Error(run.error);

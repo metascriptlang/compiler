@@ -1,5 +1,4 @@
 import { compileProjectToC, compileProjectToJS, MapEntry } from "../helpers";
-import { setParserDefines, resetParserDefines } from "../../parser/context";
 import { createDefineTable, applyDefineSwitch } from "../../compiler/defines";
 
 const HEADER = "test/headerSizeof/shapes.h";
@@ -19,10 +18,8 @@ function compileOn(backend: string, main: string): string {
 	applyDefineSwitch(t, `-d:backend=${backend}`);
 	applyDefineSwitch(t, "-d:os=linux");
 	applyDefineSwitch(t, "-d:cpu=x86_64");
-	setParserDefines(t);
 	const entries: MapEntry[] = [{ entryPath: HEADER, entrySource: SHAPES }, { entryPath: MAIN, entrySource: main }];
-	const out = backend == "js" ? compileProjectToJS(entries, MAIN) : compileProjectToC(entries, MAIN);
-	resetParserDefines();
+	const out = backend == "js" ? compileProjectToJS(entries, MAIN, t) : compileProjectToC(entries, MAIN, t);
 	return out;
 }
 

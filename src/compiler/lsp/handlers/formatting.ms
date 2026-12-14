@@ -22,6 +22,7 @@ import { parseSource } from "../../../parser/statements/validation";
 import { dbGetSource, lspDocumentParams, lspRangeParams, lspCheckPosition, lspInvalidParams, LspTextDocumentIdentifier } from "./shared";
 import { getFormatOptions } from "./diagnostics";
 import { splitLines, detectLineIndent, indentFault } from "./formatLint";
+import { createDefineTable } from "../../defines";
 
 
 // ===== Formatting =====
@@ -46,7 +47,7 @@ function formatEditsOf(source: string, options: FormatOptions): ByteEdit[] {
 		registerCoreParsers();
 		_fmtParsersRegistered = true;
 	}
-	const parsed = parseSource(source);
+	const parsed = parseSource(source, createDefineTable());
 	if (!parsed.ok) {
 		writeStderr(`[LSP-FMT] code action: source does not parse: ${parsed.error}\n`);
 		return _codeActionFmtEdits;
@@ -207,7 +208,7 @@ export function handleRangeFormatting(id: string, params: JsonValue, db: TransAm
 		registerCoreParsers();
 		_fmtParsersRegistered = true;
 	}
-	const parsed = parseSource(source);
+	const parsed = parseSource(source, createDefineTable());
 	if (!parsed.ok) return lspResponse(id, "[]");
 	const stmts = rangeStatements(parsed.value, from, to);
 	if (!stmts.ok) return lspErrorResponse(id, -32603, stmts.error);
@@ -257,7 +258,7 @@ export function handleOnTypeFormatting(id: string, params: JsonValue, db: TransA
 		registerCoreParsers();
 		_fmtParsersRegistered = true;
 	}
-	const parsed = parseSource(source);
+	const parsed = parseSource(source, createDefineTable());
 	if (!parsed.ok) return lspResponse(id, "[]");
 	const typedAt: FmtPos = { line: cursor.line, column: cursor.column - 1 };
 	const run = rangeStatements(parsed.value, typedAt, typedAt);
@@ -334,7 +335,7 @@ test "safe quickfix edits preserve surrounding text and still parse and check" {
 		assert result.startsWith(prefix);
 		assert result.endsWith(suffix);
 		assert checkLossless(source, result).ok;
-		assert parseSource(result).ok;
+		assert parseSource(result, createDefineTable()).ok;
 		assert dbTypeCheck(formattingDb(result), "/fmt/probe.ms").errors.length == 0;
 	}
 }
@@ -376,7 +377,7 @@ function assertDocumentUtf16(text: string, endCharacter: int32): void {
 	if (editCharacter(last, "end", "line") != 0 || editCharacter(last, "end", "character") != endCharacter) throw new Error("Wrong document UTF-16 end: " + stringify(last));
 	const result = applyClientUtf16Edits(source, edits);
 	if (result != "export const s = \"" + text + "\";\n") throw new Error("Wrong formatted document: " + result);
-	if (!parseSource(result).ok || dbTypeCheck(formattingDb(result), "/fmt/probe.ms").errors.length != 0) throw new Error("Formatted document must parse and check");
+	if (!parseSource(result, createDefineTable()).ok || dbTypeCheck(formattingDb(result), "/fmt/probe.ms").errors.length != 0) throw new Error("Formatted document must parse and check");
 }
 
 function assertRangeUtf16(text: string, startCharacter: int32, endCharacter: int32): void {
@@ -388,7 +389,7 @@ function assertRangeUtf16(text: string, startCharacter: int32, endCharacter: int
 	assertEditsWithin(edits, 0, startCharacter, endCharacter);
 	const result = applyClientUtf16Edits(source, edits);
 	if (result != prefix + "export const n = 2;") throw new Error("Range edit changed surrounding text: " + result);
-	if (!checkLossless(source, result).ok || !parseSource(result).ok || dbTypeCheck(formattingDb(result), "/fmt/probe.ms").errors.length != 0) throw new Error("Range edit must preserve tokens, parse and check");
+	if (!checkLossless(source, result).ok || !parseSource(result, createDefineTable()).ok || dbTypeCheck(formattingDb(result), "/fmt/probe.ms").errors.length != 0) throw new Error("Range edit must preserve tokens, parse and check");
 }
 
 test "formatting position clamps inside an astral pair to its start" {
@@ -442,7 +443,7 @@ test "range formatting selects and edits after astral text" {
 }
 
 function assertFormattedBuffer(source: string, result: string): void {
-	if (!checkLossless(source, result).ok || !parseSource(result).ok || dbTypeCheck(formattingDb(result), "/fmt/probe.ms").errors.length != 0) throw new Error("Applied edit must preserve tokens, parse and check");
+	if (!checkLossless(source, result).ok || !parseSource(result, createDefineTable()).ok || dbTypeCheck(formattingDb(result), "/fmt/probe.ms").errors.length != 0) throw new Error("Applied edit must preserve tokens, parse and check");
 }
 
 function assertMultilineDocument(eol: string): void {

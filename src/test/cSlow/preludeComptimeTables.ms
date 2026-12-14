@@ -9,6 +9,7 @@ import { resetBuildState } from "../../compiler/buildSession";
 import { buildPreludeContext, preludeContextFor } from "../../checker/checkPass";
 import { dispatchEntryCount, CheckerContext } from "../../checker/context";
 import { duVariantRegistry } from "../../checker/types";
+import { createDefineTable } from "../../compiler/defines";
 
 const ROW = `
 export struct PreludeTablesRow { limbs: uint64[6]; count: int32; }
@@ -59,7 +60,7 @@ function freshTables(std: string): string {
 	resetBuildState();
 	env.set("MSC_NO_PRELUDE_PACK", "1");
 	try {
-		return tables(buildPreludeContext(std, ".cms"));
+		return tables(buildPreludeContext(std, createDefineTable(), ".cms"));
 	} finally {
 		env.delete("MSC_NO_PRELUDE_PACK");
 	}
@@ -72,7 +73,7 @@ function threeBuilds(name: string, appends: Map<string, string>): string {
 	const std = `${root}/std`;
 	const first = freshTables(std);
 	resetBuildState();
-	const view = tables(preludeContextFor(std, ".cms"));
+	const view = tables(preludeContextFor(std, ".cms", createDefineTable()));
 	const second = freshTables(std);
 	return first == view && view == second ? "" : `fresh ${first}, view ${view}, fresh again ${second}`;
 }

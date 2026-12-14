@@ -10,6 +10,7 @@ import { findModule } from "../../module/graph";
 import { parseSource } from "../../parser/statements/validation";
 import "../../parser/statements/core";
 import { checkProgramWithRegistry } from "../../checker/checkPass";
+import { createDefineTable } from "../../compiler/defines";
 
 test "as-cast to type alias with overlapping union field names" {
 	// Simulates the exact pattern from self-compilation:
@@ -41,7 +42,7 @@ test "cross-module as-cast with overlapping union fields" {
 	const preludeCtx = getPreludeContext();
 	const mod = findModule(graph, canonicalModulePath(null, modB));
 	assert mod != null;
-	const pr = parseSource(mod.source);
+	const pr = parseSource(mod.source, createDefineTable());
 	assert pr.ok;
 	const ctx = checkProgramWithRegistry(pr.value, registry, graph, mod, preludeCtx);
 	assert ctx != null;

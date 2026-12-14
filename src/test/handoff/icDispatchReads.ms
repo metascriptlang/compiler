@@ -16,6 +16,7 @@ import {
 import { recordModuleImport } from "../../compiler/transam/moduleDeps";
 import { pickBodyCtx, preludeModuleCtx } from "../../checker/instantiate";
 import { copyDispatchRegistry } from "../../checker/dispatchRegistry";
+import { createDefineTable } from "../../compiler/defines";
 
 interface LazyLowering {
 	runs: int32;
@@ -107,7 +108,7 @@ test "a high-durability module that reads dispatch has low durability" {
 
 test "another standalone check cannot poison a module's dispatch facts" {
 	const parsed = parseSource(
-		'export class Stray { name(): string { return "stray"; } }');
+		'export class Stray { name(): string { return "stray"; } }', createDefineTable());
 	assert parsed.ok;
 	checkProgram(parsed.value);
 	const db = createTransAmDb();

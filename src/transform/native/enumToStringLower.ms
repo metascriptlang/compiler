@@ -16,6 +16,7 @@ import { makeSymbol } from "../../checker/symbol";
 import { createEnum, stringType, createFunction } from "../../checker/types";
 import { SourceLocation, makeLoc, AttachedOp } from "../../ast/node";
 import { requireOpByKey } from "../../codegen/c/types";
+import { createDefineTable } from "../../compiler/defines";
 
 // Helper: concat two Node arrays — returns new array (moved, not destroyed)
 function concatStmts(a: Node[], b: Node[]): Node[] {
@@ -60,7 +61,7 @@ function makeEnumToString(ctx: TransformContext, fnSym: Symbol | null, fnName: s
 import { checkProgram } from "../../checker/checkPass";
 
 function loweredEnums(source: string): { program: Node, checker: CheckerContext } {
-	const pr = parseSource(source);
+	const pr = parseSource(source, createDefineTable());
 	if (!pr.ok) throw new Error(`enum test source failed to parse: ${source}`);
 	const checker = checkProgram(pr.value);
 	return { program: lowerEnumToString(pr.value, createTransformContextWithChecker(checker)), checker };

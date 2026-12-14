@@ -8,6 +8,7 @@ import { readFile } from "std/fs";
 import { Node, NodeKind, SourceLocation, StringLiteralData, BlockStmtData, ProgramData, ExprStmtData } from "../../ast/node";
 import { nodeKindName } from "../../ast/fieldspec";
 import { forEachChild } from "../../ast/visitor";
+import { createDefineTable } from "../../compiler/defines";
 
 function key(line: int32, column: int32): int64 {
 	return (line as int64) * 1048576 + (column as int64);
@@ -71,7 +72,7 @@ function visit(node: Node, parent: Node | null, found: string[]): int64 {
 
 export function rangeViolations(source: string): string[] {
 	registerCoreParsers();
-	const parsed = parseSource(source);
+	const parsed = parseSource(source, createDefineTable());
 	const found: string[] = [];
 	if (!parsed.ok) {
 		found.push(`parse error: ${parsed.error}`);
@@ -88,7 +89,7 @@ function expectClean(source: string): string {
 
 function programStmt(source: string, index: int32): Node {
 	registerCoreParsers();
-	const parsed = parseSource(source);
+	const parsed = parseSource(source, createDefineTable());
 	if (!parsed.ok) throw new Error(parsed.error);
 	return (parsed.value.data as ProgramData).programStmts[index];
 }

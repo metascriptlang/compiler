@@ -11,7 +11,6 @@ import { Uint8Array } from "std/core/typed/core";
 import { BUILD_STOPPED } from "../compiler/io";
 import { CliOptions, ProjectOverlay, Target, applyProjectConfig, newCliOptions, seedOptionDefines, targetOsNamed } from "../compiler/options";
 import { DefineTable, defineIdentity, defineSymbol, definedValue, seedProjectDir } from "../compiler/defines";
-import { getParserDefines, setParserDefines } from "../parser/context";
 import { unboundProjectConfig, installedProjectConfig, installProjectConfig } from "../checker/prelude";
 import { BuildSession, createBuildSession, heldCounts } from "../compiler/buildSession";
 import { CheckSession } from "../checker/orchestrator";
@@ -247,14 +246,11 @@ function endedBuild(interp: Interpreter, file: string, e: Error, heard: StopHear
 }
 
 function underGuestConfig<T>(interp: Interpreter, compile: () => T): T {
-	const host = getParserDefines();
 	const hostProject = installedProjectConfig();
-	setParserDefines(interp.opts.defines);
 	installProjectConfig(interp.opts.project);
 	try {
 		return compile();
 	} finally {
-		setParserDefines(host);
 		installProjectConfig(hostProject);
 	}
 }

@@ -15,6 +15,7 @@ import {
 import { createDefaultConfig, Backend } from "../../module/resolver";
 import { platform } from "std/process";
 import { lookupSymbol } from "../../checker/symbol";
+import { createDefineTable } from "../../compiler/defines";
 
 function graphDeclarations(
 	entries: MapEntry[],
@@ -60,7 +61,7 @@ function declarationOf(
 	source: string, clearDefaultOf: string = "",
 ): DeclarationResult {
 	resetBuildState();
-	const parsed = parseSource(source);
+	const parsed = parseSource(source, createDefineTable());
 	if (!parsed.ok) throw new Error("declaration fixture parse: " + parsed.error);
 	const program = parsed.value;
 	const ctx = checkProgramJs(program);

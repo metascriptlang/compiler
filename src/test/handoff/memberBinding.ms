@@ -6,11 +6,12 @@ import { Node, NodeKind, SymbolKind, MemberExprData } from "../../ast/node";
 import { Module, ModuleGraph } from "../../module/graph";
 import { resetBuildState } from "../../compiler/buildSession";
 import { forEachChild } from "../../ast/visitor";
+import { createDefineTable } from "../../compiler/defines";
 
 function checkedUnit(source: string): { program: Node, ctx: CheckerContext } {
 	resetBuildState();
-	const prelude = preludeContextFor("", ".cms");
-	const pr = parseSource(source);
+	const prelude = preludeContextFor("", ".cms", createDefineTable());
+	const pr = parseSource(source, createDefineTable());
 	if (!pr.ok) throw new Error("internal: test source does not parse");
 	const ctx = checkProgramWithRegistry(pr.value, null as unknown as ExportRegistry, null as unknown as ModuleGraph, null as unknown as Module, prelude);
 	return { program: pr.value, ctx };

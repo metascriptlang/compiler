@@ -28,9 +28,9 @@ import {
 } from "./resolver";
 import { lex } from "../lexer/lexer";
 import { Token } from "../lexer/token";
-import { getParserDefines, setParserDefines, parseAsBuildOf } from "../parser/context";
+import { definesForBackend } from "../parser/context";
 import { createState } from "../parser/cursor";
-import { definedValue, createDefineTable, initDefines, defineIdentity } from "../compiler/defines";
+import { DefineTable, definedValue, createDefineTable, initDefines, defineIdentity } from "../compiler/defines";
 import { callStateProgramParser } from "../parser/statements/callbacks";
 import "../parser/statements/core";
 import { Node, NodeKind, ProgramData, ImportDeclData, ExportDeclData, CallExprData, IdentifierData, StringLiteralData } from "../ast/node";
@@ -153,18 +153,17 @@ export function registerHeaderCache(keyFn: HeaderCacheKeyFn, lookupFn: HeaderCac
 
 // "" when the disk cache does not apply: cache unregistered, MSC_NO_HEADER_CACHE=1, or a
 // provider whose entries may not mirror disk (Trans-Am, map providers).
-function headerCacheKey(source: string, headerPath: string, search: string[], provider: SourceProvider): string {
+function headerCacheKey(source: string, headerPath: string, search: string[], provider: SourceProvider, defines: DefineTable): string {
 	if (_hcLookupFn == null) return "";
 	if (provider.taReadFn != null || !provider.useFileSystem) return "";
 	if (env.get("MSC_NO_HEADER_CACHE") != "") return "";
-	const t = headerTarget();
+	const t = headerTarget(defines);
 	return _hcKeyFn(source, headerPath, `${t != null ? `${t.os}-${t.cpu}` : ""}\t${search.join("\t")}`);
 }
 
-export function headerTarget(): TargetInfo {
-	const defs = getParserDefines();
-	const os = definedValue(defs, "os");
-	const cpu = definedValue(defs, "cpu");
+export function headerTarget(defines: DefineTable): TargetInfo {
+	const os = definedValue(defines, "os");
+	const cpu = definedValue(defines, "cpu");
 	return os != "" && cpu != "" ? targetFor(os, cpu) : hostTarget();
 }
 
@@ -195,7 +194,7 @@ function headerSearchPaths(path: string): string[] {
 
 // The module source of the header at `path` (canonical). `graph`, when given, holds what each
 // header's declarations looked like to the first header that read it.
-export function headerModuleSource(path: string, provider: SourceProvider, graph: ModuleGraph | null, outErrors: ModuleError[]): string {
+export function headerModuleSource(path: string, defines: DefineTable, provider: SourceProvider, graph: ModuleGraph | null, outErrors: ModuleError[]): string {
 	const t0 = performance.now();
 	_headerN = _headerN + 1;
 	const raw = provideSource(provider, path);
@@ -203,13 +202,13 @@ export function headerModuleSource(path: string, provider: SourceProvider, graph
 		outErrors.push(createModuleError(`cannot read C header '${path}'`, 0, 0, ErrorSeverity.Error));
 		return "";
 	}
-	const target = headerTarget();
+	const target = headerTarget(defines);
 	if (target == null) {
-		outErrors.push(createModuleError(`C header '${path}': no C target model for --os=${definedValue(getParserDefines(), "os")} --cpu=${definedValue(getParserDefines(), "cpu")}`, 0, 0, ErrorSeverity.Error));
+		outErrors.push(createModuleError(`C header '${path}': no C target model for --os=${definedValue(defines, "os")} --cpu=${definedValue(defines, "cpu")}`, 0, 0, ErrorSeverity.Error));
 		return "";
 	}
 	const search = headerSearchPaths(path);
-	const key = headerCacheKey(raw.value, path, search, provider);
+	const key = headerCacheKey(raw.value, path, search, provider, defines);
 	const held: Result<string, string> = key != "" ? _hcLookupFn(key) : Result.ok("");
 	let entry = held.ok ? held.value : "";
 	if (entry != "") {
@@ -320,15 +319,15 @@ export function moduleParseCount(): int32 {
 	return _moduleParses;
 }
 
-export function parseModuleSourceLenient(source: string): Result<ParsedModule, string> {
-	return parseModuleLexedLenient(lex(source));
+export function parseModuleSourceLenient(source: string, defines: DefineTable): Result<ParsedModule, string> {
+	return parseModuleLexedLenient(lex(source), defines);
 }
 
 // The parse of a module lexed elsewhere, as on a pool task: the lexer reads no defines, so only the parse depends on the build's.
-export function parseModuleLexedLenient(lr: Result<Token[], string>): Result<ParsedModule, string> {
+export function parseModuleLexedLenient(lr: Result<Token[], string>, defines: DefineTable): Result<ParsedModule, string> {
 	_moduleParses += 1;
 	if (!lr.ok) return Result.err(lr.error);
-	const state = createState(lr.value);
+	const state = createState(lr.value, defines);
 	const parsed = callStateProgramParser(state);
 	if (!parsed.ok) return Result.err(parsed.error);
 	return Result.ok({ program: parsed.value, imports: parsedImports(parsed.value, state.sawImportCall), consumedBy: "" });
@@ -379,7 +378,7 @@ export function useImportRecords(on: boolean, config: ResolverConfig): void {
 	_irMisses = 0;
 	_irReasons.clear();
 	const backend = backendName(config.backend);
-	_irTarget = `${backend}\t${parseAsBuildOf(backend, (): string => defineIdentity(getParserDefines()))}`;
+	_irTarget = `${backend}\t${defineIdentity(definesForBackend(config.defines, backend))}`;
 }
 
 export function importRecordCounts(): int32[] {
@@ -473,7 +472,7 @@ function loadSourceModule(graph: ModuleGraph, path: string, provider: SourceProv
 	const tSource = loadStart();
 	if (isCHeaderPath(path)) {
 		const headerErrors: ModuleError[] = [];
-		mod.rawSource = headerModuleSource(path, provider, graph, headerErrors);
+		mod.rawSource = headerModuleSource(path, config.defines, provider, graph, headerErrors);
 		for (const he of headerErrors) mod.errors.push(he);
 		loadStop("load.header", tSource);
 	} else {
@@ -516,10 +515,8 @@ function loadSourceModule(graph: ModuleGraph, path: string, provider: SourceProv
 		finalizeModule(graph, mod, path);
 		return false;
 	}
-	const parseState = createState(lr.value);
-	const parseResult = useConfig == 1
-		? parseAsBuildOf(backendName(config.backend), () => callStateProgramParser(parseState))
-		: callStateProgramParser(parseState);
+	const parseState = createState(lr.value, useConfig == 1 ? definesForBackend(config.defines, backendName(config.backend)) : config.defines);
+	const parseResult = callStateProgramParser(parseState);
 	for (const parseErr of parseState.errors) {
 		mod.errors.push(createModuleError(`Parse: ${parseErr}`, 0, 0, ErrorSeverity.Error));
 	}
@@ -780,11 +777,11 @@ export function loadModuleGraphWithConfig(entryPath: string, provider: SourcePro
 }
 
 // Bare mode (no config) — skips std/, resolves .ms only
-export function loadModuleGraph(entryPath: string, provider: SourceProvider): ModuleGraph {
+export function loadModuleGraph(entryPath: string, provider: SourceProvider, defines: DefineTable = createDefineTable()): ModuleGraph {
 	const graph = createModuleGraph();
 	// Dummy config — not used in bare mode (useConfig=0)
 	const dummyExts: string[] = [];
-	const dummyCfg: ResolverConfig = { backend: Backend.C, stdPath: "", searchPaths: [], extensions: dummyExts, aliasKeys: [], aliasValues: [] };
+	const dummyCfg: ResolverConfig = { backend: Backend.C, stdPath: "", searchPaths: [], extensions: dummyExts, aliasKeys: [], aliasValues: [], defines };
 	const _r = loadModule(graph, entryPath, provider, dummyCfg, 0);
 	return graph;
 }
@@ -811,7 +808,7 @@ test "single file graph" {
 
 test "a C header's diagnostics are its module's errors" {
 	const errs: ModuleError[] = [];
-	const source = headerModuleSource("/tmp/msdiagtest/bad.h", createMapProvider([makeEntry("/tmp/msdiagtest/bad.h", "#include <nope/nada.h>\nint diagOk(void);\n")]), null, errs);
+	const source = headerModuleSource("/tmp/msdiagtest/bad.h", createDefineTable(), createMapProvider([makeEntry("/tmp/msdiagtest/bad.h", "#include <nope/nada.h>\nint diagOk(void);\n")]), null, errs);
 	assert source.indexOf("export extern function diagOk") >= 0;
 	assert errs.length > 0;
 	assert errs[0].message.indexOf("nada.h") >= 0;
@@ -880,15 +877,9 @@ function platHeaderFor(os: string, cpu: string, errs: ModuleError[]): string {
 }
 
 function headerFor(os: string, cpu: string, header: string, errs: ModuleError[]): string {
-	const saved = getParserDefines();
 	const defs = createDefineTable();
 	initDefines(defs, "c", os, cpu, "drc", 0);
-	setParserDefines(defs);
-	try {
-		return headerModuleSource("/tmp/mstarget/plat.h", createMapProvider([makeEntry("/tmp/mstarget/plat.h", header)]), null, errs);
-	} finally {
-		setParserDefines(saved);
-	}
+	return headerModuleSource("/tmp/mstarget/plat.h", defs, createMapProvider([makeEntry("/tmp/mstarget/plat.h", header)]), null, errs);
 }
 
 test "a C header takes the _WIN32 branch for a windows build" {
@@ -1163,7 +1154,7 @@ test "header cache wrapper: miss stores deps+output, hit short-circuits" {
 		(k: string, d: string[], o: string) => { storedKey = k; storedDeps = d; storedOut = o; }
 	);
 	takeHeaderTimings();
-	const out1 = headerModuleSource(hcwDir + "/a.h", createFileSystemProvider(), null, []);
+	const out1 = headerModuleSource(hcwDir + "/a.h", createDefineTable(), createFileSystemProvider(), null, []);
 	assert storedKey == "KHCW";
 	assert storedOut.endsWith("\n" + out1), storedOut;
 	assert out1.indexOf("export extern function hcwA") >= 0;
@@ -1172,7 +1163,7 @@ test "header cache wrapper: miss stores deps+output, hit short-circuits" {
 		if (d == hcwDir + "/a.c\t-") sawCompanionProbe = true;
 	}
 	assert sawCompanionProbe, storedDeps.join(",");
-	const out2 = headerModuleSource(hcwDir + "/a.h", createFileSystemProvider(), null, []);
+	const out2 = headerModuleSource(hcwDir + "/a.h", createDefineTable(), createFileSystemProvider(), null, []);
 	assert out2 == out1;
 	const t = takeHeaderTimings();
 	assert t.hits == 1;
@@ -1189,11 +1180,11 @@ test "header cache wrapper: an entry carries the complete structs of its header"
 		(k: string) => Result.ok(k == "KHCWS" && storedOut != "" ? storedOut : ""),
 		(_k: string, _d: string[], o: string) => { storedOut = o; }
 	);
-	const out1 = headerModuleSource(hcwDir + "/s.h", createFileSystemProvider(), null, []);
-	const t = headerTarget();
+	const out1 = headerModuleSource(hcwDir + "/s.h", createDefineTable(), createFileSystemProvider(), null, []);
+	const t = headerTarget(createDefineTable());
 	const key = completeStructKey(`${t.os}-${t.cpu}`, "HcwS", ["size", "v"], [t.longSize == 4 ? "int32" : "int64", "int32"]);
 	assert storedOut.startsWith("1\n" + key + "\n"), storedOut;
-	assert headerModuleSource(hcwDir + "/s.h", createFileSystemProvider(), null, []) == out1;
+	assert headerModuleSource(hcwDir + "/s.h", createDefineTable(), createFileSystemProvider(), null, []) == out1;
 	unregisterHeaderCacheForTest();
 }
 
@@ -1207,7 +1198,7 @@ test "header cache wrapper: diagnostics-producing runs are not stored" {
 		(_k: string, _d: string[], _o: string) => { storeCalls = storeCalls + 1; }
 	);
 	const errs: ModuleError[] = [];
-	headerModuleSource(hcwDir + "/bad.h", createFileSystemProvider(), null, errs);
+	headerModuleSource(hcwDir + "/bad.h", createDefineTable(), createFileSystemProvider(), null, errs);
 	assert errs.length > 0;
 	assert storeCalls == 0;
 	unregisterHeaderCacheForTest();
@@ -1222,7 +1213,7 @@ test "header cache wrapper: map providers bypass the cache" {
 		(_k: string) => Result.ok("SHOULD-NEVER-SERVE"),
 		(_k: string, _d: string[], _o: string) => {}
 	);
-	const out = headerModuleSource("/virt/b.h", createMapProvider(entries), null, []);
+	const out = headerModuleSource("/virt/b.h", createDefineTable(), createMapProvider(entries), null, []);
 	assert out.indexOf("SHOULD-NEVER-SERVE") < 0;
 	assert out.indexOf("extern function vB") >= 0;
 	unregisterHeaderCacheForTest();

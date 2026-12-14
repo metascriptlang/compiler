@@ -28,6 +28,7 @@ import { headerIncludeTable } from "../../module/cimport/emit";
 import { emitOwnedTypeInfos, refArrayCellName, arcCellName, typeInfoCName, defineDeferredElements, isHcrImageModule, objectTypeInfoKey, hookOps, hookHomes, opRanks, emitEverywhere } from "./types";
 import { collectModuleTypeInfoDemands } from "../../checker/reachability";
 import { DynamicModulePlan } from "../../module/graph";
+import { createDefineTable } from "../../compiler/defines";
 
 // ===== generateCModule — one module's C code (no dispatcher) =====
 //
@@ -643,7 +644,7 @@ import "../../parser/statements/core";
 
 
 function cOutput(input: string): string {
-	const pr = parseSource(input);
+	const pr = parseSource(input, createDefineTable());
 	if (!pr.ok) return "PARSE_ERROR: " + pr.error;
 	const output = generateCModuleOutput(pr.value, createContext(), "test/input", createAliveSet(), false, false);
 	const paths: string[] = ["test/input"];
@@ -652,7 +653,7 @@ function cOutput(input: string): string {
 }
 
 function cModuleOutput(input: string): string {
-	const pr = parseSource(input);
+	const pr = parseSource(input, createDefineTable());
 	if (!pr.ok) return "PARSE_ERROR: " + pr.error;
 	return generateCModule(pr.value, createContext(), "test/input", createAliveSet(), true, false);
 }
@@ -663,7 +664,7 @@ test "empty program has headers" {
 }
 
 test "module init metadata is isolated between emissions" {
-	const parsed = parseSource("");
+	const parsed = parseSource("", createDefineTable());
 	assert parsed.ok;
 	if (!parsed.ok) return;
 	const first = generateCModuleOutput(parsed.value, createContext(), "test/first", createAliveSet(), false, false);
@@ -859,7 +860,7 @@ test "generateCModule produces code without dispatcher" {
 import { makeSymbol } from "../../checker/symbol";
 
 test "generic module emission preserves defining owner under permutations" {
-	const parsed = parseSource("function generic__i32(): void {}");
+	const parsed = parseSource("function generic__i32(): void {}", createDefineTable());
 	assert parsed.ok;
 	if (!parsed.ok) return;
 	const program = parsed.value;

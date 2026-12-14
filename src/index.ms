@@ -160,8 +160,8 @@ export function main(): int32 {
 			cmdCheck(opts.inputFile, opts);
 		},
 		"dump-tokens" => { requireFile(opts); cmdDumpTokens(opts.inputFile); },
-		"dump-ast" => { requireFile(opts); cmdDumpAst(opts.inputFile); },
-		"pipeline" => { requireFile(opts); cmdPipeline(opts.inputFile); },
+		"dump-ast" => { requireFile(opts); cmdDumpAst(opts.inputFile, opts.defines); },
+		"pipeline" => { requireFile(opts); cmdPipeline(opts.inputFile, opts.defines); },
 		"fmt" => { requireFile(opts); cmdFmt([opts.inputFile].concat(opts.extraArgs), opts, cfg.fmt); },
 		"run" => {
 			if (cfg.graph && namesGraphNode(opts.inputFile)) process.exit(cmdBuildGraph(`${projectRoot}/build.ms`, projectRoot, opts, opts.inputFile, true));

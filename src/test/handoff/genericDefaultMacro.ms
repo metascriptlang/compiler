@@ -16,6 +16,7 @@ import {
 } from "../../checker/instantiate";
 import { installBodyReadSink } from "../../checker/bodyReads";
 import { canonicalModulePath } from "../../module/loader";
+import { createDefineTable } from "../../compiler/defines";
 
 test "genericDefaultMacro: defining scope records exact foreign body-read identity" {
 	const caller = createContext();
@@ -48,7 +49,7 @@ test "genericDefaultMacro: defining scope records exact foreign body-read identi
 }
 
 function declaration(source: string): Node {
-	const parsed = parseSource(source);
+	const parsed = parseSource(source, createDefineTable());
 	if (!parsed.ok) throw new Error(parsed.error);
 	return (parsed.value.data as ProgramData).programStmts[0];
 }

@@ -21,6 +21,7 @@ import { formatCNumberLit, cBoolLiteral, cStringLiteral, msStringPoolRef, cStrin
 import { copiesInline, inlineDeclOf } from "./forward";
 import { hasFlag, SymbolFlag, RoutineFlag, decodeRoutineFlags } from "../../checker/symbol";
 import { bakesIntoStaticCell, bakedFieldIsData, bakedRefArrayType, bakedArrayCarrier, bakedArrayCount, bakedArrayAt, bakedLeaf, functionDeclIsAlive } from "../../checker/reachability";
+import { createDefineTable } from "../../compiler/defines";
 // NOTE: parser/context imports are in index.ms (not here) to avoid DRC union member count issues.
 
 // ===== genDecl — main declaration dispatcher =====
@@ -779,7 +780,7 @@ import { parseSource } from "../../parser/statements/validation";
 import "../../parser/statements/core";
 
 function declOutput(input: string): string {
-	const pr = parseSource(input);
+	const pr = parseSource(input, createDefineTable());
 	if (!pr.ok) return "PARSE_ERROR: " + pr.error;
 	const prog = pr.value;
 	const pd = prog.data as ProgramData;

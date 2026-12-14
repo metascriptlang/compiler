@@ -5,10 +5,11 @@ import "../../parser/statements/core";
 import { NodeKind, ProgramData, FunctionDeclData, TypeAliasDeclData, ExportDeclData, Node } from "../../ast/node";
 import { writeFile, ensureDir, removeAll } from "std/fs";
 import { cwd } from "std/process";
+import { createDefineTable } from "../../compiler/defines";
 
 function declaredNames(mod: Module): string[] {
 	const names: string[] = [];
-	const parsed = parseSource(mod.source);
+	const parsed = parseSource(mod.source, createDefineTable());
 	if (!parsed.ok) return names;
 	for (const statement of (parsed.value.data as ProgramData).programStmts) {
 		let decl: Node = statement;

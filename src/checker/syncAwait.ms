@@ -5,6 +5,7 @@ import { isAsyncFunctionNode, isSpawnCall, isFunctionLike } from "./freestanding
 import { lex } from "../lexer/lexer";
 import { parseProgram } from "../parser/statements/core";
 import { createState } from "../parser/cursor";
+import { createDefineTable } from "../compiler/defines";
 
 const JS_SYNC_AWAIT_MSG: string = "await in a function that is not async: the JS backend has no blocking wait, so every caller of this function would receive a Promise — declare it async and await its calls, or move this code to the module top level";
 
@@ -67,7 +68,7 @@ export function refuseSyncAwaitOnJs(ctx: CheckerContext, program: Node): void {
 function syncAwaitHits(src: string): int32 {
 	const lr = lex(src);
 	if (!lr.ok) return -1;
-	const pr = parseProgram(createState(lr.value));
+	const pr = parseProgram(createState(lr.value, createDefineTable()));
 	if (!pr.ok) return -1;
 	return collectSyncAwait(pr.value).length as int32;
 }

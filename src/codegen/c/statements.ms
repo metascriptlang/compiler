@@ -22,6 +22,7 @@ import { safeName, mangledGlobalName, mangledFunctionName, isModuleGlobalVar, ma
 import { isRuntimeProcSym } from "../../transform/util";
 import { getTypeDesc, isNrvoReturnType, getCalleeReturnType, getCalleeFuncType, callOverloadWinner, genClFullCastNrvo, genClHalfCastNrvo, zeroInit, returnsBorrow } from "./types";
 import { computedGotoSize, isComputedGotoMark } from "../../checker/computedGoto";
+import { createDefineTable } from "../../compiler/defines";
 
 // ===== blockLeaveActions — emit finally cleanup on break/continue/return =====
 // Reference parity: when control flow exits through
@@ -1474,7 +1475,7 @@ import "../../parser/statements/core";
 import { ProgramData } from "../../ast/node";
 
 function stmtOutput(input: string): string {
-	const pr = parseSource(input);
+	const pr = parseSource(input, createDefineTable());
 	if (!pr.ok) return "PARSE_ERROR: " + pr.error;
 	const prog = pr.value;
 	const pd = prog.data as ProgramData;
@@ -1595,7 +1596,7 @@ test "long if-else chain (100 branches)" {
 }
 
 function stmtErrors(input: string): string {
-	const pr = parseSource(input);
+	const pr = parseSource(input, createDefineTable());
 	if (!pr.ok) return "PARSE_ERROR";
 	const pd = pr.value.data as ProgramData;
 	const facts = new CEmissionFacts();

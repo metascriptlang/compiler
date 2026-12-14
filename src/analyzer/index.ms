@@ -22,6 +22,7 @@ import { WriteEffects, WriteSummaries, borrowedArgsToCopy, addressedHoldersToKee
 import { parseSource } from "../parser/statements/validation";
 import { checkProgram } from "../checker/checkPass";
 import { transformProgram } from "../transform/index";
+import { createDefineTable } from "../compiler/defines";
 
 // ===== Public Entry Point =====
 
@@ -217,7 +218,7 @@ export function settleCallbackReaders(w: WriteEffects): void {
 // ===== Integration Tests =====
 
 function analyzePipeline(input: string): Node {
-	const parseResult = parseSource(input);
+	const parseResult = parseSource(input, createDefineTable());
 	if (!parseResult.ok) return null as unknown as Node;
 	const program = parseResult.value;
 	const checkerCtx = checkProgram(program);
@@ -240,7 +241,7 @@ test "primitives pass through unchanged" {
 }
 
 test "null checker skips analysis" {
-	const parseResult = parseSource("const x = 1;");
+	const parseResult = parseSource("const x = 1;", createDefineTable());
 	if (!parseResult.ok) {
 		assert false;
 		return;

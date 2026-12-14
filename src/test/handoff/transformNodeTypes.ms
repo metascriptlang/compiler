@@ -8,11 +8,12 @@ import { Module, ModuleGraph } from "../../module/graph";
 import { forEachChild } from "../../ast/visitor";
 import { resetBuildState } from "../../compiler/buildSession";
 import { isGenericFn } from "../../checker/context";
+import { createDefineTable } from "../../compiler/defines";
 
 function transformedProgram(source: string, jsBackend: boolean): Node {
 	resetBuildState();
-	const prelude = preludeContextFor("", jsBackend ? ".jms" : ".cms");
-	const pr = parseSource(source);
+	const prelude = preludeContextFor("", jsBackend ? ".jms" : ".cms", createDefineTable());
+	const pr = parseSource(source, createDefineTable());
 	if (!pr.ok) throw new Error("internal: test source does not parse");
 	const ctx = checkProgramWithRegistry(pr.value, null as unknown as ExportRegistry, null as unknown as ModuleGraph, null as unknown as Module, prelude);
 	return transformProgram(pr.value, ctx, jsBackend);

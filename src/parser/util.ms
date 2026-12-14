@@ -10,6 +10,7 @@ import { lex } from "../lexer/lexer";
 import { isBinaryOperator } from "./expressions/precedence";
 import { parseExpressionFromState } from "./expressions/core";
 import { parseObjectPattern, parseArrayPattern } from "./statements/declaration";
+import { createDefineTable } from "../compiler/defines";
 
 
 // ===== Skip Optional Type Annotation =====
@@ -463,7 +464,7 @@ export function extractParamTypes(raw: string[]): string[] {
 function parseParams(input: string, fnName: string): string[] {
 	const lr = lex(input);
 	if (!lr.ok) return [];
-	const state = createState(lr.value);
+	const state = createState(lr.value, createDefineTable());
 	return parseParamList(state, fnName);
 }
 
@@ -510,7 +511,7 @@ test "no default returns empty array" {
 function paramErrors(input: string): string[] {
 	const lr = lex(input);
 	if (!lr.ok) return ["lex"];
-	const state = createState(lr.value);
+	const state = createState(lr.value, createDefineTable());
 	parseParamList(state, "f");
 	return state.errors;
 }

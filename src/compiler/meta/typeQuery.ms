@@ -14,7 +14,6 @@ import { activeMetaCtx, activeMacroScope, activeMacroDefiner, activeMetaLine, ac
 import { boxString, unboxString } from "../../raiser/marshal";
 import { HostCall } from "../../raiser/vm";
 import { definedValue } from "../defines";
-import { getParserDefines } from "../../parser/context";
 import { checkFunctionOnDemand } from "../../checker/checkPass";
 import { declaringModuleCtx } from "../../checker/instantiate";
 import { cloneNodeKeepSem } from "../../monomorphize/clone";
@@ -283,9 +282,10 @@ function hostSymKind(call: HostCall, args: RaiserValue[]): RaiserValue {
 }
 
 function hostDefine(call: HostCall, args: RaiserValue[]): RaiserValue {
-	if (args.length < 1) return boxString(call, "");
+	const ctx = activeMetaCtx();
+	if (ctx == null || args.length < 1) return boxString(call, "");
 	const name = unboxString(call, args[0]);
-	const value = definedValue(getParserDefines(), name);
+	const value = definedValue(ctx.defines, name);
 	recordCompileTimeDefine(name);
 	registerCompileTimeDefine(name, value);
 	return boxString(call, value);

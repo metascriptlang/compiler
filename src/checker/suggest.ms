@@ -20,6 +20,7 @@ import { nonNullMemberOfNullable } from "./compat";
 import { lineOffset, lineText } from "../utils/sourceLines";
 import { lex } from "../lexer/lexer";
 import { Token, TokenKind } from "../lexer/token";
+import { createDefineTable } from "../compiler/defines";
 
 // ===== Data Types =====
 
@@ -3415,7 +3416,7 @@ test "null suggest returns empty" {
 }
 
 test "empty errors" {
-	const pr = parseSource("const x = 1;");
+	const pr = parseSource("const x = 1;", createDefineTable());
 	if (!pr.ok) { assert false; return; }
 	const ctx = checkProgram(pr.value);
 	const diags = sgCollectDiagnostics(ctx);
@@ -3423,7 +3424,7 @@ test "empty errors" {
 }
 
 test "cursor strictly inside the quotes is the StringLiteral context" {
-	const pr = parseSource("const s = \"ab\";");
+	const pr = parseSource("const s = \"ab\";", createDefineTable());
 	if (!pr.ok) { assert false; return; }
 	assert sgDetectCompletionContext(pr.value, 1, 12) == SgCompletionKind.StringLiteral;
 	assert sgDetectCompletionContext(pr.value, 1, 14) == SgCompletionKind.StringLiteral;
@@ -3434,7 +3435,7 @@ test "cursor strictly inside the quotes is the StringLiteral context" {
 test "dot triggers MemberAccess" {
 	// "foo.b" — cursor at col 5 (after 'b'). AST has MemberExpr at dot.
 	const src1 = "foo.b";
-	const pr1 = parseSource(src1);
+	const pr1 = parseSource(src1, createDefineTable());
 	const prog1 = pr1.ok ? pr1.value : null as unknown as Node;
 	assert sgDetectCompletionContext(prog1, 1, 5) == SgCompletionKind.MemberAccess;
 }
@@ -3442,7 +3443,7 @@ test "dot triggers MemberAccess" {
 test "dot with no prefix" {
 	// "foo." — cursor at col 4 (right after '.'). AST has MemberExpr with property=""
 	const src2 = "foo.";
-	const pr2 = parseSourceLenient(src2);
+	const pr2 = parseSourceLenient(src2, createDefineTable());
 	const prog2 = pr2.ok ? pr2.value : null as unknown as Node;
 	assert sgDetectCompletionContext(prog2, 1, 4) == SgCompletionKind.MemberAccess;
 }
@@ -3450,7 +3451,7 @@ test "dot with no prefix" {
 test "colon triggers TypeAnnotation" {
 	// "const x: num = 1;" — cursor at col 10 (on "num"). AST has typeExpr on VariableDecl.
 	const src3 = "const x: num = 1;";
-	const pr3 = parseSource(src3);
+	const pr3 = parseSource(src3, createDefineTable());
 	const prog3 = pr3.ok ? pr3.value : null as unknown as Node;
 	assert sgDetectCompletionContext(prog3, 1, 10) == SgCompletionKind.TypeAnnotation;
 }
@@ -3458,7 +3459,7 @@ test "colon triggers TypeAnnotation" {
 test "type annotation after import - incomplete" {
 	// User is typing: deleted old type, typing new one. No semicolon, no initializer.
 	const src = "import { BuildConfig } from \"std/build\";\n\nconst fmtConfig: Fmt\n\nconst config: BuildConfig = {\n  entry: \"./src/index\",\n};\n\nexport default config;\n";
-	const pr = parseSource(src);
+	const pr = parseSource(src, createDefineTable());
 	if (pr.ok) {
 		const kind = sgDetectCompletionContext(pr.value, 3, 21);
 		assert kind != SgCompletionKind.ImportName;
@@ -3471,7 +3472,7 @@ test "type annotation after import - incomplete" {
 
 test "type annotation after import - with semicolon" {
 	const src = "import { BuildConfig } from \"std/build\";\n\nconst fmtConfig: Fmt;\n\nconst config: BuildConfig = {\n  entry: \"./src/index\",\n};\n\nexport default config;\n";
-	const pr = parseSource(src);
+	const pr = parseSource(src, createDefineTable());
 	if (pr.ok) {
 		const kind = sgDetectCompletionContext(pr.value, 3, 21);
 		assert kind != SgCompletionKind.ImportName;
@@ -3482,14 +3483,14 @@ test "type annotation after import - with semicolon" {
 test "bare identifier" {
 	// "con" — cursor at col 3
 	const src4 = "con";
-	const pr4 = parseSource(src4);
+	const pr4 = parseSource(src4, createDefineTable());
 	const prog4 = pr4.ok ? pr4.value : null as unknown as Node;
 	assert sgDetectCompletionContext(prog4, 1, 3) == SgCompletionKind.Identifier;
 }
 
 test "start of line" {
 	const src5 = "x";
-	const pr5 = parseSource(src5);
+	const pr5 = parseSource(src5, createDefineTable());
 	const prog5 = pr5.ok ? pr5.value : null as unknown as Node;
 	assert sgDetectCompletionContext(prog5, 1, 0) == SgCompletionKind.Identifier;
 }
@@ -3507,7 +3508,7 @@ test "prefix with underscore" { assert sgGetPrefix("my_var", 1, 6) == "my_var"; 
 test "second line" { assert sgGetPrefix("abc\ndef", 2, 3) == "def"; }
 
 test "finds top-level symbols" {
-	const pr = parseSource("const abc = 1;\nconst abd = 2;\nconst xyz = 3;");
+	const pr = parseSource("const abc = 1;\nconst abd = 2;\nconst xyz = 3;", createDefineTable());
 	if (!pr.ok) { assert false; return; }
 	const ctx = checkProgram(pr.value);
 	const candidates = sgGetCompletionCandidates(ctx, SgCompletionKind.Identifier, "ab", null);
@@ -3515,7 +3516,7 @@ test "finds top-level symbols" {
 }
 
 test "empty prefix returns all" {
-	const pr = parseSource("const a = 1;\nconst b = 2;");
+	const pr = parseSource("const a = 1;\nconst b = 2;", createDefineTable());
 	if (!pr.ok) { assert false; return; }
 	const ctx = checkProgram(pr.value);
 	const candidates = sgGetCompletionCandidates(ctx, SgCompletionKind.Identifier, "", null);
@@ -3523,7 +3524,7 @@ test "empty prefix returns all" {
 }
 
 test "no match returns empty" {
-	const pr = parseSource("const abc = 1;");
+	const pr = parseSource("const abc = 1;", createDefineTable());
 	if (!pr.ok) { assert false; return; }
 	const ctx = checkProgram(pr.value);
 	const candidates = sgGetCompletionCandidates(ctx, SgCompletionKind.Identifier, "zzz", null);
@@ -3531,7 +3532,7 @@ test "no match returns empty" {
 }
 
 test "only returns types" {
-	const pr = parseSource("interface Foo { x: number; }\nconst y = 1;");
+	const pr = parseSource("interface Foo { x: number; }\nconst y = 1;", createDefineTable());
 	if (!pr.ok) { assert false; return; }
 	const ctx = checkProgram(pr.value);
 	const candidates = sgGetCompletionCandidates(ctx, SgCompletionKind.TypeAnnotation, "", null);
@@ -3550,7 +3551,7 @@ test "object properties" {
 	const propNames: string[] = ["x", "y", "z"];
 	const propTypes: Unowned<Type>[] = [numberType(), numberType(), stringType()];
 	const objType = createStruct("Point", propNames, propTypes, true);
-	const pr = parseSource("const a = 1;");
+	const pr = parseSource("const a = 1;", createDefineTable());
 	if (!pr.ok) { assert false; return; }
 	const ctx = checkProgram(pr.value);
 	const candidates = sgGetCompletionCandidates(ctx, SgCompletionKind.MemberAccess, "", objType);
@@ -3571,7 +3572,7 @@ test "object properties with prefix" {
 	const propNames: string[] = ["xPos", "yPos", "name"];
 	const propTypes: Unowned<Type>[] = [numberType(), numberType(), stringType()];
 	const objType = createStruct("Obj", propNames, propTypes, true);
-	const pr = parseSource("const a = 1;");
+	const pr = parseSource("const a = 1;", createDefineTable());
 	if (!pr.ok) { assert false; return; }
 	const ctx = checkProgram(pr.value);
 	const candidates = sgGetCompletionCandidates(ctx, SgCompletionKind.MemberAccess, "x", objType);
@@ -3582,7 +3583,7 @@ test "object properties with prefix" {
 test "enum members" {
 	const members: string[] = ["Red", "Green", "Blue"];
 	const enumType = createEnum("Color", members);
-	const pr = parseSource("const a = 1;");
+	const pr = parseSource("const a = 1;", createDefineTable());
 	if (!pr.ok) { assert false; return; }
 	const ctx = checkProgram(pr.value);
 	const candidates = sgGetCompletionCandidates(ctx, SgCompletionKind.MemberAccess, "", enumType);
@@ -3600,7 +3601,7 @@ test "enum members" {
 }
 
 test "null receiver returns empty" {
-	const pr = parseSource("const a = 1;");
+	const pr = parseSource("const a = 1;", createDefineTable());
 	if (!pr.ok) { assert false; return; }
 	const ctx = checkProgram(pr.value);
 	const candidates = sgGetCompletionCandidates(ctx, SgCompletionKind.MemberAccess, "", null);
@@ -3618,7 +3619,7 @@ test "case insensitive prefix" { assert sgPrefixMatch("AB", "abcde") == 2; }
 test "empty prefix" { assert sgPrefixMatch("", "anything") == 2; }
 
 test "prefix before substr" {
-	const pr = parseSource("const abcdef = 1;\nconst xyzabc = 2;");
+	const pr = parseSource("const abcdef = 1;\nconst xyzabc = 2;", createDefineTable());
 	if (!pr.ok) { assert false; return; }
 	const ctx = checkProgram(pr.value);
 	const candidates = sgGetCompletionCandidates(ctx, SgCompletionKind.Identifier, "abc", null);
@@ -3629,7 +3630,7 @@ test "prefix before substr" {
 }
 
 test "inner scope before outer" {
-	const pr = parseSource("const outer = 1;\nfunction f() { const inner = 2; }");
+	const pr = parseSource("const outer = 1;\nfunction f() { const inner = 2; }", createDefineTable());
 	if (!pr.ok) { assert false; return; }
 	const ctx = checkProgram(pr.value);
 	const candidates = sgGetCompletionCandidates(ctx, SgCompletionKind.Identifier, "", null);
@@ -3643,7 +3644,7 @@ test "inner scope before outer" {
 }
 
 test "a name the file uses more often ranks before one it uses less" {
-	const pr = parseSource("const rare = 1;\nconst busy = 2;\nconst sum = busy + busy + busy + rare;");
+	const pr = parseSource("const rare = 1;\nconst busy = 2;\nconst sum = busy + busy + busy + rare;", createDefineTable());
 	if (!pr.ok) { assert false; return; }
 	const ctx = checkProgram(pr.value);
 	const names: string[] = [];
@@ -3655,7 +3656,7 @@ test "listing the names in scope stays linear in the file's symbol uses" {
 	const lines: string[] = ["const seed = 1;"];
 	const uses = " + seed".repeat(11);
 	for (let i = 1000; i < 7000; i += 1) lines.push(`const v${i} = seed${uses};`);
-	const pr = parseSource(lines.join("\n"));
+	const pr = parseSource(lines.join("\n"), createDefineTable());
 	if (!pr.ok) { assert false; return; }
 	const ctx = checkProgram(pr.value);
 	const started = performance.now();
@@ -3666,7 +3667,7 @@ test "listing the names in scope stays linear in the file's symbol uses" {
 }
 
 test "collects function and variable" {
-	const pr = parseSource("function foo() { return 1; }\nconst x = 1;");
+	const pr = parseSource("function foo() { return 1; }\nconst x = 1;", createDefineTable());
 	if (!pr.ok) { assert false; return; }
 	const ctx = checkProgram(pr.value);
 	const symbols = sgCollectSymbolsInFile(ctx, pr.value);
@@ -3678,7 +3679,7 @@ test "collects function and variable" {
 }
 
 test "collects interface and enum" {
-	const pr = parseSource("interface Point { x: number; }\nenum Color { Red, Green }");
+	const pr = parseSource("interface Point { x: number; }\nenum Color { Red, Green }", createDefineTable());
 	if (!pr.ok) { assert false; return; }
 	const ctx = checkProgram(pr.value);
 	const symbols = sgCollectSymbolsInFile(ctx, pr.value);
@@ -3690,7 +3691,7 @@ test "collects interface and enum" {
 }
 
 test "unwraps export decl" {
-	const pr = parseSource("export function bar() { return 1; }");
+	const pr = parseSource("export function bar() { return 1; }", createDefineTable());
 	if (!pr.ok) { assert false; return; }
 	const ctx = checkProgram(pr.value);
 	const symbols = sgCollectSymbolsInFile(ctx, pr.value);
@@ -3699,7 +3700,7 @@ test "unwraps export decl" {
 }
 
 test "empty program" {
-	const pr = parseSource("");
+	const pr = parseSource("", createDefineTable());
 	if (!pr.ok) { assert false; return; }
 	const ctx = checkProgram(pr.value);
 	const symbols = sgCollectSymbolsInFile(ctx, pr.value);
@@ -3707,7 +3708,7 @@ test "empty program" {
 }
 
 test "collects test blocks" {
-	const pr = parseSource("test \"adds two numbers\" { assert 1 === 1; }");
+	const pr = parseSource("test \"adds two numbers\" { assert 1 === 1; }", createDefineTable());
 	if (!pr.ok) { assert false; return; }
 	const ctx = checkProgram(pr.value);
 	const symbols = sgCollectSymbolsInFile(ctx, pr.value);
@@ -3717,7 +3718,7 @@ test "collects test blocks" {
 }
 
 test "collects extern decl" {
-	const pr = parseSource("extern function puts(s: cstring): int32 from \"puts\";");
+	const pr = parseSource("extern function puts(s: cstring): int32 from \"puts\";", createDefineTable());
 	if (!pr.ok) { assert false; return; }
 	const ctx = checkProgram(pr.value);
 	const symbols = sgCollectSymbolsInFile(ctx, pr.value);
@@ -3727,7 +3728,7 @@ test "collects extern decl" {
 }
 
 test "collects destructuring bindings" {
-	const pr = parseSource("interface P { a: int32; b: int32; }\nconst p: P = { a: 1, b: 2 };\nconst { a, b } = p;");
+	const pr = parseSource("interface P { a: int32; b: int32; }\nconst p: P = { a: 1, b: 2 };\nconst { a, b } = p;", createDefineTable());
 	if (!pr.ok) { assert false; return; }
 	const ctx = checkProgram(pr.value);
 	const symbols = sgCollectSymbolsInFile(ctx, pr.value);
@@ -3739,7 +3740,7 @@ test "collects destructuring bindings" {
 }
 
 test "collects macro and converter" {
-	const pr = parseSource("macro twice(a: int32): int32 { return a; }\nconverter toInt(n: Node): int32 { return 0; }");
+	const pr = parseSource("macro twice(a: int32): int32 { return a; }\nconverter toInt(n: Node): int32 { return 0; }", createDefineTable());
 	if (!pr.ok) { assert false; return; }
 	const ctx = checkProgram(pr.value);
 	const symbols = sgCollectSymbolsInFile(ctx, pr.value);
@@ -3752,7 +3753,7 @@ test "collects macro and converter" {
 }
 
 test "unwraps decorated decl" {
-	const pr = parseSource("@derive(Eq)\nstruct Point { x: int32; }");
+	const pr = parseSource("@derive(Eq)\nstruct Point { x: int32; }", createDefineTable());
 	if (!pr.ok) { assert false; return; }
 	const ctx = checkProgram(pr.value);
 	const symbols = sgCollectSymbolsInFile(ctx, pr.value);
@@ -3824,7 +3825,7 @@ test "nested parens ignored" {
 
 test "type hint for untyped variable" {
 	const src = "const x = 42;";
-	const pr = parseSource(src);
+	const pr = parseSource(src, createDefineTable());
 	if (!pr.ok) { assert false; return; }
 	const ctx = checkProgram(pr.value);
 	const hints = sgCollectInlayHints(ctx, pr.value, 1, 10);
@@ -3835,7 +3836,7 @@ test "type hint for untyped variable" {
 
 test "no hint for explicitly typed variable" {
 	const src = "const x: number = 42;";
-	const pr = parseSource(src);
+	const pr = parseSource(src, createDefineTable());
 	if (!pr.ok) { assert false; return; }
 	const ctx = checkProgram(pr.value);
 	const hints = sgCollectInlayHints(ctx, pr.value, 1, 10);
@@ -3844,7 +3845,7 @@ test "no hint for explicitly typed variable" {
 
 test "parameter hints at call site" {
 	const src = "function add(a: number, b: number): number { return a + b; }\nconst r = add(1, 2);";
-	const pr = parseSource(src);
+	const pr = parseSource(src, createDefineTable());
 	if (!pr.ok) { assert false; return; }
 	const ctx = checkProgram(pr.value);
 	const hints = sgCollectInlayHints(ctx, pr.value, 1, 10);
@@ -3861,7 +3862,7 @@ test "parameter hints at call site" {
 
 test "skip param hint when arg matches param name" {
 	const src = "function foo(x: number): void {}\nconst x = 5;\nfoo(x);";
-	const pr = parseSource(src);
+	const pr = parseSource(src, createDefineTable());
 	if (!pr.ok) { assert false; return; }
 	const ctx = checkProgram(pr.value);
 	const hints = sgCollectInlayHints(ctx, pr.value, 1, 10);
@@ -3889,7 +3890,7 @@ function sgFindParamHintCol(hints: SgInlayHint[], line: int32, paramName: string
 test "param hint position — CallExpr arg lands at callee, not at lparen" {
 	// foo(bar(1)); → hint `x:` for bar(1) must be at col of `bar`, not `(`
 	const src = "function foo(x: number): void {}\nfunction bar(y: number): number { return y; }\nfoo(bar(1));";
-	const pr = parseSource(src);
+	const pr = parseSource(src, createDefineTable());
 	if (!pr.ok) { assert false; return; }
 	const ctx = checkProgram(pr.value);
 	const hints = sgCollectInlayHints(ctx, pr.value, 1, 10);
@@ -3901,7 +3902,7 @@ test "param hint position — CallExpr arg lands at callee, not at lparen" {
 test "param hint position — MemberExpr arg lands at object" {
 	// foo(a.b); → hint at col of `a`, not `.`
 	const src = "function foo(x: number): void {}\nconst a = { b: 1 };\nfoo(a.b);";
-	const pr = parseSource(src);
+	const pr = parseSource(src, createDefineTable());
 	if (!pr.ok) { assert false; return; }
 	const ctx = checkProgram(pr.value);
 	const hints = sgCollectInlayHints(ctx, pr.value, 1, 10);
@@ -3913,7 +3914,7 @@ test "param hint position — MemberExpr arg lands at object" {
 test "param hint position — ArrayAccess arg lands at array" {
 	// foo(a[0]); → hint at col of `a`, not `[`
 	const src = "function foo(x: number): void {}\nconst a = [1, 2];\nfoo(a[0]);";
-	const pr = parseSource(src);
+	const pr = parseSource(src, createDefineTable());
 	if (!pr.ok) { assert false; return; }
 	const ctx = checkProgram(pr.value);
 	const hints = sgCollectInlayHints(ctx, pr.value, 1, 10);
@@ -3924,7 +3925,7 @@ test "param hint position — ArrayAccess arg lands at array" {
 test "param hint position — BinaryExpr arg lands at left" {
 	// foo(a + b); → hint at col of `a`, not `+`
 	const src = "function foo(x: number): void {}\nconst a = 1;\nconst b = 2;\nfoo(a + b);";
-	const pr = parseSource(src);
+	const pr = parseSource(src, createDefineTable());
 	if (!pr.ok) { assert false; return; }
 	const ctx = checkProgram(pr.value);
 	const hints = sgCollectInlayHints(ctx, pr.value, 1, 10);
@@ -3935,7 +3936,7 @@ test "param hint position — BinaryExpr arg lands at left" {
 test "param hint position — ConditionalExpr arg lands at condition" {
 	// foo(c ? 1 : 2); → hint at col of `c`, not `?`
 	const src = "function foo(x: number): void {}\nconst c = true;\nfoo(c ? 1 : 2);";
-	const pr = parseSource(src);
+	const pr = parseSource(src, createDefineTable());
 	if (!pr.ok) { assert false; return; }
 	const ctx = checkProgram(pr.value);
 	const hints = sgCollectInlayHints(ctx, pr.value, 1, 10);
@@ -3946,7 +3947,7 @@ test "param hint position — ConditionalExpr arg lands at condition" {
 test "param hint position — TypeAssertion arg lands at expr" {
 	// foo(v as number); → hint at col of `v`, not `as`
 	const src = "function foo(x: number): void {}\nconst v: number = 1;\nfoo(v as number);";
-	const pr = parseSource(src);
+	const pr = parseSource(src, createDefineTable());
 	if (!pr.ok) { assert false; return; }
 	const ctx = checkProgram(pr.value);
 	const hints = sgCollectInlayHints(ctx, pr.value, 1, 10);
@@ -3958,7 +3959,7 @@ test "param hint position — UpdateExpr postfix arg lands at operand" {
 	// foo(v++); → hint at col of `v`, not `++` (which is right of operand)
 	// Note: prefix `++v` already has operator at leftmost — only postfix needs walking.
 	const src = "function foo(x: number): void {}\nlet v = 1;\nfoo(v++);";
-	const pr = parseSource(src);
+	const pr = parseSource(src, createDefineTable());
 	if (!pr.ok) { assert false; return; }
 	const ctx = checkProgram(pr.value);
 	const hints = sgCollectInlayHints(ctx, pr.value, 1, 10);
@@ -4053,21 +4054,21 @@ test "sgFormatHoverDoc no comment" {
 
 test "find import source" {
 	const src = "import { add } from \"./math\";\nconst x = add(1);";
-	const pr = parseSource(src);
+	const pr = parseSource(src, createDefineTable());
 	if (!pr.ok) { assert false; return; }
 	assert sgFindImportSource(pr.value, "add") == "./math";
 }
 
 test "find import source not found" {
 	const src = "import { add } from \"./math\";";
-	const pr = parseSource(src);
+	const pr = parseSource(src, createDefineTable());
 	if (!pr.ok) { assert false; return; }
 	assert sgFindImportSource(pr.value, "unknown") == "";
 }
 
 test "find exported decl function" {
 	const src = "export function add(x: number): number { return x; }";
-	const pr = parseSource(src);
+	const pr = parseSource(src, createDefineTable());
 	if (!pr.ok) { assert false; return; }
 	const loc = sgFindExportedDecl(pr.value, "add");
 	assert loc.line > 0;
@@ -4075,7 +4076,7 @@ test "find exported decl function" {
 
 test "find exported decl not found" {
 	const src = "function add(x: number): number { return x; }";
-	const pr = parseSource(src);
+	const pr = parseSource(src, createDefineTable());
 	if (!pr.ok) { assert false; return; }
 	const loc = sgFindExportedDecl(pr.value, "unknown");
 	assert loc.line == 0;
@@ -4084,7 +4085,7 @@ test "find exported decl not found" {
 test "exception hint for function returning Result" {
 	// No explicit return type annotation — hint fills inferred Result<_, string>
 	const src = "function parse(s: string) { return Result.ok(1) as Result<number, string>; }";
-	const pr = parseSource(src);
+	const pr = parseSource(src, createDefineTable());
 	if (!pr.ok) { assert false; return; }
 	const ctx = checkProgram(pr.value);
 	const hints = sgCollectInlayHints(ctx, pr.value, 1, 10);
@@ -4098,7 +4099,7 @@ test "exception hint for function returning Result" {
 test "no exception hint when return type explicitly annotated" {
 	// Explicit Result<T,E> annotation — hint would be redundant, must skip
 	const src = "function parse(s: string): Result<number, string> { return Result.ok(1); }";
-	const pr = parseSource(src);
+	const pr = parseSource(src, createDefineTable());
 	if (!pr.ok) { assert false; return; }
 	const ctx = checkProgram(pr.value);
 	const hints = sgCollectInlayHints(ctx, pr.value, 1, 10);
@@ -4111,7 +4112,7 @@ test "no exception hint when return type explicitly annotated" {
 
 test "no exception hint for non-Result function" {
 	const src = "function add(a: number, b: number): number { return a + b; }";
-	const pr = parseSource(src);
+	const pr = parseSource(src, createDefineTable());
 	if (!pr.ok) { assert false; return; }
 	const ctx = checkProgram(pr.value);
 	const hints = sgCollectInlayHints(ctx, pr.value, 1, 10);
@@ -4124,7 +4125,7 @@ test "no exception hint for non-Result function" {
 
 test "enum member access records symbol" {
 	const src = "enum Color { Red, Green, Blue }\nconst c = Color.Green;";
-	const pr = parseSource(src);
+	const pr = parseSource(src, createDefineTable());
 	if (!pr.ok) { assert false; return; }
 	const ctx = checkProgram(pr.value);
 	// Line 2 (1-based), cursor on "Green" — the dot is at col after "Color"
@@ -4138,7 +4139,7 @@ test "enum member access records symbol" {
 
 test "enum type in member access records symbol" {
 	const src = "enum Color { Red, Green, Blue }\nconst c = Color.Green;";
-	const pr = parseSource(src);
+	const pr = parseSource(src, createDefineTable());
 	if (!pr.ok) { assert false; return; }
 	const ctx = checkProgram(pr.value);
 	// Cursor on "Color" in "Color.Green" (col 11 = C, within [11, 16))
@@ -4151,7 +4152,7 @@ test "enum type in member access records symbol" {
 test "enum member in match all recorded and queryable" {
 	// Tab-indented like real code. Tab = 1 column in our lexer.
 	const src = "enum K { A, B, C, D }\nfunction f(k: K): number { return match (k) {\n\tK.A => 1,\n\tK.B | K.C => 2,\n\tK.D => 3,\n\t_ => 0,\n}; }";
-	const pr = parseSource(src);
+	const pr = parseSource(src, createDefineTable());
 	if (!pr.ok) { assert false; return; }
 	const ctx = checkProgram(pr.value);
 	// Verify all 4 members recorded as EnumMember
@@ -4182,7 +4183,7 @@ test "enum member in match all recorded and queryable" {
 }
 
 function checkedRecords(src: string): CheckerContext {
-	const pr = parseSource(src);
+	const pr = parseSource(src, createDefineTable());
 	if (!pr.ok) throw new Error("the test source does not parse");
 	return checkProgram(pr.value);
 }
@@ -4274,7 +4275,7 @@ test "import line: cursor in braces triggers ImportName" {
 test "empty line inside ObjectLiteral triggers ObjectField" {
 	// Multi-line object with an empty line inside
 	const src = "const x = {\n\n  a: 1,\n};";
-	const pr = parseSource(src);
+	const pr = parseSource(src, createDefineTable());
 	if (!pr.ok) { assert false; return; }
 	// Line 2 is the empty line — should detect ObjectField
 	assert sgDetectCompletionContext(pr.value, 2, 1) == SgCompletionKind.ObjectField;
@@ -4283,7 +4284,7 @@ test "empty line inside ObjectLiteral triggers ObjectField" {
 test "empty line inside NESTED ObjectLiteral triggers ObjectField" {
 	// Simulates build.ms: const config = { root: "", fmt: {\n\n  useTabs: true,\n} };
 	const src = "const config = {\n  root: \"\",\n  fmt: {\n\n    useTabs: true,\n  },\n};";
-	const pr = parseSource(src);
+	const pr = parseSource(src, createDefineTable());
 	if (!pr.ok) { assert false; return; }
 	// Line 4 is the empty line inside fmt:{} — should detect ObjectField
 	const obj = findEnclosingObjectLiteral(pr.value, 4, 1);
@@ -4297,14 +4298,14 @@ test "call lookup finds a callee after many visited nodes" {
 		src = src + "const v" + i.toString() + " = " + i.toString() + ";\n";
 	}
 	src = src + "area(1);";
-	const pr = parseSource(src);
+	const pr = parseSource(src, createDefineTable());
 	if (!pr.ok) { assert false; return; }
 	const call = sgFindCallExprByCalleeLocation(pr.value, 301, 1);
 	assert call != null;
 }
 
 function hintRows(src: string): string {
-	const pr = parseSource(src);
+	const pr = parseSource(src, createDefineTable());
 	if (!pr.ok) return "unparsed";
 	const ctx = checkProgram(pr.value);
 	const rows: string[] = [];
@@ -4313,7 +4314,7 @@ function hintRows(src: string): string {
 }
 
 function symbolDetails(src: string): string {
-	const pr = parseSource(src);
+	const pr = parseSource(src, createDefineTable());
 	if (!pr.ok) return "unparsed";
 	const ctx = checkProgram(pr.value);
 	const rows: string[] = [];

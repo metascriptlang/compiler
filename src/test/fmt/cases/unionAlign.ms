@@ -3,9 +3,10 @@ import { parseSource } from "../../../parser/statements/validation";
 import "../../../parser/statements/core";
 import { formatNode } from "../../../compiler/fmt/printer/index";
 import { defaultFormatOptions } from "../../../compiler/fmt/options";
+import { createDefineTable } from "../../../compiler/defines";
 
 function fmtSpaces(source: string): string {
-	const parsed = parseSource(source);
+	const parsed = parseSource(source, createDefineTable());
 	if (!parsed.ok) throw new Error("parse: " + parsed.error);
 	const options = defaultFormatOptions();
 	options.useTabs = false;

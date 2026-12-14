@@ -1,7 +1,6 @@
 import { compileRaiser, runRaiser } from "../compile";
 import { BUILD_STOPPED } from "../io";
 import { CliOptions, Target, newCliOptions, seedOptionDefines } from "../options";
-import { setParserDefines } from "../../parser/context";
 import { ModuleError } from "../../module/graph";
 import { RaiserModule } from "../../raiser/module";
 import { loadRaiserArtifact } from "../../raiser/artifact";
@@ -623,8 +622,6 @@ export function configure(buildFile: string, opts: CliOptions, loaded: string[] 
 	exeRead = false;
 	const routines = compileHostRoutines(raiser.system);
 	for (const h of HOST_FUNCTIONS) storeHostIn(routines, h.name, h.fn, h.capability, false);
-	setParserDefines(raiser.defines);
-	defer setParserDefines(opts.defines);
 	const problems: ConfigureProblem[] = [];
 	raiser.structuredErrorHook = (file: string, e: ModuleError): void => {
 		problems.push({ file: file == "" ? buildFile : file, line: e.line, message: e.message });

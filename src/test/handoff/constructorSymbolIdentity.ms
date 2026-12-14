@@ -28,6 +28,7 @@ import {
 	signatureRoutine,
 } from "../../checker/ctorRoutine";
 import { RowWriter, HomeTable } from "../../checker/rowCodec";
+import { createDefineTable } from "../../compiler/defines";
 
 function constructorFixture(): {
 	ctx: CheckerContext;
@@ -53,7 +54,7 @@ function constructorFixture(): {
 	graph.loadOrder.push(mod.path);
 	const ctx = checkProgramWithRegistry(
 		parsed.value, createExportRegistry(), graph, mod,
-		preludeContextFor("", ".cms"),
+		preludeContextFor("", ".cms", createDefineTable()),
 	);
 	for (const error of ctx.errors) {
 		if (error.severity == Severity.Error) throw new Error(error.message);

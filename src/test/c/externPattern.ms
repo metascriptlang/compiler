@@ -1,15 +1,13 @@
 import { compileToC } from "../helpers";
-import { setParserDefines, resetParserDefines } from "../../parser/context";
 import { createDefineTable, applyDefineSwitch } from "../../compiler/defines";
+import { hostTargetInfo } from "../../checker/types";
 
 function compileAsCBuild(source: string): Result<string, string> {
 	const t = createDefineTable();
 	applyDefineSwitch(t, "-d:c");
 	applyDefineSwitch(t, "-d:cpu=amd64");
 	applyDefineSwitch(t, "-d:backend=c");
-	setParserDefines(t);
-	const r = compileToC(source);
-	resetParserDefines();
+	const r = compileToC(source, hostTargetInfo(), false, false, false, t);
 	return r;
 }
 

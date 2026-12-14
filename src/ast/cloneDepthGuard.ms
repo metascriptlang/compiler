@@ -11,6 +11,7 @@ import { parseSourceLenient } from "../parser/statements/validation";
 import "../parser/statements/core";
 import { cloneNodeForCheck } from "../monomorphize/clone";
 import { Node, NodeKind, ProgramData, FunctionDeclData, BlockStmtData, ReturnStmtData, BinaryExprData } from "./node";
+import { createDefineTable } from "../compiler/defines";
 
 const TERMS = 400;
 
@@ -33,7 +34,7 @@ function spineLength(program: Node): int32 {
 }
 
 test "clone depth guard: a 400-term chain clones without overflowing the stack" {
-	const pr = parseSourceLenient(chainSource());
+	const pr = parseSourceLenient(chainSource(), createDefineTable());
 	assert pr.ok, "the chain no longer parses, the guard would pass vacuously";
 	const copy = cloneNodeForCheck(pr.value);
 	assert spineLength(pr.value) == TERMS - 1;

@@ -38,6 +38,7 @@ import { resolveDeclarations } from "../../checker/resolvePass";
 import { resetResizeSummaries } from "../../checker/varPartitions";
 import { forgetInstanceHooks } from "../../checker/instantiate";
 import { parseSource } from "../../parser/statements/validation";
+import { createDefineTable } from "../defines";
 
 class Declared {
 	key: Node;
@@ -319,7 +320,7 @@ class Collected {
 }
 
 function collectText(text: string, previous: Collected | null, resolve: boolean = false): Collected {
-	const parsed = parseSource(text);
+	const parsed = parseSource(text, createDefineTable());
 	if (!parsed.ok) {
 		throw new Error(`test source does not parse: ${text}`);
 	}
@@ -408,7 +409,7 @@ test "a settled adoption holds none of the previous program's declarations and r
 	const adoption = second.adoption!;
 	assert adoption.pairs.length == 3;
 	assert adoption.old.byDecl.size == 0 && adoption.index.size == 0;
-	const late = parseSource("function late(): int32 { return 3; }");
+	const late = parseSource("function late(): int32 { return 3; }", createDefineTable());
 	assert late.ok;
 	let message = "";
 	try {
@@ -466,7 +467,7 @@ test "a class member pairs by owner and name, a static member too, wherever it s
 test "a kind change is not paired, and a Symbol forced onto another kind refuses loudly" {
 	const first = collectText(exportedOne, null);
 	const one = symbolOf(first, "one");
-	const classed = parseSource("export class one {}");
+	const classed = parseSource("export class one {}", createDefineTable());
 	assert classed.ok;
 	const adoption = adoptDecls(
 		first.program,

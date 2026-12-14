@@ -1,6 +1,5 @@
 import { env } from "std/process";
-import { getParserDefines } from "../../parser/context";
-import { definedValue } from "../defines";
+import { DefineTable, definedValue, createDefineTable } from "../defines";
 import { isCaptureKey, runCapture } from "../../raiser/processCapture";
 
 let _sink: (key: string, isValue: boolean) => void = (key: string, isValue: boolean): void => {};
@@ -61,9 +60,9 @@ export function startCompileTimeCaptures(): void {
 	_boundRuns.clear();
 }
 
-export function compileTimeValueNow(key: string): string {
+export function compileTimeValueNow(key: string, defines: DefineTable): string {
 	if (key.startsWith("env:")) return env.get(key.slice(4, key.length));
-	if (key.startsWith("define:")) return definedValue(getParserDefines(), key.slice(7, key.length));
+	if (key.startsWith("define:")) return definedValue(defines, key.slice(7, key.length));
 	if (key == "process") {
 		_processRuns += 1;
 		return `${_processRuns}`;
@@ -93,13 +92,13 @@ test "a read reaches the installed sink, and restoring the outer one routes late
 }
 
 test "a process run reads back another value every time, so what read it is never current" {
-	assert compileTimeValueNow("process") != compileTimeValueNow("process");
+	assert compileTimeValueNow("process", createDefineTable()) != compileTimeValueNow("process", createDefineTable());
 }
 
 test "a capture reads back the run's result, and the run a bind made serves the next call once" {
 	const key = `capture:${"probe".length}:probe`;
 	const seen: string[] = [];
-	const outer = installCompileTimeReadSink((k: string, isValue: boolean): void => { seen.push(`${k}=${compileTimeValueNow(k)}`); });
+	const outer = installCompileTimeReadSink((k: string, isValue: boolean): void => { seen.push(`${k}=${compileTimeValueNow(k, createDefineTable())}`); });
 	assert runCompileTimeCapture(key, (): string => "first") == "first";
 	_boundRuns.set(key, "bound");
 	assert runCompileTimeCapture(key, (): string => "second") == "bound";

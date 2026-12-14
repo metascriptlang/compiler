@@ -20,6 +20,7 @@ import { parseSourceLenient } from "../parser/statements/validation";
 import "../parser/statements/core";
 import { forEachChild } from "./visitor";
 import { Node, NodeKind, VariableDeclData } from "./node";
+import { createDefineTable } from "../compiler/defines";
 
 // Every construct here has at least one ABSENT optional child slot.
 const SLOT_CORPUS = `let a: int32;
@@ -32,7 +33,7 @@ function f(x: int32): void {
 `;
 
 function parseCorpus(): Node {
-	const pr = parseSourceLenient(SLOT_CORPUS);
+	const pr = parseSourceLenient(SLOT_CORPUS, createDefineTable());
 	if (!pr.ok) return null as unknown as Node;
 	return pr.value;
 }

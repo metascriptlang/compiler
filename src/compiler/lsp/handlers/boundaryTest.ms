@@ -2,7 +2,6 @@ import {
 	TransAmDb, createTransAmDb, dbSetFileText, dbSetResolverConfig, dbSetStdPath, getFileId, recordModuleImport,
 } from "../../transam/index";
 import { Backend, createDefaultConfig } from "../../../module/resolver";
-import { getParserDefines, setParserDefines } from "../../../parser/context";
 import { createDefineTable, initDefines } from "../../defines";
 import { resolveRuntimeDir } from "../../../utils/path";
 import { lspUriToPath, lspJsonOf } from "../protocol";
@@ -187,25 +186,21 @@ const JS_USER = [
 ].join("\n");
 
 function onJsBuild(run: (db: TransAmDb, line: int32) => string, lineText: string): string {
-	const saved = getParserDefines();
 	const onJs = createDefineTable();
 	initDefines(onJs, "js", "linux", "x86_64", "drc", 0);
-	setParserDefines(onJs);
-	try {
-		const db = createTransAmDb();
-		dbSetResolverConfig(db, createDefaultConfig(Backend.JS, resolveRuntimeDir() + "/std"));
-		dbSetFileText(db, lspUriToPath(JS_API_URI), JS_API);
-		dbSetFileText(db, lspUriToPath(JS_USER_URI), JS_USER);
-		recordModuleImport(db.moduleDeps, getFileId(db.fileInput, lspUriToPath(JS_USER_URI)), getFileId(db.fileInput, lspUriToPath(JS_API_URI)));
-		const lines = JS_USER.split("\n");
-		let line = -1;
-		for (let i = 0; i < lines.length; i += 1) {
-			if (lines[i].indexOf(lineText) >= 0) line = i;
-		}
-		return run(db, line);
-	} finally {
-		setParserDefines(saved);
+	const db = createTransAmDb();
+	const config = createDefaultConfig(Backend.JS, resolveRuntimeDir() + "/std");
+	config.defines = onJs;
+	dbSetResolverConfig(db, config);
+	dbSetFileText(db, lspUriToPath(JS_API_URI), JS_API);
+	dbSetFileText(db, lspUriToPath(JS_USER_URI), JS_USER);
+	recordModuleImport(db.moduleDeps, getFileId(db.fileInput, lspUriToPath(JS_USER_URI)), getFileId(db.fileInput, lspUriToPath(JS_API_URI)));
+	const lines = JS_USER.split("\n");
+	let line = -1;
+	for (let i = 0; i < lines.length; i += 1) {
+		if (lines[i].indexOf(lineText) >= 0) line = i;
 	}
+	return run(db, line);
 }
 
 function hoverOnJsBuild(lineText: string, name: string): string {

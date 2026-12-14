@@ -11,8 +11,7 @@ import { makeIntNumber } from "./literalNodes";
 import { receiverBaseName, isEngineCheckMode, CheckerContext, ExportedSymInfo, exportSym, exportSymAs, noteImported, buildExportInfo, addError, findExportedSymbol, findModuleExports, registerExtension, createExtMethod, isStaticExtensionFlag, isGenericFn, getExtTypeName, sgRecordSym, dispatchRecordMethod, nextDisamb, addRuntimeConverter, reportDuplicateConverter, stampOwner, stampItem, replicaOriginOf, isStaticExtensionSym, newSym, isExportedBy, isNativePattern, reexportExt, isOutsideResolvedStd, routineKindFlag } from "./context";
 import { isGlobalImport } from "./prelude";
 import { adoptCtorRoutines } from "./ctorRoutine";
-import { getParserDefines } from "../parser/context";
-import { definedValue, hasSymbol } from "../compiler/defines";
+import { definedValue, hasSymbol, createDefineTable } from "../compiler/defines";
 import { isCHeaderPath } from "../module/loader";
 import { tiersDeclaring, raiserRefusal } from "../module/tiers";
 import { getModuleDir, appendFlag, findChar, parseIntegerLiteral, integerLiteralFits, integerDefineText } from "../utils/string";
@@ -495,7 +494,7 @@ function applyIntDefine(ctx: CheckerContext, dd: DecoratedDeclData): void {
 		return;
 	}
 	const d = declOfStatement(dd.decoratedNode).data as VariableDeclData;
-	const defines = getParserDefines();
+	const defines = ctx.defines;
 	if (!hasSymbol(defines, d.declName)) return;
 	const text = definedValue(defines, d.declName);
 	const at = d.initializer.location;
@@ -878,7 +877,7 @@ function formatExternName(ctx: CheckerContext, kind: string, name: string, raw: 
 }
 
 function refuseJsPatternOffJs(ctx: CheckerContext, kind: string, name: string, native: string, at: SourceLocation): void {
-	if (!isNativePattern(native) || definedValue(getParserDefines(), "backend") != "c") return;
+	if (!isNativePattern(native) || definedValue(ctx.defines, "backend") != "c") return;
 	addError(ctx,
 		`extern ${kind} '${name}': "${native}" is a JS pattern and needs the JS target; declare it inside \`when (js) { … }\` or in a .jms file`,
 		at.line, at.column);
@@ -2150,7 +2149,7 @@ import { createContext, findAllExtensionsByName, registerModuleExports } from ".
 
 function collectFromSource(input: string): CheckerContext {
 	const ctx = createContext();
-	const pr = parseSource(input);
+	const pr = parseSource(input, createDefineTable());
 	if (!pr.ok) return ctx;
 	collectTopLevel(ctx, pr.value);
 	return ctx;
@@ -2175,7 +2174,7 @@ test "collect function" {
 
 test "the actor fill records a nonisolated field on the symbol and leaves a plain field behind" {
 	const ctx = createContext();
-	const pr = parseSource("@builtin(\"nonisolated\") extern function nonisolated(): void;\nactor Srv {\n\t@nonisolated name: string = \"srv\";\n\tplain: string = \"plain\";\n}\n");
+	const pr = parseSource("@builtin(\"nonisolated\") extern function nonisolated(): void;\nactor Srv {\n\t@nonisolated name: string = \"srv\";\n\tplain: string = \"plain\";\n}\n", createDefineTable());
 	assert pr.ok;
 	collectTopLevel(ctx, pr.value);
 	const sym = lookupSymbol(ctx.table, "Srv");
@@ -2428,7 +2427,7 @@ test "overloaded @builtin routes to correct overload" {
 
 test "the local collect tags the decorated overload, not the same-named primary" {
 	const ctx = createContext();
-	const pr = parseSource("function len(s: string): number { return 0; }\n@builtin(\"IsArray\") function len(arr: number[]): number { return 0; }");
+	const pr = parseSource("function len(s: string): number { return 0; }\n@builtin(\"IsArray\") function len(arr: number[]): number { return 0; }", createDefineTable());
 	assert pr.ok;
 	if (!pr.ok) return;
 	collectTopLevelLocal(ctx, pr.value);
@@ -2487,12 +2486,12 @@ test "no decorator leaves fields empty" {
 test "decorated export parses" {
 	// Full collect crashes (DRC heap-use-after-free on nested DecoratedDecl+ExportDecl)
 	// Parse-level validation only for now
-	const r = parseSource("@builtin(\"LenStr\") export function f(): number { return 0; }");
+	const r = parseSource("@builtin(\"LenStr\") export function f(): number { return 0; }", createDefineTable());
 	assert r.ok;
 }
 
 test "standalone directive parses" {
-	const r = parseSource("@emit(\"#include <stdio.h>\");");
+	const r = parseSource("@emit(\"#include <stdio.h>\");", createDefineTable());
 	assert r.ok;
 }
 
@@ -2536,7 +2535,7 @@ test "re-export preserves original location and records sgSymRecord" {
 	};
 	registerModuleExports(ctx.exportRegistry, "/test/hub/accessors", [fakeExport]);
 
-	const pr = parseSource("export { get } from \"./accessors\";");
+	const pr = parseSource("export { get } from \"./accessors\";", createDefineTable());
 	assert pr.ok;
 	collectTopLevel(ctx, pr.value);
 

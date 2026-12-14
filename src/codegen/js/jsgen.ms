@@ -42,6 +42,7 @@ import { JsImportEntry } from "../../checker/context";
 import { hasFlag, SymbolFlag } from "../../checker/symbol";
 import { DynamicModulePlan } from "../../module/graph";
 import { mangleQualified, mangleModuleName, buildModuleNameRoots } from "../c/names";
+import { createDefineTable } from "../../compiler/defines";
 
 // ===== Node Dispatcher =====
 
@@ -517,7 +518,7 @@ function generateJSRaw(program: Node): string {
 // ===== Test Helpers =====
 
 function genFromSource(src: string): string {
-	const parseResult = parseSource(src);
+	const parseResult = parseSource(src, createDefineTable());
 	if (!parseResult.ok) return "PARSE_ERROR";
 	const program = parseResult.value;
 	const checkerCtx = checkProgramJs(program);
@@ -732,7 +733,7 @@ test "Result.err" {
 }
 
 test "generateJS includes header" {
-	const parseResult = parseSource("42;");
+	const parseResult = parseSource("42;", createDefineTable());
 	if (!parseResult.ok) { assert false; return; }
 	const program = parseResult.value;
 	const checkerCtx = checkProgramJs(program);

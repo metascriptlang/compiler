@@ -9,6 +9,7 @@ import { Node, NodeKind, Symbol, TypeKind, ProgramData, ClassDeclData, Construct
 import { Module, ModuleGraph } from "../../module/graph";
 import { resetBuildState } from "../../compiler/buildSession";
 import { forEachChild } from "../../ast/visitor";
+import { createDefineTable } from "../../compiler/defines";
 
 const SOURCE = `class C {
 	v: string = "";
@@ -33,8 +34,8 @@ function ctorMembers(program: Node): Node[] {
 
 function checkedWithSignatures(js: boolean): { program: Node, ctx: CheckerContext } {
 	resetBuildState();
-	const prelude = preludeContextFor("", js ? ".jms" : ".cms");
-	const pr = parseSource(SOURCE);
+	const prelude = preludeContextFor("", js ? ".jms" : ".cms", createDefineTable());
+	const pr = parseSource(SOURCE, createDefineTable());
 	if (!pr.ok) throw new Error("internal: test source does not parse");
 	const ctors = ctorMembers(pr.value);
 	(ctors[0].data as ConstructorDeclData).ctorFlags = "overload";

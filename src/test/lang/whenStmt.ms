@@ -14,9 +14,9 @@
 import { compileToC, compileToCWithStd, compileToJSWithStd, refusedOnEveryBackend } from "../helpers";
 import { parseSource } from "../../parser/statements/validation";
 import "../../parser/statements/core";
-import { setParserDefines, resetParserDefines } from "../../parser/context";
 import { DefineTable, createDefineTable, defineSymbol, applyDefineSwitch } from "../../compiler/defines";
 import { Node, NodeKind, NodeFlag, ProgramData, FunctionDeclData, BlockStmtData, IfStmtData } from "../../ast/node";
+import { hostTargetInfo } from "../../checker/types";
 
 function withFlags(pairs: string[]): DefineTable {
 	const t = createDefineTable();
@@ -25,9 +25,7 @@ function withFlags(pairs: string[]): DefineTable {
 }
 
 function topLevel(source: string, flags: string[]): Node[] {
-	setParserDefines(withFlags(flags));
-	const parsed = parseSource(source);
-	resetParserDefines();
+	const parsed = parseSource(source, withFlags(flags));
 	if (!parsed.ok) return [];
 	return (parsed.value.data as ProgramData).programStmts;
 }
@@ -84,9 +82,7 @@ test "when: value flag compares numerically" {
 }
 
 function refusal(source: string, flags: string[]): string {
-	setParserDefines(withFlags(flags));
-	const parsed = parseSource(source);
-	resetParserDefines();
+	const parsed = parseSource(source, withFlags(flags));
 	return parsed.ok ? "" : parsed.error;
 }
 
@@ -148,26 +144,22 @@ test "when: inside a function body" {
 // name symbols that do not exist on this target (Nim semexprs.nim:2705 returns on the
 // first true branch; Haxe: "not type-checked").
 test "when: dropped branch is never type-checked" {
-	setParserDefines(withFlags(["c"]));
 	const r = compileToC(`
 when (js) {
 	function jsOnly(): number { return totallyUndefinedSymbol(1, 2, 3); }
 }
 function main(): void { console.log("ok"); }
-`);
-	resetParserDefines();
+`, hostTargetInfo(), false, false, false, withFlags(["c"]));
 	assert r.ok;
 }
 
 test "when: taken branch IS type-checked" {
-	setParserDefines(withFlags(["c"]));
 	const r = compileToC(`
 when (c) {
 	function bad(): number { return totallyUndefinedSymbol(1); }
 }
 function main(): void { console.log("ok"); }
-`);
-	resetParserDefines();
+`, hostTargetInfo(), false, false, false, withFlags(["c"]));
 	assert !r.ok;
 }
 
@@ -197,7 +189,7 @@ test "when: flags ahead of a type trait still decide at parse" {
 }
 
 test "when: a type-trait condition at module level is refused" {
-	const r = parseSource("when (isPlainData<int32>()) { const a = 1; }");
+	const r = parseSource("when (isPlainData<int32>()) { const a = 1; }", createDefineTable());
 	assert !r.ok;
 	if (!r.ok) { assert r.error.contains("function body"); }
 }

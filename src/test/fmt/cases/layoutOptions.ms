@@ -5,12 +5,13 @@ import { formatNode } from "../../../compiler/fmt/printer/index";
 import { FormatOptions, defaultFormatOptions } from "../../../compiler/fmt/options";
 import { checkLossless } from "../../../compiler/fmt/lossless";
 import { astShape } from "../roundtrip";
+import { createDefineTable } from "../../../compiler/defines";
 
 const SOURCE = "import * as m from \"./m\";\nconst s = \"x\";\nfunction f(a: int32): int32 {\nif (a > 0) {\nreturn m.call(alpha, beta, gamma);\n}\nreturn 0;\n}\n";
 const HEAD = "import * as m from \"./m\";\nconst s = \"x\";\nfunction f(a: int32): int32 {\n";
 
 function format(source: string, options: FormatOptions): string {
-	const parsed = parseSource(source);
+	const parsed = parseSource(source, createDefineTable());
 	if (!parsed.ok) throw new Error("parse: " + parsed.error);
 	options.source = source;
 	const out = formatNode(parsed.value, options);
@@ -23,8 +24,8 @@ function layoutHolds(options: FormatOptions, expected: string): boolean {
 	if (once != expected) throw new Error("layout:\n" + once);
 	const kept = checkLossless(SOURCE, once);
 	if (!kept.ok) throw new Error("lossy: " + kept.error);
-	const before = parseSource(SOURCE);
-	const after = parseSource(once);
+	const before = parseSource(SOURCE, createDefineTable());
+	const after = parseSource(once, createDefineTable());
 	if (!before.ok || !after.ok || astShape(before.value) != astShape(after.value)) throw new Error("AST shape changed");
 	return format(once, options) == once;
 }

@@ -10,6 +10,7 @@ import { skipTypeAnnotation, captureType, parseMethodSignatureType } from "../ty
 import { parseParamList, extractParamNames, extractParamTypes, captureOptionalType, getLastTypeExpr, skipOptionalType, getLastParsedDefaults, getLastParamTypeExprs, getLastParamLocations, getLastParamPatterns, getLastParamProps, prependParamPatterns, isIdentLike, isPropertyName, isDeclaredMemberName, liftParamModifiers } from "../util";
 import { callBlockParser, callExprParser } from "./callbacks";
 import { programOk, stmtKind, stmtAt, parseSource } from "./validation";
+import { createDefineTable } from "../../compiler/defines";
 
 
 type NodeResult = Result<Node, string>;
@@ -2989,7 +2990,7 @@ test "a parameter list without its closing paren is an error" { assert !programO
 test "a method parameter list without its closing paren is an error" { assert !programOk("class C { m(a: int32: void {} }"); }
 
 function parseError(input: string): string {
-	const r = parseSource(input);
+	const r = parseSource(input, createDefineTable());
 	if (r.ok) return "";
 	return r.error;
 }
@@ -3093,7 +3094,7 @@ test "type alias replay preserves nested callbacks and a following declaration" 
 		for (const separator of ["; ", "\n"]) {
 			const prefix = "type Callback = distinct ";
 			const source = prefix + annotation + separator + "const after = 1;";
-			const parsed = parseSource(source);
+			const parsed = parseSource(source, createDefineTable());
 			assert parsed.ok, parsed.ok ? "" : parsed.error;
 			const statements = (parsed.value.data as ProgramData).programStmts;
 			assert statements.length == 2;
@@ -3124,7 +3125,7 @@ test "type alias replay retains committed nested callback errors" {
 test "nested callback defaults retain positioned earlier parameter references" {
 	const source = "type Callback<T, U = (p: Array<Array<T>>) => T> = U;"
 		+ " const after = 1;";
-	const parsed = parseSource(source);
+	const parsed = parseSource(source, createDefineTable());
 	assert parsed.ok, parsed.ok ? "" : parsed.error;
 	const statements = (parsed.value.data as ProgramData).programStmts;
 	assert statements.length == 2;

@@ -27,6 +27,7 @@ import { createAliveSet, CEmissionFacts, useHeader, createCGen, createProc, sec,
 import { inferredCallRaises, statementCanRaise } from "../../checker/raises";
 import { GcMode, CheckerContext } from "../../checker/context";
 import { isRuntimeProcSym } from "../../transform/util";
+import { createDefineTable } from "../../compiler/defines";
 
 // Every class carries a `<Class>_init(this)` — ctorLower synthesizes one when
 // the source has no constructor — so field defaults and the parent chain run
@@ -3396,7 +3397,7 @@ import { parseSource } from "../../parser/statements/validation";
 import "../../parser/statements/core";
 
 function exprSnippet(input: string): string {
-	const pr = parseSource(input);
+	const pr = parseSource(input, createDefineTable());
 	if (!pr.ok) return "PARSE_ERROR";
 	const prog = pr.value;
 	const pd = prog.data as ProgramData;
@@ -3477,7 +3478,7 @@ test "postfix decrement" { assert exprSnippet("x--;") == "(x--)"; }
 test "prefix decrement" { assert exprSnippet("--x;") == "(--x)"; }
 
 test "a new expression whose type did not resolve is refused, not given a TypeInfo by name" {
-	const pr = parseSource("new Foo();");
+	const pr = parseSource("new Foo();", createDefineTable());
 	assert pr.ok;
 	if (!pr.ok) return;
 	const stmt = (pr.value.data as ProgramData).programStmts[0];
@@ -3561,7 +3562,7 @@ test "deeply nested ternary (30 levels)" {
 }
 
 function exprErrors(input: string): string {
-	const pr = parseSource(input);
+	const pr = parseSource(input, createDefineTable());
 	if (!pr.ok) return "PARSE_ERROR";
 	const pd = pr.value.data as ProgramData;
 	const es = pd.programStmts[0].data as ExprStmtData;
@@ -3599,7 +3600,7 @@ test "unsigned right shift is a logical shift of the operand width with a masked
 import { checkProgram } from "../../checker/checkPass";
 
 function lastNewRunsInit(input: string): boolean {
-	const pr = parseSource(input);
+	const pr = parseSource(input, createDefineTable());
 	if (!pr.ok) return false;
 	const ctx = checkProgram(pr.value);
 	const stmts = (pr.value.data as ProgramData).programStmts;

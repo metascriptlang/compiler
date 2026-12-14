@@ -8,6 +8,7 @@ import { lex } from "../../lexer/lexer";
 import { parseOk, mockExpr, exprKind, exprNode } from "./testUtil";
 import { isPropertyName } from "../util";
 import { parseFuncExprBody } from "./funcExpr";
+import { createDefineTable } from "../../compiler/defines";
 
 
 type ExprResult = Result<Expression, string>;
@@ -146,7 +147,7 @@ export function parseObjectLiteral(state: ParserState, exprParser: ExprParser): 
 function objKeyCount(input: string): int32 {
 	const lr = lex(input);
 	if (!lr.ok) return -1;
-	const state = createState(lr.value);
+	const state = createState(lr.value, createDefineTable());
 	const result = parseObjectLiteral(state, mockExpr);
 	if (!result.ok) return -1;
 	const data = result.value.data as ObjectLiteralData;
@@ -156,7 +157,7 @@ function objKeyCount(input: string): int32 {
 function objOk(input: string): boolean {
 	const lr = lex(input);
 	if (!lr.ok) return false;
-	const state = createState(lr.value);
+	const state = createState(lr.value, createDefineTable());
 	const result = parseObjectLiteral(state, mockExpr);
 	return result.ok;
 }

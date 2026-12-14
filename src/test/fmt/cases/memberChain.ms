@@ -4,9 +4,10 @@ import "../../../parser/statements/core";
 import { Node, ProgramData, VariableDeclData } from "../../../ast/node";
 import { defaultFormatOptions } from "../../../compiler/fmt/options";
 import { isPoorlyBreakableMemberOrCallChain } from "../../../compiler/fmt/printer/calls";
+import { createDefineTable } from "../../../compiler/defines";
 
 function poorlyBreakable(source: string): boolean {
-	const parsed = parseSource(source);
+	const parsed = parseSource(source, createDefineTable());
 	if (!parsed.ok) throw new Error("internal: " + parsed.error);
 	const options = defaultFormatOptions();
 	options.source = source;
