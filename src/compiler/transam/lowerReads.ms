@@ -117,8 +117,7 @@ let _constVerdictsNow: HashMap<string, string> | null = null;
 
 export const SUBCLASSES_READ = "subclasses";
 export const CONST_VERDICT_READ = "constVerdict";
-export const HELD_READ = "held";
-export const PROGRAM_READ_KINDS = [SUBCLASSES_READ, HELD_READ];
+export const PROGRAM_READ_KINDS = [SUBCLASSES_READ];
 
 // What a walk got from the subclasses of a class, or from the types accepted behind an interface or record, is a fact of the whole program, final once every module is checked: from here a stored read of it is answered by the program as it stands.
 export function answerProgramReads(kind: string, now: (key: string) => string | null): void {
@@ -564,7 +563,7 @@ export function lowerTreeDigest(node: Node): string {
 }
 
 // The reads of a module's head and tail that a stored unit records and checks again before it is loaded.
-export const UNIT_READ_KINDS: readonly string[] = ["overrides", "asyncBody", "ctorBound", "iterOffer", "iterOffersAny", "hookOp", CONST_VERDICT_READ, SUBCLASSES_READ, HELD_READ];
+export const UNIT_READ_KINDS: readonly string[] = ["overrides", "asyncBody", "ctorBound", "iterOffer", "iterOffersAny", "hookOp", CONST_VERDICT_READ, SUBCLASSES_READ];
 
 export function recordLowerOracle(modulePath: string, source: string, closureText: string, config: string, instances: string, entry: string, lowered: Node, unitKey: string, preHash: string): void {
 	const reads = oracleReadsOf(modulePath);

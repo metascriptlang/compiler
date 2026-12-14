@@ -19,11 +19,11 @@ import { skipConvDfa } from "./alias";
 import { RcInfo, RcKind, noRcInfo } from "./classify";
 import { opKeyOfSym, returnsBorrow } from "../codegen/c/types";
 import { makeNumber, makeString } from "../checker/literalNodes";
-import { isClassOrArrayRef, genericParamsOf, instantiateGenericBody, isAwaitable, typeDisplayName, boundElement, declaredFieldType, isViewType, peelTransparentInstance, skipModifier, isUncountedElement, isSinkTypeForParam, isStructType, isUnownedRef, unownedElementOf, unwrapRefNullUnion, withoutUnowned, opensToHeld, classDistance, enterSpeculation, leaveSpeculation, createArray, createFunction, createGenericParam, createSizedArray, createUnion, int32Type, nullType, isReadonlyView, isSendableFunction, stringType, withoutReadonlyView } from "../checker/types";
+import { isClassOrArrayRef, genericParamsOf, instantiateGenericBody, isAwaitable, typeDisplayName, boundElement, declaredFieldType, isViewType, peelTransparentInstance, skipModifier, isUncountedElement, isSinkTypeForParam, isStructType, isUnownedRef, unownedElementOf, unwrapRefNullUnion, withoutUnowned, heldBeyond, opensToHeld, classDistance, enterSpeculation, leaveSpeculation, createArray, createFunction, createGenericParam, createSizedArray, createUnion, int32Type, nullType, isReadonlyView, isSendableFunction, stringType, withoutReadonlyView } from "../checker/types";
 import { isAssignable, sameType } from "../checker/compat";
 import { generatedRef, isRuntimeProcSym, makeAssign, makeBlock, makeCall, makeCallResolved, makeExprStmt, makeFnDecl, makeIdentResolved, makeHiddenStdConv, makeMember, makeReturn, makeArrayAccess } from "../transform/util";
 import { cloneTargetIfPure } from "../transform/place";
-import { isOpenClass, heldMembers, noteHeldSet } from "../transform/cycles";
+import { isOpenClass } from "../transform/cycles";
 import { spanSources } from "../transform/lowering/spanLower";
 import { replaceInExpr } from "../transform/walker";
 import { cloneNodeKeepSem } from "../monomorphize/clone";
@@ -629,13 +629,10 @@ function mayHoldEither(w: WriteEffects, a: Type, b: Type): boolean {
 
 function heldClosure(w: WriteEffects, t: Type): Type[] {
 	const known = w.tables.heldMemo.get(t);
-	if (known != null) {
-		for (const k of known) noteHeldSet(k);
-		return known;
-	}
+	if (known != null) return known;
 	const out: Type[] = [t];
 	for (let i = 0; i < out.length; i += 1) {
-		for (const held of heldMembers(out[i])) {
+		for (const held of heldBeyond(out[i])) {
 			if (!out.includes(held)) out.push(held);
 		}
 	}

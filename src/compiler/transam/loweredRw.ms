@@ -8,8 +8,8 @@ import {
 	snapMoved, noteMinter, unitOwners, probeStageT, openStageT, stageTPub, stageTStub, writeStageT, encodeLowered, unitModuleKey, loweredSourceDigest, loweredReadRows, nodesRestarted,
 } from "./lowered";
 
-import { answerProgramReads, answerConstVerdictReads, programReadNow, SUBCLASSES_READ, HELD_READ, CONST_VERDICT_READ, PROGRAM_READ_KINDS } from "./lowerReads";
-import { subclassFactNow, heldFactNow } from "../../transform/cycles";
+import { answerProgramReads, answerConstVerdictReads, programReadNow, SUBCLASSES_READ, CONST_VERDICT_READ, PROGRAM_READ_KINDS } from "./lowerReads";
+import { subclassFactNow } from "../../transform/cycles";
 import { flowStart, flowStop } from "../flows";
 
 // Partial hits before analysis (MSC_LOWER_UNITS_MODE=rw): a module whose unit is valid is loaded in place of its transform head and tail.
@@ -114,7 +114,6 @@ export function rwProbeAll(rw: RwState, order: string[], raws: HashMap<string, s
 	const t0 = performance.now();
 	const symOf = (name: string): Symbol | null => rw.reg.homes.symsByName.get(name) ?? null;
 	answerProgramReads(SUBCLASSES_READ, (key: string): string | null => subclassFactNow(key, symOf));
-	answerProgramReads(HELD_READ, (key: string): string | null => heldFactNow(key, symOf));
 	answerConstVerdictReads(verdicts);
 	const own = new HashMap<string, boolean>();
 	for (const modPath of order) {

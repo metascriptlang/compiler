@@ -20,11 +20,10 @@
 
 import { Symbol, Type, TypeKind, TypeFlag, SymbolKind } from "../ast/node";
 import { NameSet, createNameSet, createSharingNameSet, nameSetTypeKey, nameSetRememberTypeKey, nameSetAdd, nameSetContains } from "./context";
-import { isAwaitable, unwrapRefNullUnion, isUnknownType, genericParamsOf, instantiateGenericBody, nominalTypeKey, countedEvictElement, isAtomicRef, isOwnedRef, isUnownedRef, genericOwnerOf, unwrapRef, heldBeyond, heldBeyondRecord, heldBeyondSym, heldRecordKey, opensToHeld, subclassesOf, isOwnedClosure, isPlainFunctionPointer, hasGenericParams, hasTypeIdentity, isStdCollection, createPrimitive, createArray, createTypeRef, numberType } from "../checker/types";
+import { isAwaitable, unwrapRefNullUnion, isUnknownType, genericParamsOf, instantiateGenericBody, nominalTypeKey, countedEvictElement, isAtomicRef, isOwnedRef, isUnownedRef, genericOwnerOf, unwrapRef, heldBeyond, subclassesOf, isOwnedClosure, isPlainFunctionPointer, hasGenericParams, hasTypeIdentity, isStdCollection, createPrimitive, createArray, createTypeRef, numberType } from "../checker/types";
 import { anonTypeName, isAnonTypeName, typeKey } from "../codegen/c/types";
 import { monoInstanceName } from "../monomorphize/registry";
-import { hasSymbolKey } from "../checker/symbol";
-import { lowerReadsOn, lowerReadsModule, lowerSymKey, recordLowerRead, SUBCLASSES_READ, HELD_READ } from "../compiler/transam/lowerReads";
+import { lowerReadsOn, lowerReadsModule, lowerSymKey, recordLowerRead, SUBCLASSES_READ } from "../compiler/transam/lowerReads";
 
 // The holder keeps a type's identity for its own lifetime: a pass that rewrites a type's
 // fields in place between two classifications of it must use a fresh cache.
@@ -255,8 +254,6 @@ const WALK_REACH = "reach";
 const WALK_CUSTODY = "custody";
 const WALK_OPEN = "open";
 const WALK_FLAG = "flag";
-const WALK_ADDS = "adds";
-const WALK_SET = "set";
 
 let _inPart = 0;
 let _recomputing = false;
@@ -296,72 +293,16 @@ function notingFacts(): boolean {
 	return _inPart == 0 && !_recomputing && lowerReadsOn() && lowerReadsModule() != "";
 }
 
-// The types the checker accepted behind an interface or unnamed record are a fact of the whole program
-// too: a module added later can give one to a slot a stored unit walked, so they are recorded as the
-// subclasses are, under the slot.
-function heldPart(walk: string, args: string, slot: Type, each: (held: Type) => boolean): boolean {
-	if (heldIsProgramFact(slot) && notingFacts()) noteHeldFact(walk, args, slot);
-	const held = heldBeyond(slot);
-	if (held.length == 0) return false;
-	_inPart += 1;
-	try {
-		for (const h of held) if (each(h)) return true;
-		return false;
-	} finally {
-		_inPart -= 1;
-	}
-}
-
-// The types held beyond a slot, for a reader that compares them instead of walking them: the read is the set itself.
-export function heldMembers(slot: Type): Type[] {
-	noteHeldSet(slot);
-	return heldBeyond(slot);
-}
-
-export function noteHeldSet(slot: Type): void {
-	if (heldIsProgramFact(slot) && notingFacts()) noteHeldFact(WALK_SET, "", slot);
-}
-
-// A slot whose symbol has no key is local to the module that minted it (a closure environment): only that module can
-// accept a type behind it, and its unit carries those notes, so the set is no fact of the rest of the program.
-function heldIsProgramFact(slot: Type): boolean {
-	return opensToHeld(slot) && (slot.sym == null || hasSymbolKey(slot.sym));
-}
-
-function noteHeldFact(walk: string, args: string, slot: Type): void {
-	takeFactsOf(lowerReadsModule());
-	const key = `${walk}|${_checkOwnedCycles ? "o" : "r"}|${args.length}|${args}${slot.sym != null ? "s" + lowerSymKey(slot.sym) : "a" + heldRecordKey(slot)}`;
-	if (_factsTaken.has("held " + key)) return;
-	_factsTaken.add("held " + key);
-	recordLowerRead("", HELD_READ, key, partFact(walk, _checkOwnedCycles, args, heldBeyond(slot)));
+// A walk visits the types the checker accepted behind an interface or unnamed record as members of the slot.
+function heldPart(slot: Type, each: (held: Type) => boolean): boolean {
+	for (const held of heldBeyond(slot)) if (each(held)) return true;
+	return false;
 }
 
 function takeFactsOf(module: string): void {
 	if (module == _factsModule) return;
 	_factsModule = module;
 	_factsTaken = new HashSet<string>();
-}
-
-// The answer a recorded held fact has in the program as it stands, or null when its interface is not one this build holds.
-export function heldFactNow(key: string, symOf: (key: string) => Symbol | null): string | null {
-	const a = key.indexOf("|");
-	const b = key.indexOf("|", a + 1);
-	const c = key.indexOf("|", b + 1);
-	if (a < 0 || b < 0 || c < 0) throw new Error(`internal: the held fact key '${key}' has no walk, mode and argument length`);
-	const len = parseInt(key.substring(b + 1, c)) as int32;
-	const args = key.substring(c + 1, c + 1 + len);
-	const slot = key.substring(c + 1 + len);
-	let held: Type[];
-	if (slot.startsWith("s")) {
-		const sym = symOf(slot.substring(1));
-		if (sym == null) return null;
-		held = heldBeyondSym(sym);
-	} else if (slot.startsWith("a")) {
-		const nl = slot.indexOf("\n");
-		if (nl < 0) throw new Error(`internal: the held fact key '${key}' names a record without its identity`);
-		held = heldBeyondRecord(slot.substring(1, nl), slot.substring(nl + 1));
-	} else throw new Error(`internal: the held fact key '${key}' names neither an interface nor a record`);
-	return partFact(key.substring(0, a), key.substring(a + 1, b) == "o", args, held);
 }
 
 function noteSubclassFact(walk: string, args: string, holder: Symbol): void {
@@ -452,7 +393,6 @@ function partFact(walk: string, ownedCycles: boolean, args: string, members: Typ
 	_recomputing = true;
 	try {
 		const yes = (b: boolean): string => b ? "1" : "0";
-		if (walk == WALK_SET) return members == null ? "" : members.map((m: Type): string => typeKey(m)).sort().join(";");
 		if (walk == WALK_CFA) {
 			const marker = createNameSet();
 			const withRef = args.charAt(0) == "1";
@@ -478,12 +418,6 @@ function partFact(walk: string, ownedCycles: boolean, args: string, members: Typ
 			const marker = createSharingNameSet(cyclicCache);
 			return yes(anyMember(members, (sub: Type): boolean => heldKey(sub, marker) == "" || custodyEdgeAux(sub, true, cyclicCache, acyclicCache, marker)));
 		}
-		if (walk == WALK_ADDS) {
-			const cyclicCache = createNameSet();
-			const acyclicCache = createNameSet();
-			const marker = createSharingNameSet(cyclicCache);
-			return yes(anyMember(members, (sub: Type): boolean => heldKey(sub, marker) == "" || addsAux(sub, false, cyclicCache, acyclicCache, marker)));
-		}
 		throw new Error(`internal: a part fact of unknown walk '${walk}'`);
 	} finally {
 		_checkOwnedCycles = wasMode;
@@ -495,7 +429,7 @@ function partFact(walk: string, ownedCycles: boolean, args: string, members: Typ
 // a cycle can run through any of them. One with generic parameters, or with no key to mark a walk
 // by, has fields no walk can see, so it counts as closing one.
 function cfaHeldBeyond(t: Type, noted: Type, origKey: string, withRef: boolean, sawPlainEdge: boolean, marker: NameSet): boolean {
-	if (heldPart(WALK_CFA, `${withRef ? 1 : 0}${sawPlainEdge ? 1 : 0}${origKey}`, t, (held: Type): boolean => heldKey(held, marker) == "" || cfaAux(held, origKey, withRef, sawPlainEdge, marker))) return true;
+	if (heldPart(t, (held: Type): boolean => heldKey(held, marker) == "" || cfaAux(held, origKey, withRef, sawPlainEdge, marker))) return true;
 	return subclassPart(WALK_CFA, `${withRef ? 1 : 0}${sawPlainEdge ? 1 : 0}${origKey}`, noted, (sub: Type): boolean => heldKey(sub, marker) == "" || cfaAux(sub, origKey, withRef, sawPlainEdge, marker));
 }
 
@@ -576,7 +510,7 @@ function implementerWalk(slots: Type[], nested: boolean[], seen: NameSet, cyclic
 			const inst = slot.kind == TypeKind.GenericInstance ? instanceBody(slot) : slot;
 			const body = inst != null && inst.kind == TypeKind.Ref ? inst.typeReturn : inst;
 			if (body == null || body.kind != TypeKind.Struct) continue;
-			if (heldPart(WALK_IMPL, "", body, (held: Type): boolean => implementerVisit(held, seen, slots, nested, true, cyclicCache))) return true;
+			if (heldPart(body, (held: Type): boolean => implementerVisit(held, seen, slots, nested, inPart, cyclicCache))) return true;
 			if (subclassPart(WALK_IMPL, "", slot.kind == TypeKind.GenericInstance ? slot : body, (sub: Type): boolean => implementerVisit(sub, seen, slots, nested, true, cyclicCache))) return true;
 		} finally {
 			if (inPart) _inPart -= 1;
@@ -658,7 +592,7 @@ function reachesHolderInside(t: Type, target: string, marker: NameSet): boolean 
 		for (const child of t.typeChildren) {
 			if (reachesHolder(child, target, marker)) return true;
 		}
-		if (heldPart(WALK_REACH, target, t, (held: Type): boolean => heldKey(held, marker) == "" || reachesHolder(held, target, marker))) return true;
+		if (heldPart(t, (held: Type): boolean => heldKey(held, marker) == "" || reachesHolder(held, target, marker))) return true;
 		return subclassPart(WALK_REACH, target, t, (sub: Type): boolean => heldKey(sub, marker) == "" || reachesHolder(sub, target, marker));
 	}
 	if (t.kind == TypeKind.GenericInstance) {
@@ -671,7 +605,7 @@ function reachesHolderInside(t: Type, target: string, marker: NameSet): boolean 
 		if (body == null) return true;
 		if (body.kind == TypeKind.Struct) {
 			if (extendedWithoutNotes(body, t)) return true;
-			if (heldPart(WALK_REACH, target, body, (held: Type): boolean => heldKey(held, marker) == "" || reachesHolder(held, target, marker))) return true;
+			if (heldPart(body, (held: Type): boolean => heldKey(held, marker) == "" || reachesHolder(held, target, marker))) return true;
 			if (subclassPart(WALK_REACH, target, t, (sub: Type): boolean => heldKey(sub, marker) == "" || reachesHolder(sub, target, marker))) return true;
 			return reachesHolderInside(body, target, marker);
 		}
@@ -807,7 +741,7 @@ function custodyEdgeFields(t: Type, noted: Type, cyclicCache: NameSet, acyclicCa
 	for (const child of t.typeChildren) {
 		if (custodyEdgeAux(child, false, cyclicCache, acyclicCache, marker)) return true;
 	}
-	if (heldPart(WALK_CUSTODY, "", t, (held: Type): boolean => heldKey(held, marker) == "" || custodyEdgeAux(held, true, cyclicCache, acyclicCache, marker))) return true;
+	if (heldPart(t, (held: Type): boolean => heldKey(held, marker) == "" || custodyEdgeAux(held, true, cyclicCache, acyclicCache, marker))) return true;
 	return subclassPart(WALK_CUSTODY, "", noted, (sub: Type): boolean => heldKey(sub, marker) == "" || custodyEdgeAux(sub, true, cyclicCache, acyclicCache, marker));
 }
 
@@ -879,7 +813,7 @@ function addsFields(t: Type, cyclicCache: NameSet, acyclicCache: NameSet, marker
 	for (const child of t.typeChildren) {
 		if (addsAux(child, false, cyclicCache, acyclicCache, marker)) return true;
 	}
-	return heldPart(WALK_ADDS, "", t, (held: Type): boolean => heldKey(held, marker) == "" || addsAux(held, false, cyclicCache, acyclicCache, marker));
+	return heldPart(t, (held: Type): boolean => heldKey(held, marker) == "" || addsAux(held, false, cyclicCache, acyclicCache, marker));
 }
 
 function refusal(t: Type): string {
