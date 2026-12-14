@@ -1,6 +1,6 @@
 import { readFile } from "std/fs";
 export const TIERS = ["src/test/c/index.ms", "src/test/c/core.ms", "src/test/cSlow/index.ms", "src/test/js/index.ms", "src/test/js/core.ms", "src/test/handoff/index.ms", "src/test/handoff/core.ms", "src/test/handoffSlow/index.ms", "src/test/checker3pass/index.ms", "src/test/lang/index.ms", "src/test/lang/core.ms", "src/test/fmt/index.ms", "src/test/helpers.ms", "src/test/crypto/index.ms"];
-export const GRAPH_LANES_WINDOWS = ["boundary", "build", "cache", "crypto", "guard", "suite", "tests", "toolchain"];
+export const GRAPH_LANES_WINDOWS = ["boundary", "build", "cache", "corpus", "crypto", "fmt", "guard", "lsp", "san", "solana", "suite", "tests", "toolchain"];
 const SHARDED_TIERS = ["src/test/cSlow/index.ms", "src/test/handoff/index.ms"];
 export const SLOW_TIERS = ["src/test/cSlow/index.ms", "src/test/handoffSlow/index.ms"];
 export const CORE_TIERS = ["src/test/c/core.ms", "src/test/js/core.ms", "src/test/handoff/core.ms", "src/test/lang/core.ms"];
