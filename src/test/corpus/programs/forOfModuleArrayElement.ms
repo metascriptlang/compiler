@@ -3,6 +3,7 @@
 // @stdout: helper 1:97 2:97
 // @stdout: alias 1:96 2:96
 // @stdout: async 1:95 2:95
+// @stdout: alias-routes 28:cfg: 28:cfg: 28:cfg: 28:cfg: 28:cfg:
 // note: a for-of binding over a module array, or over a local alias of one, borrows its element only when nothing can change the array while the binding is alive; overwriting the element being visited, in the body or through a helper, must leave the binding a live element
 
 class Box { n: int32; constructor(n: int32) { this.n = n; } }
@@ -72,6 +73,43 @@ async function overwriteAcrossAwait(): Promise<string> {
 	return out.trim();
 }
 
+class Pack { v: string; constructor(v: string) { this.v = v; } }
+const packs: Pack[] = [];
+function freshText(): string { return `cfg:${"x".repeat(24)}`; }
+function loadPacks(): void {
+	while (packs.length > 0) packs.pop();
+	packs.push(new Pack(freshText()));
+}
+function dropPack(): void { packs.pop(); }
+function churnPacks(): void {
+	const spare: Pack[] = [];
+	for (let i = 0; i < 8; i += 1) spare.push(new Pack(freshText()));
+}
+class Dropper { drop(): void {} }
+class PackDropper extends Dropper { drop(): void { packs.pop(); } }
+class PackHolder { list: Pack[]; constructor() { this.list = packs; } }
+
+function aliasRoutes(): string {
+	const seen: string[] = [];
+	loadPacks();
+	for (const b of packs) { packs.pop(); churnPacks(); seen.push(`${b.v.length}:${b.v.substring(0, 4)}`); break; }
+	loadPacks();
+	const viaCallXs = packs;
+	for (const b of viaCallXs) { dropPack(); churnPacks(); seen.push(`${b.v.length}:${b.v.substring(0, 4)}`); break; }
+	loadPacks();
+	const d: Dropper = new PackDropper();
+	const viaVirtualXs = packs;
+	for (const b of viaVirtualXs) { d.drop(); churnPacks(); seen.push(`${b.v.length}:${b.v.substring(0, 4)}`); break; }
+	loadPacks();
+	const drop = (): void => { packs.pop(); };
+	const viaClosureXs = packs;
+	for (const b of viaClosureXs) { drop(); churnPacks(); seen.push(`${b.v.length}:${b.v.substring(0, 4)}`); break; }
+	loadPacks();
+	const viaHolderXs = packs;
+	for (const b of viaHolderXs) { new PackHolder().list.pop(); churnPacks(); seen.push(`${b.v.length}:${b.v.substring(0, 4)}`); break; }
+	return seen.join(" ");
+}
+
 console.log(`sum ${sums()}`);
 console.log(`body ${overwriteInBody()}`);
 shorts[0] = new Box(1);
@@ -80,3 +118,4 @@ shorts[0] = new Box(1);
 console.log(`alias ${overwriteThroughAlias()}`);
 shorts[0] = new Box(1);
 console.log(`async ${await overwriteAcrossAwait()}`);
+console.log(`alias-routes ${aliasRoutes()}`);
