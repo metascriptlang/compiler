@@ -163,6 +163,7 @@ import "./unitPathIndependence";
 import "./testsFilter";
 import "./testsSkipFrom";
 import "./testsIsolated";
+import "./testsOwnPackage";
 import "./raiserRunFailures";
 import "./macFsWatchInStd";
 import "./dispatchLoopIsStd";
