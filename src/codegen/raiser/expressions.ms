@@ -27,7 +27,7 @@ import { declaringSymOf } from "../../checker/visibility";
 import { opName } from "../../raiser/disasm";
 import { raiserRefusal, stdModuleName, hostRoutineKey } from "../../module/tiers";
 import { demandNativeBridge, isNativeExtern } from "./nativeBridge";
-import { emitAggregateAssign, structShapeOperand, emitValueAssign, needsValueAssign, regClassOf, allocFor, joinClass, heldByLocation, layoutOf, slotKindsOf, slotPlacementOf, placedMaybeValues, slotPlaceOf, slotCyclicOf, slotUncountedOf, fieldInst, newArrayInst, borrowHoldsReference, elemWidthOf, packedSlotShapeOf, hookedUnionArm, addressedStructOf, addressedRefTo, addressedPtrTo, emitZeroFill, zeroArrayType, emitOmittedFieldZeros, emitTrapValue, nullIsZeroValue, emitZeroValue, isInlineSlot, inlineSlotOffset, emitCellAddress, emitAddressPlus, countedStructOf } from "./valueCopy";
+import { emitAggregateAssign, structShapeOperand, emitValueAssign, needsValueAssign, regClassOf, allocFor, joinClass, heldByLocation, layoutOf, slotKindsOf, slotPlacementOf, placedMaybeValues, slotPlaceOf, slotCyclicOf, slotUncountedOf, fieldInst, newArrayInst, borrowHoldsReference, elemWidthOf, packedSlotShapeOf, hookedUnionArm, addressedStructOf, addressedRefTo, addressedPtrTo, emitZeroFill, zeroArrayType, emitOmittedFieldZeros, emitTrapValue, nullIsZeroValue, emitZeroValue, isInlineSlot, inlineSlotOffset, emitCellAddress, emitAddressPlus, countedStructOf, scalarAddressedOf } from "./valueCopy";
 import { placedInstanceOf, placedInstances } from "../../checker/instantiate";
 import { nonNullMemberOfNullable } from "../../checker/compat";
 import { typedArrayElement, declaredFieldType, createPrimitive, brandBase, isPlainFunctionPointer, runtimeClassSym, hasGenericParams, classParentOf, widenNumberLiteralType, typeDisplayName, unwrapRefNullUnion, getElementType, unwrapRef, typeofTagOf, isMaybeType, isTagCarriedUnion, distinctBody, nullType, peelTransparentInstance, setRepr, int32Type, createPrimitive, skipModifier, peelToStructOrUnion, numberLiteralSet, isStringLike, literalBase, fieldTypeView, declaredFieldType, isAtomicRef, isDiscriminatedUnion, getDiscriminantName, jsMemberKind, unionMemberDisplay, isAwaitable, storesNothing, typeKey, offsetOfField, isBuiltinKeyType, isReadonlyView } from "../../checker/types";
@@ -906,6 +906,11 @@ function compileBlockArgument(s: RaiserCompState, arg: Node, valueType: Type, si
 		if (sink) emitCountedHold(s, s.layouts, block);
 		return block;
 	}
+	if (holdsAddress(s, inner)) {
+		const block = emitAddressToPacked(s, s.layouts, compileStructAddress(s, inner), valueType);
+		if (sink) emitCountedHold(s, s.layouts, block);
+		return block;
+	}
 	return emitCountedCellPack(s, s.layouts, { reg: compileExpr(s, arg), valueType, shape: { words: 1, block: false } }, sink);
 }
 
@@ -1257,7 +1262,7 @@ export function storeInlineField(s: RaiserCompState, left: Node, right: Node): R
 	return source;
 }
 
-interface CountedPart { name: string; at: int32; mem: MemKind; text: boolean; type: Type; }
+interface CountedPart { name: string; at: int32; mem: MemKind; kind: MemKind; text: boolean; type: Type; }
 
 export function isCountedInline(s: RaiserCompState, node: Node): boolean {
 	return node.nodeType != null && countedStructOf(s, node.nodeType) != null && inlineFieldOffset(s, node) >= 0;
@@ -1271,18 +1276,31 @@ function countedPartsOf(s: RaiserCompState, t: Type): CountedPart[] {
 		if (storesNothing(body, child)) continue;
 		const text = isCountedString(child);
 		const mem = text ? MemKind.I64 : memKindOf(child);
-		parts.push({ name: body.typeNames[i], at: offsetOfField(s.layouts.target, body, body.typeNames[i]), mem: mem == MemKind.U64 || mem == MemKind.Ptr ? MemKind.I64 : mem, text, type: child });
+		parts.push({ name: body.typeNames[i], at: offsetOfField(s.layouts.target, body, body.typeNames[i]), mem: mem == MemKind.U64 || mem == MemKind.Ptr ? MemKind.I64 : mem, kind: text ? MemKind.Ptr : memKindOf(child), text, type: child });
 	}
 	return parts;
 }
 
-function emitCountedPartLoad(s: RaiserCompState, owner: int32, root: InlineAt, part: CountedPart): int32 {
+// A part of a counted struct held in a cell field (`root`) or at the address `owner` holds (`root` null).
+function emitCountedPartLoad(s: RaiserCompState, owner: int32, root: InlineAt | null, part: CountedPart): int32 {
 	const dest = allocFor(s, part.type);
+	if (root == null) {
+		const load = raiserABC(RaiserOpcode.LoadAt, dest, owner, part.at);
+		load.slot = part.kind as int32;
+		emitInst(s, load);
+		return dest;
+	}
 	emitInst(s, slotInst(RaiserOpcode.LoadSlot, dest, owner, addConst(s, raiserConstString(root.name)), root.slot, partPlace((root.offset + part.at) as int32, part.mem)));
 	return dest;
 }
 
-function emitCountedPartStore(s: RaiserCompState, owner: int32, root: InlineAt, part: CountedPart, value: int32): void {
+function emitCountedPartStore(s: RaiserCompState, owner: int32, root: InlineAt | null, part: CountedPart, value: int32): void {
+	if (root == null) {
+		const store = raiserABC(RaiserOpcode.StoreAt, owner, part.at, value);
+		store.slot = part.kind as int32;
+		emitInst(s, store);
+		return;
+	}
 	emitInst(s, slotInst(RaiserOpcode.StoreSlot, owner, addConst(s, raiserConstString(root.name)), value, root.slot, partPlace((root.offset + part.at) as int32, part.mem)));
 }
 
@@ -1341,6 +1359,10 @@ function compileCountedSource(s: RaiserCompState, node: Node, type: Type, parts:
 		const owner = compileFieldOwner(s, root.owner);
 		return { regs: parts.map((part: CountedPart): int32 => emitCountedPartLoad(s, owner, root, part)), owned: sink, cell: -1, release: false };
 	}
+	if (holdsAddress(s, inner)) {
+		const address = compileStructAddress(s, inner);
+		return { regs: parts.map((part: CountedPart): int32 => emitCountedPartLoad(s, address, null, part)), owned: sink, cell: -1, release: false };
+	}
 	const cell = compileExpr(s, inner);
 	if (classOfReg(s, cell) != RaiserRegClass.Ref) throw new Error(`internal: a counted struct of ${typeDisplayName(type)} reached the Raiser as a ${regClassLetter(classOfReg(s, cell))} register, which holds no cell`);
 	const regs: int32[] = [];
@@ -1357,7 +1379,7 @@ const COUNTED_COPY = 1;
 const COUNTED_SINK = 2;
 
 // The old strings are released after the new parts are stored, so a source that names the old value is read before it is released.
-function storeCountedParts(s: RaiserCompState, owner: int32, root: InlineAt, parts: CountedPart[], source: CountedSource, mode: int32): void {
+function storeCountedParts(s: RaiserCompState, owner: int32, root: InlineAt | null, parts: CountedPart[], source: CountedSource, mode: int32): void {
 	const counting = mode != COUNTED_RAW;
 	const olds: int32[] = [];
 	if (counting && !source.owned) {
@@ -1382,7 +1404,7 @@ export function countedStoreMode(sink: boolean): int32 {
 	return sink ? COUNTED_SINK : COUNTED_COPY;
 }
 
-export function zeroInlineCounted(s: RaiserCompState, owner: int32, root: InlineAt, type: Type, release: boolean): void {
+export function zeroInlineCounted(s: RaiserCompState, owner: int32, root: InlineAt | null, type: Type, release: boolean): void {
 	const parts = countedPartsOf(s, type);
 	const regs: int32[] = [];
 	for (const part of parts) regs.push(emitZeroValue(s, part.type));
@@ -1417,6 +1439,27 @@ export function holdInlineCounted(s: RaiserCompState, place: Node): void {
 
 export function inlineCountedToCell(s: RaiserCompState, place: Node, transfer: boolean): int32 {
 	const block = emitAddressToPacked(s, s.layouts, compileInlineAddress(s, place, inlineFieldOffset(s, place)), place.nodeType!);
+	if (!transfer) emitCountedHold(s, s.layouts, block);
+	return emitCountedBlockToCell(s, s.layouts, block);
+}
+
+// The counted struct at `address` takes the parts of `right`: a copy counts them, a sink takes them, and the old strings are released after the new parts are stored.
+export function storeCountedAt(s: RaiserCompState, address: int32, type: Type, right: Node, mode: int32): void {
+	const owner = keepAcross(s, address, writesLocals(right));
+	const parts = countedPartsOf(s, type);
+	storeCountedParts(s, owner, null, parts, compileCountedSource(s, right, type, parts, mode == COUNTED_SINK), mode);
+}
+
+export function zeroCountedAt(s: RaiserCompState, address: int32, type: Type, release: boolean): void {
+	zeroInlineCounted(s, address, null, type, release);
+}
+
+export function holdCountedAt(s: RaiserCompState, address: int32, type: Type): void {
+	for (const part of countedPartsOf(s, type)) if (part.text) emitInst(s, raiserABC(RaiserOpcode.RcInc, emitCountedPartLoad(s, address, null, part), 0, 0));
+}
+
+export function addressCountedToCell(s: RaiserCompState, address: int32, type: Type, transfer: boolean): int32 {
+	const block = emitAddressToPacked(s, s.layouts, address, type);
 	if (!transfer) emitCountedHold(s, s.layouts, block);
 	return emitCountedBlockToCell(s, s.layouts, block);
 }
@@ -1595,7 +1638,7 @@ function compileExprRaw(s: RaiserCompState, node: Node): int32 {
 			if (refused >= 0) return refused;
 			if (isVoidPointer(d.asExpr.nodeType) && addressedPtrTo(s, node.nodeType) != null) return compilePointerAddress(s, d.asExpr, node.nodeType);
 			if (isVoidPointer(node.nodeType) && addressedPtrTo(s, d.asExpr.nodeType) != null) return emitVoidPointer(s, compileExpr(s, d.asExpr), node.nodeType);
-			if (isVoidPointer(node.nodeType) && addressedStructOf(s, d.asExpr.nodeType) != null) return emitVoidPointer(s, compileStructAddress(s, d.asExpr), node.nodeType);
+			if (isVoidPointer(node.nodeType) && scalarAddressedOf(s, d.asExpr.nodeType) != null) return emitVoidPointer(s, compileStructAddress(s, d.asExpr), node.nodeType);
 			if (isVoidPointer(node.nodeType) && skipModifier(d.asExpr.nodeType) != null && skipModifier(d.asExpr.nodeType)!.kind == TypeKind.Struct) {
 				const msg = `cannot convert ${typeDisplayName(skipModifier(d.asExpr.nodeType)!)} to ${typeDisplayName(skipModifier(node.nodeType)!)} on the Raiser VM: only a struct of scalars has an address to give a Ptr<void>`;
 				queueRaiserCompileError(msg, node.location.line, node.location.column);
@@ -1655,11 +1698,6 @@ function compileExprRaw(s: RaiserCompState, node: Node): int32 {
 		NodeKind.HiddenAddr => {
 			const hd = node.data as HiddenDerefData;
 			if (wordAddressNode(s, node)) return compileStructAddress(s, hd.expr);
-			if (isCountedInline(s, hd.expr)) {
-				const msg = `the address of the struct field '${(hd.expr.data as MemberExprData).property}' with string parts, held in its owner's cell, cannot be taken by the Raiser VM yet`;
-				queueRaiserCompileError(msg, node.location.line, node.location.column);
-				return emitTrapNil(s, msg);
-			}
 			if (!heldByLocation(s, hd.expr.nodeType) || borrowHoldsReference(node.nodeType)) return compileExpr(s, hd.expr);
 			const stored = projectedPlace(hd.expr);
 			if (stored != null && isPlace(s, stored)) return compileAddress(s, stored);
@@ -1746,6 +1784,7 @@ function isAddressTarget(s: RaiserCompState, left: Node): boolean {
 function assignThroughAddress(s: RaiserCompState, left: Node, right: Node): RaiserFramePlace {
 	const refParam = isRefParamTarget(left);
 	const pointee = refParam ? addressedRefTo(s, left.resolvedSym!.symbolType)! : skipModifier(left.nodeType)!;
+	if (countedStructOf(s, pointee) != null) throw new Error(`internal: a struct with string parts is assigned through its address by a plain assignment at ${left.location.line}:${left.location.column}, which skips the sink or copy row that counts its strings`);
 	const source = compilePackedExpr(s, right, pointee);
 	const dereferenced = pointerDerefOf(s, left);
 	const address = dereferenced != null ? compileAddressOperand(s, dereferenced) : addressedMemberOf(s, left) >= 0 ? compileFieldOwner(s, left) : compileExpr(s, refParam ? left : (left.data as HiddenDerefData).expr);
@@ -1854,6 +1893,11 @@ export function isAddressIdentifier(s: RaiserCompState, node: Node): boolean {
 // passed on as it is, the slot of the frame block that holds the value, the memory of the cell that holds it, or a frame
 // block built for a value that is no place.
 function compileStructAddress(s: RaiserCompState, place: Node): int32 {
+	if (isCountedInline(s, place)) {
+		const msg = `the address of the struct field '${(place.data as MemberExprData).property}' with string parts, held in its owner's cell, cannot be taken by the Raiser VM yet`;
+		queueRaiserCompileError(msg, place.location.line, place.location.column);
+		return emitTrapNil(s, msg);
+	}
 	if (place.kind == NodeKind.OutExpr) return compileStructAddress(s, (place.data as OutExprData).outArg);
 	const dereferenced = pointerDerefOf(s, place);
 	if (dereferenced != null) return compileAddressOperand(s, dereferenced);
@@ -2012,6 +2056,11 @@ function compileAddress(s: RaiserCompState, place: Node): int32 {
 			const k = body.typeNames.indexOf(d.property);
 			const offset = offsetOfField(s.layouts.target, body, d.property);
 			if (k < 0 || offset < 0) throw new Error(`internal: struct ${typeDisplayName(body)} has no field '${d.property}' to take the address of`);
+			if (body.typeChildren[k].kind == TypeKind.String) {
+				const msg = `the string part '${d.property}' of a struct held by its address cannot be passed by reference by the Raiser VM yet`;
+				queueRaiserCompileError(msg, place.location.line, place.location.column);
+				return emitTrapNil(s, msg);
+			}
 			const mem = memKindOf(body.typeChildren[k]);
 			if (mem == MemKind.Block) throw new Error(`internal: field '${d.property}' of ${typeDisplayName(body)} is a struct held in place, whose address is its owner's plus its offset, not a typed scalar address`);
 			emitInst(s, raiserABC(RaiserOpcode.Box, dest, emitAddressPlus(s, compileFieldOwner(s, d.object), offset), (mem as int32) + 1));

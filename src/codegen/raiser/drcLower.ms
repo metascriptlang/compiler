@@ -10,9 +10,9 @@ import { makeCall, makeTypedIdentResolved } from "../../transform/util";
 import { raiserFlatCellUnion, raiserBareUnion, raiserStructSlotUnion, raiserPackedEligible } from "../../analyzer/classify";
 import { isUnionSlotLocation } from "../../analyzer/alias";
 import { userHookOf, maybePayloadRunsCopyHook, sinkRunsUserOnMove } from "../../transform/lowering/destructorLifting";
-import { refuseUnboundIdentifier, storedFramePlace, copyPackedExpr, movePackedExpr, compileExpr, compileIndex, isAddressIdentifier, storeStructAt, pointerDerefOf, compileAddressOperand, inlineFieldOffset, compileInlineAddress, storeInlineField, releaseSunkCell, addressedMemberOf, storeInlinePart, isCountedInline, storeInlineCounted, countedStoreMode, zeroInlineCountedField, destroyInlineCounted, holdInlineCounted, inlineCountedToCell } from "./expressions";
+import { refuseUnboundIdentifier, storedFramePlace, copyPackedExpr, movePackedExpr, compileExpr, compileIndex, isAddressIdentifier, storeStructAt, pointerDerefOf, compileAddressOperand, inlineFieldOffset, compileInlineAddress, compileFieldOwner, storeInlineField, releaseSunkCell, addressedMemberOf, storeInlinePart, isCountedInline, storeInlineCounted, countedStoreMode, zeroInlineCountedField, destroyInlineCounted, holdInlineCounted, inlineCountedToCell, storeCountedAt, zeroCountedAt, holdCountedAt, addressCountedToCell } from "./expressions";
 import { allocPackedValue, emitPackedCopy, isCountedBlock, emitReleaseCounted, emitPackedToAddress, emitAddressToPacked, emitPackedToLegacy } from "./packedValues";
-import { allocFor, fieldInst, aggregateAssignPlan, isUnionCell, emitValueCopy, emitZeroValue, nullIsZeroValue, emitCellSwap, isInPlaceCell, isNilBranch, emitZeroNilElements, addressedStructOf, slotUncountedOf, slotCyclicOf, isInlineSlot, regClassOf } from "./valueCopy";
+import { allocFor, fieldInst, aggregateAssignPlan, isUnionCell, emitValueCopy, emitZeroValue, nullIsZeroValue, emitCellSwap, isInPlaceCell, isNilBranch, emitZeroNilElements, addressedStructOf, slotUncountedOf, slotCyclicOf, isInlineSlot, regClassOf, countedStructOf } from "./valueCopy";
 import {
 	ROW_INCREF, ROW_DECREF, ROW_DECREF_CYCLIC, ROW_CLEAR, ROW_SINK, ROW_SHARE, ROW_KEPT, ROW_COPY_VALUE, ROW_STR_APPEND, ROW_STR_APPEND_CHAR, ROW_STR_APPEND_CODEPOINT, ROW_TRACE, ROW_SET_LEN, ROW_UNOWNED_INC, ROW_UNOWNED_DEC, ROW_UNOWNED_ASSIGN,
 	ownershipName, ownershipRow,
@@ -64,7 +64,7 @@ function emitPlaceStore(s: RaiserCompState, name: string, place: Node, value: in
 	} else if (place.kind == NodeKind.MemberExpr) {
 		if (storeInlinePart(s, place, value)) return;
 		const d = place.data as MemberExprData;
-		const objReg = compileExpr(s, d.object);
+		const objReg = compileFieldOwner(s, d.object);
 		const nameIdx = addConst(s, raiserConstString(d.property));
 		emitInst(s, fieldInst(s, d.object.nodeType, d.property, RaiserOpcode.StoreField, RaiserOpcode.StoreSlot, objReg, nameIdx, value));
 		return;
@@ -77,7 +77,7 @@ function emitPlaceStore(s: RaiserCompState, name: string, place: Node, value: in
 	else if (place.kind == NodeKind.HiddenDeref) {
 		const pointer = compileExpr(s, (place.data as HiddenDerefData).expr);
 		if (classOfReg(s, pointer) == RaiserRegClass.Word && addressedStructOf(s, place.nodeType) != null) {
-			throw new Error(`internal: ${name} stores a whole struct through its address, which no ownership row of a struct of scalars does`);
+			throw new Error(`internal: ${name} stores a whole struct through its address, which no ownership row does`);
 		}
 		emitInst(s, raiserABC(RaiserOpcode.StoreDeref, pointer, 0, value));
 		return;
@@ -643,27 +643,35 @@ function isClearRow(d: CallExprData, row: number): boolean {
 		|| isPackedValueOp(d, AttachedOp.AttachedWasMoved) || isPackedValueOp(d, AttachedOp.AttachedDestructor));
 }
 
-// An ownership call on a struct of scalars that a by-address parameter holds: its parts are copied over or zeroed at the
-// address, and a source held by address is copied into a new cell for a destination that is a cell.
+// An ownership call on a struct of scalars, or of scalars and strings, that a by-address parameter holds: its parts are copied over or zeroed at the
+// address (a string part counts the new and releases the old), and a source held by address is copied into a new cell for a destination that is a cell.
 function compileAddressOwnership(s: RaiserCompState, d: CallExprData, row: number): boolean {
 	const target = addressOperand(s, d.arguments[0]);
 	const source = d.arguments.length == 2 ? addressOperand(s, d.arguments[1]) : null;
 	const name = d.callee.resolvedSym != null ? d.callee.resolvedSym.name : "";
 	if (target != null) {
 		const type = skipModifier(placeOf(d.arguments[0]).nodeType)!;
+		const counted = countedStructOf(s, type) != null;
 		if (isPairRow(s, d, row)) {
-			storeStructAt(s, compileAddressOperand(s, target), placeOf(d.arguments[1]), type);
+			if (counted) storeCountedAt(s, compileAddressOperand(s, target), type, placeOf(d.arguments[1]), countedStoreMode(isSinkRow(d, row)));
+			else storeStructAt(s, compileAddressOperand(s, target), placeOf(d.arguments[1]), type);
 			return true;
 		}
 		if (isClearRow(d, row)) {
-			emitPackedToAddress(s, s.layouts, compileAddressOperand(s, target), allocPackedValue(s, s.layouts, type));
+			if (counted) zeroCountedAt(s, compileAddressOperand(s, target), type, isCellHook(d, SymbolFlag.DestroyOp) || isPackedValueOp(d, AttachedOp.AttachedDestructor));
+			else emitPackedToAddress(s, s.layouts, compileAddressOperand(s, target), allocPackedValue(s, s.layouts, type));
+			return true;
+		}
+		if (counted && row == ROW_COPY_VALUE && d.arguments.length == 1) {
+			holdCountedAt(s, compileAddressOperand(s, target), type);
 			return true;
 		}
 		return row == ROW_INCREF || row == ROW_DECREF || row == ROW_DECREF_CYCLIC || row == ROW_TRACE || row == ROW_COPY_VALUE && d.arguments.length == 1;
 	}
-	if (source != null && isPairRow(s, d, row) && storedFramePlace(s, placeOf(d.arguments[0])) == null) {
+	if (source != null && isPairRow(s, d, row) && storedFramePlace(s, placeOf(d.arguments[0])) == null && inlineFieldOffset(s, placeOf(d.arguments[0])) < 0) {
 		const type = skipModifier(placeOf(d.arguments[1]).nodeType)!;
-		const fresh = emitPackedToLegacy(s, s.layouts, emitAddressToPacked(s, s.layouts, compileAddressOperand(s, source), type)).reg;
+		const address = compileAddressOperand(s, source);
+		const fresh = countedStructOf(s, type) != null ? addressCountedToCell(s, address, type, isSinkRow(d, row)) : emitPackedToLegacy(s, s.layouts, emitAddressToPacked(s, s.layouts, address, type)).reg;
 		emitStoreInto(s, name, d.arguments[0], fresh);
 		return true;
 	}

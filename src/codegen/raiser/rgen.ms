@@ -45,11 +45,11 @@ import { HiddenDerefData, HiddenStdConvData, ArrayAccessData, ReturnStmtData, Ca
 import { skipModifier, TypeVisitSet, typeKey, isSinkTypeForParam } from "../../checker/types";
 import { isFrameOwnershipCall, countedBlockHook } from "./drcLower";
 import { raiserCountedBlockEligible } from "../../analyzer/classify";
-import { emitZeroValue, allocFor, regClassOf, zeroScalar, fieldInst, layoutOf, slotKindsOf, addressedStructOf, isInlineSlot } from "./valueCopy";
+import { emitZeroValue, allocFor, regClassOf, zeroScalar, fieldInst, layoutOf, slotKindsOf, addressedStructOf, addressedRefTo, isInlineSlot } from "./valueCopy";
 import { registerCoreParsers } from "../../parser/statements/core";
 import { checkProgram } from "../../checker/checkPass";
 import { lowerStaticFieldReads } from "../../transform/lowering/staticLower";
-import { lowerLentFirst, lentFirstLocation, lentFirstClass } from "./lentFirst";
+import { lowerLentFirst, lentFirstLocation, lentFirstClass, lentFirstParam } from "./lentFirst";
 import { ctorBodiesOnDemand, isCtorSignature } from "../../checker/ctorRoutine";
 import { transformForRaiser } from "../../transform/raiserLowering";
 import { CallInlining } from "../../transform/lowering/iterInline";
@@ -315,6 +315,16 @@ function passesToCountedBlock(scan: CountedScan, call: CallExprData, id: Node): 
 	return found;
 }
 
+// The argument `arg` of the call sits in a by-address position of its callee: a `ref`, `out` or borrowed parameter of a struct the
+// Raiser holds by its address, or the lent-first parameter, so the callee reads and writes the local's frame block through its address.
+function passesByAddress(scan: CountedScan, call: CallExprData, arg: Node): boolean {
+	const fnType = skipModifier(call.callee.nodeType);
+	if (fnType == null || fnType.kind != TypeKind.Function || fnType.typeChildren.length != call.arguments.length) return false;
+	const at = call.arguments.indexOf(arg);
+	if (at < 0) return false;
+	return addressedRefTo(scan.s, fnType.typeChildren[at]) != null || at == 0 && lentFirstLocation(scan.s, fnType) && lentFirstParam(fnType) != null && addressedStructOf(scan.s, lentFirstParam(fnType)) != null;
+}
+
 function isParam(scan: CountedScan, id: Node): boolean {
 	return id.resolvedSym != null && scan.selfParams.includes(id.resolvedSym);
 }
@@ -340,6 +350,7 @@ function admitsCountedUse(id: Node, up: Node[], scan: CountedScan): boolean {
 		if (grand == null || grand.kind != NodeKind.CallExpr) return false;
 		const call = grand.data as CallExprData;
 		const hook = countedBlockHook(call);
+		if (hook == 0) return call.callee != parent && !isParam(scan, id) && passesByAddress(scan, call, parent);
 		if (hook == 3) {
 			if (call.arguments[0] == parent && isParam(scan, id)) return false;
 			const other = unwrapAddr(call.arguments[call.arguments[0] == parent ? 1 : 0]);

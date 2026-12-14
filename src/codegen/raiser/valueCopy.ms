@@ -584,11 +584,16 @@ export function isUnionCell(t: Type): boolean {
 	return body.kind == TypeKind.Union && (body.typeFlags.has(TypeFlag.ValueUnion) || isStructSlotUnion(body));
 }
 
-// A struct of scalars only, laid at the C offsets in its cell and in its frame block alike. A `ref`, `out` or
-// borrowed parameter or local, a by-address `this` and a lent-first parameter of it holds the address of its memory in a Word
-// register, a frame block's own slot or the memory of its cell, and its parts are read and written at that address plus
-// the part's byte offset. The answer comes from the type alone, so a caller and a callee in any chunk agree on it.
+// A struct of scalars, or of scalars and flat strings, laid at the C offsets in its cell and in its frame block alike (a
+// string part is its handle word). A `ref`, `out` or borrowed parameter or local, a by-address `this` and a lent-first
+// parameter of it holds the address of its memory in a Word register, a frame block's own slot or the memory of its cell,
+// and its parts are read and written at that address plus the part's byte offset. The answer comes from the type alone,
+// so a caller and a callee in any chunk agree on it.
 export function addressedStructOf(s: RaiserCompState, t: Type | null): Type | null {
+	return scalarAddressedOf(s, t) ?? countedStructOf(s, t);
+}
+
+export function scalarAddressedOf(s: RaiserCompState, t: Type | null): Type | null {
 	const body = scalarTreeOf(s, t);
 	if (body == null) return null;
 	const kinds = slotKindsOf(s, body);
@@ -656,7 +661,7 @@ export function addressedPtrTo(s: RaiserCompState, t: Type | null): Type | null 
 	if (bare == null) return null;
 	const nonNull = nonNullMemberOfNullable(bare);
 	if (nonNull != null) bare = skipModifier(nonNull);
-	return bare != null && bare.kind == TypeKind.Ptr ? addressedStructOf(s, bare.typeReturn) : null;
+	return bare != null && bare.kind == TypeKind.Ptr ? scalarAddressedOf(s, bare.typeReturn) : null;
 }
 
 export function heldByLocation(s: RaiserCompState, pointee: Type | null): boolean {
@@ -883,15 +888,17 @@ export function fieldInst(s: RaiserCompState, t: Type | null, name: string, byNa
 function addressedFieldInst(s: RaiserCompState, t: Type | null, name: string, load: boolean, a: number, b: number, c: number): RaiserInstruction {
 	const pointee = addressPointee(skipPointerAlias(t));
 	const body = addressedStructOf(s, pointee != null ? pointee : t);
-	if (body == null) throw new Error(`internal: field '${name}' is read through a Word register, which holds an address only for a struct of scalars, but its owner is ${t == null ? "untyped" : typeDisplayName(t)}`);
+	if (body == null) throw new Error(`internal: field '${name}' is read through a Word register, which holds an address only for a struct of scalars and strings, but its owner is ${t == null ? "untyped" : typeDisplayName(t)}`);
 	const slot = body.typeNames.indexOf(name);
 	if (slot < 0) throw new Error(`internal: struct ${typeDisplayName(body)} has no field '${name}' to reach through its address`);
-	if (memKindOf(body.typeChildren[slot]) == MemKind.Block) throw new Error(`internal: field '${name}' of ${typeDisplayName(body)} is a struct held in place, which is reached by its address and not by a typed load or store`);
+	const part = body.typeChildren[slot];
+	const mem = part.kind == TypeKind.String ? MemKind.Ptr : memKindOf(part);
+	if (mem == MemKind.Block) throw new Error(`internal: field '${name}' of ${typeDisplayName(body)} is a struct held in place, which is reached by its address and not by a typed load or store`);
 	const at = offsetOfField(s.layouts.target, body, name);
 	if (at < 0 || at > MAX_PLACE_OFFSET) throw new Error(`internal: field '${name}' of ${typeDisplayName(body)} lies past the offsets an address opcode carries`);
 	const op = load ? RaiserOpcode.LoadAt : RaiserOpcode.StoreAt;
 	const inst = load ? raiserABC(op, a, b, at) : raiserABC(op, a, at, c);
-	inst.slot = memKindOf(body.typeChildren[slot]) as int32;
+	inst.slot = mem as int32;
 	return inst;
 }
 
@@ -977,7 +984,7 @@ function classOfType(s: RaiserCompState, t: Type | null, depth: int32): RaiserRe
 		},
 		TypeKind.Ref | TypeKind.Ptr | TypeKind.Var | TypeKind.Borrow => {
 			if (t.kind == TypeKind.Ptr && skipModifier(t.typeReturn) != null && skipModifier(t.typeReturn)!.kind == TypeKind.Void) return RaiserRegClass.Ref;
-			if ((t.kind == TypeKind.Var || t.kind == TypeKind.Borrow || t.kind == TypeKind.Ptr) && addressedStructOf(s, t.typeReturn) != null) return RaiserRegClass.Word;
+			if ((t.kind == TypeKind.Var || t.kind == TypeKind.Borrow) && addressedStructOf(s, t.typeReturn) != null || t.kind == TypeKind.Ptr && scalarAddressedOf(s, t.typeReturn) != null) return RaiserRegClass.Word;
 			if (heldByLocation(s, t.typeReturn) && !borrowHoldsReference(t)) return RaiserRegClass.Dyn;
 			return classOfType(s, t.typeReturn, depth + 1);
 		},

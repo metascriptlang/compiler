@@ -322,6 +322,7 @@ export function emitPackedToAddress(
 	s: RaiserCompState, layouts: VmLayouts, address: int32, place: RaiserFramePlace,
 ): void {
 	validatePlace(s, layouts, place);
+	refuseCounted(place.valueType, "a whole store through an address");
 	storePartsAt(s, layouts, address, place, place);
 }
 

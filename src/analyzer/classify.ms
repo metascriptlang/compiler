@@ -77,6 +77,7 @@ export function raiserCountedBlockEligible(t: Type | null): boolean {
 }
 
 export function raiserCellFieldCounted(node: Node | null): boolean {
+	if (node != null && node.kind == NodeKind.HiddenDeref && raiserCountedBlockEligible(node.nodeType)) return true;
 	if (node == null || node.kind != NodeKind.MemberExpr || !raiserCountedBlockEligible(node.nodeType)) return false;
 	const object = (node.data as MemberExprData).object;
 	if (object.kind == NodeKind.HiddenDeref) return true;
