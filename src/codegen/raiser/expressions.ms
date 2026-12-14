@@ -22,7 +22,7 @@ import {
 import { RaiserOpcode, RaiserInstruction, RaiserSlotShape, ElemWidth, arrayClassSlot, RaiserConvClass, RaiserRegClass, RaiserCombine, raiserABC, raiserABx, raiserAx, convOperand, convClassBits, convClassSigned, fitsImm, immField, branchField, inRefFile, MAX_SLOT, MAX_PLACE_OFFSET, UNOWNED_LIVE, regClassLetter, slotPlace as partPlace, placeOffset } from "../../raiser/bytecode";
 import { RaiserValueKind, createClassType, setClassPlacement, raiserInt, raiserFloat, raiserNil, raiserBool, raiserConstString } from "../../raiser/value";
 import { lookupHost } from "../../raiser/hostRegistry";
-import { MAP_SET_KERNEL } from "../../raiser/nativeMap";
+import { MAP_SET_KERNEL, MAP_HAS_KERNEL } from "../../raiser/nativeMap";
 import { declaringSymOf } from "../../checker/visibility";
 import { opName } from "../../raiser/disasm";
 import { raiserRefusal, stdModuleName, hostRoutineKey } from "../../module/tiers";
@@ -793,9 +793,9 @@ function mapKernelCall(node: Node): MapKernelCall | null {
 	let sym = d.callee.resolvedSym;
 	if (sym == null || (d.callee.kind != NodeKind.Identifier && d.callee.kind != NodeKind.MemberExpr)) return null;
 	const origin = sym.instantiatedFrom != null ? sym.instantiatedFrom : sym;
-	if (origin.name != "set") return null;
+	if (origin.name != "set" && origin.name != "has") return null;
 	const key = hostRoutineKey(sym);
-	const name = key == "std/core/struct.set" ? MAP_SET_KERNEL : "";
+	const name = key == "std/core/struct.set" ? MAP_SET_KERNEL : key == "std/core/struct.has" ? MAP_HAS_KERNEL : "";
 	if (name == "") return null;
 	if (sym.overloads.length > 0) sym = overloadAt(sym, resolveOverloadWinner(sym, d.resolvedOverloadIdx));
 	const params = calleeParamTypes(sym);
