@@ -103,6 +103,19 @@ function viaCell(): int64 {
 console.log(viaCell());
 `;
 
+const COUNTED_PART = `struct Tag { name: string; n: int64; }
+class Holder { t: Tag = { name: "a", n: 0 }; }
+function grow(ref s: string): void { s = s + s; }
+function viaParam(ref t: Tag): void { grow(t.name); }
+function viaCell(): string {
+	const h = new Holder();
+	grow(h.t.name);
+	viaParam(h.t);
+	return h.t.name;
+}
+console.log(viaCell());
+`;
+
 function compiled(source: string): RaiserModule {
 	const dir = tmpDir() + "/ms-structAddress-" + String(Math.floor(Math.random() * 1000000000));
 	if (!mkdirExclusive(dir).ok) throw new Error(`cannot create ${dir}`);
@@ -202,6 +215,14 @@ test "a struct with a string held in a cell passes the address of the cell's mem
 	const mod = compiled(COUNTED_FIELD);
 	const f = named(mod, "viaCell");
 	assert count(f, RaiserOpcode.AddrCell) == 1 && count(f, RaiserOpcode.AddrSlot) == 0 && count(f, RaiserOpcode.NewObject) == 0, disasmFunc(f);
+}
+
+test "the string part of a struct held by its address is passed on as a typed address, with no cell" {
+	const mod = compiled(COUNTED_PART);
+	const f = named(mod, "viaParam");
+	assert count(f, RaiserOpcode.Box) == 1 && count(f, RaiserOpcode.AddrField) == 0 && count(f, RaiserOpcode.NewObject) == 0, disasmFunc(f);
+	const g = named(mod, "viaCell");
+	assert count(g, RaiserOpcode.Box) == 1 && count(g, RaiserOpcode.AddrField) == 0, disasmFunc(g);
 }
 
 function refusedWith(source: string): string {
