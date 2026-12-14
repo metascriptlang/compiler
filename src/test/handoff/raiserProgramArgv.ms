@@ -8,8 +8,7 @@ import { argv } from "std/process";
 
 function prepareProgramArgvHost(): void {
 	_resetHostRegistryForTests();
-	_resetBridgeStateForTests();
-	ensureHostTableLoaded();
+	_resetBridgeStateForTests(ensureHostTableLoaded());
 }
 
 function processArgvModule(): RaiserModule {

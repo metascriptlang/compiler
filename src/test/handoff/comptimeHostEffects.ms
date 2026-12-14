@@ -24,8 +24,7 @@ function freshComptimePath(name: string): string {
 
 function prepareComptimeHost(): void {
 	_resetHostRegistryForTests();
-	_resetBridgeStateForTests();
-	ensureHostTableLoaded();
+	_resetBridgeStateForTests(ensureHostTableLoaded());
 }
 
 test "comptime host effects: mkdir return code agrees with filesystem and errno" {

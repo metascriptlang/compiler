@@ -1,13 +1,18 @@
-// Raiser VM — Host function registry
+// Raiser VM — Host routine tables
 //
-// Module-level singleton table mapping native names to wrapper functions.
-// Populated lazily on first VM use (see compiler/meta/comptime.ms) from the
-// auto-generated host table (codegen/raiser/hostTable.ms emits MS source
-// that calls registerHostFn for every reachable extern).
+// Each VM reads the host routines of one table (`HostRoutines`): the runtime
+// bridges (raiser/hostTable.ms `registerRuntimeHosts`) and the compiler's meta
+// bridges are registered into it, with the slots those bridges keep between
+// calls, and an embedder adds its routines to its interpreter's table.
+// The process registry below holds only what `registerHostFn` and the
+// deprecated process-wide `implementRoutine` overloads put there; a table
+// lookup falls back to it until those overloads go.
 //
 import { RaiserValue, RaiserObjectHeap, RaiserArrayHeap, createStructHeap, createArrayHeap, raiserNil } from "./value";
 import { Atomic } from "std/atomic";
 import { RaiserInPlaceHostFn } from "./vm";
+import { ChildCore } from "std/process/native";
+import { ZipReader, ZipWriter } from "std/compress/zip";
 
 // Every registered host call has this shape. Wrappers handle per-native
 // type-specific marshalling internally.
@@ -38,21 +43,45 @@ export interface HostEntry {
 
 interface HostRegistry {
 	entries: Map<string, HostEntry>;
-	initialized: boolean;
 }
 
-let _registeringRuntime = false;
+// The process registry: what registerHostFn and the deprecated process-wide implementRoutine overloads register.
+const _registry: HostRegistry = { entries: new Map<string, HostEntry>() };
 
-export function registeringRuntimeHosts(on: boolean): void {
-	_registeringRuntime = on;
+// What a build records about the files, variables and processes compile-time code reaches; a loaded program records nothing.
+export interface CompileTimeObserver {
+	read: (path: string) => void;
+	env: (name: string) => void;
+	process: () => void;
+	capture: (key: string, run: () => string) => string;
 }
 
-// Module-level singleton. Initialized empty; populated by registerHostFn.
-const _registry: HostRegistry = { entries: new Map<string, HostEntry>(), initialized: false };
+// What the runtime bridges of one table keep between calls, as the C runtime keeps it per thread: the errno a poll
+// reads, the last spawn's result, the children and zip handles it issued, and the build that records what it reads.
+export interface HostSlots {
+	lastFsErrno: number;
+	spawnStdout: string;
+	spawnStderr: string;
+	spawnExitCode: number;
+	spawnSignal: number;
+	spawnOk: number;
+	spawnPipeOk: number;
+	spawnErrno: number;
+	children: (ChildCore | null)[];
+	zipReaders: (ZipReader | null)[];
+	zipWriters: (ZipWriter | null)[];
+	compileTime: CompileTimeObserver | null;
+}
+
+export function createHostSlots(): HostSlots {
+	return { lastFsErrno: 0, spawnStdout: "", spawnStderr: "", spawnExitCode: 0, spawnSignal: 0, spawnOk: 0, spawnPipeOk: 1, spawnErrno: 0, children: [], zipReaders: [], zipWriters: [], compileTime: null };
+}
 
 export interface HostRoutines {
 	entries: Map<string, HostEntry>;
 	stamp: int32;
+	slots: HostSlots;
+	runtimeLoaded: boolean;  // registerRuntimeHosts filled it
 }
 
 let _routineStamps = Atomic.create<int32>(0);
@@ -63,7 +92,7 @@ function nextRoutineStamp(): int32 {
 }
 
 export function createHostRoutines(): HostRoutines {
-	return { entries: new Map<string, HostEntry>(), stamp: nextRoutineStamp() };
+	return { entries: new Map<string, HostEntry>(), stamp: nextRoutineStamp(), slots: createHostSlots(), runtimeLoaded: false };
 }
 
 export function setActiveHostRoutines(routines: HostRoutines | null): void {
@@ -106,7 +135,30 @@ export function registerHostFn(
 	capability: HostCapability = HostCapability.Unsafe,
 	signature: string = "",
 ): void {
-	storeHostEntry(_registry.entries, name, fn, capability, signature, _registeringRuntime);
+	storeHostEntry(_registry.entries, name, fn, capability, signature, false);
+}
+
+// A routine the runtime or the compiler registers into a table, unless the embedder already put one of that name
+// there, which it keeps; `runtime` marks a bridge the runtime fingerprint covers. Null when the name was taken.
+export function storeHostIn(routines: HostRoutines, name: string, fn: RaiserHostFn, capability: HostCapability, runtime: boolean): HostEntry | null {
+	if (routines.entries.has(name)) {
+		const held = routines.entries.get(name)!;
+		const embedders = !held.runtime && held.viaSystem;
+		if (embedders || held.runtime != runtime) return null;
+	} else {
+		routines.stamp = nextRoutineStamp();
+	}
+	return storeHostEntry(routines.entries, name, fn, capability, "", runtime);
+}
+
+export function addRuntimeHost(routines: HostRoutines, name: string, fn: RaiserHostFn, capability: HostCapability = HostCapability.Unsafe): void {
+	storeHostIn(routines, name, fn, capability, true);
+}
+
+export function routeHostIn(routines: HostRoutines, name: string): void {
+	const entry = routines.entries.get(name);
+	if (entry == null) throw new Error(`no host function '${name}' to route through the system`);
+	entry.viaSystem = true;
 }
 
 export function addHostRoutine(routines: HostRoutines, name: string, fn: RaiserHostFn, signature: string): HostEntry {
@@ -173,14 +225,6 @@ export function hostEntryAllowedInSandbox(entry: HostEntry): boolean {
 
 export function hostEntrySpawnsChild(entry: HostEntry): boolean {
 	return entry.capability == HostCapability.ChildProcess;
-}
-
-export function isHostRegistryInitialized(): boolean {
-	return _registry.initialized;
-}
-
-export function markHostRegistryInitialized(): void {
-	_registry.initialized = true;
 }
 
 export function hostRegistrySize(): number {
@@ -266,7 +310,6 @@ export function _resetHostRegistryForTests(): void {
 		entry.leaf = false;
 	}
 	_registry.entries.clear();
-	_registry.initialized = false;
 	_activeObjectHeap = createStructHeap();
 	_activeArrayHeap = createArrayHeap();
 	_activeProgramArgv = null;
@@ -325,13 +368,6 @@ test "re-registration overwrites" {
 	_resetHostRegistryForTests();
 	assert !first.live;
 	assert lookupHost("dup") == null;
-}
-
-test "initialized flag" {
-	_resetHostRegistryForTests();
-	assert isHostRegistryInitialized() == false;
-	markHostRegistryInitialized();
-	assert isHostRegistryInitialized() == true;
 }
 
 test "restricted host access allows only classified pure and file-read hosts" {

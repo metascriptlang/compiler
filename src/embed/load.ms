@@ -8,7 +8,8 @@ import { RaiserPrintSink } from "../raiser/marshal";
 import { RaiserRegistry, registryOf, runningTables, changedCalls, commitLink, rollbackLink } from "../raiser/registry";
 import { RaiserVM, RaiserModuleStatus, vmCallHeld, vmReleaseRun } from "../raiser/vm";
 import { RAISER_RUNTIME_FINGERPRINT, RAISER_RUNTIME_OS } from "../raiser/fingerprint";
-import { registerRuntimeHosts, closeHostChildren } from "../raiser/hostTable";
+import { runtimeHostsActive, closeHostChildren } from "../raiser/hostTable";
+import { activeHostRoutines } from "../raiser/hostRegistry";
 
 export { LoadError, LoadErrorKind, LoadedArtifact } from "../raiser/artifact";
 
@@ -58,14 +59,14 @@ function started(mod: RaiserModule, reg: RaiserRegistry, argv: string[], print: 
 	ctx.sinkOnly = true;
 	load(ctx, mod);
 	execute(ctx);
-	closeHostChildren();
+	closeHostChildren(activeHostRoutines());
 	if (ctx.vm != null) reg.vms.push(ctx.vm!);
 	return { run: ctx, artifact: reg.artifact, registry: reg };
 }
 
 function refusedHere(): LoadError | null {
 	if (!loadsPrograms()) return { kind: LoadErrorKind.DangerBuild, message: "this runtime is a --danger build, which loads no saved program" };
-	registerRuntimeHosts();
+	runtimeHostsActive();
 	return null;
 }
 

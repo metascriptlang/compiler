@@ -101,8 +101,7 @@ let _pendingHelperErrors: CheckerError[] = [];
 function transformForEngine(program: Node, lifted: LiftedOpsState, dispatchRegistry: DispatchRegistry): Node {
 	// Macro bodies dispatch string/array builtins through CallHost — the host
 	// registry must be populated first (same as @comptime via evalComptimeBlock).
-	ensureHostTableLoaded();
-	registerTypeQueryHostFns();
+	registerTypeQueryHostFns(ensureHostTableLoaded());
 	const outer = getComptimeOuterCtx();
 	const hasFullOuterCtx = outer != null
 		&& outer.registry != null
@@ -128,8 +127,7 @@ function transformForEngine(program: Node, lifted: LiftedOpsState, dispatchRegis
 // A prelude routine was checked once, in the prelude; the engine lowers that checked body
 // as it stands, so its clone keeps the types and symbols the check gave it.
 function transformCheckedForEngine(program: Node, bodyCtx: CheckerContext): Node {
-	ensureHostTableLoaded();
-	registerTypeQueryHostFns();
+	registerTypeQueryHostFns(ensureHostTableLoaded());
 	_lastEngineCheckErrors = [];
 	const transformed = readingEngineFamilies(bodyCtx.dispatchRegistry, (): Node => lowerForRaiser(program, bodyCtx, _engine != null ? _engine.lifted : null));
 	if (_engine != null) _engine.kept.push(transformed);

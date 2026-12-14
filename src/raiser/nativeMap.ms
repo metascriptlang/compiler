@@ -6,8 +6,8 @@
 // `std/core/struct` names the routines the Set and the indirect calls still use (`mapEntryScalar`, `setEntryScalar`, `mapSetExisting`).
 
 import { RaiserClassType, seqCellOf, classTypeAt, objectCellHandle, raiserInt, raiserFloat, raiserBool } from "./value";
-import { RaiserVM, registerInPlaceHostFn, hostArgBits, hostArgIsFloat, hostClassType, hostFatalExit, hostReturn, hostReturnNull, hostReturnInt, hostReturnBool } from "./vm";
-import { HostCapability } from "./hostRegistry";
+import { RaiserVM, addRuntimeInPlace, hostArgBits, hostArgIsFloat, hostClassType, hostFatalExit, hostReturn, hostReturnNull, hostReturnInt, hostReturnBool } from "./vm";
+import { HostCapability, HostRoutines } from "./hostRegistry";
 import { seqLen, seqLoad, seqDataAt, seqWidth, seqPush, seqSetLen } from "./vmSeq";
 import { ld64, memLoad, memStore, cellTypeIndex } from "./memory";
 import { objectCellNew } from "./objectCell";
@@ -236,11 +236,11 @@ function mapGet(vm: RaiserVM): void {
 	hostReturn(vm, cls == RaiserRegClass.Float ? raiserFloat(msBitsFloat64(value)) : cls == RaiserRegClass.Bool ? raiserBool(value != 0) : raiserInt(value));
 }
 
-export function registerNativeMapKernels(): void {
-	registerInPlaceHostFn("std/core/struct.mapEntryScalar", entryIndex, HostCapability.Pure);
-	registerInPlaceHostFn("std/core/struct.setEntryScalar", entryIndex, HostCapability.Pure);
-	registerInPlaceHostFn("std/core/struct.mapSetExisting", mapSetExisting, HostCapability.Pure);
-	registerInPlaceHostFn(MAP_SET_KERNEL, mapSet, HostCapability.Pure);
-	registerInPlaceHostFn(MAP_HAS_KERNEL, mapHas, HostCapability.Pure);
-	registerInPlaceHostFn(MAP_GET_KERNEL, mapGet, HostCapability.Pure);
+export function registerNativeMapKernels(routines: HostRoutines): void {
+	addRuntimeInPlace(routines, "std/core/struct.mapEntryScalar", entryIndex, HostCapability.Pure);
+	addRuntimeInPlace(routines, "std/core/struct.setEntryScalar", entryIndex, HostCapability.Pure);
+	addRuntimeInPlace(routines, "std/core/struct.mapSetExisting", mapSetExisting, HostCapability.Pure);
+	addRuntimeInPlace(routines, MAP_SET_KERNEL, mapSet, HostCapability.Pure);
+	addRuntimeInPlace(routines, MAP_HAS_KERNEL, mapHas, HostCapability.Pure);
+	addRuntimeInPlace(routines, MAP_GET_KERNEL, mapGet, HostCapability.Pure);
 }

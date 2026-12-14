@@ -54,6 +54,7 @@ import { takeRaiserCompileErrors } from "../codegen/raiser/context";
 import { collectNativeDemands, takeNativeDemands, bridgeSource, isProgramModule } from "../codegen/raiser/nativeBridge";
 import { loadBridgeLibrary } from "../raiser/nativeBridge";
 import { registerNetworkHosts } from "../raiser/hostTable";
+import { activeHostRoutines } from "../raiser/hostRegistry";
 import { createContext as createRaiserContext, load as raiserLoad, execute as raiserExecute, RaiserContext } from "../raiser/context";
 import { RaiserModule } from "../raiser/module";
 import { RaiserPrintSink } from "../raiser/marshal";
@@ -9283,7 +9284,7 @@ export function runRaiser(mod: RaiserModule, programArgv: string[], printSink: R
 	ctx.printSink = printSink;
 	raiserLoad(ctx, mod);
 	raiserExecute(ctx);
-	closeHostChildren();
+	closeHostChildren(activeHostRoutines());
 	return ctx;
 }
 

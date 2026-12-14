@@ -30,7 +30,7 @@ import { ledgerAudit } from "./ledger";
 import { RaiserCopyKind, RaiserCopyPlan, copyTypedValue, elementPlanAt } from "./valueCopy";
 import { parseIntStr } from "../utils/string";
 import { activeSystem } from "../utils/system";
-import { HostCapability, HostEntry, HostRoutines, declaredOnlyMessage, activeHostRoutines, createHostRoutines, setActiveHostRoutines, hostRoutinesStamp, addHostRoutine, placeHostEntryInPlace, lookupHostIn, setHostEntryInPlace, inPlaceHostName, hostEntryAllowedInRestrictedMode, hostEntryAllowedInSandbox, hostEntrySpawnsChild, registerHostFn, _resetHostRegistryForTests, setActiveHostHeaps, activeHostObjectHeap, activeHostArrayHeap, setActiveProgramArgv, activeProgramArgv, setActiveSelfCommand, activeSelfCommand, takeHostRaise, hostRaiseIsFatal, hostRaised, hostStateActive, raiseFromHost } from "./hostRegistry";
+import { HostCapability, HostEntry, HostRoutines, declaredOnlyMessage, activeHostRoutines, createHostRoutines, setActiveHostRoutines, hostRoutinesStamp, addHostRoutine, storeHostIn, placeHostEntryInPlace, lookupHostIn, setHostEntryInPlace, inPlaceHostName, hostEntryAllowedInRestrictedMode, hostEntryAllowedInSandbox, hostEntrySpawnsChild, registerHostFn, _resetHostRegistryForTests, setActiveHostHeaps, activeHostObjectHeap, activeHostArrayHeap, setActiveProgramArgv, activeProgramArgv, setActiveSelfCommand, activeSelfCommand, takeHostRaise, hostRaiseIsFatal, hostRaised, hostStateActive, raiseFromHost } from "./hostRegistry";
 import { RaiserHostFn, RaiserHostValue, RaiserPrintSink, boxString, unboxFloat, copyToVm } from "./marshal";
 import { int64Bits } from "../utils/stdBackport";
 
@@ -7049,6 +7049,11 @@ function boxedCallOfInPlace(args: RaiserValue[]): RaiserValue {
 export function registerInPlaceHostFn(name: string, inPlace: RaiserInPlaceHostFn, capability: HostCapability = HostCapability.Unsafe, signature: string = ""): void {
 	registerHostFn(name, boxedCallOfInPlace, capability, signature);
 	setHostEntryInPlace(name, inPlace);
+}
+
+export function addRuntimeInPlace(routines: HostRoutines, name: string, inPlace: RaiserInPlaceHostFn, capability: HostCapability = HostCapability.Unsafe): void {
+	const entry = storeHostIn(routines, name, boxedCallOfInPlace, capability, true);
+	if (entry != null) placeHostEntryInPlace(entry!, inPlace);
 }
 
 export function addInPlaceHostRoutine(routines: HostRoutines, name: string, inPlace: RaiserInPlaceHostFn, signature: string): void {

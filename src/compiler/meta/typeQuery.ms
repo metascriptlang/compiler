@@ -5,7 +5,7 @@ import { builtinTypeNamed, ensureShaped, resolveAnnotation } from "../../checker
 import { isReadonlyView, withoutReadonlyView, typeDisplayName, instantiateGenericBody, genericParamsOf, unwrapRefBase, sizeOfType, alignOfType, offsetOfField, structLayoutType, SIZE_NOT_COMPUTABLE } from "../../checker/types";
 import { RaiserValue, RaiserValueKind, raiserNil, raiserInt, raiserBool } from "../../raiser/value";
 import { wireGet } from "../../raiser/wire";
-import { HostCapability, registerHostFn, activeHostObjectHeap, activeHostArrayHeap, raiseFromHost } from "../../raiser/hostRegistry";
+import { HostCapability, HostRoutines, storeHostIn, activeHostObjectHeap, activeHostArrayHeap, raiseFromHost } from "../../raiser/hostRegistry";
 import { mapTypeToAst, nodeToValue, builtNodeToValue, boundSymAt, boundSymOfObject, boundTypeOfObject, attachFieldTypeNodes } from "./bridge";
 import { recordBodyRead } from "../../checker/bodyReads";
 import { sameType } from "../../checker/compat";
@@ -331,20 +331,20 @@ function hostExpansionFile(args: RaiserValue[]): RaiserValue {
 	return boxString(ctx.modulePath);
 }
 
-export function registerTypeQueryHostFns(): void {
-	registerHostFn("msMetaDefine", hostDefine, HostCapability.Pure);
-	registerHostFn("error", hostMacroError, HostCapability.Pure);
-	registerHostFn("msMetaExpansionFile", hostExpansionFile, HostCapability.Pure);
-	registerHostFn("msMetaReadFile", hostReadFile, HostCapability.FileRead);
-	registerHostFn("msMetaBindSym", hostBindSym, HostCapability.Pure);
-	registerHostFn("msMetaGetType", hostGetType, HostCapability.Pure);
-	registerHostFn("msMetaGetImpl", hostGetImpl, HostCapability.Pure);
-	registerHostFn("msMetaResolveType", hostResolveType, HostCapability.Pure);
-	registerHostFn("msMetaTypeKind", hostTypeKind, HostCapability.Pure);
-	registerHostFn("msMetaGetSize", hostGetSize, HostCapability.Pure);
-	registerHostFn("msMetaGetAlign", hostGetAlign, HostCapability.Pure);
-	registerHostFn("msMetaGetOffset", hostGetOffset, HostCapability.Pure);
-	registerHostFn("msMetaDeclaredCallType", hostDeclaredCallType, HostCapability.Pure);
-	registerHostFn("msMetaSameType", hostSameType, HostCapability.Pure);
-	registerHostFn("msMetaSymKind", hostSymKind, HostCapability.Pure);
+export function registerTypeQueryHostFns(routines: HostRoutines): void {
+	storeHostIn(routines, "msMetaDefine", hostDefine, HostCapability.Pure, false);
+	storeHostIn(routines, "error", hostMacroError, HostCapability.Pure, false);
+	storeHostIn(routines, "msMetaExpansionFile", hostExpansionFile, HostCapability.Pure, false);
+	storeHostIn(routines, "msMetaReadFile", hostReadFile, HostCapability.FileRead, false);
+	storeHostIn(routines, "msMetaBindSym", hostBindSym, HostCapability.Pure, false);
+	storeHostIn(routines, "msMetaGetType", hostGetType, HostCapability.Pure, false);
+	storeHostIn(routines, "msMetaGetImpl", hostGetImpl, HostCapability.Pure, false);
+	storeHostIn(routines, "msMetaResolveType", hostResolveType, HostCapability.Pure, false);
+	storeHostIn(routines, "msMetaTypeKind", hostTypeKind, HostCapability.Pure, false);
+	storeHostIn(routines, "msMetaGetSize", hostGetSize, HostCapability.Pure, false);
+	storeHostIn(routines, "msMetaGetAlign", hostGetAlign, HostCapability.Pure, false);
+	storeHostIn(routines, "msMetaGetOffset", hostGetOffset, HostCapability.Pure, false);
+	storeHostIn(routines, "msMetaDeclaredCallType", hostDeclaredCallType, HostCapability.Pure, false);
+	storeHostIn(routines, "msMetaSameType", hostSameType, HostCapability.Pure, false);
+	storeHostIn(routines, "msMetaSymKind", hostSymKind, HostCapability.Pure, false);
 }

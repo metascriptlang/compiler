@@ -1,9 +1,9 @@
 // The compile-time host table: the runtime bridges, plus the bridges that read a macro's AST nodes through the checker.
 
 import { RaiserValue, RaiserValueKind, RaiserObjectHeap, RaiserArrayHeap, raiserNil, raiserInt, heapStringText } from "../../raiser/value";
-import { RaiserVM, registerInPlaceHostFn, hostArg, hostArgCount, hostReturn, hostReturnFloat, hostReturnInt, hostReturnString, hostReturnBool } from "../../raiser/vm";
-import { HostCapability, isHostRegistryInitialized, lookupHost, raiseFromHost, registeringRuntimeHosts, _resetHostRegistryForTests } from "../../raiser/hostRegistry";
-import { registerRuntimeHosts, observeCompileTime } from "../../raiser/hostTable";
+import { RaiserVM, addRuntimeInPlace, hostArg, hostArgCount, hostReturn, hostReturnFloat, hostReturnInt, hostReturnString, hostReturnBool } from "../../raiser/vm";
+import { HostCapability, HostRoutines, lookupHost, raiseFromHost, createHostRoutines, setActiveHostRoutines } from "../../raiser/hostRegistry";
+import { registerRuntimeHosts, runtimeHostsActive, observeCompileTime } from "../../raiser/hostTable";
 import { wireGet } from "../../raiser/wire";
 import { wireLiteralIsFloat, wireLiteralInteger, wireLiteralIntegerRefusal, wireLiteralFloat, boundTypeOfObject, boundSymOfObject } from "./bridge";
 import { nodeKindName } from "../../ast/fieldspec";
@@ -113,24 +113,32 @@ function _bridgeMsNodeStringValue(vm: RaiserVM): void {
 }
 
 
-export function ensureHostTableLoaded(): void {
-	if (isHostRegistryInitialized() && lookupHost("msNodeIntValue") != null) return;
-	registerRuntimeHosts();
-	registeringRuntimeHosts(true);
-	registerInPlaceHostFn("msNodeIsFloatLiteral", _bridgeMsNodeIsFloatLiteral, HostCapability.Pure);
-	registerInPlaceHostFn("msNodeIntValue",        _bridgeMsNodeIntValue, HostCapability.Pure);
-	registerInPlaceHostFn("msNodeFloatValue",      _bridgeMsNodeFloatValue, HostCapability.Pure);
-	registerInPlaceHostFn("msNodeStringValue",     _bridgeMsNodeStringValue, HostCapability.Pure);
-	registeringRuntimeHosts(false);
-	observeCompileTime({ read: registerCompileTimeRead, env: registerCompileTimeEnv, process: registerCompileTimeProcess, capture: registerCompileTimeCapture });
+// The table the next compile-time VM reads, with the runtime and node bridges in it and the build recording what it reads.
+export function ensureHostTableLoaded(): HostRoutines {
+	const routines = runtimeHostsActive();
+	loadCompileHosts(routines);
+	return routines;
+}
+
+export function loadCompileHosts(routines: HostRoutines): void {
+	registerRuntimeHosts(routines);
+	if (routines.entries.has("msNodeIntValue")) return;
+	addRuntimeInPlace(routines, "msNodeIsFloatLiteral", _bridgeMsNodeIsFloatLiteral, HostCapability.Pure);
+	addRuntimeInPlace(routines, "msNodeIntValue",        _bridgeMsNodeIntValue, HostCapability.Pure);
+	addRuntimeInPlace(routines, "msNodeFloatValue",      _bridgeMsNodeFloatValue, HostCapability.Pure);
+	addRuntimeInPlace(routines, "msNodeStringValue",     _bridgeMsNodeStringValue, HostCapability.Pure);
+	observeCompileTime(routines, { read: registerCompileTimeRead, env: registerCompileTimeEnv, process: registerCompileTimeProcess, capture: registerCompileTimeCapture });
 }
 
 test "ensureHostTableLoaded registers the runtime and node bridges, and again after a runtime-only load" {
+	setActiveHostRoutines(null);
 	ensureHostTableLoaded();
 	assert lookupHost("msFsExists") != null && lookupHost("msNodeIntValue") != null;
-	_resetHostRegistryForTests();
-	registerRuntimeHosts();
+	const runtimeOnly = createHostRoutines();
+	registerRuntimeHosts(runtimeOnly);
+	setActiveHostRoutines(runtimeOnly);
 	assert lookupHost("msFsExists") != null && lookupHost("msNodeIntValue") == null;
 	ensureHostTableLoaded();
 	assert lookupHost("msNodeIntValue") != null;
+	setActiveHostRoutines(null);
 }
