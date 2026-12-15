@@ -276,6 +276,10 @@ function runsUserDestroy(type: Type | null, open: Type[]): boolean {
 	return false;
 }
 
+function raiserBuildsInPlace(lit: Node): boolean {
+	return !isMaybeType(skipModifier(lit.nodeType)) && runsUserDestroy(lit.nodeType, []);
+}
+
 function isDynamicArrayOfHookedValues(lit: Node): boolean {
 	if (lit.kind != NodeKind.ArrayLiteral || lit.nodeType == null) return false;
 	let t = lit.nodeType;
@@ -287,7 +291,7 @@ function isDynamicArrayOfHookedValues(lit: Node): boolean {
 // element at a time: each call result is pushed as soon as it exists, so no call temporary is moved from
 // and destroyed on zeros. Numbers and counted refs destroy as a no-op there and keep the sized-once literal.
 function hoistLiteral(lit: Node, hoisted: Node[], ctx: TransformContext): Node {
-	if (functionDepth > 0 && !ctx.jsBackend && !ctx.raiserBackend && aggregateInitType(lit) != null && holdsRaisingCall(ctx.checkerCtx.dispatchRegistry, lit)) return buildLiteralInPlace(lit, hoisted, ctx);
+	if (functionDepth > 0 && !ctx.jsBackend && aggregateInitType(lit) != null && holdsRaisingCall(ctx.checkerCtx.dispatchRegistry, lit) && (!ctx.raiserBackend || raiserBuildsInPlace(lit))) return buildLiteralInPlace(lit, hoisted, ctx);
 	callsToStatements += 1;
 	if (isLowerableSpreadLiteral(lit) || (isDynamicArrayOfHookedValues(lit) && holdsRaisingCall(ctx.checkerCtx.dispatchRegistry, lit))) {
 		hoistSpreadLiteralInOrder(lit, hoisted, ctx);
@@ -914,7 +918,7 @@ function expandConditionalStmt(stmt: Node, ctx: TransformContext): Node[] {
 			if (d.initializer != null && d.initializer.kind == NodeKind.ConditionalExpr) {
 				return lowerTernaryInVar(stmt, ctx);
 			}
-			if (functionDepth > 0 && !ctx.raiserBackend && d.initializer != null && stmt.resolvedSym != null
+			if (functionDepth > 0 && d.initializer != null && (!ctx.raiserBackend || holdsRaisingCall(ctx.checkerCtx.dispatchRegistry, d.initializer) && raiserBuildsInPlace(d.initializer)) && stmt.resolvedSym != null
 				&& !stmt.flags.has(NodeFlag.StaticStorage) && aggregateInitType(d.initializer) != null
 				&& !(d.declKind == DeclKind.Const && readonlyDataConstBinding(stmt))) {
 				return expandAggregateDecl(stmt, ctx);
