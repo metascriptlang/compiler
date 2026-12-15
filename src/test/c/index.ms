@@ -197,3 +197,4 @@ import "./hcrLogcatIsStd";
 import "./poolSingleIsStd";
 import "./moduleForOfCursor";
 import "./actorMailboxIsStd";
+import "./checkFull";
