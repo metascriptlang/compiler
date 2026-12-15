@@ -549,6 +549,11 @@ function chainMain(n: int32): string {
 	return `import { mid } from "./mid";\n\nconsole.log(mid() + ${n});\n`;
 }
 
+// The routine writes a variable no earlier text of it wrote, so what its callers read of it changes.
+function writing(source: string, n: int32): string {
+	return source.replace("\treturn 1;", `\tseen${n} = 1;\n\treturn 1;`) + `\nlet seen${n}: int32 = 0;\n`;
+}
+
 function chainFiles(): string[][] {
 	return [["main.ms", chainMain(0)], ["mid.ms", CHAIN_MID], ["leaf.ms", CHAIN_LEAF]];
 }
@@ -602,13 +607,13 @@ test "an edit to the entry builds only the entry's chunk again, the same as a fr
 }
 
 test "an edit to an imported module builds that module and the modules whose lowering read it again, the same as a fresh compile" {
-	const leaf = rebuiltSteps(chainFiles(), "main.ms", [[["leaf.ms", CHAIN_LEAF.replace("return 1", "return 7")]]]);
+	const leaf = rebuiltSteps(chainFiles(), "main.ms", [[["leaf.ms", writing(CHAIN_LEAF, 7)]]]);
 	const mid = rebuiltSteps(chainFiles(), "main.ms", [[["mid.ms", CHAIN_MID.replace("+ 1", "+ 5")]]]);
 	assert `${leaf} / ${mid}` == "leaf.ms,mid.ms / mid.ms", `${leaf} / ${mid}`;
 }
 
 test "an edit that leaves a module's lowered output as it was builds again only the modules that read it, the same as a fresh compile" {
-	const steps = rebuiltSteps(chainFiles(), "main.ms", [[["leaf.ms", CHAIN_LEAF + "const unused: int32 = 3;\n"]], [["leaf.ms", CHAIN_LEAF + "const unused: int32 = 4;\n"]]]);
+	const steps = rebuiltSteps(chainFiles(), "main.ms", [[["leaf.ms", writing(CHAIN_LEAF, 3)]], [["leaf.ms", writing(CHAIN_LEAF, 4)]]]);
 	assert steps == "leaf.ms,mid.ms | leaf.ms,mid.ms", steps;
 }
 
@@ -616,7 +621,7 @@ const CURSOR_MID = "import { leaf } from \"./leaf\";\n\nexport class Box {\n\tn:
 const CURSOR_MAIN = "import { Box, mid } from \"./mid\";\n\nconst b = new Box();\nconsole.log(mid(b) + b.n);\n";
 
 test "a module lowered again after a fresh build gives the output it gave there, so the modules that read it stay as they were" {
-	const steps = rebuiltSteps([["main.ms", CURSOR_MAIN], ["mid.ms", CURSOR_MID], ["leaf.ms", CHAIN_LEAF]], "main.ms", [[["leaf.ms", CHAIN_LEAF + "const unused: int32 = 3;\n"]], [["leaf.ms", CHAIN_LEAF + "const unused: int32 = 4;\n"]]]);
+	const steps = rebuiltSteps([["main.ms", CURSOR_MAIN], ["mid.ms", CURSOR_MID], ["leaf.ms", CHAIN_LEAF]], "main.ms", [[["leaf.ms", writing(CHAIN_LEAF, 3)]], [["leaf.ms", writing(CHAIN_LEAF, 4)]]]);
 	assert steps == "leaf.ms,mid.ms | leaf.ms,mid.ms", steps;
 }
 
@@ -650,7 +655,7 @@ const HOOK_MAIN = "import { read } from \"./reader\";\nimport { score } from \".
 
 test "a module lowered again lifts the hooks it lifted before as the same routines, so a module that calls one stays as it was" {
 	const files = [["main.ms", HOOK_MAIN], ["reader.ms", HOOK_READER], ["owner.ms", HOOK_OWNER], ["leaf.ms", CHAIN_LEAF]];
-	const steps = rebuiltSteps(files, "main.ms", [[["leaf.ms", CHAIN_LEAF + "const unused: int32 = 3;\n"]], [["leaf.ms", CHAIN_LEAF + "const unused: int32 = 4;\n"]]]);
+	const steps = rebuiltSteps(files, "main.ms", [[["leaf.ms", writing(CHAIN_LEAF, 3)]], [["leaf.ms", writing(CHAIN_LEAF, 4)]]]);
 	assert steps == "leaf.ms,owner.ms | leaf.ms,owner.ms", steps;
 }
 
@@ -894,7 +899,7 @@ function walkSteps(files: string[][], entryAt: string, edits: string[][][]): str
 }
 
 test "a kept save walks for its raise verdicts only the modules it lowered again, and they stay a fresh compile's" {
-	const throwing = CHAIN_LEAF.replace("return 1", "if (Math.random() > 2) throw new Error(\"never\");\n\treturn 1");
+	const throwing = writing(CHAIN_LEAF, 1).replace("return 1", "if (Math.random() > 2) throw new Error(\"never\");\n\treturn 1");
 	const steps = walkSteps(chainFiles(), "main.ms", [[["main.ms", chainMain(1)]], [["main.ms", chainMain(2)]], [["main.ms", chainMain(3)]], [["leaf.ms", throwing]], [["main.ms", chainMain(4)]]]);
 	assert steps == "main.ms all | main.ms few settled | main.ms few settled | leaf.ms,mid.ms few settled | main.ms few settled", steps;
 }
@@ -905,7 +910,7 @@ test "a raise verdict that moves in a module lowered again redoes the kept modul
 	assert steps == "lib.ms,main.ms all | lib.ms,main.ms few settled | lib.ms,main.ms few settled", steps;
 }
 
-const HELD_UTIL = (n: int32): string => `export function one(): int32 {\n\treturn 1;\n}\n\nexport function other(): int32 {\n\treturn ${n};\n}\n`;
+const HELD_UTIL = (n: int32): string => `${writing(ONE, n)}\nexport function other(): int32 {\n\treturn ${n};\n}\n`;
 const HELD_LEAF = "import { one } from \"./util\";\n\nfunction counted(): int32 {\n\tconst counts: number[] = [one()];\n\tconst names: string[] = [\"a\"];\n\treturn counts.length + names.length;\n}\n\nconsole.log(counted());\n";
 const HELD_MAIN = "import \"./leaf\";\n\nclass Holder {\n\tcounts: number[] = [1];\n\tnames: string[] = [\"x\"];\n}\n\nfunction run(): int32 {\n\tconst holder = new Holder();\n\treturn holder.counts.length + holder.names.length;\n}\n\nconsole.log(run());\n";
 
@@ -1099,7 +1104,20 @@ test "an entry built again after another entry takes the readings it kept, thoug
 		["main.ms", APP_MAIN], ["pages.ms", PAGES_MAIN], ["box.ms", BOX], ["early.ms", heldBoxes("early")], ["r.ms", READ_TWO], ["one.ms", ONE],
 		["x.ms", `import { one } from "./one";\n${heldBoxes("x").replace("return xs.length;", "return xs.length + one();")}\nexport function two(): int32 {\n\treturn 2;\n}\n`],
 	];
-	const steps = loweredPerEntry(files, [["main.ms"], ["pages.ms"], ["main.ms", "one.ms", `${ONE}const edit: int32 = 1;\n`], ["pages.ms", "one.ms", `${ONE}const edit: int32 = 2;\n`]]);
+	const steps = loweredPerEntry(files, [["main.ms"], ["pages.ms"], ["main.ms", "one.ms", writing(ONE, 2)], ["pages.ms", "one.ms", writing(ONE, 3)]]);
 	const tail = steps.slice(steps.indexOf(" | ", steps.indexOf(" | ") + 3) + 3);
 	assert tail == "one.ms,x.ms | one.ms,x.ms", steps;
+}
+
+test "an edit that leaves what a module's routines settle to as it was, in its variables, its top-level calls or a routine's body, builds no reader again" {
+	const leaf = (held: int32, noted: int32, returned: int32): string => `import { note } from "./note";\n\nexport function leaf(): int32 {\n\treturn ${returned};\n}\n\nconst held: int32 = ${held};\nnote("${noted}");\n\n@afterReload\nfunction seen(): void {\n\tnote("${noted}");\n}\n`;
+	const files = [...chainFiles().slice(0, 2), ["leaf.ms", leaf(1, 1, 1)], ["note.ms", "export function note(s: string): void {\n\tconsole.log(s);\n}\n"]];
+	const steps = rebuiltSteps(files, "main.ms", [[["leaf.ms", leaf(2, 1, 1)]], [["leaf.ms", leaf(2, 2, 1)]], [["leaf.ms", leaf(2, 2, 5)]], [["leaf.ms", writing(leaf(2, 2, 1), 1)]]]);
+	assert steps == "leaf.ms | leaf.ms | leaf.ms | leaf.ms,mid.ms", steps;
+}
+
+test "an edit to the type of a variable a routine writes builds the routine's readers again" {
+	const holding = (held: string): string => `class A {\n\tn: int32 = 1;\n}\n\nclass B {\n\tn: int32 = 1;\n}\n\nlet held: ${held} | null = null;\n\nexport function leaf(): int32 {\n\theld = null;\n\treturn 1;\n}\n`;
+	const steps = rebuiltSteps([...chainFiles().slice(0, 2), ["leaf.ms", holding("A")]], "main.ms", [[["leaf.ms", holding("B")]], [["leaf.ms", holding("A")]]]);
+	assert steps == "leaf.ms,mid.ms | leaf.ms,mid.ms", steps;
 }
