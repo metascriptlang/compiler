@@ -1060,3 +1060,49 @@ test "an edit that makes an earlier module lift an operation a later held module
 	const steps = keptLinks([files, [["d.ms", heldBoxes("d")]], [["d.ms", files[1][1]]]], ["main.ms", "main.ms", "main.ms"]);
 	assert steps == "1 | 2 | 1", steps;
 }
+
+// Builds each step's entry in one kept session, after writing the step's edit; per step, the modules that build lowered
+// again. Then each step's state again from a fresh compile.
+function loweredPerEntry(files: string[][], steps: string[][]): string {
+	const dir = freshDir("entry-readings");
+	try {
+		writeProject(dir, files);
+		const session = createBuildSession(true);
+		const out: string[] = [];
+		const kept: Encoded[] = [];
+		for (const step of steps) {
+			if (step.length > 1) writeProject(dir, [[step[1], step[2]]]);
+			kept.push(encoded(compileRaiserChunks(`${dir}/${step[0]}`, newCliOptions(), session)));
+			const lowered: string[] = [];
+			const tag = dir.slice(dir.lastIndexOf("ms-raiserChunks-"));
+			for (const [path, memo] of session.raiserUnits) if (memo.built == session.raiserBuilds && path.includes(tag)) lowered.push(path.slice(path.lastIndexOf("/") + 1));
+			lowered.sort();
+			out.push(lowered.join(","));
+		}
+		writeProject(dir, files);
+		for (let i = 0; i < steps.length; i += 1) {
+			if (steps[i].length > 1) writeProject(dir, [[steps[i][1], steps[i][2]]]);
+			const drift = changed(chunksOf(`${dir}/${steps[i][0]}`), kept[i]);
+			if (drift != "") out[i] = `${out[i]} differs from a fresh compile: ${drift.replaceAll(dir, "")}`;
+		}
+		return out.join(" | ");
+	} finally {
+		removeAll(dir);
+	}
+}
+
+const READ_TWO = "import { two } from \"./x\";\n\nexport function r(): int32 {\n\treturn two() + 1;\n}\n";
+const APP_MAIN = "import { x } from \"./x\";\nimport { r } from \"./r\";\n\nconsole.log(x() + r());\n";
+const PAGES_MAIN = "import { early } from \"./early\";\nimport { x } from \"./x\";\nimport { r } from \"./r\";\n\nconsole.log(early() + x() + r());\n";
+
+const ONE = "export function one(): int32 {\n\treturn 1;\n}\n";
+
+test "an entry built again after another entry takes the readings it kept, though the other entry's reading of a shared module also fits" {
+	const files = [
+		["main.ms", APP_MAIN], ["pages.ms", PAGES_MAIN], ["box.ms", BOX], ["early.ms", heldBoxes("early")], ["r.ms", READ_TWO], ["one.ms", ONE],
+		["x.ms", `import { one } from "./one";\n${heldBoxes("x").replace("return xs.length;", "return xs.length + one();")}\nexport function two(): int32 {\n\treturn 2;\n}\n`],
+	];
+	const steps = loweredPerEntry(files, [["main.ms"], ["pages.ms"], ["main.ms", "one.ms", `${ONE}const edit: int32 = 1;\n`], ["pages.ms", "one.ms", `${ONE}const edit: int32 = 2;\n`]]);
+	const tail = steps.slice(steps.indexOf(" | ", steps.indexOf(" | ") + 3) + 3);
+	assert tail == "one.ms,x.ms | one.ms,x.ms", steps;
+}
