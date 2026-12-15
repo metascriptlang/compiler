@@ -115,29 +115,16 @@ function expandSpawnGroup(slots: SpawnSlot[], loc: SourceLocation, ctx: Transfor
 			makeCall(runtimeRef("msAwaitGroupSetDoneFut", loc), [cloneIdent(ag.ident, loc), doneFut.ident], loc), loc));
 	}
 
-	// 2. Inject cancel safe-points + submit tasks
+	// 2. Inject cancel safe-points + submit tasks; the first timeout found is the group's, for every slot
 	let groupTimeout: Node | null = null;
+	for (const slot of slots) {
+		if (slot.timeout != null && groupTimeout == null) groupTimeout = slot.timeout;
+	}
 	let si = 0;
 	while (si < n) {
 		const slot = slots[si];
 		if (slot.closure.kind == NodeKind.Identifier && slot.innerType != null && (mayHoldCycleRoot(slot.innerType, ctx) || needsBoxing(slot.innerType, ctx.raiserBackend))) slot.closure = callingThunk(slot.closure, slot.innerType);
 		const thunk = spawnThunk(slot.closure);
-		// Use first non-null timeout found
-		if (slot.timeout != null && groupTimeout == null) {
-			groupTimeout = slot.timeout;
-		}
-		// Inject safe-points into closure body when timeout
-		if (groupTimeout != null) {
-			let closureBody: Node | null = null;
-			if (thunk.kind == NodeKind.FunctionExpr) {
-				closureBody = (thunk.data as FunctionExprData).funcExprBody;
-			} else if (thunk.kind == NodeKind.ArrowFunction) {
-				closureBody = (thunk.data as ArrowFunctionData).arrowBody;
-			}
-			if (closureBody != null) {
-				injectCancelSafePoints(closureBody, cloneIdent(ag.ident, loc), loc);
-			}
-		}
 		ownTaskResult(thunk, slot.innerType);
 		disownResult(thunk, slot.innerType, ctx);
 		// Box return values in closure body (spawnGroupLower runs before spawnLower,
@@ -164,6 +151,7 @@ function expandSpawnGroup(slots: SpawnSlot[], loc: SourceLocation, ctx: Transfor
 				slot.closure.nodeType.typeReturn = createPtr(voidType());
 			}
 		}
+		if (groupTimeout != null) injectCancelSafePoints(thunk, cloneIdent(ag.ident, loc), loc);
 		disownMovedCaptures(slot.closure, ctx);
 		// Wrap bare function reference as msClosure {fn, env: null}
 		let closure = slot.closure;

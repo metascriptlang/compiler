@@ -120,11 +120,18 @@ export function callingThunk(fnIdent: Node, retType: Type): Node {
 	return adapterThunk(call, retType, fnIdent.location);
 }
 
+// The thunk of a capturing IIFE is its body, or the value its body block returns last once
+// disownMovedCaptures has prepended statements to it.
 export function spawnThunk(closure: Node): Node {
 	if (closure.kind != NodeKind.CallExpr) return closure;
 	const iife = (closure.data as CallExprData).callee;
 	if (iife.kind != NodeKind.ArrowFunction) return closure;
-	const inner = (iife.data as ArrowFunctionData).arrowBody;
+	let inner: Node | null = (iife.data as ArrowFunctionData).arrowBody;
+	if (inner != null && inner.kind == NodeKind.BlockStmt) {
+		const stmts = (inner.data as BlockStmtData).statements;
+		const last = stmts.length > 0 ? stmts[stmts.length - 1] : null;
+		inner = last != null && last.kind == NodeKind.ReturnStmt ? (last.data as ReturnStmtData).argument : null;
+	}
 	return inner != null && (inner.kind == NodeKind.ArrowFunction || inner.kind == NodeKind.FunctionExpr) ? inner : closure;
 }
 

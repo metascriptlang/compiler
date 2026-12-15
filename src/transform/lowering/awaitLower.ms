@@ -46,6 +46,7 @@ import { createPtr, createPrimitive, awaitedType, isAwaitable, booleanType, clos
 import { isActorMessageCall } from "../../checker/sendable";
 import { TypeKind, AttachedOp, FunctionExprData, ArrowFunctionData, MemberExprData, TryCatchStmtData } from "../../ast/node";
 import { injectCancelSafePoints } from "./cancelSafePoints";
+import { spawnThunk } from "./spawnLower";
 import { RoutineFlag, routineFlagSet, setFlag, SymbolFlag } from "../../checker/symbol";
 import { Symbol } from "../../ast/node";
 
@@ -233,7 +234,7 @@ export function emitAwaitGroupWait(agIdent: Node, timeoutExpr: Node | null, loc:
 		for (const r of reads) stmts.push(r);
 		return stmts;
 	}
-	const dl = deadlineDecl(timeoutExpr, loc, ctx);
+	const dl = deadlineDecl(cloneIdent(agIdent, loc), timeoutExpr, loc, ctx);
 	stmts.push(dl.decl);
 
 	// msAwaitGroupBlockingWithDeadline($ag, $deadline);
@@ -267,11 +268,12 @@ export function armGroupDeadline(agIdent: Node, timeoutExpr: Node, loc: SourceLo
 	return { arm, disarmBeforeGroupFree: disarm };
 }
 
-function deadlineDecl(timeoutExpr: Node, loc: SourceLocation, ctx: TransformContext): { decl: Node, ident: Node, sym: Symbol } {
+// The group keeps the deadline too, for the clock its children read at their safe points.
+function deadlineDecl(agIdent: Node, timeoutExpr: Node, loc: SourceLocation, ctx: TransformContext): { decl: Node, ident: Node, sym: Symbol } {
 	const int64Type = createPrimitive(TypeKind.Int64);
-	const nowCall = makeCall(runtimeRef("msMonoTimeMs", loc), [], loc);
-	nowCall.nodeType = int64Type;
-	return makeTempDecl(ctx, "deadline", makeBinary(nowCall, "+", timeoutExpr, loc), int64Type, loc);
+	const setCall = makeCall(runtimeRef("msAwaitGroupSetDeadline", loc), [agIdent, timeoutExpr], loc);
+	setCall.nodeType = int64Type;
+	return makeTempDecl(ctx, "deadline", setCall, int64Type, loc);
 }
 
 function timedOutCall(agIdent: Node, loc: SourceLocation): Node {
@@ -334,15 +336,7 @@ function expandFusedAwaitHeap(closureArg: Node, loc: SourceLocation, ctx: Transf
 	stmts.push(ag.decl);
 
 	// 2. Inject cancel safe-points into the closure body
-	let closureBody: Node | null = null;
-	if (closureArg.kind == NodeKind.FunctionExpr) {
-		closureBody = (closureArg.data as FunctionExprData).funcExprBody;
-	} else if (closureArg.kind == NodeKind.ArrowFunction) {
-		closureBody = (closureArg.data as ArrowFunctionData).arrowBody;
-	}
-	if (closureBody != null) {
-		injectCancelSafePoints(closureBody, cloneIdent(ag.ident, loc), loc);
-	}
+	injectCancelSafePoints(spawnThunk(closureArg), cloneIdent(ag.ident, loc), loc);
 
 	// 3. msSpawnTaskSubmit($ag, 0, closure);
 	stmts.push(makeExprStmt(

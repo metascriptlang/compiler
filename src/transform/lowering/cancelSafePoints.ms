@@ -1,73 +1,62 @@
-// Cancel Safe-Point Injection — PARALOCK Phase 3
-//
-// Injects `if (msSpawnCheckCancel(group)) { return; }` at loop backedges
-// inside spawn closure bodies. This allows timed AwaitGroup waits to
-// cancel running tasks that check at safe points.
-//
-// Only applicable to fused spawn paths — spawn(fn, { timeout: N }) — where
-// the AwaitGroup pointer is known at transform time.
+// Cancel safe points of a timed spawn (PARALOCK E83): the top of every loop body in the thunk checks
+// the group's cancel, and a cancelled thunk returns the empty slot value, as a child the cancel
+// skipped before it started does (ULTRALOCK T5).
 
-import { Node, NodeKind, SourceLocation, BlockStmtData, WhileStmtData, DoWhileStmtData, ForOfStmtData, ForStmtData, IfStmtData } from "../../ast/node";
-import { cloneIdent, makeCall, makeIf, makeBlock, makeReturn, runtimeRef } from "../util";
+import { Node, NodeKind, SourceLocation, Type, TypeKind, BlockStmtData, WhileStmtData, DoWhileStmtData, ForOfStmtData, ForStmtData, ForInStmtData, ArrowFunctionData, FunctionExprData, BooleanLiteralData } from "../../ast/node";
+import { cloneIdent, makeCall, makeIf, makeBlock, makeReturn, makeDefaultValue, runtimeRef } from "../util";
+import { mapChildren, isFuncBoundary } from "../../ast/visitor";
 import { booleanType } from "../../checker/types";
 
-// Inject cancellation checks at loop backedges in the given function body.
-// `groupIdent` is the AwaitGroup identifier node used for msSpawnCheckCancel.
-export function injectCancelSafePoints(body: Node, groupIdent: Node, loc: SourceLocation): void {
-	walkInjectCancel(body, groupIdent, loc);
+// `thunk` has its slot return type already (a boxed result is a pointer), so the empty value is null or void.
+export function injectCancelSafePoints(thunk: Node, groupIdent: Node, loc: SourceLocation): void {
+	const body = thunk.kind == NodeKind.ArrowFunction ? (thunk.data as ArrowFunctionData).arrowBody
+		: thunk.kind == NodeKind.FunctionExpr ? (thunk.data as FunctionExprData).funcExprBody
+		: null;
+	if (body == null) return;
+	const fnType = thunk.nodeType;
+	const slotType = fnType != null && fnType.kind == TypeKind.Function ? fnType.typeReturn : null;
+	injectInLoops(body, { groupIdent, slotType, loc });
 }
 
-function makeCancelCheck(groupIdent: Node, loc: SourceLocation): Node {
-	const checkCall = makeCall(runtimeRef("msSpawnCheckCancel", loc), [cloneIdent(groupIdent, loc)], loc);
+interface SafePoint {
+	groupIdent: Node;
+	slotType: Type | null;
+	loc: SourceLocation;
+}
+
+function makeCancelCheck(sp: SafePoint): Node {
+	const checkCall = makeCall(runtimeRef("msSpawnCheckCancel", sp.loc), [cloneIdent(sp.groupIdent, sp.loc)], sp.loc);
 	checkCall.nodeType = booleanType();
-	const retNode = makeReturn(null, loc);
-	const ifBody = makeBlock([retNode], loc);
-	return makeIf(checkCall, ifBody, null, loc);
+	const empty = sp.slotType == null || sp.slotType.kind == TypeKind.Void ? null : makeDefaultValue(sp.slotType, sp.loc);
+	return makeIf(checkCall, makeBlock([makeReturn(empty, sp.loc)], sp.loc), null, sp.loc);
 }
 
-// Walk statements, injecting cancel check at the start of loop bodies.
-function walkInjectCancel(node: Node, groupIdent: Node, loc: SourceLocation): void {
+function injectInLoops(node: Node, sp: SafePoint): void {
+	if (isFuncBoundary(node) || node.kind == NodeKind.ClassDecl || node.kind == NodeKind.MethodDecl) return;
 	match (node.kind) {
-		NodeKind.BlockStmt => {
-			const d = node.data as BlockStmtData;
-			for (const stmt of d.statements) {
-				walkInjectCancel(stmt, groupIdent, loc);
-			}
-		},
-		NodeKind.WhileStmt => {
-			const d = node.data as WhileStmtData;
-			injectAtLoopBody(d.whileBody, groupIdent, loc);
-			walkInjectCancel(d.whileBody, groupIdent, loc);
-		},
+		NodeKind.WhileStmt => { const d = node.data as WhileStmtData; d.whileBody = withCheck(d.whileBody, sp); },
+		NodeKind.ForStmt => { const d = node.data as ForStmtData; d.forBody = withCheck(d.forBody, sp); },
+		NodeKind.ForOfStmt => { const d = node.data as ForOfStmtData; d.forOfBody = withCheck(d.forOfBody, sp); },
+		NodeKind.ForInStmt => { const d = node.data as ForInStmtData; d.forInBody = withCheck(d.forInBody, sp); },
 		NodeKind.DoWhileStmt => {
 			const d = node.data as DoWhileStmtData;
-			injectAtLoopBody(d.doBody, groupIdent, loc);
-			walkInjectCancel(d.doBody, groupIdent, loc);
+			if (!isFalseLiteral(d.doCondition)) d.doBody = withCheck(d.doBody, sp);
 		},
-		NodeKind.ForOfStmt => {
-			const d = node.data as ForOfStmtData;
-			injectAtLoopBody(d.forOfBody, groupIdent, loc);
-			walkInjectCancel(d.forOfBody, groupIdent, loc);
-		},
-		NodeKind.ForStmt => {
-			const d = node.data as ForStmtData;
-			injectAtLoopBody(d.forBody, groupIdent, loc);
-			walkInjectCancel(d.forBody, groupIdent, loc);
-		},
-		NodeKind.IfStmt => {
-			const d = node.data as IfStmtData;
-			walkInjectCancel(d.consequent, groupIdent, loc);
-			if (d.alternate != null) walkInjectCancel(d.alternate, groupIdent, loc);
-		},
-		NodeKind.FunctionExpr | NodeKind.ArrowFunction | NodeKind.FunctionDecl => {},
 		_ => {},
 	};
+	mapChildren(node, (child: Node): Node => {
+		if (child != null) injectInLoops(child, sp);
+		return child;
+	});
 }
 
-// Prepend a cancel check as the first statement of a loop body block.
-function injectAtLoopBody(body: Node, groupIdent: Node, loc: SourceLocation): void {
-	if (body.kind != NodeKind.BlockStmt) return;
+function withCheck(body: Node, sp: SafePoint): Node {
+	if (body.kind != NodeKind.BlockStmt) return makeBlock([makeCancelCheck(sp), body], body.location);
 	const bd = body.data as BlockStmtData;
-	const check = makeCancelCheck(groupIdent, loc);
-	bd.statements = [check, ...bd.statements];
+	bd.statements = [makeCancelCheck(sp), ...bd.statements];
+	return body;
+}
+
+function isFalseLiteral(n: Node | null): boolean {
+	return n != null && n.kind == NodeKind.BooleanLiteral && !(n.data as BooleanLiteralData).boolValue;
 }
