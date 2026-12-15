@@ -336,8 +336,8 @@ the corresponding UTF-16 position; it is not an arbitrary-byte boundary validato
 byte offsets `0, 2, 6, 7` map to code-unit positions `0, 1, 3, 4`: four units, seven bytes.
 Neither length counts user-perceived graphemes. `char` is an 8-bit byte character, not a Unicode
 code point; hold code points in `int32`.
-`'A'` is a string, not a char literal. String `for..of` visits UTF-8 bytes, not Unicode characters;
-choose an explicit index space rather than using it as a Unicode loop. Supply both slice endpoints.
+`'A'` is a string, not a char literal. String `for..of` visits code points, each as a string (TS meaning): `"aé😀"`
+yields `"a"`, `"é"`, `"😀"` with lengths 1, 1, 2; for UTF-8 bytes iterate `s.asBytes()` (7 here). Supply both slice endpoints.
 For an ASCII byte delimiter, a single-character literal's `.code` gives its compile-time code:
 `"A".code` is `65`, `"\n".code` is `10`. This is not a `.code` member on arbitrary char values,
 a Unicode character iterator, or permission to use a multi-character literal as one character.
