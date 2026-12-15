@@ -99,9 +99,15 @@ export function storePublish(store: string, key: string, scratch: string, digest
 	return placed;
 }
 
+export function storeQueries(store: string): string {
+	return `${store}/q`;
+}
+
 export function collectStepStore(store: string): void {
 	const now = nowSeconds();
 	collectStaleFlatEntries(`${store}/m`, now, [".m", ".l"]);
+	collectStaleFlatEntries(storeQueries(store), now, [".q"]);
+	collectStaleFlatEntries(`${storeQueries(store)}/presence`, now, [".qs"]);
 	collectStaleTrees(`${store}/o`, `${store}/tmp`, now);
 }
 

@@ -1855,6 +1855,24 @@ export function projectDependencyCurrent(entry: string): boolean {
 	return path != "" && entry == `${path}=${hashFile(path)}`;
 }
 
+export function queryRecordFile(entry: string): string {
+	const path = storedDepPath(entry);
+	return path.startsWith(QUERY_ENTRY) ? `${path.slice(QUERY_ENTRY.length)}.q` : "";
+}
+
+export function queryEntryKeptIn(entry: string, dir: string): string {
+	const record = queryRecordFile(entry);
+	if (record == "") return entry;
+	const text = readFile(record);
+	if (!text.ok) return "";
+	const kept = `${dir}/${hashContent(text.value)}`;
+	if (!exists(`${kept}.q`)) {
+		ensureDir(dir);
+		atomicWriteFile(`${kept}.q`, text.value);
+	}
+	return `${QUERY_ENTRY}${kept}${entry.slice(storedDepPath(entry).length)}`;
+}
+
 export const PROJECT_DEP_HEADER = "# msc-project-deps-v1";
 export const PROJECT_DEP_COMMENT = "# msc-project-dep ";
 

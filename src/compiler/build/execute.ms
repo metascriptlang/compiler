@@ -3,10 +3,11 @@ import { CliOptions, buildCpu } from "../options";
 import { windowsOutputPath, targetBinarySuffix } from "../compile";
 import {
 	hashFile, loadFileHashes, saveFileHashes, buildStartMark, changedSinceBuild,
-	resetHeaderPresence, projectDependencyCurrent, PROJECT_DEP_COMMENT, PROJECT_DEP_HEADER,
+	resetHeaderPresence, projectDependencyCurrent, PROJECT_DEP_COMMENT, PROJECT_DEP_HEADER, queryEntryKeptIn, queryRecordFile,
 } from "../cache";
 import { hashContent } from "../../utils/contentHash";
-import { claimStepKey, stepStoreRoot, storedOutput, storeScratch, storePublish, storeKeepScratch } from "./store";
+import { markUsed, nowSeconds } from "../../utils/stampDirs";
+import { claimStepKey, stepStoreRoot, storedOutput, storeQueries, storeScratch, storePublish, storeKeepScratch } from "./store";
 import { pauseForStepLock, unlockStep } from "./stepLock";
 import { atomicCopyFile, atomicWriteFile } from "../io";
 import { exists, isDir, readDir, readFile, writeFile, ensureDir, removeAll } from "std/fs";
@@ -632,7 +633,11 @@ function compileHolding(x: Execution, n: GraphNode, args: string[], store: strin
 	resetHeaderPresence();
 	const known = storedStep(n, store, key, (path: string): string => {
 		if (path.startsWith(PROJECT_DEP_COMMENT)) {
-			return projectDependencyCurrent(path.slice(PROJECT_DEP_COMMENT.length)) ? "current" : "stale";
+			const entry = path.slice(PROJECT_DEP_COMMENT.length);
+			if (!projectDependencyCurrent(entry)) return "stale";
+			const record = queryRecordFile(entry);
+			if (record != "") markUsed(record, nowSeconds());
+			return "current";
 		}
 		x.hashed.push(rootedPath(x, path));
 		return hashFile(rootedPath(x, path));
@@ -680,8 +685,11 @@ function finishCompile(x: Execution, n: GraphNode, j: Job, store: string, key: s
 	resetHeaderPresence();
 	for (const line of lines) {
 		if (!line.startsWith(PROJECT_DEP_COMMENT)) continue;
-		if (!projectDependencyCurrent(line.slice(PROJECT_DEP_COMMENT.length))) return kept();
-		read.push(`${line}\tcurrent`);
+		const entry = line.slice(PROJECT_DEP_COMMENT.length);
+		if (!projectDependencyCurrent(entry)) return kept();
+		const portable = queryEntryKeptIn(entry, storeQueries(store));
+		if (portable == "") return kept();
+		read.push(`${PROJECT_DEP_COMMENT}${portable}\tcurrent`);
 	}
 	const placed = storePublish(store, key, tmp, treeHash(tmp, [], []).slice(2), read);
 	if (placed == "") throw new Error(`${label(n)}: cannot place its output in ${store}/o`);
