@@ -412,18 +412,20 @@ test "a tier named slow is in slowTests and not in tests" {
 	}
 }
 
+const THIS_RUN = `run${pid}at${Date.now()}`;
+
 const LANE_FIXTURE = `
 import { path, writeFiles } from "std/build";
 import { lane, lanes as laneLogs } from "../../tools/build/laneGraph";
 
 export const lanes = laneLogs;
 export const unused = writeFiles();
-lane("green", ["bash", "-c", 'echo ran >> ran.green; echo fine'], {}, []);
-lane("red", ["bash", "-c", 'echo ran >> ran.red; echo "FAIL x: broke"; exit 3'], {}, []);
-lane("slow", ["bash", "-c", 'echo ran >> ran.slow; sleep 30'], {}, []);
-lane("mix.a", ["bash", "-c", 'echo ran >> ran.mixa; echo out a'], {}, []);
-lane("mix.b", ["bash", "-c", 'echo ran >> ran.mixb; echo out b; exit 4'], {}, []);
-lane("mix.c", ["bash", "-c", 'echo ran >> ran.mixc; echo out c'], {}, []);
+lane("green", ["bash", "-c", 'echo ran >> ran.green; echo fine', "${THIS_RUN}"], {}, []);
+lane("red", ["bash", "-c", 'echo ran >> ran.red; echo "FAIL x: broke"; exit 3', "${THIS_RUN}"], {}, []);
+lane("slow", ["bash", "-c", 'echo ran >> ran.slow; sleep 30', "${THIS_RUN}"], {}, []);
+lane("mix.a", ["bash", "-c", 'echo ran >> ran.mixa; echo out a', "${THIS_RUN}"], {}, []);
+lane("mix.b", ["bash", "-c", 'echo ran >> ran.mixb; echo out b; exit 4', "${THIS_RUN}"], {}, []);
+lane("mix.c", ["bash", "-c", 'echo ran >> ran.mixc; echo out c', "${THIS_RUN}"], {}, []);
 lane("script", ["bash", "tools/x.sh"], {}, []);
 lane("scriptNamed", ["bash", "tools/x.sh"], {}, [path("tools/x.sh")]);
 lane("scriptUnderADirectory", ["bash", "tools/x.sh"], {}, [path("tools")]);
