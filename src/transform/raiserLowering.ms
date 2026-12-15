@@ -1,7 +1,7 @@
 // Raiser lowering pipeline: the calls below, in order, are the pass order; lowerConstFold
 // runs before lowerMatch so the match patterns are folded.
 
-import { wrapTypedArraySpanSources } from "./lowering/spanLower";
+import { wrapTypedArraySpanSources, stabilizeRaiserSpanSources } from "./lowering/spanLower";
 import { lowerNamespaceValues } from "./lowering/namespaceValueLower";
 import { ownTaskResults } from "./lowering/spawnLower";
 import { Node, NodeKind, CallExprData, BuiltinKind } from "../ast/node";
@@ -174,6 +174,7 @@ function lowerForRaiser(program: Node, ctx: TransformContext, placed: boolean, n
 	if (placed) result = lowerStringOps(result, ctx);
 	result = lowerValueParamSnapshot(result, ctx);
 	result = lowerConditionalExpr(result, ctx);
+	result = stabilizeRaiserSpanSources(result, ctx);
 	result = lowerUnionTags(result, ctx);
 	result = unwrapMaybe(result, ctx);
 	result = lowerBitSet(result, ctx);

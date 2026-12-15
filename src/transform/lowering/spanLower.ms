@@ -233,8 +233,8 @@ function stabilizeSpanSources(stmt: Node, ctx: TransformContext): Node[] {
 					if (bd.operator == ".." || bd.operator == "...") {
 						d.array = stabilize(d.array, ctx, hoisted);
 						// A bound is an int64 to msSliceLen whatever literal type it was read as.
-						if (bd.left != null && cloneIfPure(bd.left) == null) bd.left = bindSource(bd.left, createPrimitive(TypeKind.Int64), ctx, hoisted);
-						if (slicesPointer(d) && cloneIfPure(bd.right) == null) bd.right = bindSource(bd.right, createPrimitive(TypeKind.Int64), ctx, hoisted);
+						if (!ctx.raiserBackend && bd.left != null && cloneIfPure(bd.left) == null) bd.left = bindSource(bd.left, createPrimitive(TypeKind.Int64), ctx, hoisted);
+						if (!ctx.raiserBackend && slicesPointer(d) && cloneIfPure(bd.right) == null) bd.right = bindSource(bd.right, createPrimitive(TypeKind.Int64), ctx, hoisted);
 					}
 				}
 			} else if (node.kind == NodeKind.CallExpr) {
@@ -256,6 +256,11 @@ function stabilizeSpanSources(stmt: Node, ctx: TransformContext): Node[] {
 	if (hoisted.length == 0) return [stmt];
 	hoisted.push(stmt);
 	return hoisted;
+}
+
+export function stabilizeRaiserSpanSources(program: Node, ctx: TransformContext): Node {
+	walkExpandBlocks(program, stabilizeSpanSources, ctx);
+	return program;
 }
 
 function hasSpreadElement(literal: Node): boolean {
