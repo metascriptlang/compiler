@@ -299,7 +299,7 @@ test('webpack-watch-established: native watch generations execute and invalidate
   compiler.hooks.invalid.tap('AcceptanceWatchTrace', (file, time) => trace('invalid', { file, time }));
   compiler.hooks.watchRun.tap('AcceptanceWatchTrace', current => {
     const modified = [...(current.modifiedFiles ?? [])], removed = [...(current.removedFiles ?? [])];
-    compilationInput = { phase, files: new Set([...modified, ...removed]) };
+    compilationInput = { phase, modified: new Set(modified), removed: new Set(removed) };
     trace('watchRun', { modified, removed });
   });
   compiler.hooks.done.tap('AcceptanceWatchTrace', stats => trace('done', { errors: stats.hasErrors() }));
@@ -333,8 +333,9 @@ test('webpack-watch-established: native watch generations execute and invalidate
       const { error, stats, input } = await queue.next();
       const result = webpackResult(error, stats);
       assert.ok(input, 'watch callback must identify its compilation inputs');
-      trace('consume-callback', { inputPhase: input.phase, inputFiles: [...input.files] });
-      if (input.phase === phase && (!expectedFile || input.files.has(expectedFile))) return result;
+      trace('consume-callback', { inputPhase: input.phase, modified: [...input.modified], removed: [...input.removed] });
+      const edits = phase === 'delete-type' ? input.removed : input.modified;
+      if (input.phase === phase && (!expectedFile || edits.has(expectedFile))) return result;
       trace('unrelated-callback', { expectedFile });
     }
   };
@@ -417,6 +418,8 @@ test('vite-dev: in-process SSR plus native HMR protocol, not browser E2E', { tim
   restoreType(f); await updated();
   rmSync(f.label);
   assert.equal((await queue.next()).type, 'error');
+  const reloadOfTheDelete = await queue.next();
+  assert.equal(reloadOfTheDelete.type, 'full-reload', JSON.stringify(reloadOfTheDelete));
   absentTypes(f);
   restoreType(f); await updated();
   typecheck(f);
