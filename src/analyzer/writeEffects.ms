@@ -28,7 +28,7 @@ import { spanSources } from "../transform/lowering/spanLower";
 import { replaceInExpr } from "../transform/walker";
 import { cloneNodeKeepSem } from "../monomorphize/clone";
 import { cstringSource } from "../transform/native/cstringConvLower";
-import { recordBodyRead } from "../checker/bodyReads";
+import { recordBodyRead, recordDeclRead } from "../checker/bodyReads";
 import { lowerDigest, lowerNodeDigest, sinkFormalsText, lowerOracleOn, lowerReadsOn, lowerRowsOn, settleFromRows, lowerSymKey, lowerSymKeyOf, lowerTypeKey, recordLowerRead, recordUnitFacts } from "../compiler/transam/lowerReads";
 import { flowStart, flowStop } from "../compiler/flows";
 
@@ -465,7 +465,7 @@ function bodyUnit(w: WriteEffects, sym: Symbol): string {
 }
 
 function readBodyOf(w: WriteEffects, unit: string): void {
-	if (unit != w.unit) recordBodyRead(unit);
+	if (unit != w.unit) recordDeclRead(unit);
 }
 
 function readBodies(w: WriteEffects, s: WriteSummary): void {
@@ -2369,6 +2369,26 @@ function publishedValuesOf(w: WriteEffects, facts: UnitFacts): HashMap<string, s
 	return values;
 }
 
+// What a unit's routines settle to for their callers, as one digest, with the types of the variables they write; whether a routine has a body and is async is read from its declaration alone.
+export function unitFactsText(w: WriteEffects, unit: string): string {
+	w.unit = unit;
+	w.tables.factViews.set(unit, new HashSet<string>());
+	settleUnitFacts(w);
+	const rows: string[] = [];
+	const facts = w.tables.published.get(unit)!;
+	for (const [key, value] of publishedValuesOf(w, facts)) rows.push(`${key}\t${value}`);
+	const globals = new HashSet<string>();
+	for (const made of [facts.summaries, facts.constructions]) for (const summary of made.values()) for (const slot of summary.slots) if (slot.startsWith("G:")) globals.add(slot);
+	for (const slots of facts.viewSlots.values()) for (const slot of slots) if (slot.startsWith("G:")) globals.add(slot);
+	for (const slot of globals) rows.push(`global\t${slot}\t${globalDeclValue(w, slot)}`);
+	for (const sym of w.tables.routineDecls.unitRoutines.get(unit) ?? []) {
+		const decl = w.tables.routineDecls.decls.get(sym)!;
+		rows.push(`decl\t${lowerSymKey(sym)}\t${routineBody(decl) != null}|${decl.flags.has(NodeFlag.WasAsync)}`);
+	}
+	rows.sort();
+	return lowerDigest(rows.join("\n"));
+}
+
 // The routine of a key among the top-level declarations of every unit noted so far, for rows a unit stores naming another unit's routine.
 export function routineOfKey(tables: WriteSummaries, key: string): Symbol | null {
 	return declOfKey(tables, key, false);
@@ -4147,6 +4167,7 @@ function viewReadOnlyBeforeItsSourceIsWritten(w: WriteEffects, call: Node, at: i
 	const callee = calledRoutine(call);
 	if (callee == null || apartBody(w, callee) || isViewType(callee.symbolType!.typeReturn) || returnsView(callee.symbolType!.typeReturn)) return false;
 	const decl = routineDecl(w, callee);
+	if (bodyUnit(w, callee) != w.unit) recordBodyRead(bodyUnit(w, callee));
 	if (decl == null || decl.kind != NodeKind.FunctionDecl || decl.paramSyms == null || decl.paramSyms.length != (call.data as CallExprData).arguments.length) return false;
 	const view = decl.paramSyms[at];
 	const body = (decl.data as FunctionDeclData).fnBody;

@@ -57,6 +57,25 @@ export function recordFactRead(modulePath: string): void {
 	else recordBodyRead(modulePath);
 }
 
+let _declSink: ((modulePath: string) => void) | null = null;
+
+export function installDeclReadSink(sink: ((modulePath: string) => void) | null): ((modulePath: string) => void) | null {
+	const outer = _declSink;
+	_declSink = sink;
+	return outer;
+}
+
+// A read of what a module's routine declarations settle (a routine's write summary, retained parameters, view-return
+// slots); where no reader tells it apart, it reads the body.
+export function recordDeclRead(modulePath: string): void {
+	if (_declSink == null) {
+		recordBodyRead(modulePath);
+		return;
+	}
+	if (modulePath != "") _declSink!(modulePath);
+	recordConsumed(modulePath);
+}
+
 export function installConsumedSink(sink: ((owner: string, modulePath: string) => void) | null): ((owner: string, modulePath: string) => void) | null {
 	const outer = _consumedInstalled ? _consumedSink : null;
 	_consumedInstalled = sink != null;
@@ -90,7 +109,7 @@ interface ReaderSite {
 }
 
 // A reader token is a primitive that hands out another module's routine body, program or context; a file
-// that gains or loses one fails here until its row says how many recordBodyRead calls guard it.
+// that gains or loses one fails here until its row says how many recordBodyRead and recordDeclRead calls guard it.
 const READER_TOKENS = ["routineBody(", "lookupModuleProgram(", "lookupModuleCtx(", "pickBodyCtx(", "declaringModuleCtx(", "preludeBodyCtx(", "foreignBody("];
 
 const SITES: ReaderSite[] = [
@@ -129,7 +148,7 @@ const SITES: ReaderSite[] = [
 	{ file: "transform/lowering/jsViewArgSnapshot.ms", readers: 1, records: 0 },
 	{ file: "analyzer/cursors.ms", readers: 1, records: 0 },
 	// runsNativeOnC asks of another reloadable unit's routine only whether its declaration has a body, which its symbol flags (ImportC, OverloadSig, NativeMethod, Forward) carry into that unit's interface digest.
-	{ file: "analyzer/writeEffects.ms", readers: 10, records: 1 },
+	{ file: "analyzer/writeEffects.ms", readers: 11, records: 2 },
 ];
 
 function occurrences(text: string, token: string): int32 {
@@ -156,7 +175,7 @@ function scan(root: string, dir: string, found: HashMap<string, int32[]>): void 
 		if (!text.ok) throw new Error(`body reads: cannot read ${rel}`);
 		let readers = 0;
 		for (const token of READER_TOKENS) readers += occurrences(text.value, token);
-		found.set(rel, [readers, occurrences(text.value, "recordBodyRead(")]);
+		found.set(rel, [readers, occurrences(text.value, "recordBodyRead(") + occurrences(text.value, "recordDeclRead(")]);
 	}
 }
 
@@ -168,11 +187,11 @@ function surveyFailures(found: HashMap<string, int32[]>, sites: ReaderSite[]): s
 		const row = found.get(site.file);
 		if (row == null) failures.push(`${site.file}: listed but not found`);
 		else if (row[0] != site.readers) failures.push(`${site.file}: ${row[0]} reader tokens, list says ${site.readers}; classify the new reader and call recordBodyRead where it reads another module's body`);
-		else if (row[1] != site.records) failures.push(`${site.file}: ${row[1]} recordBodyRead calls, list says ${site.records}`);
+		else if (row[1] != site.records) failures.push(`${site.file}: ${row[1]} record calls, list says ${site.records}`);
 	}
 	for (const file of found.keys()) {
 		const row = found.get(file)!;
-		if (!listed.has(file) && (row[0] > 0 || row[1] > 0)) failures.push(`${file}: ${row[0]} reader tokens and ${row[1]} recordBodyRead calls, not in the list`);
+		if (!listed.has(file) && (row[0] > 0 || row[1] > 0)) failures.push(`${file}: ${row[0]} reader tokens and ${row[1]} record calls, not in the list`);
 	}
 	return failures;
 }
