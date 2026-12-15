@@ -2,7 +2,7 @@
 // entry file, so it must run the real `msc` over a project whose build.ms is not in the working directory.
 // Run: msc run --target=raiser src/test/projectConfigCommands.ms <msc>
 import { argv, arch, cwd, env, execFileCapture, exit, pid, platform } from "std/process";
-import { copyFile, ensureDir, exists, readFile, readFileBytes, removeAll, writeFile } from "std/fs";
+import { changeStamp, copyFile, ensureDir, exists, readFile, readFileBytes, removeAll, writeFile } from "std/fs";
 
 interface CaseResult {
 	name: string;
@@ -1070,6 +1070,16 @@ function configureCacheChecks(): void {
 		exeRuns.slice(0, 2).map((o: string): string => { const at = o.indexOf("exe=", 0); return at < 0 ? o : o.slice(at + 4, o.indexOf(" ", at)); }).join("|"));
 	record("a build with nothing changed reuses the configure that read the compiler's path", "cached", configured(exeRuns[2]));
 	record("a -D option still configures again", "evaluated", configured(exeRuns[3]));
+
+	const configurer = `${exeProject}/out/.configure/configurer.bin`;
+	const before = changeStamp(configurer);
+	const tagged = (tag: string): string => configured(runExe(compiler, [`-Dtag=${tag}`]));
+	record("each -D option set keeps its own configured graph", "evaluated|evaluated|cached|cached", [tagged("a"), tagged("b"), tagged("a"), tagged("b")].join("|"));
+	record("a new -D option set runs the saved configurer without compiling build.ms again", before, changeStamp(configurer));
+	const edited = readFile(`${exeProject}/build.ms`);
+	put(`${exeProject}/build.ms`, `${edited.ok ? edited.value : ""}// edited\n`);
+	record("an edit to build.ms compiles the configurer again", "evaluated", tagged("a"));
+	record("the edited build.ms replaced the saved configurer", "true", `${changeStamp(configurer) != before && before != ""}`);
 
 	const hostSource = (path: string): string => { const r = readFile(path); return r.ok ? r.value : ""; };
 	const externs = hostSource("std/build/graph.ms").split("\n").filter((l: string): boolean => l.startsWith("extern function msBuild")).map((l: string): string => l.slice("extern function ".length, l.indexOf("(")));
