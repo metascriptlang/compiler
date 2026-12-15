@@ -76,6 +76,9 @@ extern void msCompletionQueuePushEnvRelease(void* env, void* ownerQueue);
 /* Forward declaration — pool submit defined in pool.c */
 void msPoolSubmit(msSpawnCtx* ctx);
 
+/* awaitGroup.cms: a task starts with a fresh clock reading for its deadline checks */
+void msSpawnClockFresh(void);
+
 static inline void msSpawnHoldEnv(msSpawnCtx* ctx) {
 	if (ctx->env == NULL) return;
 	msIncRef(ctx->env);

@@ -6,11 +6,14 @@
 @include("runtime/core/system.h");
 
 extern type AtomicInt32: int32 from "_Atomic int32_t";
+extern type AtomicInt64: int64 from "_Atomic int64_t";
 extern type AtomicBool: uint8 from "_Atomic bool";
 extern type CBool: uint8 from "bool";
 extern type AtomicPtr: uint64 from "void* _Atomic";
 extern function atomic_load_explicit(ref location: AtomicInt32, order: int32): int32;
 extern function atomic_store_i32(ref location: AtomicInt32, value: int32, order: int32): void from "atomic_store_explicit";
+extern function atomic_load_i64(ref location: AtomicInt64, order: int32): int64 from "atomic_load_explicit";
+extern function atomic_store_i64(ref location: AtomicInt64, value: int64, order: int32): void from "atomic_store_explicit";
 extern function atomic_fetch_sub_explicit(ref location: AtomicInt32, value: int32, order: int32): int32;
 extern function atomic_fetch_or_explicit(ref location: AtomicInt32, value: int32, order: int32): int32;
 extern function atomic_load_bool(ref location: AtomicBool, order: int32): uint8 from "atomic_load_explicit";
@@ -82,9 +85,11 @@ extern struct GroupHead from "msAwaitGroup" {
 	results: Ptr<Ptr<void> | null> | null;
 	timedOut: boolean;
 	doneFut: AtomicPtr;
+	deadlineMs: AtomicInt64;
 }
 
 extern const MS_FUTURE_SUBMIT_REF: int32;
+extern function msMonoTimeMs(): int64;
 extern function msIncRef(p: Ptr<void>): void;
 extern function msFuturePublishCrossThread(fut: Ptr<void>): void;
 @throws
@@ -122,7 +127,35 @@ function msAwaitGroupSetDoneFut(gp: Ptr<void>, fut: Ptr<void> | null): void {
 
 @compilerFunc @inline @checks(false)
 function msSpawnCheckCancel(gp: Ptr<void>): boolean {
-	return atomic_load_bool((gp as Ptr<GroupHead>).cancelled, memory_order_relaxed) != 0;
+	const g = gp as Ptr<GroupHead>;
+	if (atomic_load_bool(g.cancelled, memory_order_relaxed) != 0) return true;
+	return atomic_load_i64(g.deadlineMs, memory_order_relaxed) != 0 && deadlinePassed(g);
+}
+
+const checksPerClockRead: int32 = 64;
+@threadLocal let checksBeforeClockRead: int32;
+@threadLocal let lastClockReadMs: int64;
+
+// msSpawnWorkerRun calls it as a task starts, so the task's first deadline check reads the clock.
+@exportName("msSpawnClockFresh") @checks(false)
+function spawnClockFresh(): void {
+	lastClockReadMs = 0;
+}
+
+// A child its own waiter runs inline has no other thread to set the cancel at the deadline, so the child reads the
+// clock: after checksPerClockRead checks while they pass within a millisecond, at the next check once they do not.
+@noinline @checks(false)
+function deadlinePassed(g: Ptr<GroupHead>): boolean {
+	if (checksBeforeClockRead > 0 && lastClockReadMs != 0) {
+		checksBeforeClockRead = checksBeforeClockRead - 1;
+		return false;
+	}
+	const now = msMonoTimeMs();
+	checksBeforeClockRead = now == lastClockReadMs ? checksPerClockRead : 0;
+	lastClockReadMs = now;
+	if (now < atomic_load_i64(g.deadlineMs, memory_order_relaxed)) return false;
+	atomic_store_bool(g.cancelled, 1, memory_order_release);
+	return true;
 }
 
 @compilerFunc @inline @checks(false)
@@ -166,13 +199,12 @@ when (!windows) {
 		timedOut: boolean;
 		doneFut: AtomicPtr;
 		doneAtMs: int64;
-		deadlineMs: int64;
+		deadlineMs: AtomicInt64;
 		deadlineTimer: int64;
 		mutex: PMutex;
 		cv: PCond;
 	}
 
-	extern function msMonoTimeMs(): int64;
 	extern function msNoteOrphanError(error: Ptr<void>): void;
 	extern function msDecrefAny(p: Ptr<void>): void;
 	extern function msRaiseAwaitedError(error: Ptr<void> | null): void;
@@ -317,26 +349,38 @@ when (!windows) {
 		atomic_store_bool(g.cancelled, 1, memory_order_release);
 	}
 
+	@exportName("msAwaitGroupSetDeadline")
+	@checks(false)
+	function awaitGroupSetDeadline(g: Ptr<AwaitGroup>, timeoutMs: int64): int64 {
+		const deadline = msMonoTimeMs() + (timeoutMs > 0 ? timeoutMs : 0);
+		atomic_store_i64(g.deadlineMs, deadline, memory_order_relaxed);
+		return deadline;
+	}
+
 	when (!wasm && !emcc) {
 		@exportName("msAwaitGroupArmDeadline")
 		@checks(false)
 		function awaitGroupArmDeadline(g: Ptr<AwaitGroup>, timeoutMs: int64): void {
-			g.deadlineMs = msMonoTimeMs() + (timeoutMs > 0 ? timeoutMs : 0);
-			g.deadlineTimer = msArmGroupTimer(g, g.deadlineMs);
+			g.deadlineTimer = msArmGroupTimer(g, awaitGroupSetDeadline(g, timeoutMs));
 		}
 
 		@exportName("msAwaitGroupDisarmDeadline")
 		@checks(false)
 		function awaitGroupDisarmDeadline(g: Ptr<AwaitGroup>): void {
 			msTimerCancelId(g.deadlineTimer);
-			g.timedOut = atomic_load_bool(g.cancelled, memory_order_acquire) != 0 || g.doneAtMs >= g.deadlineMs;
+			g.timedOut = atomic_load_bool(g.cancelled, memory_order_acquire) != 0 || g.doneAtMs >= atomic_load_i64(g.deadlineMs, memory_order_relaxed);
 		}
 	}
 
 	@exportName("msAwaitGroupBlockingWithDeadline")
 	@checks(false)
 	function awaitGroupBlockingWithDeadline(g: Ptr<AwaitGroup>, deadlineMs: int64): void {
-		if (pendingNow(g) == 0) return;
+		if (pendingNow(g) > 0) waitUntilDeadline(g, deadlineMs);
+		if (atomic_load_bool(g.cancelled, memory_order_relaxed) != 0) g.timedOut = true;
+	}
+
+	@checks(false)
+	function waitUntilDeadline(g: Ptr<AwaitGroup>, deadlineMs: int64): void {
 		const worker = msIsPoolWorker;
 		const dec = worker && msPoolBusyDec();
 		let queued = true;
@@ -408,13 +452,12 @@ when (windows) {
 		timedOut: boolean;
 		doneFut: AtomicPtr;
 		doneAtMs: int64;
-		deadlineMs: int64;
+		deadlineMs: AtomicInt64;
 		deadlineTimer: int64;
 		csStorage: StorageSlot;
 		cvStorage: StorageSlot;
 	}
 
-	extern function msMonoTimeMs(): int64;
 	extern function msNoteOrphanError(error: Ptr<void>): void;
 	extern function msDecrefAny(p: Ptr<void>): void;
 	extern function msRaiseAwaitedError(error: Ptr<void> | null): void;
@@ -556,24 +599,36 @@ when (windows) {
 		atomic_store_bool(g.cancelled, 1, memory_order_release);
 	}
 
+	@exportName("msAwaitGroupSetDeadline")
+	@checks(false)
+	function awaitGroupSetDeadline(g: Ptr<AwaitGroup>, timeoutMs: int64): int64 {
+		const deadline = msMonoTimeMs() + (timeoutMs > 0 ? timeoutMs : 0);
+		atomic_store_i64(g.deadlineMs, deadline, memory_order_relaxed);
+		return deadline;
+	}
+
 	@exportName("msAwaitGroupArmDeadline")
 	@checks(false)
 	function awaitGroupArmDeadline(g: Ptr<AwaitGroup>, timeoutMs: int64): void {
-		g.deadlineMs = msMonoTimeMs() + (timeoutMs > 0 ? timeoutMs : 0);
-		g.deadlineTimer = msArmGroupTimer(g, g.deadlineMs);
+		g.deadlineTimer = msArmGroupTimer(g, awaitGroupSetDeadline(g, timeoutMs));
 	}
 
 	@exportName("msAwaitGroupDisarmDeadline")
 	@checks(false)
 	function awaitGroupDisarmDeadline(g: Ptr<AwaitGroup>): void {
 		msTimerCancelId(g.deadlineTimer);
-		g.timedOut = atomic_load_bool(g.cancelled, memory_order_acquire) != 0 || g.doneAtMs >= g.deadlineMs;
+		g.timedOut = atomic_load_bool(g.cancelled, memory_order_acquire) != 0 || g.doneAtMs >= atomic_load_i64(g.deadlineMs, memory_order_relaxed);
 	}
 
 	@exportName("msAwaitGroupBlockingWithDeadline")
 	@checks(false)
 	function awaitGroupBlockingWithDeadline(g: Ptr<AwaitGroup>, deadlineMs: int64): void {
-		if (pendingNow(g) == 0) return;
+		if (pendingNow(g) > 0) waitUntilDeadline(g, deadlineMs);
+		if (atomic_load_bool(g.cancelled, memory_order_relaxed) != 0) g.timedOut = true;
+	}
+
+	@checks(false)
+	function waitUntilDeadline(g: Ptr<AwaitGroup>, deadlineMs: int64): void {
 		const worker = msIsPoolWorker;
 		const dec = worker && msPoolBusyDec();
 		let queued = true;

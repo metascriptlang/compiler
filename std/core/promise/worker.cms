@@ -41,6 +41,7 @@ extern function memcpy(dst: Ptr<void>, src: Ptr<void>, n: uint64): Ptr<void>;
 extern function msMemFree(p: Ptr<void> | null): void;
 extern function msDecrefAny(p: Ptr<void>): void;
 extern function msNotifyFutureComplete(): void;
+extern function msSpawnClockFresh(): void;
 extern function msAwaitSlotComplete(slot: Ptr<void>, idx: int32, value: Ptr<void> | null): void;
 extern function msAwaitSlotFail(slot: Ptr<void>, error: Ptr<void> | null): void;
 extern function msAwaitGroupCompleteSlot(group: Ptr<AwaitGroup>, slot: int32, value: Ptr<void> | null): void;
@@ -129,6 +130,7 @@ export function msSpawnWorkerRun(ctx: Ptr<SpawnCtx>): void {
 	const flag = ctx.cancelFlag;
 	const cancelledBeforeStart = flag != null && atomic_load_bool(flag[0], memory_order_acquire);
 	if (!cancelledBeforeStart) {
+		msSpawnClockFresh();
 		const env = ctx.env;
 		when (!bare && !wasm && !emcc) {
 			const actor = msActorStepOut();

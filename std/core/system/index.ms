@@ -1558,6 +1558,9 @@ extern function msAwaitGroupFree(g: Ptr<void>): void;
 extern function msAwaitGroupBlockingWithDeadline(g: Ptr<void>, deadlineMs: int64): void;
 
 @compilerFunc
+extern function msAwaitGroupSetDeadline(g: Ptr<void>, timeoutMs: int64): int64;
+
+@compilerFunc
 extern function msAwaitGroupArmDeadline(g: Ptr<void>, timeoutMs: int64): void;
 
 @compilerFunc

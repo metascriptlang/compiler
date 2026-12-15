@@ -159,7 +159,7 @@ typedef struct msAwaitGroup {
 	bool timedOut;                /* Phase 3: set when blocking returns due to timeout */
 	_Atomic(void*) doneFut;       /* Phase 4: msFuture_void* completed when all slots done (NULL = blocking path) */
 	int64_t doneAtMs;             /* monotonic time the last slot finished, written before doneFut completes */
-	int64_t deadlineMs;           /* an async timed wait's deadline, 0 when untimed */
+	_Atomic(int64_t) deadlineMs;  /* a timed wait's deadline, 0 until the wait sets it; children read it at their safe points */
 	int64_t deadlineTimer;        /* the timer that cancels the group at deadlineMs */
 
 #if defined(MSOS_BARE)
@@ -226,8 +226,9 @@ void msAwaitGroupBlocking(msAwaitGroup* g);
 /* Block until all slots done OR deadline expires (Phase 3).
  * deadlineMs is an absolute monotonic timestamp (from msMonoTimeMs + offset).
  * Sets g->timedOut = true and g->cancelled = true if deadline expires before
- * all slots complete. Workers check cancelled at safe points to early-return. */
+ * all slots complete, and g->timedOut when a child's safe point cancelled the group. */
 void msAwaitGroupBlockingWithDeadline(msAwaitGroup* g, int64_t deadlineMs);
+int64_t msAwaitGroupSetDeadline(msAwaitGroup* g, int64_t timeoutMs);
 void msAwaitGroupArmDeadline(msAwaitGroup* g, int64_t timeoutMs);
 void msAwaitGroupDisarmDeadline(msAwaitGroup* g);
 
