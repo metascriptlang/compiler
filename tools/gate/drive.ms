@@ -3,7 +3,7 @@ import { appendFile, chmod, copyFile, ensureDir, fileSize, isDir, isExecutable, 
 import { availableParallelism } from "std/os";
 import { BUILDER_PREDATES, Choice, PHASES } from "./select";
 import { Ended, Job, runJobs, TIMED_OUT } from "./jobs";
-import { killedForMemory, blindToTiers, builtDirectory, joinedJobs, joinedTiers, fmtRoots, GRAPH_LANES_WINDOWS, compilerPath, graphArgs, hcrWantsIcOracle, laneLog, LaneLog, LaneRun, partName, solanaWantsReplays, scopeTiers, TestJob, testJobs, testNode, testMode, tierCompiles, TIERS, toolsNodes } from "./lanes";
+import { killedForMemory, blindToTiers, builtDirectory, joinedJobs, joinedTiers, fmtRoots, GRAPH_LANES_WINDOWS, compilerPath, graphArgs, hcrWantsIcOracle, laneLog, LaneLog, LaneRun, partName, solanaJobs, solanaWantsReplays, scopeTiers, TestJob, testJobs, testNode, testMode, tierCompiles, TIERS, toolsNodes } from "./lanes";
 import { capJobs, freeCores, idleBetween, idleOfTop, owedKb, peakKbOf, ramRoom, roomKb, shareOfCores, TEST_JOB_KB } from "./host";
 import { busy, green, keptFrom, logEnded, opened, resumeKey, ResumeFacts } from "./resume";
 import { addLog, Finished, freshOf, judge, Judged, shortSubjects, Lane, linesOf as fileLines, mainRedsPath, notRemembered, plain, readKnown, redOnMainBefore, rerunLanes, rerunReds, rerunSubjects, rerunsWholeLane, Scope, subjectOf, summary, mainRerunFailure } from "./verdict";
@@ -559,9 +559,10 @@ function driven(top: string, asked: Asked, choice: Choice): number {
 		let tiersKept: string[] | null = null;
 		let testsHead = "";
 		let suiteSkip = "";
+		const ram = env.get("GATE_TEST_RAM") != "" ? env.get("GATE_TEST_RAM") : `${home}/.metascript/gate-test-ram`;
 		const laneRun = (only: string): LaneRun => ({
 			subject: cand, limitSecs: laneLimit, par: slots, guardShards: setting("GATE_GUARD_SHARDS", slots), hcrShards: setting("GATE_HCR_SHARDS", slots),
-			testShards: setting("GATE_TEST_SHARDS", 3), raiser: choice.raiser, only, release: asked.release, solanaReplays: solanaWantsReplays(asked.release, solanaPaths),
+			testShards: setting("GATE_TEST_SHARDS", 3), raiser: choice.raiser, only, release: asked.release, solanaReplays: solanaWantsReplays(asked.release, solanaPaths), solanaJobs: solanaJobs(testRoomKb(ram)),
 			hcrIcOracle: hcrWantsIcOracle(asked.release, hcrPaths), suiteSkip,
 			fmtRoots: fmtRoots(choice.land, asked.paths, (path: string): boolean => isFile(`${top}/${path}`)), joined: joinedTiers(tiersKept ?? []),
 		});
@@ -692,7 +693,6 @@ function driven(top: string, asked: Asked, choice: Choice): number {
 			}
 		}
 		const testJob = (part: Part): Job => graphJob(`part ${part.file}`, part.node, part.node, "");
-		const ram = env.get("GATE_TEST_RAM") != "" ? env.get("GATE_TEST_RAM") : `${home}/.metascript/gate-test-ram`;
 		const tickets = new Map<string, string>();
 		for (const part of parts) jobs.push(testJob(part));
 		const partOf = (name: string): Part | null => parts.find((part: Part): boolean => `part ${part.file}` == name) ?? null;
