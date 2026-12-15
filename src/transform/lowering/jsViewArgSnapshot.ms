@@ -3,7 +3,7 @@ import { forEachChild } from "../../ast/visitor";
 import { isRoutineNode } from "../../ast/shape";
 import { routineBody } from "../../checker/effects";
 import { isReadonlyView, skipModifier, withoutReadonlyView } from "../../checker/types";
-import { WriteEffects, WriteSummaries, LocalDefs, borrowedArgsToCopy, refuseKeptWritableViews, callerDefsOf, formalOfCall, noteUnitDecls, viewArgOf, viewSources } from "../../analyzer/writeEffects";
+import { WriteEffects, WriteSummaries, LocalDefs, borrowedArgsToCopy, assertKeptWritableViewsRefused, callerDefsOf, formalOfCall, noteUnitDecls, viewArgOf, viewSources } from "../../analyzer/writeEffects";
 import { RcInfo, classifyCleanupOnly } from "../../analyzer/classify";
 import { TransformHead } from "../index";
 import { makeCall, runtimeRef } from "../util";
@@ -57,7 +57,7 @@ function snapshotScope(w: WriteEffects, root: Node): void {
 		if (!args.some((a: Node | null, at: number): boolean => isSpanArg(a) || isWholeView(n, at as int32, a))) return;
 		if (defs == null) defs = callerDefsOf(w, root);
 		const flags = borrowedArgsToCopy(w, n, defs);
-		refuseKeptWritableViews(w, n, flags, defs);
+		assertKeptWritableViewsRefused(w, n, flags, defs);
 		for (let i = 0; i < args.length; i += 1) {
 			const whole = isWholeReadonlyView(n, i as int32, args[i]);
 			if (!flags[i] || !(whole || (isReadonlySpanArg(n, i as int32, args[i]) && viewSources(w, args[i], defs).length > 0))) continue;

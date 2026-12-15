@@ -44,7 +44,7 @@ import { calledRoutineType, isViewCall, returnsView, runsVisibleBody } from "../
 import { canFormAcycle, holderInGraphOf } from "../transform/cycles";
 import { ctorKeepsParam, ctorParamsKnown } from "../checker/ctorSunkParams";
 import { cloneNodeKeepSem } from "../monomorphize/clone";
-import { APPEND_SLOT, mayWrite, LocalDefs, holderType, borrowedArgsToCopy, refuseKeptWritableViews, viewArgOf, addressedHoldersToKeep, addressedHolderSite, argsByAddress, borrowedReferenceRead, calleeToCopy, viewSources, spanLocalDefinition, borrowedReceiverToCopy, unownedReceiverToCopy, storageBelowCall, readsUnownedEdge, deathSeenBeforeScopeEnd, callerDefsOf, cloneForCall, createRoutineDecls, createWriteSummaries, enterRoutineLending, leaveRoutineLending } from "./writeEffects";
+import { APPEND_SLOT, mayWrite, LocalDefs, holderType, borrowedArgsToCopy, assertKeptWritableViewsRefused, viewArgOf, addressedHoldersToKeep, addressedHolderSite, argsByAddress, borrowedReferenceRead, calleeToCopy, viewSources, spanLocalDefinition, borrowedReceiverToCopy, unownedReceiverToCopy, storageBelowCall, readsUnownedEdge, deathSeenBeforeScopeEnd, callerDefsOf, cloneForCall, createRoutineDecls, createWriteSummaries, enterRoutineLending, leaveRoutineLending } from "./writeEffects";
 import { cstringSource } from "../transform/native/cstringConvLower";
 import { liftedOpMayRaise, liftedOpsMayRaise } from "../checker/raises";
 import { cloneIfPure, cloneTargetIfPure } from "../transform/place";
@@ -532,7 +532,7 @@ function processCall(node: Node, dctx: DrcContext, mode: DrcMode): Node {
 	const lent = cloneForCall(dctx.writes, node, dctx.callerDefs);
 	const keepAlive = borrowedArgsToCopy(dctx.writes, node, dctx.callerDefs);
 	const byAddress = dctx.ctx.raiserBackend ? argsByAddress(node) : [];
-	refuseKeptWritableViews(dctx.writes, node, keepAlive, dctx.callerDefs);
+	assertKeptWritableViewsRefused(dctx.writes, node, keepAlive, dctx.callerDefs);
 	const keepHolder = addressedHoldersToKeep(dctx.writes, node, dctx.callerDefs);
 	const marks: Node[] = [];
 	const outerViews = viewsOfCall;
@@ -1214,7 +1214,7 @@ function processNew(node: Node, dctx: DrcContext, mode: DrcMode): Node {
 	const marks: Node[] = [];
 	const ctor = isCtorRoutine(node.resolvedSym) ? node.resolvedSym : null;
 	const keepAlive = ctor != null ? borrowedArgsToCopy(dctx.writes, node, dctx.callerDefs) : null;
-	if (keepAlive != null) refuseKeptWritableViews(dctx.writes, node, keepAlive, dctx.callerDefs);
+	if (keepAlive != null) assertKeptWritableViewsRefused(dctx.writes, node, keepAlive, dctx.callerDefs);
 	const outerHandOver = dctx.handOverInto;
 	const built = ctor != null && !makesAnActor(node) ? node.nodeType : null;
 	for (let i = 0; i < nd.newArguments.length; i += 1) {

@@ -4307,15 +4307,16 @@ function reloadHidesCallee(w: WriteEffects, call: Node, defs: LocalDefs | null):
 	return w.tables.reloadableUnits.length > 0 && callWriteParts(w, call, defs, true).some((p: WriteSummary): boolean => p.unknown);
 }
 
-// NIM-REF CK-140, applied to the unnamed view: a kept source would take the callee's stores in place of the array.
-export function refuseKeptWritableViews(w: WriteEffects, call: Node, keep: boolean[], defs: LocalDefs | null): void {
+// The checker refuses a writable view argument whose source the call may move (NIM-REF CK-140, applied to the
+// unnamed view); a source kept here is one it passed, and the callee's stores would land in the copy.
+export function assertKeptWritableViewsRefused(w: WriteEffects, call: Node, keep: boolean[], defs: LocalDefs | null): void {
 	if (w.checker == null) return;
 	const args = call.kind == NodeKind.NewExpr ? (call.data as NewExprData).newArguments : (call.data as CallExprData).arguments;
 	const callee = call.resolvedSym != null ? `'${call.resolvedSym.name}'` : "the callee";
 	for (let i = 0; i < args.length && i < keep.length; i += 1) {
 		if (!keep[i] || writableViewUse(w, call, i as int32, args[i], defs) != WritableViewUse.WrittenIntoCopy || reloadHidesCallee(w, call, defs)) continue;
 		const held = viewSources(w, viewArgOf(call, i as int32, args[i]), defs);
-		addOnce(w.checker, `cannot pass '${pathText(held[0])}' as a writable Span to ${callee}: ${callee} may resize or replace the array it views another way, which would lose the writes made through it — take the array by 'ref', or declare the parameter Readonly<Span> if ${callee} only reads it`, args[i]);
+		addOnce(w.checker, `internal: the checker let '${pathText(held[0])}' be lent to ${callee} as a writable Span, but this call keeps a copy of the array it views, so the writes made through it would be lost — take the array by 'ref', or declare the parameter Readonly<Span> if ${callee} only reads it`, args[i]);
 	}
 }
 
