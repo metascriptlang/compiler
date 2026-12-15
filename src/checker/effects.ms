@@ -128,7 +128,7 @@ function reachedResult(fx: EffectWalk, value: Node): EffectCause | null {
 const UNFOLLOWED = "a value the checker cannot follow";
 const TASK_DROP_HOOKS: readonly string[] = ["onDestroy", "onCopy", "onClone"];
 const NO_THROW_HOOKS: readonly string[] = ["onDestroy", "onTrace"];
-const BUILTINS_WRITING_NOTHING: readonly BuiltinKind[] = [BuiltinKind.PtrBits, BuiltinKind.Float64Bits, BuiltinKind.Float64FromBits, BuiltinKind.HiXorLo, BuiltinKind.MapFatal, BuiltinKind.LoadLE64, BuiltinKind.LoadLE32, BuiltinKind.AsBytes, BuiltinKind.ResultOk, BuiltinKind.ResultErr, BuiltinKind.Swap];
+const BUILTINS_WRITING_NOTHING: readonly BuiltinKind[] = [BuiltinKind.PtrBits, BuiltinKind.Float64Bits, BuiltinKind.Float64FromBits, BuiltinKind.HiXorLo, BuiltinKind.MapFatal, BuiltinKind.LoadLE64, BuiltinKind.LoadLE32, BuiltinKind.AsBytes, BuiltinKind.ResultOk, BuiltinKind.ResultErr, BuiltinKind.Swap, BuiltinKind.PromiseResolve];
 
 function tableFor(fx: EffectWalk, e: Effect): EffectTable {
 	return match (e) {
