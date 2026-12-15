@@ -3,8 +3,6 @@ set -u
 cd "$(dirname "$0")/.." || exit 1
 Q=${MSC_LAND_QUEUE:-$HOME/metascript/.wt/queue}
 WT_TOOL=${MSC_WT_TOOL:-$HOME/nerdtools/claude/tools/wt.sh}
-IDLE=${MSC_LAND_QUEUE_IDLE:-600}
-POLL=${MSC_LAND_QUEUE_POLL:-20}
 TRIES=${MSC_LAND_QUEUE_TRIES:-3}
 export GATE_PAR=${GATE_PAR:-3} MSCORPUS_BUILD_JOBS=${MSCORPUS_BUILD_JOBS:-8}
 LOCK=$Q/runner.lock
@@ -119,25 +117,16 @@ claim || exit 0
 trap 'release; log "runner down"' EXIT
 log "runner up (pid $$)"
 recover_stranded
-idle_since=0
 while :; do
   owns || { trap - EXIT; log "lock lost to another runner, exiting"; exit 0; }
   item=$(next_item)
   if [ -n "$item" ]; then
-    idle_since=0
     run_item "$item"
     continue
   fi
-  [ "$idle_since" -ne 0 ] || idle_since=$(date +%s)
-  if [ $(( $(date +%s) - idle_since )) -ge "$IDLE" ]; then
-    release
-    if [ -n "$(next_item)" ] && claim; then
-      idle_since=0
-      continue
-    fi
-    trap - EXIT
-    log "queue empty ${IDLE}s, runner down"
-    exit 0
-  fi
-  sleep "$POLL"
+  release
+  if [ -n "$(next_item)" ] && claim; then continue; fi
+  trap - EXIT
+  log "queue empty, runner down"
+  exit 0
 done

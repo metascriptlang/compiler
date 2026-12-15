@@ -42,7 +42,7 @@ setup() {
   stop_runner
   rm -rf "$T/ws" "$T/ctl" "$T/fakebin" "$T/decoy" "$T/decoy-wt"; mkdir -p "$T/ws/.wt" "$T/ctl" "$T/fakebin"
   export MSC_LAND_MAC=1 MSC_LAND_GATE=tools/fakeGate.sh LQ_TEST=$T/ctl MSC_LAND_QUEUE=$T/ws/queue MSC_WT_TOOL=$WT MSC_REMOTE_VERDICTS=$T/ws/verdicts
-  export MSC_LAND_QUEUE_IDLE=${IDLE:-2} MSC_LAND_QUEUE_POLL=1 MSC_LAND_QUEUE_WAIT_POLL=1
+  export MSC_LAND_QUEUE_WAIT_POLL=1
   unset MSC_WT_ROOT WT_CARD_ROOT WT_WORKTREE_ROOT WT_BASE CLAUDE_PROJECT_DIR GATE_PAR MSCORPUS_BUILD_JOBS
   R=$T/ws/repo
   git init -q -b main "$R"
@@ -97,7 +97,7 @@ check "S1 wait rc 0" '[ "$rc" = 0 ]'
 check "S1 a.txt on main" 'onmain a.txt'
 check "S1 .done written" '[ -e "$MSC_LAND_QUEUE/a.done" ]'
 check "S1 main checkout file synced" '[ -e "$R/a.txt" ]'
-check "S1 runner exits when idle" 'runner_down 20'
+check "S1 runner exits once the queue is empty" 'runner_down 20'
 check "S1 gate runs at the bounded width when the caller set none" 'grep -q "^wt/a .* par=3 jobs=8$" "$T/ctl/gates.log"'
 
 echo "== S2 two queued lands: the second is gated on a tree that contains the first"
@@ -184,15 +184,14 @@ bash "$R/tools/landQueue.sh"; second=$?
 check "S9 second runner exits 0 immediately" '[ "$second" = 0 ] && [ "$(grep -c "runner up" "$MSC_LAND_QUEUE/runner.log")" = 1 ]'
 touch "$LQ_TEST/release"; waitfor k >/dev/null
 
-echo "== S10 enqueue right as the runner goes idle: nothing stranded"
-setup; IDLE=1; export MSC_LAND_QUEUE_IDLE=1
+echo "== S10 enqueue right as the runner exits on an empty queue: nothing stranded"
+setup
 stranded=0
 for n in 1 2 3 4 5 6; do
-  mkwt "e$n"; sleep 1.$((n * 15 % 10)); enqueue "e$n"
+  mkwt "e$n"; enqueue "e$n"
   r=$(waitfor "e$n" 30); [ "$r" = 0 ] || stranded=$((stranded + 1))
 done
-check "S10 six lands across idle exits, none stranded" '[ "$stranded" = 0 ]'
-unset IDLE; export MSC_LAND_QUEUE_IDLE=2
+check "S10 six lands across runner exits, none stranded" '[ "$stranded" = 0 ]'
 
 echo "== S11 --wait on a name that was never queued fails loud"
 setup; mkwt n
@@ -259,13 +258,13 @@ rv=$(waitfor v 60)
 check "S17 v landed" '[ "$ea" = 0 ] && [ "$rv" = 0 ] && onmain v.txt'
 
 echo "== S18 a runner started without MSC_WT_ROOT beside a stray .wt in the main checkout still finds the queued worktree"
-IDLE=30; setup; mkwt x
-mkdir -p "$R/.wt"
+setup; mkwt x
+mkdir -p "$R/.wt" "$MSC_LAND_QUEUE"
+printf 'name=x\nworktree=%s\n' "$T/ws/.wt/wt-x" >"$MSC_LAND_QUEUE/1-1.item"
 (cd "$T/ws" && env -u MSC_WT_ROOT nohup bash "$R/tools/landQueue.sh" >/dev/null 2>&1 &)
-for i in $(seq 1 40); do [ -d "$MSC_LAND_QUEUE/runner.lock" ] && break; sleep 0.25; done
-(export MSC_WT_ROOT=$T/ws/.wt; enqueue x; waitfor x 60 >"$T/ctl/rx")
+for i in $(seq 1 40); do [ -d "$MSC_LAND_QUEUE/runner.lock" ] || [ -e "$MSC_LAND_QUEUE/x.done" ] && break; sleep 0.25; done
+(export MSC_WT_ROOT=$T/ws/.wt; waitfor x 60 >"$T/ctl/rx")
 check "S18 x landed" '[ "$(cat "$T/ctl/rx")" = 0 ] && onmain x.txt'
-unset IDLE; export MSC_LAND_QUEUE_IDLE=2
 
 echo "== S19 --wait by name answers while the worktree's HEAD is detached, as during a rebase"
 setup; mkwt z
