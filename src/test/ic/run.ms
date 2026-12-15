@@ -38,7 +38,7 @@ env.set("MSC_NO_GLOBAL_CACHE", "1");
 const CASES = `${ROOT}/src/test/ic/cases`;
 const TMP = `${ROOT}/out/ic`;
 // One store for the std unit and the std objects, private to this run: a build that starts from nothing of the case under test still starts from std checked once.
-const SHARED_STORE = `${TMP}/sharedStore`;
+const SHARED_STORE = env.get("IC_SLICE") == "" ? `${TMP}/sharedStore` : `${TMP}/sharedStore-${env.get("IC_SLICE").replace("/", "of")}`;
 
 function sharedStoreOn(): void {
 	env.delete("MSC_NO_GLOBAL_CACHE");
