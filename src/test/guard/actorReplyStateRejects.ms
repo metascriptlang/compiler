@@ -7,7 +7,9 @@
 //   array field, a local alias of a field, a fallback between two of its fields, a fresh local the
 //   actor also stored, replied with or without `move` and whole or by a field, a field of a moved-in
 //   parameter the actor stored (measured 2026-12-14 on msc 122b98c85300: the moves compiled), a field
-//   moved out while another field still holds the same object, and a
+//   moved out while another field still holds the same object, a field of a fresh local moved out
+//   while a sibling field of that local still holds it (2026-12-15: it compiled and the caller's
+//   free stopped on an M1 owner violation), and a
 //   generic method whose replies no per-type check reaches. The caller
 //   would then write what the actor reads, from another thread.
 //
@@ -30,11 +32,12 @@
 // GUARD-CHECK-FAIL the reply of 'storedPart' may cross to the caller while the actor still reaches it — 'n.next' is not the sole owner — it is assigned to 'this.last'
 // GUARD-CHECK-FAIL the reply of 'keptParam' may cross to the caller while the actor still reaches it — 'x.next' is not the sole owner — it is assigned to 'this.last'
 // GUARD-CHECK-FAIL the reply of 'keptParamPart' may cross to the caller while the actor still reaches it — 'x.next' is not the sole owner — it is assigned to 'this.last'
+// GUARD-CHECK-FAIL the reply of 'siblingKept' may cross to the caller while the actor still reaches it — 'n.next' is not the sole owner — the value assigned into 'n.prev'
 // GUARD-CHECK-FAIL actor method 'echo' is generic, so the reply of each instance cannot be checked before it crosses to the caller
 
 import { stop, ExitReason } from "std/actor";
 
-class Node { hits: int32 = 0; next: Node | null = null; }
+class Node { hits: int32 = 0; next: Node | null = null; prev: Node | null = null; }
 struct Holder { n: Node; tag: int32; }
 struct Reply { tag: int32; body: Node | null; }
 
@@ -95,6 +98,12 @@ actor Scene {
 	keptParamPart(x: Node): Reply {
 		this.last = x.next;
 		return { tag: 1, body: move x.next }; // GUARD-REFUSED
+	}
+	siblingKept(): Reply {
+		const n = new Node();
+		n.next = new Node();
+		n.prev = n.next;
+		return { tag: 1, body: move n.next }; // GUARD-REFUSED
 	}
 	taken(): Node | null {
 		this.top = this.last!;

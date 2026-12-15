@@ -12,7 +12,8 @@
 //   whole value pass as isolated; and a field of an actor's `this` moved to another actor while a
 //   second field held the same object (measured 2026-12-14 on msc 669ce7a5fd82: it compiled); and a
 //   local moved into a value built for the actor while another local still held it (2026-12-14 on
-//   msc 122b98c85300: it compiled).
+//   msc 122b98c85300: it compiled); and a field of a local moved while a sibling field of that local
+//   still held it, which a walk that let an owner alias its own fields accepted (2026-12-15).
 //
 // RED MEANS: one of the shapes below compiles again.
 //
@@ -23,6 +24,7 @@
 // GUARD-CHECK-FAIL cannot move 'r.value': it is not the sole owner — a call with side effects may keep an alias of it
 // GUARD-CHECK-FAIL cannot move 'this.held': it is reached through 'this'
 // GUARD-CHECK-FAIL cannot move 'a': it is not the sole owner — it is bound to 'k'
+// GUARD-CHECK-FAIL cannot move 'a.other': it is not the sole owner — the value assigned into 'a.alias'
 
 struct Read { data: Buffer; }
 
@@ -113,6 +115,20 @@ function nestedMoveOfAnAlias(sink: Readonly<WrapSink>): void {
 	console.log(k.length);
 }
 
+class Cell { other: Cell | null = null; alias: Cell | null = null; n: int32 = 1; }
+
+actor CellSink {
+	take(c: Cell | null): void { console.log(`cell ${c == null ? 0 : c.n}`); }
+}
+
+function fieldAliasedBySibling(sink: Readonly<CellSink>): void {
+	const a = new Cell();
+	a.other = new Cell();
+	a.alias = a.other;
+	sink.take(move a.other); // GUARD-REFUSED
+	console.log(a.alias!.n);
+}
+
 const s = new Sink();
 fieldOfAShared(s);
 fieldStoredTwice(s);
@@ -121,3 +137,4 @@ destructuredFromALiveLocal(s);
 resultOfAShared(new Keeper());
 callSharingABufferBesideAnActor(new Holder(), { peer: s, data: Buffer.alloc(3) });
 nestedMoveOfAnAlias(new WrapSink());
+fieldAliasedBySibling(new CellSink());

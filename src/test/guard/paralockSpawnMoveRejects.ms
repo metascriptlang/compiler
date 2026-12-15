@@ -18,7 +18,9 @@
 //   built clean and the parent read the thunk's write through `a` (v=7 a=7);
 //   and every `move` counted as a fresh value, so `let c = move this.held`
 //   built clean while `this.alias` held the same object (measured 2026-12-14
-//   on msc 669ce7a5fd82: the inbox repro's actor and task wrote one Session).
+//   on msc 669ce7a5fd82: the inbox repro's actor and task wrote one Session);
+//   and a sibling field of the moved part's root still holding it, which a walk
+//   that let an owner alias its own fields accepted (2026-12-15: TSan race).
 //
 // RED MEANS: one of the diagnostics stopped firing.
 //
@@ -40,6 +42,7 @@
 // GUARD-CHECK-FAIL the argument passed into 'bag.items.push'
 // GUARD-CHECK-FAIL cannot move 'this.held': it is reached through 'this'
 // GUARD-CHECK-FAIL cannot move 'h.cur': it is not the sole owner — it is bound to 'keep'
+// GUARD-CHECK-FAIL cannot move 't.one': it is not the sole owner — the value assigned into 't.two'
 
 interface Counter { n: int32; }
 interface Box { c: Counter; }
@@ -263,4 +266,15 @@ function holderFieldAliased(): int32 {
 	let c = move h.cur;
 	const f = spawn(() => { c!.n = 1; return c!.n; }, { move: [c] }); // GUARD-REFUSED
 	return await f + keep!.n;
+}
+
+// 21 — a field of a local moved while a sibling field of that local still holds it.
+interface Twin { one: Counter | null; two: Counter | null; }
+
+function siblingFieldAliased(): int32 {
+	const t: Twin = { one: { n: 0 }, two: null };
+	t.two = t.one;
+	let c = move t.one;
+	const f = spawn(() => { c!.n = 1; return c!.n; }, { move: [c] }); // GUARD-REFUSED
+	return await f + t.two!.n;
 }
