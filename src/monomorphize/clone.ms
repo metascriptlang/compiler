@@ -1,7 +1,7 @@
 // Monomorphization clone/substitute utilities for the checker's on-demand
 // instantiation path (src/checker/instantiate.ms).
 
-import { Node, NodeKind, NodeFlag, makeLocRange, createNodeAt, SourceLocation, Symbol, SymbolKind, Type, TypeKind } from "../ast/node";
+import { Node, NodeKind, NodeFlag, makeLocRange, createNodeAt, Symbol, SymbolKind, Type, TypeKind } from "../ast/node";
 import { isResult, getResultOkType, getResultErrType, refSubstInner, refWrapperName, emptyType } from "../checker/types";
 import { FieldXform, rebuildNodeData, pkSamples, pkDumpNode } from "../ast/fieldspec";
 import { isFrameValue } from "../checker/symbol";
@@ -18,28 +18,39 @@ export enum CloneMode {
 	Keep,
 }
 
-// Module-level mode: set by the public entry points (monoCloneNode, cloneNodeForCheck),
-// read by copyNodeMeta deep inside the recursive traversal. Single-threaded + non-reentrant
-// clone assumption — each public call save/restores.
-let currentCloneMode: CloneMode = CloneMode.Mono;
-let keptClones: Map<Node, Node> | null = null;
+class CloneXform extends FieldXform {
+	mode: CloneMode;
+	kept: Map<Node, Node> | null;
+
+	constructor(mode: CloneMode, kept: Map<Node, Node> | null) {
+		super();
+		this.mode = mode;
+		this.kept = kept;
+	}
+
+	node(n: Node | null): Node | null { return n != null ? cloneNodeImpl(n, this) : null; }
+
+	nodes(arr: Node[] | null): Node[] {
+		const out: Node[] = [];
+		if (arr != null) { for (const x of arr) { out.push(x != null ? cloneNodeImpl(x, this) : null as unknown as Node); } }
+		return out;
+	}
+
+	nodesNested(arrs: Node[][] | null): Node[][] {
+		const out: Node[][] = [];
+		if (arrs != null) { for (const row of arrs) { const r: Node[] = []; if (row != null) { for (const x of row) { r.push(x != null ? cloneNodeImpl(x, this) : null as unknown as Node); } } out.push(r); } }
+		return out;
+	}
+}
 
 // ===== Public Entry Points =====
 
 export function monoCloneNode(node: Node): Node {
-	const saved = currentCloneMode;
-	currentCloneMode = CloneMode.Mono;
-	const result = cloneNodeImpl(node);
-	currentCloneMode = saved;
-	return result;
+	return cloneNodeImpl(node, new CloneXform(CloneMode.Mono, null));
 }
 
 export function cloneNodeForCheck(node: Node): Node {
-	const saved = currentCloneMode;
-	currentCloneMode = CloneMode.Check;
-	const result = cloneNodeImpl(node);
-	currentCloneMode = saved;
-	return result;
+	return cloneNodeImpl(node, new CloneXform(CloneMode.Check, null));
 }
 
 export function cloneNodeKeepSem(node: Node): Node {
@@ -47,14 +58,7 @@ export function cloneNodeKeepSem(node: Node): Node {
 }
 
 export function cloneNodeKeepSemInto(node: Node, clones: Map<Node, Node>): Node {
-	const saved = currentCloneMode;
-	const savedClones = keptClones;
-	currentCloneMode = CloneMode.Keep;
-	keptClones = clones;
-	const result = cloneNodeImpl(node);
-	currentCloneMode = saved;
-	keptClones = savedClones;
-	return result;
+	return cloneNodeImpl(node, new CloneXform(CloneMode.Keep, clones));
 }
 
 // ===== Clone — deep AST copy =====
@@ -81,7 +85,7 @@ export function bindsSignatureTypes(node: Node): boolean {
 	return false;
 }
 
-// Copy node-level metadata from source to clone. Behavior depends on currentCloneMode.
+// Copy node-level metadata from source to clone. Behavior depends on the clone's mode.
 //
 // Shared (both modes):
 //   - Clears NodeFlag.Sem so post-clone re-check actually runs
@@ -110,10 +114,10 @@ export function bindsSignatureTypes(node: Node): boolean {
 // The mode distinction ensures that dbTypeCheck can safely mutate the clone without
 // poisoning dbParse's cached immutable tree, while still giving the checker the
 // positioned type AST it needs for LSP hover/goto.
-function copyNodeMeta(src: Node, dst: Node): void {
+function copyNodeMeta(src: Node, dst: Node, x: CloneXform): void {
 	dst.genericDefaults = src.genericDefaults;
 	dst.inlineFrame = src.inlineFrame;
-	if (currentCloneMode == CloneMode.Keep) {
+	if (x.mode == CloneMode.Keep) {
 		dst.flags = src.flags;
 		dst.variantSlot = src.variantSlot;
 		dst.nodeType = src.nodeType;
@@ -133,7 +137,7 @@ function copyNodeMeta(src: Node, dst: Node): void {
 	// concrete instantiations. On-demand instantiation (callInstantiateGeneric)
 	// at checkExprPass.ms only fires during the re-check. This unlocks that.
 	dst.flags = src.flags.excl(NodeFlag.Sem);
-	if (currentCloneMode == CloneMode.Mono) {
+	if (x.mode == CloneMode.Mono) {
 		dst.nodeType = src.nodeType;
 		// Preserve explicit generic type args so they survive monomorphize cloning.
 		// Without this, `new HashMap<K, V>()` inside a cloned generic wrapper would
@@ -164,9 +168,9 @@ function copyNodeMeta(src: Node, dst: Node): void {
 					defaults.push(null);
 					continue;
 				}
-				const cloned = cloneNodeImpl(annotation);
+				const cloned = cloneNodeImpl(annotation, x);
 				cloned.typeExpr = annotation.typeExpr != null
-					? cloneNodeImpl(annotation.typeExpr) : null;
+					? cloneNodeImpl(annotation.typeExpr, x) : null;
 				defaults.push(cloned);
 			}
 			dst.genericDefaults = defaults;
@@ -188,49 +192,14 @@ function copyNodeMeta(src: Node, dst: Node): void {
 	}
 }
 
-const cloneXform: FieldXform = {
-	node: (n: Node | null): Node | null => { return n != null ? cloneNodeImpl(n) : null; },
-	nodes: (a: Node[] | null): Node[] => {
-		const out: Node[] = [];
-		if (a != null) { for (const x of a) { out.push(x != null ? cloneNodeImpl(x) : null as unknown as Node); } }
-		return out;
-	},
-	nodesNested: (a: Node[][] | null): Node[][] => {
-		const out: Node[][] = [];
-		if (a != null) { for (const row of a) { const r: Node[] = []; if (row != null) { for (const x of row) { r.push(x != null ? cloneNodeImpl(x) : null as unknown as Node); } } out.push(r); } }
-		return out;
-	},
-	typ: (t: Type | null): Type | null => { return t; },
-	str: (s: string): string => { return s; },
-	strArr: (a: string[] | null): string[] => {
-		const out: string[] = [];
-		if (a != null) { for (const s of a) { out.push(s); } }
-		return out;
-	},
-	integer: (v: int64): int64 => { return v; },
-	float: (v: float64): float64 => { return v; },
-	bool: (b: boolean): boolean => { return b; },
-	loc: (l: SourceLocation | null): SourceLocation | null => { return l; },
-	locs: (l: SourceLocation[] | null): SourceLocation[] => {
-		const out: SourceLocation[] = [];
-		if (l != null) { for (const x of l) { out.push(x); } }
-		return out;
-	},
-	floats: (a: number[] | null): number[] => {
-		const out: number[] = [];
-		if (a != null) { for (const v of a) { out.push(v); } }
-		return out;
-	},
-};
-
-function cloneNodeImpl(node: Node | null): Node {
+function cloneNodeImpl(node: Node | null, x: CloneXform): Node {
 	if (node == null) return null as unknown as Node;
-	const seen = keptClones != null ? keptClones.get(node) : null;
+	const seen = x.kept != null ? x.kept.get(node) : null;
 	if (seen != null) return seen;
 	const loc = node.location;
-	const dst = createNodeAt(node.kind, rebuildNodeData(node, cloneXform), makeLocRange(loc.line, loc.column, loc.endLine, loc.endColumn));
-	copyNodeMeta(node, dst);
-	if (keptClones != null) keptClones.set(node, dst);
+	const dst = createNodeAt(node.kind, rebuildNodeData(node, x), makeLocRange(loc.line, loc.column, loc.endLine, loc.endColumn));
+	copyNodeMeta(node, dst, x);
+	if (x.kept != null) x.kept.set(node, dst);
 	return dst;
 }
 

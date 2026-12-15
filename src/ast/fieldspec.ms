@@ -12,8 +12,8 @@
 //     transformed value. rebuildNodeData constructs a fresh NodeData per kind
 //     through it (deep clone is one xform among possible ones).
 //
-// MS has no method dispatch, so sinks/xforms are function-typed fields (the
-// callbacks.ms pattern); calling V.node("left", x) loads the field and calls.
+// A sink is a record of function-typed fields: V.node("left", x) loads the field and calls.
+// An xform is a class a consumer extends, so the state of one rebuild is its own fields.
 
 import { Node, NodeKind, NodeFlag, NodeData, SourceLocation, Type, Symbol, DeclKind, ExternKind, makeLoc, createNodeAt,
 	NumberLiteralData, StringLiteralData, BooleanLiteralData, RegexLiteralData, BigIntLiteralData,
@@ -80,32 +80,19 @@ export interface FieldSink {
 // Field order MUST match nodeFields — the clone roundtrip test compares
 // dumps built from the same samples against both.
 
-export type XfNodeFn = (n: Node | null) => Node | null;
-export type XfNodeArrFn = (arr: Node[] | null) => Node[];
-export type XfNestedFn = (arrs: Node[][] | null) => Node[][];
-export type XfTypeFn = (t: Type | null) => Type | null;
-export type XfStrFn = (s: string) => string;
-export type XfStrArrFn = (arr: string[] | null) => string[];
-export type XfIntFn = (v: int64) => int64;
-export type XfFloatFn = (v: float64) => float64;
-export type XfBoolFn = (b: boolean) => boolean;
-export type XfLocFn = (l: SourceLocation | null) => SourceLocation | null;
-export type XfLocsFn = (l: SourceLocation[] | null) => SourceLocation[];
-export type XfFloatsFn = (a: number[] | null) => number[];
-
-export interface FieldXform {
-	node: XfNodeFn;
-	nodes: XfNodeArrFn;
-	nodesNested: XfNestedFn;
-	typ: XfTypeFn;
-	str: XfStrFn;
-	strArr: XfStrArrFn;
-	integer: XfIntFn;
-	float: XfFloatFn;
-	bool: XfBoolFn;
-	loc: XfLocFn;
-	locs: XfLocsFn;
-	floats: XfFloatsFn;
+export class FieldXform {
+	node(n: Node | null): Node | null { return n; }
+	nodes(arr: Node[] | null): Node[] { return arr == null ? [] : arr; }
+	nodesNested(arrs: Node[][] | null): Node[][] { return arrs == null ? [] : arrs; }
+	typ(t: Type | null): Type | null { return t; }
+	str(s: string): string { return s; }
+	strArr(arr: string[] | null): string[] { return arr == null ? [] : [...arr]; }
+	integer(v: int64): int64 { return v; }
+	float(v: float64): float64 { return v; }
+	bool(b: boolean): boolean { return b; }
+	loc(l: SourceLocation | null): SourceLocation | null { return l; }
+	locs(l: SourceLocation[] | null): SourceLocation[] { return l == null ? [] : [...l]; }
+	floats(a: number[] | null): number[] { return a == null ? [] : [...a]; }
 }
 
 function rebuildNumberLiteral(n: Node, X: FieldXform): NodeData { const d = n.data as NumberLiteralData; return { value: X.float(d.value), isFloat: X.bool(d.isFloat), intVal: X.integer(d.intVal), outOfRangeText: X.str(d.outOfRangeText), isBitPattern: X.bool(d.isBitPattern) } as NodeData; }
@@ -776,20 +763,7 @@ export function nodeKindName(kind: NodeKind): string {
 	};
 }
 
-const sameValues: FieldXform = {
-	node: (n: Node | null): Node | null => n,
-	nodes: (a: Node[] | null): Node[] => a == null ? [] : a,
-	nodesNested: (a: Node[][] | null): Node[][] => a == null ? [] : a,
-	typ: (t: Type | null): Type | null => t,
-	str: (s: string): string => s,
-	strArr: (a: string[] | null): string[] => a == null ? [] : a,
-	integer: (v: int64): int64 => v,
-	float: (v: float64): float64 => v,
-	bool: (b: boolean): boolean => b,
-	loc: (l: SourceLocation | null): SourceLocation | null => l,
-	locs: (l: SourceLocation[] | null): SourceLocation[] => l == null ? [] : l,
-	floats: (a: number[] | null): number[] => a == null ? [] : a,
-};
+const sameValues = new FieldXform();
 
 test "fieldspec: a rebuilt if statement keeps which arm shares its scope and whether it ends a loop test" {
 	const a = pkIdent("a");
