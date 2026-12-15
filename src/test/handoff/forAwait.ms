@@ -2,6 +2,7 @@
 
 import { hasError, strictErrorCount } from "./helpers";
 import { parseSource } from "../../parser/statements/validation";
+import { createDefineTable } from "../../compiler/defines";
 import { NodeKind, ProgramData, FunctionDeclData, BlockStmtData, ForOfStmtData } from "../../ast/node";
 import { compileToC, compileToJS } from "../helpers";
 
@@ -27,7 +28,7 @@ test "a for await over a value that is neither async nor iterable is refused whe
 }
 
 function loopsOf(source: string): ForOfStmtData[] {
-	const parsed = parseSource(source);
+	const parsed = parseSource(source, createDefineTable());
 	if (!parsed.ok) throw new Error("internal: the probe source does not parse: " + parsed.error);
 	const fn = (parsed.value.data as ProgramData).programStmts[0];
 	const body = (fn.data as FunctionDeclData).fnBody;
@@ -46,7 +47,7 @@ test "a for await loop says so in its own data, a plain for-of does not, a patte
 }
 
 test "for await takes a for-of loop" {
-	const parsed = parseSource("async function main(): Promise<void> {\nfor await (let i = 0; i < 2; i += 1) console.log(i);\n}");
+	const parsed = parseSource("async function main(): Promise<void> {\nfor await (let i = 0; i < 2; i += 1) console.log(i);\n}", createDefineTable());
 	assert !parsed.ok;
 	assert parsed.error.indexOf("'for await' takes a for-of loop") >= 0, parsed.error;
 }
