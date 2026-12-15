@@ -936,6 +936,8 @@ typedef struct msActorJob {
     bool dropAfterRun;
     bool envDone;                 /* processing only */
     bool completion;              /* settles a future made in a visit: runs even while a lend is busy (A4) */
+    bool orphaned;                /* the shell was freed while another thread held env */
+    void* orphanQueue;            /* the loop that holder releases env on */
     int64_t pid;
     int64_t timerId;
     msClosure cb;
@@ -960,6 +962,7 @@ typedef struct msActorJobs {
     msMpscQueue queue;
     msActorJob* live;
     msActorJob* running;
+    msActorJob* handedOff;        /* dropped while another thread held env, linked by liveNext */
     msActorJob** held;
     int32_t heldLen;
     int32_t heldCap;

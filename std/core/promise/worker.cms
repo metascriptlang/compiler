@@ -48,7 +48,8 @@ extern function msAwaitGroupFailSlot(group: Ptr<AwaitGroup>, slot: int32, error:
 extern function msCompletionQueuePushOwned(fut: Ptr<void>, isFail: boolean, error: Ptr<void> | null): void;
 extern function msCompletionQueuePushEnvRelease(env: Ptr<void>, ownerQueue: Ptr<void> | null): void;
 extern function msActorJobFire(job: Ptr<void>): void;
-extern function msActorJobEnvIdle(job: Ptr<void>): void;
+extern function msActorJobEnvIdle(job: Ptr<void>): boolean;
+extern function msActorJobLetGo(job: Ptr<void>): Ptr<void> | null;
 extern function msActorStepOut(): Ptr<ActorShell> | null;
 extern function msActorStepBack(a: Ptr<ActorShell> | null): void;
 extern function msPlaceEnter(origin: int32): int32;
@@ -141,7 +142,10 @@ export function msSpawnWorkerRun(ctx: Ptr<SpawnCtx>): void {
 	}
 	when (!bare && !wasm && !emcc) {
 		const job = ctx.envJob;
-		if (__builtin_expect(job != null, 0)) msActorJobEnvIdle(job!);
+		if (__builtin_expect(job != null, 0) && msActorJobEnvIdle(job!)) {
+			ctx.ownerQueue = msActorJobLetGo(job!);
+			ctx.envJob = null;
+		}
 	}
 	msSpawnWorkerSettle(ctx, result);
 }

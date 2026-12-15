@@ -6,14 +6,16 @@ when (!bare && !solana && !wasm && !emcc) {
 	extern struct msCellSeq { count: int32; }
 	extern struct msActor { roots: msCellSeq; }
 	extern struct msActorJob { timerId: int64; }
-	extern struct msFutureBase { completionQueue: Ptr<void> | null; }
+	extern struct msFutureBase { completionQueue: Ptr<void> | null; actorOwned: boolean; }
 	@threadLocal extern let msCurrentActor: Ptr<msActor> | null;
 
 	extern function msActorJobsEnsure(a: Ptr<msActor> | null): Ptr<msActorJobs>;
 	extern function msRootsLeaveActor(ref roots: msCellSeq): void;
 	extern function msRootsEnterActor(ref roots: msCellSeq): void;
 	extern function msFutureDrcDestroy(fut: Ptr<void>): void;
-	extern function msActorJobEnvIdle(r: Ptr<void> | null): void;
+	extern function msActorJobEnvIdle(r: Ptr<void> | null): boolean;
+	extern function msActorJobLetGo(r: Ptr<void> | null): Ptr<void> | null;
+	extern function msCompletionQueuePushReleaseBatch(futs: Ptr<Ptr<void> | null>, count: int32): void;
 	extern function msActorJobFire(r: Ptr<void> | null): void;
 	extern function fputs(text: cstring, stream: Ptr<void>): int32;
 	extern function abort(): never;
@@ -52,9 +54,16 @@ when (!bare && !solana && !wasm && !emcc) {
 
 	@exportName("msActorCompletionPost")
 	function completionPost(fut: Ptr<void>): void {
-		const r = (fut as Ptr<msFutureBase>).completionQueue;
-		msActorJobEnvIdle(r);
-		msActorJobFire(r);
+		const f = fut as Ptr<msFutureBase>;
+		const r = f.completionQueue;
+		if (!msActorJobEnvIdle(r)) {
+			msActorJobFire(r);
+			return;
+		}
+		f.completionQueue = msActorJobLetGo(r);
+		f.actorOwned = false;
+		let one: Ptr<void>[1] = [fut];
+		msCompletionQueuePushReleaseBatch(one as Ptr<Ptr<void> | null>, 1);
 	}
 
 	@exportName("msActorCompletionTimer")

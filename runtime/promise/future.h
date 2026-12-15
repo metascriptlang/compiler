@@ -72,7 +72,8 @@ MS_ACTOR_JOB_PATH msClosure msActorStamp(msClosure cb, void (*drop)(void*), void
 MS_ACTOR_JOB_PATH msClosure msActorStampCollector(msClosure cb, void (*drop)(void*), void* source);
 MS_ACTOR_JOB_PATH void* msActorStampTimer(msClosure cb, int64_t id, bool periodic);
 MS_ACTOR_JOB_PATH void* msActorStampEnvRelease(void* env);
-MS_ACTOR_JOB_PATH void msActorJobEnvIdle(void* job);
+MS_ACTOR_JOB_PATH bool msActorJobEnvIdle(void* job);
+MS_ACTOR_JOB_PATH void* msActorJobLetGo(void* job);
 MS_ACTOR_JOB_PATH void msActorJobFire(void* job);
 MS_ACTOR_JOB_PATH void* msActorStampCompletion(void* fut);
 MS_ACTOR_JOB_PATH void msActorCompletionPost(void* fut);

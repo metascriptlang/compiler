@@ -351,7 +351,7 @@ when (!wasm && !emcc) {
 	extern function msActorJobFire(job: Ptr<void> | null): void;
 	extern function msActorJobTick(job: Ptr<void> | null): void;
 	extern function msActorJobAbandon(job: Ptr<void> | null): void;
-	extern function msActorJobEnvIdle(job: Ptr<void> | null): void;
+	extern function msActorJobEnvIdle(job: Ptr<void> | null): boolean;
 	extern function msActorJobCancelMark(job: Ptr<void> | null): void;
 	extern function msActorCompletionTimer(fut: Ptr<void>, id: int64): void;
 	extern function msActorClearTimerJob(id: int64): void;

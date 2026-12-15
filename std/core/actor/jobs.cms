@@ -23,6 +23,8 @@ when (!bare && !solana && !wasm && !emcc) {
 		dropAfterRun: boolean;
 		envDone: boolean;
 		completion: boolean;
+		orphaned: boolean;
+		orphanQueue: Ptr<void> | null;
 		pid: int64;
 		timerId: int64;
 		cb: ClosureCell;
@@ -38,6 +40,7 @@ when (!bare && !solana && !wasm && !emcc) {
 		queue: msMpscQueue;
 		live: Ptr<msActorJob> | null;
 		running: Ptr<msActorJob> | null;
+		handedOff: Ptr<msActorJob> | null;
 		held: Ptr<Ptr<msActorJob>> | null;
 		heldLen: int32;
 		heldCap: int32;
@@ -123,6 +126,7 @@ when (!bare && !solana && !wasm && !emcc) {
 	extern function msMonoTimeMs(): int64;
 	extern function msTimerCancelId(id: int64): void;
 	extern function msAsyncCurrentChain(): Ptr<void>;
+	extern function msLoopCompletionQueue(): Ptr<void> | null;
 
 	@inline
 	function jobUnref(r: Ptr<msActorJob>): void {
@@ -150,7 +154,21 @@ when (!bare && !solana && !wasm && !emcc) {
 		if (next != null) next.livePrev = prev;
 		const drop = r.drop;
 		const env = r.cb.env;
-		if (drop != null && env != null && !atomic_load_bool(r.envBusy, acquire)) (drop as EnvFn)(env);
+		if (drop != null && env != null && atomic_load_bool(r.envBusy, acquire)) {
+			r.liveNext = j.handedOff;
+			j.handedOff = r;
+			return;
+		}
+		if (drop != null && env != null) (drop as EnvFn)(env);
+		jobUnref(r);
+	}
+
+	// Runs after the actor's roots are adopted by this thread, so this thread's loop owns what the job still holds.
+	@inline
+	function jobLetGoOnFree(r: Ptr<msActorJob>): void {
+		r.orphanQueue = msLoopCompletionQueue();
+		r.orphaned = true;
+		if (!atomic_exchange_bool(r.envBusy, false, acqRel)) (r.drop as EnvFn)(r.cb.env);
 		jobUnref(r);
 	}
 
@@ -379,6 +397,13 @@ when (!bare && !solana && !wasm && !emcc) {
 		const j = a.jobs;
 		if (j == null) return;
 		jobsDrain(j);
+		let r = j.handedOff;
+		while (r != null) {
+			const next = r.liveNext;
+			jobLetGoOnFree(r);
+			r = next;
+		}
+		j.handedOff = null;
 		msMpscDestroy(j.queue);
 		msMemFree(j.held == null ? null : j.held as Ptr<void>);
 		msMemFree(j.lent == null ? null : j.lent as Ptr<void>);
@@ -504,10 +529,19 @@ when (!bare && !solana && !wasm && !emcc) {
 		return ran + processed;
 	}
 
+	// True when the actor's shell was freed first: the caller then releases the env on msActorJobLetGo's loop.
 	@exportName("msActorJobEnvIdle")
-	function jobEnvIdle(raw: Ptr<void>): void {
+	function jobEnvIdle(raw: Ptr<void>): boolean {
 		const r = raw as Ptr<msActorJob>;
-		atomic_store_bool(r.envBusy, false, release);
+		return !atomic_exchange_bool(r.envBusy, false, acqRel) && r.orphaned;
+	}
+
+	@exportName("msActorJobLetGo")
+	function jobLetGo(raw: Ptr<void>): Ptr<void> | null {
+		const r = raw as Ptr<msActorJob>;
+		const queue = r.orphanQueue;
+		jobUnref(r);
+		return queue;
 	}
 
 	@exportName("msActorJobFire")
