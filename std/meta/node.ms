@@ -220,11 +220,11 @@ export enum SymbolFlag {
 	Global,        // module-level variable
 	ImportC,       // extern declaration (extern ... from)
 	CompileTime,  // @comptime
-	GcSafe,       // no GC-unsafe operations
+	ReachJudged, // a routine whose check judged its reach facts (StartsTask) and wrote them into its module's interface: a caller reads them, not its body
 	WasForwarded, // had forward decl, now has body
 	Static,      // static class member or static linkage
 	Sink,        // parameter takes ownership
-	Lent,        // parameter is a borrow (no RC)
+	StartsTask, // a judged routine that starts a spawn, itself or through a routine it calls
 	NoReturn,    // function never returns (exit, abort, infinite loop)
 	Async,      // async function (return type is Promise<T>)
 	ParamMutated,  // parameter is mutated inside function body (blocks const-ptr promotion)

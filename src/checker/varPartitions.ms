@@ -21,7 +21,7 @@ import { isMutatingArrayMethod } from "./paramMutationAnalysis";
 import { sameUpToDistinct } from "./checkExprPass";
 import { isSpawnCall } from "./freestanding";
 import { refuseBorrowingHandleEscapes, actorCallBorrows, isActorMessageCall, rootedInImmortalConst, isActorRef } from "./sendable";
-import { recordBodyRead } from "./bodyReads";
+import { recordBodyRead, recordFactRead } from "./bodyReads";
 
 export const MAX_TIME: int32 = 999999;
 
@@ -403,6 +403,8 @@ export function resetResizeSummaries(): void {
 	lentOpen = [];
 	lentStack = [];
 	lentCounter = 0;
+	forgetRoutineReach(LENDS_TO_TASK);
+	forgetRoutineReach(HOLDS_IN_FRAME);
 }
 
 export class ResizeSummariesState {
@@ -2735,28 +2737,34 @@ function resultReachOf(value: Node): EffectCause | null {
 interface CalledBody {
 	decl: Node;
 	what: string;
+	sym: Symbol | null;
 }
 
 function calledBodies(call: Node): CalledBody[] {
+	const out = calledRoutines(call);
+	for (const b of out) { if (b.sym != null) recordBodyRead(b.sym!.modulePath); }
+	return out;
+}
+
+// The routines a call runs, found from its declarations alone: a caller that reads one's body records it.
+function calledRoutines(call: Node): CalledBody[] {
 	const out: CalledBody[] = [];
 	const made = madeRoutine(peelConv((call.data as CallExprData).callee));
 	if (made != null) {
-		out.push({ decl: made, what: "calls '" + calleeName(call) + "'" });
+		out.push({ decl: made, what: "calls '" + calleeName(call) + "'", sym: null });
 		return out;
 	}
 	const sym = call.resolvedSym;
 	if (sym == null || (sym.symbolKind != SymbolKind.Function && sym.symbolKind != SymbolKind.Method) || hasFlag(sym, SymbolFlag.GeneratedOp)) return out;
 	const impl = calledRoutine(call) ?? sym;
 	if (impl.declNode != null && !hasFlag(impl, SymbolFlag.ImportC) && routineBody(impl.declNode) != null) {
-		recordBodyRead(impl.modulePath);
-		out.push({ decl: impl.declNode, what: "calls '" + calleeName(call) + "'" });
+		out.push({ decl: impl.declNode, what: "calls '" + calleeName(call) + "'", sym: impl });
 	}
 	const entry = dispatchEntryFor(reachContext!.dispatchRegistry, impl);
 	if (entry != null && !entry.overloaded) {
 		for (const o of dispatchOverridesFor(reachContext!.dispatchRegistry, entry.classSym, entry.methodName)) {
 			if (o.sym.declNode == null || routineBody(o.sym.declNode) == null) continue;
-			recordBodyRead(o.sym.modulePath);
-			out.push({ decl: o.sym.declNode, what: "calls '" + entry.methodName + "' as overridden in '" + o.classSym.name + "'" });
+			out.push({ decl: o.sym.declNode, what: "calls '" + entry.methodName + "' as overridden in '" + o.classSym.name + "'", sym: o.sym });
 		}
 	}
 	return out;
@@ -5000,6 +5008,8 @@ function receiverLentUse(method: Node, param: int32): LentUse | null {
 
 interface RoutineReach {
 	here: (n: Node) => boolean;
+	fact: SymbolFlag;
+	judged: boolean;
 	done: HashMap<Node, boolean>;
 	index: HashMap<Node, int32>;
 	low: HashMap<Node, int32>;
@@ -5008,21 +5018,81 @@ interface RoutineReach {
 	current: Node | null;
 }
 
-function routineReach(here: (n: Node) => boolean): RoutineReach {
-	return { here, done: new HashMap<Node, boolean>(), index: new HashMap<Node, int32>(), low: new HashMap<Node, int32>(), stack: [], counter: 0, current: null };
+function routineReach(here: (n: Node) => boolean, fact: SymbolFlag, judged: boolean): RoutineReach {
+	return { here, fact, judged, done: new HashMap<Node, boolean>(), index: new HashMap<Node, int32>(), low: new HashMap<Node, int32>(), stack: [], counter: 0, current: null };
 }
 
-const LENDS_TO_TASK = routineReach((n: Node): boolean => n.kind == NodeKind.CallExpr && isSpawnCall(n));
-const HOLDS_IN_FRAME = routineReach((n: Node): boolean => n.kind == NodeKind.CallExpr ? staysPending(n) : isRoutineNode(n) && suspendsInFrame(n));
+const LENDS_TO_TASK = routineReach((n: Node): boolean => n.kind == NodeKind.CallExpr && isSpawnCall(n), SymbolFlag.StartsTask, true);
+const HOLDS_IN_FRAME = routineReach((n: Node): boolean => n.kind == NodeKind.CallExpr ? staysPending(n) : isRoutineNode(n) && suspendsInFrame(n), SymbolFlag.StartsTask, false);
 
 function callReaches(call: Node, r: RoutineReach): boolean {
 	if (r.here(call)) return true;
-	for (const b of calledBodies(call)) { if (routineReaches(b.decl, r)) return true; }
+	for (const b of calledRoutines(call)) { if (calledReaches(b, r)) return true; }
 	for (const a of (call.data as CallExprData).arguments) {
 		const made = a.nodeType != null && a.nodeType.kind == TypeKind.Function ? madeRoutine(peelConv(a)) : null;
 		if (made != null && routineReaches(made, r)) return true;
 	}
 	return false;
+}
+
+function forgetRoutineReach(r: RoutineReach): void {
+	r.done = new HashMap<Node, boolean>();
+	r.index = new HashMap<Node, int32>();
+	r.low = new HashMap<Node, int32>();
+	r.stack = [];
+	r.counter = 0;
+	r.current = null;
+}
+
+function calledReaches(b: CalledBody, r: RoutineReach): boolean {
+	const sym = b.sym;
+	if (sym == null) return routineReaches(b.decl, r);
+	if (r.judged && hasFlag(sym, SymbolFlag.ReachJudged)) {
+		recordFactRead(sym.modulePath);
+		return hasFlag(sym, r.fact);
+	}
+	recordBodyRead(sym.modulePath);
+	return routineReaches(b.decl, r);
+}
+
+// The routines of a module whose reach facts its interface carries: its exported functions, their overloads and the methods of its exported classes.
+export function judgedRoutinesOf(ctx: CheckerContext): Symbol[] {
+	const out: Symbol[] = [];
+	for (const sym of ctx.interf) {
+		if (sym.modulePath != ctx.modulePath) continue;
+		if (sym.symbolKind == SymbolKind.Function) {
+			out.push(sym);
+			for (const ov of sym.overloads) out.push(ov);
+		} else if (sym.symbolKind == SymbolKind.Class) {
+			for (const m of classMethodsOf(sym)) out.push(m);
+		}
+	}
+	return out;
+}
+
+export function classMethodsOf(classSym: Symbol): Symbol[] {
+	const out: Symbol[] = [];
+	const decl = unpackDecl(classSym.declNode);
+	if (decl == null || decl.kind != NodeKind.ClassDecl) return out;
+	for (const m of membersOf(decl)) {
+		const sym = m.kind == NodeKind.MethodDecl ? m.resolvedSym : null;
+		if (sym != null && sym.modulePath == classSym.modulePath) out.push(sym);
+	}
+	return out;
+}
+
+// Judged once the module's import cycle is checked, before its interface digest is taken; a module that waits on its cycle leaves them unjudged, so a caller reads the bodies.
+function judgeReachFacts(ctx: CheckerContext, judge: boolean): void {
+	for (const sym of judgedRoutinesOf(ctx)) {
+		sym.symFlags = sym.symFlags.excl(SymbolFlag.ReachJudged).excl(SymbolFlag.StartsTask);
+	}
+	if (!judge) return;
+	for (const sym of judgedRoutinesOf(ctx)) {
+		if (sym.declNode == null || hasFlag(sym, SymbolFlag.ImportC)) continue;
+		const starts = routineReaches(sym.declNode!, LENDS_TO_TASK);
+		sym.symFlags = sym.symFlags.incl(SymbolFlag.ReachJudged);
+		if (starts) sym.symFlags = sym.symFlags.incl(SymbolFlag.StartsTask);
+	}
 }
 
 function lowerReachLow(r: RoutineReach, to: int32): void {
@@ -5128,7 +5198,7 @@ function refuseFramedCallLend(ctx: CheckerContext, call: Node, named: Node | nul
 	if (!(recv != null && lendable(recv)) && !passed.some(lendable)) return;
 	let starts = false;
 	let asked = false;
-	for (const b of calledBodies(call)) {
+	for (const b of calledRoutines(call)) {
 		const params = b.decl.paramSyms ?? [];
 		for (let i = 0; i < params.length; i += 1) {
 			const arg = actualAt(call, b.decl, i as int32);
@@ -5138,6 +5208,7 @@ function refuseFramedCallLend(ctx: CheckerContext, call: Node, named: Node | nul
 				starts = callReaches(call, LENDS_TO_TASK);
 			}
 			if (!starts) return;
+			if (b.sym != null) recordBodyRead(b.sym!.modulePath);
 			const use = lentParamUse(ctx, b.decl, i as int32, LentScan.Lends);
 			if (use == null) continue;
 			const name = placeName(arg);
@@ -5168,12 +5239,15 @@ let lendsAwaitingCycle: LendsAwaitingCycle[] = [];
 function refuseFramedTaskLendsOnceCycleChecked(ctx: CheckerContext, program: Node): void {
 	const cycle = moduleCycleOf(ctx.moduleGraph, ctx.modulePath);
 	if (cycle.size == 0) {
+		judgeReachFacts(ctx, true);
 		refuseFramedTaskLends(ctx, program, null);
 		return;
 	}
 	lendsAwaitingCycle = lendsAwaitingCycle.filter((w: LendsAwaitingCycle): boolean => w.ctx.modulePath != ctx.modulePath);
 	lendsAwaitingCycle.push({ ctx, program });
+	judgeReachFacts(ctx, false);
 	for (const path of cycle) { if (!bodiesChecked(path)) return; }
+	judgeReachFacts(ctx, true);
 	const ready = lendsAwaitingCycle.filter((w: LendsAwaitingCycle): boolean => cycle.has(w.ctx.modulePath));
 	lendsAwaitingCycle = lendsAwaitingCycle.filter((w: LendsAwaitingCycle): boolean => !cycle.has(w.ctx.modulePath));
 	for (const w of ready) {

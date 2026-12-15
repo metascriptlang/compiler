@@ -8,6 +8,7 @@ import { recordModuleImport } from "./moduleDeps";
 import { getFileId } from "./fileInput";
 import { createQueryKey, TaQueryKind } from "./revision";
 import { cacheGet } from "./cache";
+import { classMethodsOf } from "../../checker/varPartitions";
 
 enum TypeShape { Plain, Param, Instance }
 
@@ -166,12 +167,21 @@ function putRoutine(st: DigestState, out: TaText, sym: Symbol): TaText {
 	}
 	out = sym.ctorRoutine != null ? putInt(putType(st, out, sym.ctorRoutine.symbolType), sym.ctorRoutine.sunkParams) : hNull(out);
 	out = putType(st, out, sym.symbolType);
+	if (sym.symbolKind == SymbolKind.Class) out = putMethodFacts(out, sym);
 	if (sym.declNode == null) return hNull(out);
 	const refs: Symbol[] = [];
 	out = putString(out, surfaceTextAndRefs(sym.declNode, refs));
 	for (const ref of refs) {
 		if (ref != sym && foldsInto(ref)) out = putForeign(st, out, ref);
 	}
+	return out;
+}
+
+// A method's judged reach facts, which its callers read instead of its body.
+function putMethodFacts(out: TaText, classSym: Symbol): TaText {
+	const methods = classMethodsOf(classSym);
+	out = putInt(out, methods.length);
+	for (const m of methods) out = putBool(putBool(out, m.symFlags.has(SymbolFlag.ReachJudged)), m.symFlags.has(SymbolFlag.StartsTask));
 	return out;
 }
 
