@@ -8609,9 +8609,11 @@ class RaiserReuse {
 	planned: boolean[] = [];
 	fits: (i: int32, memo: RaiserUnitMemo) => boolean = (i: int32, memo: RaiserUnitMemo): boolean => false;
 	external: boolean[] = [];
-	constructor(session: BuildSession, paths: string[]) {
+	entry: string;
+	constructor(session: BuildSession, paths: string[], entry: string) {
 		this.session = session;
 		this.paths = paths;
+		this.entry = entry;
 	}
 }
 
@@ -8633,14 +8635,14 @@ function familiesMoved(registry: DispatchRegistry, reads: DispatchFamilyRead[]):
 	return false;
 }
 
-function planRaiserReuse(session: BuildSession, graph: ModuleGraph, paths: string[], ctxs: CheckerContext[], byOwner: HashMap<string, Node[]>, shapes: string[]): RaiserReuse {
-	const reuse = new RaiserReuse(session, paths);
+function planRaiserReuse(session: BuildSession, graph: ModuleGraph, paths: string[], ctxs: CheckerContext[], byOwner: HashMap<string, Node[]>, shapes: string[], entry: string): RaiserReuse {
+	const reuse = new RaiserReuse(session, paths, entry);
 	const everything = session.check.heldChanged != "";
 	session.raiserBuilds += 1;
 	reuse.fits = (i: int32, memo: RaiserUnitMemo): boolean => !everything && memo.ctx === ctxs[i] && memo.shape == shapes[i] && sameNodes(memo.instances, byOwner.get(paths[i]) ?? []) && !familiesMoved(graph.dispatchRegistry, memo.dispatch);
 	for (let i = 0; i < paths.length; i += 1) {
 		reuse.at.set(paths[i], i as int32);
-		reuse.memos.push(session.raiserUnits.get(paths[i]) ?? null);
+		reuse.memos.push(entryReading(session, paths[i], entry) ?? session.raiserUnits.get(paths[i]) ?? null);
 		reuse.shapes.push(shapes[i]);
 		reuse.families.push(new HashMap<string, DispatchFamilyRead>());
 		reuse.reads.push(new HashSet<string>());
@@ -8660,13 +8662,28 @@ function planRaiserReuse(session: BuildSession, graph: ModuleGraph, paths: strin
 
 // A unit's memo is keyed by what its lowering read: its own check, routed instances, shape and dispatch families, and the
 // lowered and analyzed output of every module whose bodies or lowered facts it read. A path keeps the memos of the
-// readings its entries made (one per App and Pages program where a dispatch family differs between them), so an entry
-// built again finds its own; a module lowered again to the same output leaves its readers as they are.
+// readings its entries made (one per App and Pages program where a dispatch family or the owner of a lifted hook differs
+// between them), and an entry built again tries the reading it last kept first, so it finds its own; a module lowered
+// again to the same output leaves its readers as they are.
 const RAISER_READINGS_KEPT = 3;
 
 function pickMemo(reuse: RaiserReuse, i: int32, strict: boolean): RaiserUnitMemo | null {
 	const held = reuse.session.raiserVariants.get(reuse.paths[i]) ?? [];
-	for (const memo of held) if (reuse.fits(i, memo) && readsHold(reuse, memo, strict)) return memo;
+	for (const memo of held) if (memo.entries.includes(reuse.entry) && reuse.fits(i, memo) && readsHold(reuse, memo, strict)) return memo;
+	for (const memo of held) if (!memo.entries.includes(reuse.entry) && reuse.fits(i, memo) && readsHold(reuse, memo, strict)) return memo;
+	return null;
+}
+
+// Whether two readings of a module read the same output of the same modules: one that read another output stays a reading
+// of its own even when it gave the same output, so the entry whose build made it finds it again.
+function sameReadings(a: RaiserUnitMemo, b: RaiserUnitMemo): boolean {
+	if (a.reads.length != b.reads.length) return false;
+	for (let k = 0; k < a.reads.length; k += 1) if (a.reads[k] != b.reads[k] || a.readOutputs[k] != b.readOutputs[k] || a.readAnalyzed[k] != b.readAnalyzed[k]) return false;
+	return true;
+}
+
+function entryReading(session: BuildSession, path: string, entry: string): RaiserUnitMemo | null {
+	for (const memo of session.raiserVariants.get(path) ?? []) if (memo.entries.includes(entry)) return memo;
 	return null;
 }
 
@@ -8832,7 +8849,7 @@ function lowerRaiserUnits(filePath: string, opts: CliOptions, session: BuildSess
 	const fPlan = flowStart();
 	if (kept != null && opts.viaChunks) {
 		const shapes = unitPaths.map((path: string): string => raiserShape(opts, exportRoutines, reloadable.includes(path) && chunkReloadsApart(path)));
-		reuse = planRaiserReuse(kept, graph, unitPaths, unitCtxs, byOwner!, shapes);
+		reuse = planRaiserReuse(kept, graph, unitPaths, unitCtxs, byOwner!, shapes, entryCanonical);
 	} else if (kept != null) {
 		kept.raiserUnits.clear();
 		kept.raiserVariants.clear();
@@ -9059,9 +9076,11 @@ function keepRaiserUnits(units: RaiserUnits, built: RaiserBuiltChunks): void {
 		const next: RaiserUnitMemo[] = [kept!];
 		for (const memo of held) {
 			if (memo === kept || memo.ctx !== kept!.ctx || next.length >= RAISER_READINGS_KEPT) continue;
-			if (memo.output == kept!.output && memo.analyzedOutput == kept!.analyzedOutput) continue;
+			if (memo.output == kept!.output && memo.analyzedOutput == kept!.analyzedOutput && sameReadings(memo, kept!)) continue;
+			memo.entries = memo.entries.filter((e: string): boolean => e != reuse.entry);
 			next.push(memo);
 		}
+		if (!kept!.entries.includes(reuse.entry)) kept!.entries.push(reuse.entry);
 		session.raiserVariants.set(path, next);
 		session.raiserUnits.set(path, kept!);
 	}

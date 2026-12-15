@@ -148,6 +148,7 @@ export class RaiserUnitMemo {
 	built: int32 = 0;
 	readOutputs: string[] = [];          // per read module, the `output` it had when this memo was kept
 	readAnalyzed: string[] = [];         // per read module, the `analyzedOutput` it had when this memo was kept
+	entries: string[] = [];              // the entries whose last build kept this reading
 	arena: CompileArena | null = null;   // the generation that holds the Symbols and Types its lowering, analysis and chunk made
 	output: string = "";                 // its lowered tree, lifted ops and offered bodies, as its readers' lowering reads them
 	analyzedOutput: string = "";         // its analyzed tree and callback contracts, as its readers' analysis reads them
