@@ -30,7 +30,7 @@ function normalizeCpu(cpu: string): string {
 function cpuPointerSize(cpu: string): int32 {
 	return match (cpu) {
 		"x86_64" | "aarch64" | "riscv64" | "mips64" | "powerpc64" | "sparc64" | "s390x" | "loongarch64" | "sbf" => 8,
-		"i386" | "arm" | "wasm32" | "riscv32" | "mips" | "powerpc" | "sparc" => 4,
+		"i386" | "arm" | "wasm32" | "riscv32" | "mips" | "powerpc" | "sparc" | "js" => 4,
 		"avr" | "msp430" => 2,
 		_ => 0,
 	};
@@ -206,6 +206,13 @@ test "the host target is the compiler's own os and cpu" {
 	const t = hostTarget();
 	assert t != null;
 	assert t.os == (platform == "darwin" ? "macos" : platform);
+}
+
+test "the js cpu is ILP32 and names no machine" {
+	const t = targetFor("linux", "js");
+	assert t != null && t.cpu == "js";
+	assert t.pointerSize == 4 && t.intSize == 4 && t.longSize == 4 && t.longLongSize == 8;
+	assert !hasMacro(t, "__LP64__") && !hasMacro(t, "__x86_64__") && !hasMacro(t, "__aarch64__") && !hasMacro(t, "__i386__") && !hasMacro(t, "__wasm__");
 }
 
 test "a cpu with no model is null" {
