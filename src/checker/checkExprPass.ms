@@ -3930,6 +3930,14 @@ function checkArrayLiteral(ctx: CheckerContext, node: Node, expectedType: Type |
 				elemType = survivor;
 			}
 		}
+		if (elemExpected == null && d.elements.length > 1 && elemType != null && isAwaitable(elemType)) {
+			for (const el of d.elements) {
+				if (el.nodeType == null || isAssignable(el.nodeType, elemType)) continue;
+				addError(ctx, `this array holds promises of '${typeDisplayName(awaitedType(elemType))}' and of '${typeDisplayName(awaitedType(el.nodeType))}', and an array of promises resolves every element as its first element's type; await these promises one by one, or make them resolve to one type`, el.location.line, el.location.column);
+				node.nodeType = createRef(createArray(elemType));
+				return;
+			}
+		}
 		if (elemExpected == null && d.elements.length > 1
 			&& !(elemType != null && isAwaitable(elemType))) {
 			adoptLiteralArms(ctx, d.elements);
