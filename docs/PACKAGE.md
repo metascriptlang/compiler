@@ -328,8 +328,8 @@ merging by shape gives that result without intercepting calls (`keepOne`,
 `out/.graph/<entry>-<shape hash>`, so two configurations never share a file.
 
 **Reuse.**
-- The graph is cached in `out/.configure.json`, keyed by the compiler and the `-D` options, and
-  reused while every file the evaluation and package resolver read hashes the same and every
+- The graph is cached in `out/.configure/<key>.json`, one file for each compiler and set of `-D`
+  options, so switching between option sets keeps each one's graph, and reused while every file the evaluation and package resolver read hashes the same and every
   `glob` lists the same files (`lowerRaiserUnits`, `src/compiler/compile.ms`). On Linux/rtx,
   tree `82028bfd70a9`, changing only an intermediate `file:` manifest to redirect a build-script
   import and then changing it back printed `one|two|one` (`one|one|one` on `2146a812ad9`). A
@@ -338,6 +338,14 @@ merging by shape gives that result without intercepting calls (`keepOne`,
   configure 1.57 s, cached 0.008 s. A graph whose plan runs a `step` with `make` configures
   again, because the closure lives in the VM; a `step({ description, inputs })` without `make`
   only groups its inputs and runs from the cached graph.
+- The compiled build program is kept beside the graphs, in `out/.configure/configurer.bin`, and
+  reused by every option set while the compiler, the compile defines and every file the compile
+  read are unchanged: `-D` options reach it only when it runs (`option()`), as the reference's
+  configurer gets them as arguments. Measured 2026-12-15 on rtx, candidate of tree `373bd03f9127`
+  with this change, `msc build --dry-run lanes` on recompiler's own build.ms: first configure
+  2.42 s, a second option set 1.22 s, the first set again 0.32 s, a third set 1.20 s; before it every
+  new or alternated option set took 2.2-3.4 s (compile 0.8-1.3 s, run 1.0 s). Pinned by
+  `src/test/projectConfigCommands.ms --configure-cache`. Not measured on macOS or Windows.
 - A command or `writeFiles` output lives in the global store under `build/o/<digest>` and is
   reused while its tool, arguments and input content are the same ([BUILD-CACHE.md](BUILD-CACHE.md)
   "What a worktree reuses from another"); `--dry-run` prints `reused:` for each. Input hashes are
