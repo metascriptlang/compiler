@@ -1680,13 +1680,26 @@ function assignedSource(stmt: Node, rhs: Node): Node {
 	return asg != null && asg.kind == NodeKind.BinaryExpr ? (asg.data as BinaryExprData).right : rhs;
 }
 
+function markSinkOverZero(sink: Node, store: Node): Node {
+	if (store.kind != NodeKind.ExprStmt) return sink;
+	const write = (store.data as ExprStmtData).expr;
+	if (!write.flags.has(NodeFlag.FirstWrite) || write.kind != NodeKind.BinaryExpr || (write.data as BinaryExprData).left.kind == NodeKind.HiddenDeref) return sink;
+	const call = (sink.data as ExprStmtData).expr;
+	call.flags = call.flags.incl(NodeFlag.FirstWrite);
+	return sink;
+}
+
+function replacesRaiserZeroCell(dest: Node, rcInfo: RcInfo, flags: int32, dctx: DrcContext): boolean {
+	return (flags & MOC_IS_DECL) != 0 && (flags & MOC_IS_FIELD) != 0 && dctx.ctx.raiserBackend
+		&& rcInfo.rcKind == RcKind.Named && sinkRunsUserOnMove(dest.nodeType);
+}
+
 // genSink: ownership transfer — fresh/last-read values moved without copy.
 // Reference: genSink in injectdestructors
 function genSink(stmt: Node, dest: Node, destSym: Symbol | null, rhs: Node, rcInfo: RcInfo,
 		flags: int32, idx: number, stmts: Node[], dctx: DrcContext, loc: SourceLocation): Node {
 	// IsDecl / IsReturn: no old value to destroy — raw assign (Reference: nkFastAsgn optimization)
-	const replacesZeroCell = (flags & MOC_IS_DECL) != 0 && (flags & MOC_IS_FIELD) != 0 && dctx.ctx.raiserBackend
-		&& rcInfo.rcKind == RcKind.Named && sinkRunsUserOnMove(dest.nodeType);
+	const replacesZeroCell = replacesRaiserZeroCell(dest, rcInfo, flags, dctx);
 	if (((flags & MOC_IS_DECL) != 0 && !replacesZeroCell) || (flags & MOC_IS_RETURN) != 0) {
 		return stmt;
 	}
@@ -1694,7 +1707,7 @@ function genSink(stmt: Node, dest: Node, destSym: Symbol | null, rhs: Node, rcIn
 	if ((flags & MOC_IS_FIELD) != 0) {
 		evalSourceFirst(stmt, dest, rhs, dctx);
 		const sinkOpOwnsTheStore = !replacesZeroCell && (dctx.ctx.raiserBackend ? rcInfo.rcKind == RcKind.Named || rcInfo.rcKind == RcKind.Array : rcInfo.rcKind == RcKind.Named && sinkRunsUserOnMove(dest.nodeType));
-		if (sinkOpOwnsTheStore && rcInfo.sinkFn != null) return makeSinkCallTo(dest, assignedSource(stmt, rhs), rcInfo, loc);
+		if (sinkOpOwnsTheStore && rcInfo.sinkFn != null) return markSinkOverZero(makeSinkCallTo(dest, assignedSource(stmt, rhs), rcInfo, loc), stmt);
 		return emitSaveAssignDestroySimple(stmt, cloneNodeKeepSem(dest), rcInfo, "oldField", dctx, loc);
 	}
 	if (destSym != null) {
@@ -1784,6 +1797,7 @@ function moveOrCopy(stmt: Node, dest: Node, rhs: Node, rcInfo: RcInfo,
 	return match (rhs.kind) {
 		// Fresh values → sink (ownership transfer, no copy needed)
 		NodeKind.CallExpr | NodeKind.AwaitExpr => {
+			if (replacesRaiserZeroCell(dest, rcInfo, flags, dctx)) return genSink(stmt, dest, destSym, rhs, rcInfo, flags, idx, stmts, dctx, loc);
 			if ((flags & MOC_IS_DECL) != 0) {
 				return stmt;
 			}
@@ -1833,6 +1847,7 @@ function moveOrCopy(stmt: Node, dest: Node, rhs: Node, rcInfo: RcInfo,
 				}
 				const opCall = makeExprStmt(
 				makeCall(makeTypedIdentResolved(opSym, null, loc), [destArg, srcArg], loc), loc);
+				if (useSink) markSinkOverZero(opCall, stmt);
 				const hoisted: Node[] = [];
 				hoisted.push(callTmpDecl);
 				hoisted.push(opCall);

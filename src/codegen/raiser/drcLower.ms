@@ -191,7 +191,7 @@ function unionRebindsAt(place: Node): boolean {
 	return place.kind != NodeKind.HiddenDeref && t != null && t.kind == TypeKind.Union;
 }
 
-function emitStoreInto(s: RaiserCompState, name: string, dest: Node, incoming: int32): void {
+function emitStoreInto(s: RaiserCompState, name: string, dest: Node, incoming: int32, overZero: boolean = false): void {
 	const oldSource = refRegister(s, name, dest);
 	const plan = aggregateAssignPlan(s, placeOf(dest).nodeType);
 	if (plan >= 0 && !unionRebindsAt(placeOf(dest))) {
@@ -216,8 +216,32 @@ function emitStoreInto(s: RaiserCompState, name: string, dest: Node, incoming: i
 	const toEnd = emitJumpPlaceholder(s);
 	patchJumpTo(s, destinationHeld, codeLen(s));
 	emitCellSwap(s, oldSource, incoming, placeOf(dest).nodeType);
-	emitInst(s, raiserABC(RaiserOpcode.RcDec, incoming, 0, 0));
+	if (overZero && runsUserDestroy(placeOf(dest).nodeType, []) && zeroCellFreesPartwise(s, placeOf(dest).nodeType)) freeZeroCell(s, incoming, placeOf(dest).nodeType);
+	else emitInst(s, raiserABC(RaiserOpcode.RcDec, incoming, 0, 0));
 	patchJumpTo(s, toEnd, codeLen(s));
+}
+
+function zeroCellFreesPartwise(s: RaiserCompState, type: Type | null): boolean {
+	const t = skipModifier(type);
+	if (t == null || !isStructType(t)) return false;
+	const uncounted = slotUncountedOf(t);
+	for (let i = 0; i < t.typeNames.length; i += 1) {
+		const fieldType = skipModifier(t.typeChildren[i]);
+		if (fieldType == null || uncounted[i] || isInlineSlot(s, t, i) || !inRefFile(regClassOf(s, fieldType))) continue;
+		if (isInPlaceCell(s, fieldType)) {
+			if (!zeroCellFreesPartwise(s, fieldType)) return false;
+			continue;
+		}
+		const nullableClass = fieldType.kind == TypeKind.Union ? unwrapRefNullUnion(fieldType) : null;
+		if (fieldType.kind != TypeKind.String && fieldType.kind != TypeKind.Array && fieldType.kind != TypeKind.Ref && nullableClass == null) return false;
+	}
+	return true;
+}
+
+function freeZeroCell(s: RaiserCompState, cell: int32, type: Type | null): void {
+	emitReleaseCountedFields(s, cell, type);
+	freeInPlaceFieldCells(s, cell, type);
+	emitInst(s, raiserABC(RaiserOpcode.WasMoved, cell, 1, 0));
 }
 
 function holdsUnion(type: Type | null): boolean {
@@ -226,7 +250,7 @@ function holdsUnion(type: Type | null): boolean {
 	return held != null && held.kind == TypeKind.Union;
 }
 
-function emitSink(s: RaiserCompState, name: string, dest: Node, src: Node): void {
+function emitSink(s: RaiserCompState, name: string, dest: Node, src: Node, overZero: boolean = false): void {
 	const place = placeOf(src);
 	if (holdsUnion(placeOf(dest).nodeType) && !holdsUnion(place.nodeType)) {
 		const reg = compileExpr(s, place);
@@ -239,7 +263,7 @@ function emitSink(s: RaiserCompState, name: string, dest: Node, src: Node): void
 		emitStoreInto(s, name, dest, boxed);
 		return;
 	}
-	emitStoreInto(s, name, dest, refRegister(s, name, src));
+	emitStoreInto(s, name, dest, refRegister(s, name, src), overZero);
 }
 
 function emitAppend(s: RaiserCompState, name: string, dest: Node, tail: int32): void {
@@ -873,7 +897,7 @@ export function compileOwnershipStmt(s: RaiserCompState, call: Node): boolean {
 		return true;
 	}
 	if (isLiftedCellSink(d)) {
-		emitSink(s, d.callee.resolvedSym!.name, d.arguments[0], d.arguments[1]);
+		emitSink(s, d.callee.resolvedSym!.name, d.arguments[0], d.arguments[1], call.flags.has(NodeFlag.FirstWrite));
 		return true;
 	}
 	if (isHookedSinkFromMoveTemp(d)) {
