@@ -1,8 +1,8 @@
-import { argv, cwd, envPairs, execFileCapture, exit, findOnPath, pid, platform } from "std/process";
+import { argv, cwd, execFileCapture, exit, findOnPath, pid, platform } from "std/process";
 import { tmpDir } from "std/os";
-import { ensureDir, exists, isDir, isFile, readDirNames, readFile, removeAll, writeFile } from "std/fs";
+import { ensureDir, exists, isDir, readDirNames, readFile, removeAll, writeFile } from "std/fs";
 import { resolve } from "std/fs/path";
-import { blindToTiers, compilerPath, CORE_TIERS, fmtRoots, fullTier, GRAPH_LANES_WINDOWS, joinedJobs, joinedTiers, laneLog, memberFilter, optionalTiers, partName, scopeTiers, SLOW_TIERS, TestJob, testJobs, testNode, tierCompiles, toolsNodes } from "./gate/lanes";
+import { blindToTiers, compilerPath, CORE_TIERS, fmtRoots, fullTier, joinedJobs, joinedTiers, laneLog, memberFilter, optionalTiers, scopeTiers, TestJob, testJobs, tierCompiles, toolsNodes } from "./gate/lanes";
 import { capJobs, freeCores, idleBetween, owedKb, peakKbOf, ramRoom, shareOfCores } from "./gate/host";
 import { failedBuildLog, failureTail, laneNodesIn, liveTickets, rootBuilder, testPeakKb, Ticket } from "./gate/drive";
 import { rerunJudges, rerunLanes, scopeKnown } from "./gate/verdict";
@@ -355,17 +355,9 @@ const imagined = [
 	"src/compiler/meta/hostTable.ms", "src/compiler/deep/a.ms", "src/compiler/a.txt", "std/serialize/json/a.ms", "examples/hcrProbe/a.ms", "tools/a/b/c.ms", "tools/a.msx",
 	"src/test/known-red.json", "src/test/corpus/run.ms", "src/test/corpus/programs/p/main.ms", "src/index.ms", "src/indexer.ms", "build.ms",
 ];
-put(`${root}/paths`, inCheckout("bash", ["-c", "git ls-files 2>/dev/null | grep . || find src std runtime tools examples docs -type f -not -path '*/node_modules/*'"]).concat(imagined).join("\n"));
-const routedBySh = inCheckout("bash", ["-c", `bash tools/gate.sh --route <${root}/paths`]);
-const routedByMs = inCheckout(tool, ["route", `${root}/paths`]);
-function firstDifference(sh: string[], ms: string[]): string {
-	for (let i = 0; i < sh.length || i < ms.length; i++) {
-		if (i >= sh.length || i >= ms.length || sh[i] != ms[i]) return `row ${i + 1}: gate.sh '${i < sh.length ? sh[i] : "nothing"}', gate.ms '${i < ms.length ? ms[i] : "nothing"}'`;
-	}
-	return "the same rows";
-}
-record("every path of the tree, and paths at the edges of each rule, reach the lanes tools/gate.sh routes them to",
-	`more than 20000 rows|the same rows`, `${routedBySh.length > 20000 ? "more than 20000" : `${routedBySh.length}`} rows|${firstDifference(routedBySh, routedByMs)}`);
+put(`${root}/paths`, imagined.join("\n"));
+record("paths at the edges of each rule reach their lanes",
+	"build\tx.rms|suite\tx.rms|build\tdeep/in/a/tree.rms|suite\tdeep/in/a/tree.rms|build\tvendor/x/y.c|suite\tvendor/x/y.c|tests\tvendor/x/y.c|corpus\tvendor/x/y.c|wasmmix\tvendor/x/y.c|boundary\tvendor/x/y.c|build\tsrc/test/c/solanaLayout.ms|suite\tsrc/test/c/solanaLayout.ms|tests\tsrc/test/c/solanaLayout.ms|solana\tsrc/test/c/solanaLayout.ms|fmt\tsrc/test/c/solanaLayout.ms|build\tsrc/test/c/solanaKit/a.ms|suite\tsrc/test/c/solanaKit/a.ms|tests\tsrc/test/c/solanaKit/a.ms|solana\tsrc/test/c/solanaKit/a.ms|fmt\tsrc/test/c/solanaKit/a.ms|build\tsrc/transform/native/hcrPatch.ms|suite\tsrc/transform/native/hcrPatch.ms|hcr\tsrc/transform/native/hcrPatch.ms|tests\tsrc/transform/native/hcrPatch.ms|corpus\tsrc/transform/native/hcrPatch.ms|wasmmix\tsrc/transform/native/hcrPatch.ms|fmt\tsrc/transform/native/hcrPatch.ms|build\tsrc/transform/native/hcrKit/a.ms|suite\tsrc/transform/native/hcrKit/a.ms|hcr\tsrc/transform/native/hcrKit/a.ms|tests\tsrc/transform/native/hcrKit/a.ms|corpus\tsrc/transform/native/hcrKit/a.ms|wasmmix\tsrc/transform/native/hcrKit/a.ms|fmt\tsrc/transform/native/hcrKit/a.ms|build\truntime/drc.c|suite\truntime/drc.c|hcr\truntime/drc.c|tests\truntime/drc.c|corpus\truntime/drc.c|wasmmix\truntime/drc.c|san\truntime/drc.c|guard\truntime/drc.c|boundary\truntime/drc.c|build\truntime/drc.d/a.h|suite\truntime/drc.d/a.h|hcr\truntime/drc.d/a.h|tests\truntime/drc.d/a.h|corpus\truntime/drc.d/a.h|wasmmix\truntime/drc.d/a.h|san\truntime/drc.d/a.h|guard\truntime/drc.d/a.h|boundary\truntime/drc.d/a.h|build\truntime/arena.hpp|suite\truntime/arena.hpp|hcr\truntime/arena.hpp|tests\truntime/arena.hpp|corpus\truntime/arena.hpp|wasmmix\truntime/arena.hpp|san\truntime/arena.hpp|guard\truntime/arena.hpp|boundary\truntime/arena.hpp|build\truntime/manual.h|suite\truntime/manual.h|hcr\truntime/manual.h|tests\truntime/manual.h|corpus\truntime/manual.h|wasmmix\truntime/manual.h|solana\truntime/manual.h|san\truntime/manual.h|guard\truntime/manual.h|boundary\truntime/manual.h|build\truntime/manual.hx/a|suite\truntime/manual.hx/a|hcr\truntime/manual.hx/a|tests\truntime/manual.hx/a|corpus\truntime/manual.hx/a|wasmmix\truntime/manual.hx/a|san\truntime/manual.hx/a|guard\truntime/manual.hx/a|boundary\truntime/manual.hx/a|build\truntime/manualMm.hx/a|suite\truntime/manualMm.hx/a|hcr\truntime/manualMm.hx/a|tests\truntime/manualMm.hx/a|corpus\truntime/manualMm.hx/a|wasmmix\truntime/manualMm.hx/a|san\truntime/manualMm.hx/a|guard\truntime/manualMm.hx/a|boundary\truntime/manualMm.hx/a|build\truntime/mm.hx/a|suite\truntime/mm.hx/a|hcr\truntime/mm.hx/a|tests\truntime/mm.hx/a|corpus\truntime/mm.hx/a|wasmmix\truntime/mm.hx/a|san\truntime/mm.hx/a|guard\truntime/mm.hx/a|boundary\truntime/mm.hx/a|build\truntime/types.hx/a|suite\truntime/types.hx/a|hcr\truntime/types.hx/a|tests\truntime/types.hx/a|corpus\truntime/types.hx/a|wasmmix\truntime/types.hx/a|san\truntime/types.hx/a|guard\truntime/types.hx/a|boundary\truntime/types.hx/a|build\truntime/core/system.hx/a|suite\truntime/core/system.hx/a|hcr\truntime/core/system.hx/a|tests\truntime/core/system.hx/a|corpus\truntime/core/system.hx/a|wasmmix\truntime/core/system.hx/a|san\truntime/core/system.hx/a|guard\truntime/core/system.hx/a|boundary\truntime/core/system.hx/a|build\truntime/core/systemic.h|suite\truntime/core/systemic.h|hcr\truntime/core/systemic.h|tests\truntime/core/systemic.h|corpus\truntime/core/systemic.h|wasmmix\truntime/core/systemic.h|boundary\truntime/core/systemic.h|build\truntime/process.h|suite\truntime/process.h|hcr\truntime/process.h|lsp\truntime/process.h|tests\truntime/process.h|corpus\truntime/process.h|wasmmix\truntime/process.h|boundary\truntime/process.h|build\truntime/processEnv.h|suite\truntime/processEnv.h|hcr\truntime/processEnv.h|tests\truntime/processEnv.h|corpus\truntime/processEnv.h|wasmmix\truntime/processEnv.h|boundary\truntime/processEnv.h|build\tsrc/compiler/meta/hostTable.ms|suite\tsrc/compiler/meta/hostTable.ms|tests\tsrc/compiler/meta/hostTable.ms|corpus\tsrc/compiler/meta/hostTable.ms|wasmmix\tsrc/compiler/meta/hostTable.ms|solana\tsrc/compiler/meta/hostTable.ms|guard\tsrc/compiler/meta/hostTable.ms|fmt\tsrc/compiler/meta/hostTable.ms|boundary\tsrc/compiler/meta/hostTable.ms|build\tsrc/compiler/deep/a.ms|suite\tsrc/compiler/deep/a.ms|fmt\tsrc/compiler/deep/a.ms|build\tsrc/compiler/a.txt|suite\tsrc/compiler/a.txt|build\tstd/serialize/json/a.ms|suite\tstd/serialize/json/a.ms|hcr\tstd/serialize/json/a.ms|tests\tstd/serialize/json/a.ms|corpus\tstd/serialize/json/a.ms|wasmmix\tstd/serialize/json/a.ms|solana\tstd/serialize/json/a.ms|fmt\tstd/serialize/json/a.ms|build\texamples/hcrProbe/a.ms|suite\texamples/hcrProbe/a.ms|hcr\texamples/hcrProbe/a.ms|tools\ttools/a/b/c.ms|build\ttools/a/b/c.ms|tools\ttools/a.msx|build\tsrc/test/corpus/run.ms|suite\tsrc/test/corpus/run.ms|corpus\tsrc/test/corpus/run.ms|san\tsrc/test/corpus/run.ms|fmt\tsrc/test/corpus/run.ms|build\tsrc/test/corpus/programs/p/main.ms|suite\tsrc/test/corpus/programs/p/main.ms|corpus\tsrc/test/corpus/programs/p/main.ms|san\tsrc/test/corpus/programs/p/main.ms|fmt\tsrc/test/corpus/programs/p/main.ms|build\tsrc/index.ms|suite\tsrc/index.ms|tests\tsrc/index.ms|corpus\tsrc/index.ms|wasmmix\tsrc/index.ms|fmt\tsrc/index.ms|boundary\tsrc/index.ms|build\tsrc/indexer.ms|suite\tsrc/indexer.ms|fmt\tsrc/indexer.ms|build\tbuild.ms|suite\tbuild.ms|tools\tbuild.ms|", inCheckout(tool, ["route", `${root}/paths`]).join("|"));
 
 ensureDir(`${root}/picked`);
 function inPicked(program: string, args: string[]): string {
@@ -378,48 +370,35 @@ inPicked("bash", ["-c", [
 	"echo y >src/checker/flow.ms && echo y >src/compiler/cache.ms && echo y >docs/a.md && git add . && " + commit + " -m slice",
 	"echo z >src/test/corpus/programs/alpha/main.ms && echo z >tools/new.ms",
 ].join(" && ")]);
-const gateSh = `${cwd()}/tools/gate.sh`;
 function picks(sh: string[], ms: string[]): string {
-	const bySh = inPicked("bash", [gateSh, "--dry-run"].concat(sh));
-	const byMs = inPicked(tool, ["lanes"].concat(ms));
-	return bySh == byMs ? (bySh.includes("gate: build <- ") ? "the same lines" : `the same lines, and no build lane: ${bySh}`) : `gate.sh: ${bySh} · gate.ms: ${byMs}`;
+	return inPicked(tool, ["lanes"].concat(ms));
 }
-record("a land gate picks the lanes tools/gate.sh --dry-run picks, for the same reasons",
-	["the same lines", "the same lines", "the same lines", "the same lines", "the same lines", "the same lines"].join("|"),
-	[picks([], []), picks(["--full"], ["--full"]), picks(["--with", "cache,tsan"], ["--with=cache,tsan"]), picks(["--programs", "beta"], ["--programs=beta"]),
-		picks(["--release"], ["--release"]), picks(["--base", "slice"], ["--base=slice"])].join("|"));
+const picksPlain = [picks([], []), picks(["--full"], ["--full"]), picks(["--with", "cache,tsan"], ["--with=cache,tsan"]), picks(["--programs", "beta"], ["--programs=beta"]),
+	picks(["--release"], ["--release"]), picks(["--base", "slice"], ["--base=slice"])].join("#");
+record("a land gate picks its lanes for the paths it changes and the words it is given, and names why", "gate: core only; boundary cache hcr lsp solana wasmmix run in the full gate (--full or --release; gate-queue submit --full)|gate: tools <- tools/new.ms|gate: build <- src/checker/flow.ms, src/compiler/cache.ms, src/test/corpus/programs/alpha/main.ms (+1 more)|gate: suite <- src/checker/flow.ms, src/compiler/cache.ms, src/test/corpus/programs/alpha/main.ms|gate: tests <- src/checker/flow.ms, src/compiler/cache.ms|gate: fmt <- src/checker/flow.ms, src/compiler/cache.ms, src/test/corpus/programs/alpha/main.ms|gate: corpus <- src/checker/flow.ms, src/compiler/cache.ms, src/test/corpus/programs/alpha/main.ms|gate: san <- src/test/corpus/programs/alpha/main.ms|gate: corpus and san narrowed to the corpus programs the change adds or edits and those --programs names: alpha|gate: tests runs the core tests (src/test/c src/test/js src/test/handoff src/test/lang) and the small tiers; the tiers whole (src/test/c src/test/cSlow src/test/js src/test/handoff src/test/handoffSlow src/test/lang) run when the change edits them, with --with tests or in the full gate|gate: build runs the emit rc scan <- src/checker/flow.ms|gate: corpus runs the raiser lane <- src/checker/flow.ms#gate: tools <- tools/new.ms|gate: build <- src/checker/flow.ms, src/compiler/cache.ms, src/test/corpus/programs/alpha/main.ms (+1 more)|gate: boundary <- src/compiler/cache.ms|gate: cache <- src/compiler/cache.ms|gate: suite <- src/checker/flow.ms, src/compiler/cache.ms, src/test/corpus/programs/alpha/main.ms|gate: lsp <- src/checker/flow.ms|gate: hcr <- src/compiler/cache.ms|gate: tests <- src/checker/flow.ms, src/compiler/cache.ms|gate: wasmmix <- src/checker/flow.ms, src/compiler/cache.ms|gate: fmt <- src/checker/flow.ms, src/compiler/cache.ms, src/test/corpus/programs/alpha/main.ms|gate: corpus <- src/checker/flow.ms, src/compiler/cache.ms, src/test/corpus/programs/alpha/main.ms|gate: san <- src/test/corpus/programs/alpha/main.ms|gate: solana <- src/checker/flow.ms|gate: no narrowing for corpus and san (the full gate runs them whole)|gate: tests runs every tier whole <- the full gate|gate: build runs the emit rc scan <- src/checker/flow.ms|gate: corpus runs the raiser lane <- src/checker/flow.ms#gate: core only; boundary hcr lsp solana wasmmix run in the full gate (--full or --release; gate-queue submit --full)|gate: tools <- tools/new.ms|gate: build <- src/checker/flow.ms, src/compiler/cache.ms, src/test/corpus/programs/alpha/main.ms (+1 more)|gate: cache <- src/compiler/cache.ms, --with (the owner pays for it)|gate: suite <- src/checker/flow.ms, src/compiler/cache.ms, src/test/corpus/programs/alpha/main.ms|gate: tests <- src/checker/flow.ms, src/compiler/cache.ms|gate: fmt <- src/checker/flow.ms, src/compiler/cache.ms, src/test/corpus/programs/alpha/main.ms|gate: corpus <- src/checker/flow.ms, src/compiler/cache.ms, src/test/corpus/programs/alpha/main.ms|gate: san <- src/test/corpus/programs/alpha/main.ms|gate: tsan <- --with (the owner pays for it)|gate: corpus and san narrowed to the corpus programs the change adds or edits and those --programs names: alpha|gate: tests runs the core tests (src/test/c src/test/js src/test/handoff src/test/lang) and the small tiers; the tiers whole (src/test/c src/test/cSlow src/test/js src/test/handoff src/test/handoffSlow src/test/lang) run when the change edits them, with --with tests or in the full gate|gate: build runs the emit rc scan <- src/checker/flow.ms|gate: corpus runs the raiser lane <- src/checker/flow.ms#gate: core only; boundary cache hcr lsp solana wasmmix run in the full gate (--full or --release; gate-queue submit --full)|gate: tools <- tools/new.ms|gate: build <- src/checker/flow.ms, src/compiler/cache.ms, src/test/corpus/programs/alpha/main.ms (+1 more)|gate: suite <- src/checker/flow.ms, src/compiler/cache.ms, src/test/corpus/programs/alpha/main.ms|gate: tests <- src/checker/flow.ms, src/compiler/cache.ms|gate: fmt <- src/checker/flow.ms, src/compiler/cache.ms, src/test/corpus/programs/alpha/main.ms|gate: corpus <- src/checker/flow.ms, src/compiler/cache.ms, src/test/corpus/programs/alpha/main.ms (+1 more)|gate: san <- src/test/corpus/programs/alpha/main.ms, --programs|gate: corpus and san narrowed to the corpus programs the change adds or edits and those --programs names: alpha beta|gate: tests runs the core tests (src/test/c src/test/js src/test/handoff src/test/lang) and the small tiers; the tiers whole (src/test/c src/test/cSlow src/test/js src/test/handoff src/test/handoffSlow src/test/lang) run when the change edits them, with --with tests or in the full gate|gate: build runs the emit rc scan <- src/checker/flow.ms|gate: corpus runs the raiser lane <- src/checker/flow.ms#gate: build <- the full ladder|gate: boundary <- the full ladder|gate: cache <- the full ladder|gate: suite <- the full ladder|gate: lsp <- the full ladder|gate: hcr <- the full ladder|gate: tests <- the full ladder|gate: crypto <- the full ladder|gate: wasmmix <- the full ladder|gate: fmt <- the full ladder|gate: corpus <- the full ladder|gate: san <- the full ladder|gate: guard <- the full ladder|gate: solana <- the full ladder|gate: toolchain <- the full ladder|gate: no narrowing for corpus and san (the full ladder)|gate: tests runs every tier whole <- the full ladder|gate: build runs the emit rc scan <- the full ladder|gate: corpus runs the raiser lane <- the full ladder#gate: tools <- tools/new.ms|gate: build <- src/test/corpus/programs/alpha/main.ms, tools/new.ms|gate: suite <- src/test/corpus/programs/alpha/main.ms|gate: fmt <- src/test/corpus/programs/alpha/main.ms|gate: corpus <- src/test/corpus/programs/alpha/main.ms|gate: san <- src/test/corpus/programs/alpha/main.ms|gate: corpus and san narrowed to the corpus programs the change adds or edits and those --programs names: alpha|gate: build runs the emit rc scan <- src/test/corpus/programs/alpha/main.ms|gate: corpus runs the raiser lane <- src/test/corpus/programs/alpha/main.ms; only corpus programs reach it, so a pass recorded without the raiser lane skips its program", picksPlain);
 inPicked("bash", ["-c", "git add -A && " + commit + " -m rest && mkdir -p src/test/cSlow && echo v >src/test/cSlow/a.ms"]);
-record("a change under a slow tier, or --with tests, runs the slow tiers in both, and a change beside them does not",
-	"the same lines|the same lines|the same lines|the same lines",
-	[picks(["--base", "HEAD"], ["--base=HEAD"]), picks(["--with", "tests", "--base", "HEAD"], ["--with=tests", "--base=HEAD"]),
-		picks(["--base", "slice"], ["--base=slice"]), picks(["--full", "--base", "HEAD"], ["--full", "--base=HEAD"])].join("|"));
+const picksSlow = [picks(["--base", "HEAD"], ["--base=HEAD"]), picks(["--with", "tests", "--base", "HEAD"], ["--with=tests", "--base=HEAD"]),
+	picks(["--base", "slice"], ["--base=slice"]), picks(["--full", "--base", "HEAD"], ["--full", "--base=HEAD"])].join("#");
+record("a change under a slow tier, or --with tests, runs the slow tiers, and a change beside them does not", "gate: build <- src/test/cSlow/a.ms|gate: suite <- src/test/cSlow/a.ms|gate: tests <- src/test/cSlow/a.ms|gate: fmt <- src/test/cSlow/a.ms|gate: tests runs src/test/cSlow whole <- src/test/cSlow/a.ms|gate: build runs the emit rc scan <- src/test/cSlow/a.ms#gate: build <- src/test/cSlow/a.ms|gate: suite <- src/test/cSlow/a.ms|gate: tests <- src/test/cSlow/a.ms, --with (the owner pays for it)|gate: fmt <- src/test/cSlow/a.ms|gate: tests runs every tier whole <- --with tests|gate: build runs the emit rc scan <- src/test/cSlow/a.ms#gate: build <- src/test/cSlow/a.ms|gate: suite <- src/test/cSlow/a.ms|gate: tests <- src/test/cSlow/a.ms|gate: fmt <- src/test/cSlow/a.ms|gate: tests runs src/test/cSlow whole <- src/test/cSlow/a.ms|gate: build runs the emit rc scan <- src/test/cSlow/a.ms#gate: build <- src/test/cSlow/a.ms|gate: suite <- src/test/cSlow/a.ms|gate: tests <- src/test/cSlow/a.ms|gate: fmt <- src/test/cSlow/a.ms|gate: tests runs every tier whole <- the full gate|gate: build runs the emit rc scan <- src/test/cSlow/a.ms", picksSlow);
 inPicked("bash", ["-c", "rm -rf src/test/cSlow && echo w >src/lexer/a.ms"]);
-record("a change that touches no corpus program leaves corpus and san out in both, until tsan or --programs brings them",
-	"the same lines|the same lines|the same lines",
-	[picks(["--base", "HEAD"], ["--base=HEAD"]), picks(["--with", "tsan", "--base", "HEAD"], ["--with=tsan", "--base=HEAD"]),
-		picks(["--programs", "beta", "--base", "HEAD"], ["--programs=beta", "--base=HEAD"])].join("|"));
-record("--lanes and a name that is no lane or no program end the same way in both",
-	"the same lines, and no build lane: gate: san <- tsan reads the program list the san run writes|gate: tsan <- --lanes|gate: no narrowing for san (--lanes runs a lane whole)" +
-		"|the same lines, and no build lane: gate: unknown lane 'nope' in --with|exit 2|the same lines, and no build lane: gate: --programs names 'gamma', which is not a corpus program|exit 2",
-	[picks(["--lanes", "tsan"], ["--lanes=tsan"]), picks(["--with", "nope"], ["--with=nope"]), picks(["--programs", "gamma"], ["--programs=gamma"])].join("|"));
+const picksCorpus = [picks(["--base", "HEAD"], ["--base=HEAD"]), picks(["--with", "tsan", "--base", "HEAD"], ["--with=tsan", "--base=HEAD"]),
+	picks(["--programs", "beta", "--base", "HEAD"], ["--programs=beta", "--base=HEAD"])].join("#");
+record("a change that touches no corpus program leaves corpus and san out, until tsan or --programs brings them", "gate: core only; wasmmix run in the full gate (--full or --release; gate-queue submit --full)|gate: build <- src/lexer/a.ms|gate: suite <- src/lexer/a.ms|gate: tests <- src/lexer/a.ms|gate: fmt <- src/lexer/a.ms|gate: tests runs the core tests (src/test/c src/test/js src/test/handoff src/test/lang) and the small tiers; the tiers whole (src/test/c src/test/cSlow src/test/js src/test/handoff src/test/handoffSlow src/test/lang) run when the change edits them, with --with tests or in the full gate|gate: build runs the emit rc scan <- src/lexer/a.ms#gate: core only; wasmmix run in the full gate (--full or --release; gate-queue submit --full)|gate: build <- src/lexer/a.ms|gate: suite <- src/lexer/a.ms|gate: tests <- src/lexer/a.ms|gate: fmt <- src/lexer/a.ms|gate: san <- tsan reads the program list the san run writes|gate: tsan <- --with (the owner pays for it)|gate: san narrowed to the corpus programs the change adds or edits and those --programs names:|gate: tests runs the core tests (src/test/c src/test/js src/test/handoff src/test/lang) and the small tiers; the tiers whole (src/test/c src/test/cSlow src/test/js src/test/handoff src/test/handoffSlow src/test/lang) run when the change edits them, with --with tests or in the full gate|gate: build runs the emit rc scan <- src/lexer/a.ms#gate: core only; wasmmix run in the full gate (--full or --release; gate-queue submit --full)|gate: build <- src/lexer/a.ms|gate: suite <- src/lexer/a.ms|gate: tests <- src/lexer/a.ms|gate: fmt <- src/lexer/a.ms|gate: corpus <- src/lexer/a.ms, --programs|gate: san <- --programs|gate: corpus and san narrowed to the corpus programs the change adds or edits and those --programs names: beta|gate: tests runs the core tests (src/test/c src/test/js src/test/handoff src/test/lang) and the small tiers; the tiers whole (src/test/c src/test/cSlow src/test/js src/test/handoff src/test/handoffSlow src/test/lang) run when the change edits them, with --with tests or in the full gate|gate: build runs the emit rc scan <- src/lexer/a.ms|gate: corpus runs the raiser lane <- src/lexer/a.ms", picksCorpus);
+const picksRefused = [picks(["--lanes", "tsan"], ["--lanes=tsan"]), picks(["--with", "nope"], ["--with=nope"]), picks(["--programs", "gamma"], ["--programs=gamma"])].join("#");
+record("--lanes runs a lane whole, and a name that is no lane or no program is refused", "gate: san <- tsan reads the program list the san run writes|gate: tsan <- --lanes|gate: no narrowing for san (--lanes runs a lane whole)#gate: unknown lane 'nope' in --with|exit 2#gate: --programs names 'gamma', which is not a corpus program|exit 2", picksRefused);
 
 function drives(words: string[]): string {
-	const bySh = inPicked("bash", [gateSh, "--dry-run"].concat(words));
-	const byMs = inPicked(tool, ["run", "--dry-run"].concat(words));
-	return bySh == byMs ? "the same lines" : `gate.sh: ${bySh} · gate.ms: ${byMs}`;
+	return inPicked(tool, ["run", "--dry-run"].concat(words));
 }
-record("gate run takes the words of tools/gate.sh, and with --dry-run prints its lines and runs nothing",
-	"the same lines|the same lines|the same lines|the same lines|the same lines",
-	[drives(["--base", "HEAD"]), drives(["--with", "cache,tsan", "--base", "HEAD"]), drives(["--programs", "beta", "--base", "HEAD"]), drives(["--lanes", "build,lsp"]), drives(["--release"])].join("|"));
+const driven = [drives(["--base", "HEAD"]), drives(["--with", "cache,tsan", "--base", "HEAD"]), drives(["--programs", "beta", "--base", "HEAD"]), drives(["--lanes", "build,lsp"]), drives(["--release"])].join("#");
+record("gate run with --dry-run prints the lines of its plan and runs nothing", "gate: core only; wasmmix run in the full gate (--full or --release; gate-queue submit --full)|gate: build <- src/lexer/a.ms|gate: suite <- src/lexer/a.ms|gate: tests <- src/lexer/a.ms|gate: fmt <- src/lexer/a.ms|gate: tests runs the core tests (src/test/c src/test/js src/test/handoff src/test/lang) and the small tiers; the tiers whole (src/test/c src/test/cSlow src/test/js src/test/handoff src/test/handoffSlow src/test/lang) run when the change edits them, with --with tests or in the full gate|gate: build runs the emit rc scan <- src/lexer/a.ms#gate: core only; wasmmix run in the full gate (--full or --release; gate-queue submit --full)|gate: build <- src/lexer/a.ms|gate: cache <- --with (the owner pays for it)|gate: suite <- src/lexer/a.ms|gate: tests <- src/lexer/a.ms|gate: fmt <- src/lexer/a.ms|gate: san <- tsan reads the program list the san run writes|gate: tsan <- --with (the owner pays for it)|gate: san narrowed to the corpus programs the change adds or edits and those --programs names:|gate: tests runs the core tests (src/test/c src/test/js src/test/handoff src/test/lang) and the small tiers; the tiers whole (src/test/c src/test/cSlow src/test/js src/test/handoff src/test/handoffSlow src/test/lang) run when the change edits them, with --with tests or in the full gate|gate: build runs the emit rc scan <- src/lexer/a.ms#gate: core only; wasmmix run in the full gate (--full or --release; gate-queue submit --full)|gate: build <- src/lexer/a.ms|gate: suite <- src/lexer/a.ms|gate: tests <- src/lexer/a.ms|gate: fmt <- src/lexer/a.ms|gate: corpus <- src/lexer/a.ms, --programs|gate: san <- --programs|gate: corpus and san narrowed to the corpus programs the change adds or edits and those --programs names: beta|gate: tests runs the core tests (src/test/c src/test/js src/test/handoff src/test/lang) and the small tiers; the tiers whole (src/test/c src/test/cSlow src/test/js src/test/handoff src/test/handoffSlow src/test/lang) run when the change edits them, with --with tests or in the full gate|gate: build runs the emit rc scan <- src/lexer/a.ms|gate: corpus runs the raiser lane <- src/lexer/a.ms#gate: build <- --lanes|gate: lsp <- --lanes|gate: build runs the emit rc scan <- src/checker/flow.ms#gate: build <- the full ladder|gate: boundary <- the full ladder|gate: cache <- the full ladder|gate: suite <- the full ladder|gate: lsp <- the full ladder|gate: hcr <- the full ladder|gate: tests <- the full ladder|gate: crypto <- the full ladder|gate: wasmmix <- the full ladder|gate: fmt <- the full ladder|gate: corpus <- the full ladder|gate: san <- the full ladder|gate: guard <- the full ladder|gate: solana <- the full ladder|gate: toolchain <- the full ladder|gate: no narrowing for corpus and san (the full ladder)|gate: tests runs every tier whole <- the full ladder|gate: build runs the emit rc scan <- the full ladder|gate: corpus runs the raiser lane <- the full ladder", driven);
 function stops(words: string[], from: string): string {
 	const cut = (text: string): string => text.indexOf(from) < 0 ? `no '${from}' in: ${text}` : text.substring(text.indexOf(from));
-	const bySh = cut(inPicked("bash", [gateSh].concat(words)));
-	const byMs = cut(inPicked(tool, ["run"].concat(words)));
-	return bySh == byMs ? byMs : `gate.sh: ${bySh} · gate.ms: ${byMs}`;
+	return cut(inPicked(tool, ["run"].concat(words)));
 }
 const offMain = stops(["--record", "--local"], "gate: --record: this checkout differs from main");
 const offPlatform = stops(["--record"], "gate: --record");
-record("a record is refused as tools/gate.sh refuses it: --local alone, a checkout that differs from main, and the tracked set off macOS",
+record("a record is refused: --local alone, a checkout that differs from main, and the tracked set off macOS",
 	"gate: --local only modifies --record|exit 2 · names the paths and exits 2 · the same refusal",
 	[stops(["--local"], "gate: --local"),
 		offMain.startsWith("gate: --record: this checkout differs from main on paths the lanes test:|src/checker/flow.ms|") && offMain.endsWith("|exit 2") ? "names the paths and exits 2" : offMain,
@@ -432,27 +411,19 @@ const heldRow = `"old [c]":{"since":"a","note":"n"}`;
 inPicked("bash", ["-c", `mkdir -p src/test && echo '{"corpus":{${heldRow}}}' >src/test/known-red.json && git add -A && ` + commit + ` -m known && echo w >src/lexer/c.ms && echo '{"corpus":{${heldRow},"new [c]":{"since":"b","note":"n"}}}' >src/test/known-red.json`]);
 const refused = picks(["--base", "HEAD"], ["--base=HEAD"]);
 inPicked("bash", ["-c", `echo '{"corpus":{${heldRow},"new [c]":{"since":"b","note":"n","approved":"2026-11-19 ok"}}}' >src/test/known-red.json`]);
-record("a known red added without the person's yes stops both before any lane, and one with it does not",
-	`the same lines, and no build lane: gate: core only; wasmmix run in the full gate (--full or --release; gate-queue submit --full)|needs approval: corpus · new [c]|gate: RED (known red(s) added without the person's yes: record it in "approved" as the date and their words)|exit 1|the same lines`,
-	[refused, picks(["--base", "HEAD"], ["--base=HEAD"])].join("|"));
+const approvedPick = [refused, picks(["--base", "HEAD"], ["--base=HEAD"])].join("#");
+record("a known red added without the person's yes stops the gate before any lane, and one with it does not", "gate: core only; wasmmix run in the full gate (--full or --release; gate-queue submit --full)|needs approval: corpus · new [c]|gate: RED (known red(s) added without the person's yes: record it in \"approved\" as the date and their words)|exit 1#gate: core only; wasmmix run in the full gate (--full or --release; gate-queue submit --full)|gate: build <- src/lexer/c.ms|gate: suite <- src/lexer/c.ms|gate: tests <- src/lexer/c.ms|gate: fmt <- src/lexer/c.ms|gate: tests runs the core tests (src/test/c src/test/js src/test/handoff src/test/lang) and the small tiers; the tiers whole (src/test/c src/test/cSlow src/test/js src/test/handoff src/test/handoffSlow src/test/lang) run when the change edits them, with --with tests or in the full gate|gate: build runs the emit rc scan <- src/lexer/c.ms", approvedPick);
 
-function shKnown(body: string): string[] {
-	return inCheckout("bash", ["-c", `set -uo pipefail; source <(sed -n '/^known_format() {/,/^}/p;/^prune_known() {/,/^}/p' tools/gate.sh); ${body}`]);
-}
-const writtenBySh = shKnown("known_format <src/test/known-red.json");
-record("the known reds of this tree are written as tools/gate.sh writes them",
-	"more than 10 rows|the same rows",
-	`${writtenBySh.length > 10 ? "more than 10" : `${writtenBySh.length}`} rows|${firstDifference(writtenBySh, inCheckout(tool, ["known", "format", "src/test/known-red.json"]))}`);
 put(`${root}/known.json`, `{"guard":{"g":{"since":"x","note":"n"}},"flaky":{},"corpus":{"b [c]":{"since":"x","note":"é \\"q\\" <a&b>"},"a [c]":{"since":"y","note":"","approved":"2026-11-19 ok"}}}\n`);
+record("known reds are written one row a line, lanes and rows in order",
+	"{|  \"corpus\": {|    \"a [c]\": {\"since\":\"y\",\"note\":\"\",\"approved\":\"2026-11-19 ok\"},|    \"b [c]\": {\"since\":\"x\",\"note\":\"é \\\"q\\\" <a&b>\"}|  },|  \"flaky\": {},|  \"guard\": {|    \"g\": {\"since\":\"x\",\"note\":\"n\"}|  }|}|", inCheckout(tool, ["known", "format", `${root}/known.json`]).join("|"));
 put(`${root}/stale`, "corpus\ta [c]\ntests\tnone\n");
 put(`${root}/stale.none`, "tests\tnone\ncorpus\tnone\n");
 function pruned(stale: string): string {
-	const bySh = shKnown(`KNOWN=${root}/known.json; prune_known ${root}/${stale} ${root}/${stale}.sh.json; echo "rc $?"; cat ${root}/${stale}.sh.json 2>/dev/null || echo no file`).join("|");
-	const byMs = inCheckout("bash", ["-c", `${tool} known prune ${root}/known.json ${root}/${stale} ${root}/${stale}.ms.json; echo "rc $?"; cat ${root}/${stale}.ms.json 2>/dev/null || echo no file`]).join("|");
-	return bySh == byMs ? `the same: ${bySh}` : `gate.sh: ${bySh} · gate.ms: ${byMs}`;
+	return inCheckout("bash", ["-c", `${tool} known prune ${root}/known.json ${root}/${stale} ${root}/${stale}.json; echo "rc $?"; cat ${root}/${stale}.json 2>/dev/null || echo no file`]).join("|");
 }
-record("a known red that passes now is dropped from the file as tools/gate.sh drops it, and no file is written when none is held",
-	`the same: rc 0|{|  "corpus": {|    "b [c]": {"since":"x","note":"é \\"q\\" <a&b>"}|  },|  "flaky": {},|  "guard": {|    "g": {"since":"x","note":"n"}|  }|}||the same: rc 0|no file|`,
+record("a known red that passes now is dropped from the file, and no file is written when none is held",
+	`rc 0|{|  "corpus": {|    "b [c]": {"since":"x","note":"é \\"q\\" <a&b>"}|  },|  "flaky": {},|  "guard": {|    "g": {"since":"x","note":"n"}|  }|}||rc 0|no file|`,
 	[pruned("stale"), pruned("stale.none")].join("|"));
 
 inPicked("bash", ["-c", `{ git diff --name-only --no-renames HEAD; git ls-files --others --exclude-standard; } | sort -u >${root}/picked.paths`]);
@@ -462,42 +433,30 @@ record("gate lanes picks the same from a file of changed paths as from git",
 	fromGit == inPicked(tool, ["lanes", "--base=HEAD", `--paths=${root}/picked.paths`]) ? `the same lines, ${fromGit.includes("gate: build <- ") ? "with" : "without"} a build lane` : fromGit);
 inPicked("bash", ["-c", "git add -A && " + commit + " -m lexer && mkdir -p tools/gate && printf '# slow\\n\\nsrc/checker/flow.ms > one\\nsrc/checker/flow.ms > two\\nsrc/compiler/cache.ms > three\\n' >tools/gate/suiteSlow.txt && echo msc >>.gitignore && git add -A && "
 	+ commit + " -m list && echo s >src/checker/flow.ms && echo s >src/lexer/b.ms && printf '#!/bin/sh\\necho \"  --tests-skip-from=<file>  test: without\"\\n' >msc && chmod +x msc"]);
-const suiteSaid = inPicked("bash", [gateSh, "--dry-run", "--base", "HEAD"]).split("|").filter((line: string): boolean => line.startsWith("gate: suite ")).join("|");
-record("a land's suite leaves out its listed slow tests in both, a module's run when the change edits it, and a flag runs it whole",
-	["the same lines", "the same lines", "the same lines", "the same lines", "the same lines",
-		"gate: suite <- src/checker/flow.ms, src/lexer/b.ms|gate: suite skips its 1 slow tests (tools/gate/suiteSlow.txt); a module's run when the change edits it, with --with suite or in the full gate|gate: suite runs the slow tests of src/checker/flow.ms <- src/checker/flow.ms"].join("|"),
-	[picks(["--base", "HEAD"], ["--base=HEAD", "--builder-skips=1"]), picks(["--base", "slice"], ["--base=slice", "--builder-skips=1"]), picks(["--with", "suite", "--base", "HEAD"], ["--with=suite", "--base=HEAD", "--builder-skips=1"]),
-		picks(["--full", "--base", "HEAD"], ["--full", "--base=HEAD", "--builder-skips=1"]), picks(["--release", "--base", "HEAD"], ["--release", "--base=HEAD", "--builder-skips=1"]), suiteSaid].join("|"));
+const suiteSaid = inPicked(tool, ["lanes", "--base=HEAD", "--builder-skips=1"]).split("|").filter((line: string): boolean => line.startsWith("gate: suite ")).join("|");
+const picksSuite = [picks(["--base", "HEAD"], ["--base=HEAD", "--builder-skips=1"]), picks(["--base", "slice"], ["--base=slice", "--builder-skips=1"]), picks(["--with", "suite", "--base", "HEAD"], ["--with=suite", "--base=HEAD", "--builder-skips=1"]),
+	picks(["--full", "--base", "HEAD"], ["--full", "--base=HEAD", "--builder-skips=1"]), picks(["--release", "--base", "HEAD"], ["--release", "--base=HEAD", "--builder-skips=1"])].join("#");
+record("a land's suite leaves out its listed slow tests, a module's run when the change edits it, and a flag runs it whole", "gate: core only; lsp solana wasmmix run in the full gate (--full or --release; gate-queue submit --full)|gate: build <- src/checker/flow.ms, src/lexer/b.ms|gate: suite <- src/checker/flow.ms, src/lexer/b.ms|gate: tests <- src/checker/flow.ms, src/lexer/b.ms|gate: fmt <- src/checker/flow.ms, src/lexer/b.ms|gate: suite skips its 1 slow tests (tools/gate/suiteSlow.txt); a module's run when the change edits it, with --with suite or in the full gate|gate: suite runs the slow tests of src/checker/flow.ms <- src/checker/flow.ms|gate: tests runs the core tests (src/test/c src/test/js src/test/handoff src/test/lang) and the small tiers; the tiers whole (src/test/c src/test/cSlow src/test/js src/test/handoff src/test/handoffSlow src/test/lang) run when the change edits them, with --with tests or in the full gate|gate: build runs the emit rc scan <- src/checker/flow.ms#gate: core only; lsp solana wasmmix run in the full gate (--full or --release; gate-queue submit --full)|gate: build <- src/checker/flow.ms, src/lexer/b.ms|gate: suite <- src/checker/flow.ms, src/lexer/b.ms|gate: tests <- src/checker/flow.ms, src/lexer/b.ms|gate: fmt <- src/checker/flow.ms, src/lexer/b.ms|gate: suite skips its 1 slow tests (tools/gate/suiteSlow.txt); a module's run when the change edits it, with --with suite or in the full gate|gate: suite runs the slow tests of src/checker/flow.ms <- src/checker/flow.ms|gate: tests runs the core tests (src/test/c src/test/js src/test/handoff src/test/lang) and the small tiers; the tiers whole (src/test/c src/test/cSlow src/test/js src/test/handoff src/test/handoffSlow src/test/lang) run when the change edits them, with --with tests or in the full gate|gate: build runs the emit rc scan <- src/checker/flow.ms#gate: core only; lsp solana wasmmix run in the full gate (--full or --release; gate-queue submit --full)|gate: build <- src/checker/flow.ms, src/lexer/b.ms|gate: suite <- src/checker/flow.ms, src/lexer/b.ms, --with (the owner pays for it)|gate: tests <- src/checker/flow.ms, src/lexer/b.ms|gate: fmt <- src/checker/flow.ms, src/lexer/b.ms|gate: suite runs whole <- --with suite|gate: tests runs the core tests (src/test/c src/test/js src/test/handoff src/test/lang) and the small tiers; the tiers whole (src/test/c src/test/cSlow src/test/js src/test/handoff src/test/handoffSlow src/test/lang) run when the change edits them, with --with tests or in the full gate|gate: build runs the emit rc scan <- src/checker/flow.ms#gate: build <- src/checker/flow.ms, src/lexer/b.ms|gate: suite <- src/checker/flow.ms, src/lexer/b.ms|gate: lsp <- src/checker/flow.ms|gate: tests <- src/checker/flow.ms, src/lexer/b.ms|gate: wasmmix <- src/checker/flow.ms, src/lexer/b.ms|gate: fmt <- src/checker/flow.ms, src/lexer/b.ms|gate: corpus <- src/checker/flow.ms, src/lexer/b.ms|gate: solana <- src/checker/flow.ms|gate: no narrowing for corpus (the full gate runs them whole)|gate: suite runs whole <- the full gate|gate: tests runs every tier whole <- the full gate|gate: build runs the emit rc scan <- src/checker/flow.ms|gate: corpus runs the raiser lane <- src/checker/flow.ms#gate: build <- the full ladder|gate: boundary <- the full ladder|gate: cache <- the full ladder|gate: suite <- the full ladder|gate: lsp <- the full ladder|gate: hcr <- the full ladder|gate: tests <- the full ladder|gate: crypto <- the full ladder|gate: wasmmix <- the full ladder|gate: fmt <- the full ladder|gate: corpus <- the full ladder|gate: san <- the full ladder|gate: guard <- the full ladder|gate: solana <- the full ladder|gate: toolchain <- the full ladder|gate: no narrowing for corpus and san (the full ladder)|gate: suite runs whole <- the full ladder|gate: tests runs every tier whole <- the full ladder|gate: build runs the emit rc scan <- the full ladder|gate: corpus runs the raiser lane <- the full ladder", picksSuite);
+record("a land's suite names what it skips and the modules whose slow tests it runs",
+	"gate: suite <- src/checker/flow.ms, src/lexer/b.ms|gate: suite skips its 1 slow tests (tools/gate/suiteSlow.txt); a module's run when the change edits it, with --with suite or in the full gate|gate: suite runs the slow tests of src/checker/flow.ms <- src/checker/flow.ms",
+	suiteSaid);
 inPicked("bash", ["-c", "printf '#!/bin/sh\\necho \"  --tests-in-dir  test: only\"\\n' >msc"]);
-const suiteSaidOld = inPicked("bash", [gateSh, "--dry-run", "--base", "HEAD"]).split("|").filter((line: string): boolean => line.startsWith("gate: suite runs") || line.startsWith("gate: suite skips")).join("|");
-record("a builder whose --help does not name --tests-skip-from runs the suite whole in both, and a flag is named before it",
-	"the same lines|the same lines|gate: suite runs whole <- the builder predates --tests-skip-from",
-	[picks(["--base", "HEAD"], ["--base=HEAD", "--builder-skips=0"]), picks(["--full", "--base", "HEAD"], ["--full", "--base=HEAD", "--builder-skips=0"]), suiteSaidOld].join("|"));
+const suiteSaidOld = inPicked(tool, ["lanes", "--base=HEAD", "--builder-skips=0"]).split("|").filter((line: string): boolean => line.startsWith("gate: suite runs") || line.startsWith("gate: suite skips")).join("|");
+const picksOld = [picks(["--base", "HEAD"], ["--base=HEAD", "--builder-skips=0"]), picks(["--full", "--base", "HEAD"], ["--full", "--base=HEAD", "--builder-skips=0"])].join("#");
+record("a builder that has no --tests-skip-from runs the suite whole", "gate: core only; lsp solana wasmmix run in the full gate (--full or --release; gate-queue submit --full)|gate: build <- src/checker/flow.ms, src/lexer/b.ms|gate: suite <- src/checker/flow.ms, src/lexer/b.ms|gate: tests <- src/checker/flow.ms, src/lexer/b.ms|gate: fmt <- src/checker/flow.ms, src/lexer/b.ms|gate: suite runs whole <- the builder predates --tests-skip-from|gate: tests runs the core tests (src/test/c src/test/js src/test/handoff src/test/lang) and the small tiers; the tiers whole (src/test/c src/test/cSlow src/test/js src/test/handoff src/test/handoffSlow src/test/lang) run when the change edits them, with --with tests or in the full gate|gate: build runs the emit rc scan <- src/checker/flow.ms#gate: build <- src/checker/flow.ms, src/lexer/b.ms|gate: suite <- src/checker/flow.ms, src/lexer/b.ms|gate: lsp <- src/checker/flow.ms|gate: tests <- src/checker/flow.ms, src/lexer/b.ms|gate: wasmmix <- src/checker/flow.ms, src/lexer/b.ms|gate: fmt <- src/checker/flow.ms, src/lexer/b.ms|gate: corpus <- src/checker/flow.ms, src/lexer/b.ms|gate: solana <- src/checker/flow.ms|gate: no narrowing for corpus (the full gate runs them whole)|gate: suite runs whole <- the full gate|gate: tests runs every tier whole <- the full gate|gate: build runs the emit rc scan <- src/checker/flow.ms|gate: corpus runs the raiser lane <- src/checker/flow.ms", picksOld);
+record("a builder that has no --tests-skip-from is named before the suite",
+	"gate: suite runs whole <- the builder predates --tests-skip-from", suiteSaidOld);
 inPicked("bash", ["-c", "echo 'src/checker/flow.ms nothing' >tools/gate/suiteSlow.txt"]);
-record("a list entry that is not '<module> > <test name>' stops both before any lane",
-	"the same lines, and no build lane: gate: tools/gate/suiteSlow.txt: 'src/checker/flow.ms nothing' is not '<module> > <test name>'|exit 2",
-	picks(["--base", "HEAD"], ["--base=HEAD"]));
+const picksBadList = picks(["--base", "HEAD"], ["--base=HEAD"]);
+record("a list entry that is not '<module> > <test name>' stops the gate before any lane", "gate: tools/gate/suiteSlow.txt: 'src/checker/flow.ms nothing' is not '<module> > <test name>'|exit 2", picksBadList);
 
-function shFunctions(names: string[], body: string): string[] {
-	const picked = names.map((name: string): string => `/^${name}() [{(]$/,/^[})]/p;/^${name}() {.*}$/p;/^${name}=/p`).join(";");
-	const script = `${root}/oracle.sh`;
-	put(script, `set -uo pipefail; export LC_ALL=C; source <(sed -n '${picked}' tools/gate.sh); ${body}\n`);
-	return inCheckout("bash", [script]);
-}
-const toolPaths = inCheckout("bash", ["-c", "git ls-files tools 2>/dev/null | grep . || find tools -type f"]).filter((path: string): boolean => path != "")
-	.concat(["build.ms", "tools/build/gone.ms", "tools/bundler-plugin/gone.mjs", "src/test/js/declarationBundlers/gone.ts", "tools/gone.sh", "tools/gone.ms"]);
+const toolPaths = ["tools/wt.sh", "tools/landQueue.sh", "tools/landQueueTest.sh", "tools/release.sh", "tools/releaseToolchainTest.sh", "tools/gate.ms", "tools/gate/select.ms", "tools/gateTest.ms",
+	"tools/build/graphTest.ms", "tools/build/tests.ms", "tools/bundler-plugin/test.mjs", "tools/bundler-plugin/vite.js", "src/test/js/declarationBundlers/run.mjs",
+	"tools/managedToolchain/archiveTest.ms", "tools/managedToolchain/archiveBatchContractTest.ms", "tools/managedToolchain/windowsEngineProducerTest.ms", "tools/syncLocalBinary.ms",
+	"build.ms", "tools/build/gone.ms", "tools/bundler-plugin/gone.mjs", "src/test/js/declarationBundlers/gone.ts", "tools/gone.sh", "tools/gone.ms"];
 put(`${root}/tools.out/why`, toolPaths.map((path: string): string => `tools\t${path}`).concat(["build\ttools/gate.ms", ""]).join("\n"));
-const nodesBySh = shFunctions(["tool_node", "tools_nodes"], `OUT=${root}/tools.out; tools_nodes | sort -u`);
-record("every tool of the tree selects the checks tools/gate.sh selects for it",
-	"more than 20 rows|the same rows",
-	`${nodesBySh.length > 20 ? "more than 20" : `${nodesBySh.length}`} rows|${firstDifference(nodesBySh, toolsNodes(toolPaths, (path: string): boolean => isFile(`${cwd()}/${path}`)).concat([""]))}`);
-
-put(`${root}/rootGraph/why`, "tools\tbuild.ms\ntools\ttools/build/removed.ms\n");
-put(`${root}/rootGraph/candidate`, '#!/bin/sh\n[ "$1" = check ] && exit 0\n[ "$MSC" = "$0" ] || exit 9\nprintf "%s\\n" "$*"\nexit 7\n');
-inCheckout("chmod", ["+x", `${root}/rootGraph/candidate`]);
-const directGraph = shFunctions(["run_tool_test", "run_tools_lane"], `OUT=${root}/rootGraph; CAND=$OUT/candidate; run_tools_lane`);
-record("the direct tools lane tests the root graph with the candidate once and propagates its failure",
-	"test tools/build/graphTest.ms --tests-in-dir|FAIL tools/build/graphTest.ms: run|exit 1", directGraph.join("|").trim());
+record("each kind of tool selects its checks, and a tool that is gone selects none of its own",
+	"tools.buildGraph|tools.tools_build_graphTest.ms.check|tools.tools_build_tests.ms.check|tools.tools_bundler-plugin_test.mjs.check|tools.tools_bundler-plugin_test.test.mjs.self-test|tools.tools_gate.ms.check|tools.tools_gateTest.ms.check|tools.tools_gateTest.ms.run|tools.tools_gate_select.ms.check|tools.tools_landQueue.sh.bash_-n|tools.tools_landQueueTest.sh.bash_-n|tools.tools_landQueueTest.sh.self-test|tools.tools_managedToolchain_archiveBatchContractTest.ms.check|tools.tools_managedToolchain_archiveTest.ms.check|tools.tools_managedToolchain_archiveTest.ms.run|tools.tools_managedToolchain_windowsEngineProducerTest.ms.check|tools.tools_release.sh.bash_-n|tools.tools_releaseToolchainTest.sh.bash_-n|tools.tools_releaseToolchainTest.sh.self-test|tools.tools_syncLocalBinary.ms.check|tools.tools_wt.sh.bash_-n|", toolsNodes(toolPaths, (path: string): boolean => !path.includes("gone")).concat([""]).join("|"));
 
 const triageNames = [
 	"spanLendResize", "spanLendResize [c]", "wasmmix setup: emsdk not found at ~/projects/emsdk", "src/test/wasmmix/spec.ms", "hookOrder", "711-http [c]", "edited [c]",
@@ -507,113 +466,70 @@ const triageNames = [
 const triagePaths = ["src/checker/flow.ms", "src/test/corpus/programs/edited.ms", "src/test/c/edited.ms"];
 const triageLanes = ["corpus", "san", "tsan", "guard", "hcr", "lsp", "tests", "suite", "wasmmix", "crypto", "fmt"];
 put(`${root}/triage.names`, triageNames.join("\n") + "\n");
-const eligibleBySh = shFunctions(["TRIAGE_LANES", "triage_subject", "triage_eligible"],
-	`paths='${triagePaths.join("\n")}'; for lane in ${triageLanes.join(" ")}; do case "$TRIAGE_LANES" in *" $lane "*) triage_eligible "$lane" <${root}/triage.names | sed "s/^/$lane\t/" ;; esac; done`);
-const eligibleByMs: string[] = [];
+const eligibleGot: string[] = [];
 for (const lane of triageLanes) {
 	if (!rerunLanes.includes(lane)) continue;
-	for (const name of triageNames) if (rerunJudges(lane, name, triagePaths)) eligibleByMs.push(`${lane}\t${name}`);
+	for (const name of triageNames) if (rerunJudges(lane, name, triagePaths)) eligibleGot.push(`${lane}\t${name}`);
 }
-record("the reds a rerun may judge are those tools/gate.sh sends to triage, lane by lane",
-	"more than 50 rows|the same rows",
-	`${eligibleBySh.length > 50 ? "more than 50" : `${eligibleBySh.length}`} rows|${firstDifference(eligibleBySh, eligibleByMs.concat([""]))}`);
+record("the reds a rerun may judge, lane by lane",
+	"corpus\tspanLendResize|corpus\tspanLendResize [c]|corpus\tsrc/test/wasmmix/spec.ms|corpus\thookOrder|corpus\t711-http [c]|corpus\tsrc/test/c/json.ms > parses numbers|corpus\tsrc/test/c/edited.ms > adds|corpus\thcrRun|corpus\ta scenario that hovers|san\tspanLendResize|san\tspanLendResize [c]|san\tsrc/test/wasmmix/spec.ms|san\thookOrder|san\t711-http [c]|san\tsrc/test/c/json.ms > parses numbers|san\tsrc/test/c/edited.ms > adds|san\thcrRun|san\ta scenario that hovers|tsan\tspanLendResize|tsan\tspanLendResize [c]|tsan\tsrc/test/wasmmix/spec.ms|tsan\thookOrder|tsan\t711-http [c]|tsan\tsrc/test/c/json.ms > parses numbers|tsan\tsrc/test/c/edited.ms > adds|tsan\thcrRun|tsan\ta scenario that hovers|guard\tspanLendResize|guard\tspanLendResize [c]|guard\tsrc/test/wasmmix/spec.ms|guard\thookOrder|guard\t711-http [c]|guard\tsrc/test/c/json.ms > parses numbers|guard\tsrc/test/c/edited.ms > adds|guard\thcrRun|guard\ta scenario that hovers|hcr\tspanLendResize|hcr\tspanLendResize [c]|hcr\tsrc/test/wasmmix/spec.ms|hcr\thookOrder|hcr\t711-http [c]|hcr\tsrc/test/c/json.ms > parses numbers|hcr\tsrc/test/c/edited.ms > adds|hcr\thcrRun|hcr\ta scenario that hovers|lsp\tspanLendResize|lsp\tspanLendResize [c]|lsp\tsrc/test/wasmmix/spec.ms|lsp\thookOrder|lsp\t711-http [c]|lsp\tsrc/test/c/json.ms > parses numbers|lsp\tsrc/test/c/edited.ms > adds|lsp\thcrRun|lsp\ta scenario that hovers|tests\tspanLendResize|tests\tspanLendResize [c]|tests\tsrc/test/wasmmix/spec.ms|tests\thookOrder|tests\t711-http [c]|tests\tedited [c]|tests\tsrc/test/c/json.ms > parses numbers|tests\thcrRun|tests\ta scenario that hovers|suite\tspanLendResize|suite\tspanLendResize [c]|suite\tsrc/test/wasmmix/spec.ms|suite\thookOrder|suite\t711-http [c]|suite\tedited [c]|suite\tsrc/test/c/json.ms > parses numbers|suite\thcrRun|suite\ta scenario that hovers|wasmmix\tspanLendResize|wasmmix\tspanLendResize [c]|wasmmix\thookOrder|wasmmix\t711-http [c]|wasmmix\tsrc/test/c/json.ms > parses numbers|wasmmix\tsrc/test/c/edited.ms > adds|wasmmix\thcrRun|wasmmix\ta scenario that hovers|", eligibleGot.concat([""]).join("|"));
 
 const cachedRun = log(["  ✗ FAIL standing [c] exit 1", "  ✗ FAIL fresh [c] exit 1"], 1);
 const cachedFiles = [["changed.paths", ""], ["corpus.reruns.cached", "standing [c]\nother [js]\n"]];
-put(`${root}/triageCached/names`, "standing [c]\nfresh [c]\n");
-put(`${root}/triageCached/cache`, "standing [c]\nother [js]\n");
-const cachedBySh = shFunctions(["triage_cached"], `triage_cached ${root}/triageCached/names ${root}/triageCached/cache | cut -f1 | paste -sd, -; paste -sd, ${root}/triageCached/names`);
 const cachedVerdict = verdict("{}", [["corpus", cachedRun]], "{}", cachedFiles);
-const cachedByMs = `${cachedVerdict.split("|").filter((l: string): boolean => l.startsWith("not the slice's: ")).map((l: string): string => l.substring(17).split(" (")[0]).join(",")}#${news(cachedVerdict).split("|").join(",")}`;
-record("a red an earlier gate saw on this main is not the slice's without a rerun and the others wait for one, as tools/gate.sh judges them",
-	"standing [c]#fresh [c]|the same",
-	`${cachedByMs}|${cachedByMs == `${cachedBySh[0]}#${cachedBySh[1]}` ? "the same" : `gate.sh ${cachedBySh.join("#")}`}`);
+const cachedGot = `${cachedVerdict.split("|").filter((l: string): boolean => l.startsWith("not the slice's: ")).map((l: string): string => l.substring(17).split(" (")[0]).join(",")}#${news(cachedVerdict).split("|").join(",")}`;
+record("a red an earlier gate saw on this main is not the slice's without a rerun and the others wait for one",
+	"standing [c]#fresh [c]", cachedGot);
 record("the reruns leave out a red an earlier gate saw on this main",
 	"corpus=fresh", verdict("{}", [["corpus", cachedRun]], "{}", cachedFiles, "plan"));
 
-const finishedFiles: string[][] = [["names", "once [c]\nnever [c]\nnever [js]\nonMain [c]\ntwice [c]\n"], ["main", "onMain [c]\n"], ["slice", "once [c]\ntwice [c]\ntwice [c]\n"],
-	["mainFinished", "once\nonce\nnever\nonMain\nonMain\ntwice\ntwice\n"], ["sliceFinished", "once\nonce\nnever\nnever\nonMain\nonMain\ntwice\ntwice\n"]];
-for (const f of finishedFiles) put(`${root}/triageFinished/${f[0]}`, f[1]);
-const t = `${root}/triageFinished`;
-const finishedBySh = shFunctions(["triage_subject", "triage_short", "triage_judge"],
-	`triage_short corpus ${t}/names ${t}/mainFinished ${t}/sliceFinished >${t}/short; grep -vxF -f ${t}/short ${t}/names >${t}/rest; `
-	+ `triage_judge corpus ${t}/rest ${t}/main ${t}/slice ${t}/mainFinished ${t}/sliceFinished | sed 's/\t/ (/; s/$/)/' >${t}/judged; `
-	+ `grep -vxF -f <(sed 's/ (.*//' ${t}/judged) ${t}/names | sort | paste -sd'|' -; paste -sd'|' ${t}/judged`);
 const finishedVerdict = verdict("{}", [["corpus", log(["  ✗ FAIL once [c] exit 1", "  ✗ FAIL never [c] exit 1", "  ✗ FAIL never [js] exit 1", "  ✗ FAIL onMain [c] exit 1", "  ✗ FAIL twice [c] exit 1"], 1)]], "{}", [
 	["changed.paths", ""], ["corpus.reruns.main", "onMain [c]\n"], ["corpus.reruns.slice", "once [c]\ntwice [c]\ntwice [c]\n"],
-	["corpus.reruns.main.finished", finishedFiles[3][1]], ["corpus.reruns.slice.finished", finishedFiles[4][1]],
+	["corpus.reruns.main.finished", "once\nonce\nnever\nonMain\nonMain\ntwice\ntwice\n"], ["corpus.reruns.slice.finished", "once\nonce\nnever\nnever\nonMain\nonMain\ntwice\ntwice\n"],
 ]);
-const finishedByMs = `${news(finishedVerdict)}#${finishedVerdict.split("|").filter((l: string): boolean => l.startsWith("not the slice's: ")).map((l: string): string => l.substring(17)).sort().join("|")}`;
-record("a red is judged on the reruns that finished, at least two a side, as tools/gate.sh judges it",
-	"never [c]|never [js]|twice [c]#onMain [c] (red on main 1/2)|once [c] (red 1/2 on this candidate, 0/2 on main)#the same",
-	`${finishedByMs}#${finishedByMs == `${finishedBySh[0]}#${finishedBySh[1].split("|").sort().join("|")}` ? "the same" : `gate.sh ${finishedBySh.join("#")}`}`);
-
-const windowsLanesBySh = shFunctions(["GRAPH_LANES_WINDOWS"], `echo $GRAPH_LANES_WINDOWS`);
-record("the lanes a Windows gate runs through the build graph are those of tools/gate.sh",
-	"the same",
-	windowsLanesBySh.join("") == GRAPH_LANES_WINDOWS.join(" ") ? "the same" : `gate.sh: ${windowsLanesBySh.join("")} · gate.ms: ${GRAPH_LANES_WINDOWS.join(" ")}`);
-
-const jobsBySh = shFunctions(["TIERS", "SHARDED_TIERS", "test_jobs", "test_node", "part_of"],
-	`OUT=o; for TEST_SHARDS in 3 1; do test_jobs | while read -r f s; do if [ "$s" = - ]; then echo "$f $s $(test_node "$f" --tests-in-dir) $(part_of tests "$f")"; else echo "$f $s $(test_node "$f" --tests-in-dir "--tests-shard=$s") $(part_of tests "$f.$s")"; fi; done; done; echo "$(test_node src/index.ms) $(part_of suite src/index.ms)"`);
-const jobsByMs: string[] = [];
-for (const shards of [3, 1]) for (const job of testJobs(shards)) jobsByMs.push(`${job.file} ${job.shard} ${testNode(job.file, job.shard)} o/${partName("tests", job)}`);
-jobsByMs.push(`${testNode("src/index.ms", "-")} o/${partName("suite", { file: "src/index.ms", shard: "-" })}`);
-record("the tiers, their shards, their nodes and their part files are those of tools/gate.sh",
-	"35 rows|the same rows", `${jobsBySh.length - 1} rows|${firstDifference(jobsBySh, jobsByMs.concat([""]))}`);
+const finishedGot = `${news(finishedVerdict)}#${finishedVerdict.split("|").filter((l: string): boolean => l.startsWith("not the slice's: ")).map((l: string): string => l.substring(17)).sort().join("|")}`;
+record("a red is judged on the reruns that finished, at least two a side",
+	"never [c]|never [js]|twice [c]#onMain [c] (red on main 1/2)|once [c] (red 1/2 on this candidate, 0/2 on main)", finishedGot);
 
 const keptSets: (string[] | null)[] = [null, ["src/test/c/core.ms", "src/test/helpers.ms"], ["src/test/cSlow/index.ms", "src/test/js/index.ms", "src/test/js/core.ms"]];
 const wholeSets: string[][] = [[], ["src/test/c/index.ms", "src/test/cSlow/index.ms"], optionalTiers()];
-const scopeBySh = shFunctions(["TIERS", "SLOW_TIERS", "CORE_TIERS", "INERT", "full_tier", "optional_tiers", "whole_flag", "tier_reason", "tier_scope"],
-	`lanes_arg=""; release=0; record=0; full=0; for kept in "-" "src/test/c/core.ms src/test/helpers.ms" "src/test/cSlow/index.ms src/test/js/index.ms src/test/js/core.ms"; do for mode in none some all; do with_arg=""; paths=""; [ "$mode" != some ] || paths=$'src/test/c/a.ms\nsrc/test/cSlow/b.ms\nsrc/test/c/core.ms'; [ "$mode" != all ] || with_arg=tests; OUT=${root}/slow; rm -rf $OUT; mkdir -p $OUT/tier; [ "$kept" = - ] || printf '%s\\n' $kept >$OUT/tier/keep; tier_scope; echo "$(paste -sd, $OUT/tier/keep)"; done; done`);
-const scopeByMs: string[] = [];
-for (const kept of keptSets) for (const whole of wholeSets) scopeByMs.push(scopeTiers(kept, whole).join(","));
-record("the tiers a land gate keeps, with a tier whole or only its core, are those of tools/gate.sh",
-	"9 rows|the same rows", `${scopeBySh.length - 1} rows|${firstDifference(scopeBySh, scopeByMs.concat([""]))}`);
+const scopeGot: string[] = [];
+for (const kept of keptSets) for (const whole of wholeSets) scopeGot.push(scopeTiers(kept, whole).join(","));
+record("the tiers a land gate keeps, with a tier whole or only its core",
+	"src/test/c/core.ms,src/test/js/core.ms,src/test/handoff/core.ms,src/test/checker3pass/index.ms,src/test/lang/core.ms,src/test/fmt/index.ms,src/test/helpers.ms,src/test/crypto/index.ms|src/test/c/index.ms,src/test/cSlow/index.ms,src/test/js/core.ms,src/test/handoff/core.ms,src/test/checker3pass/index.ms,src/test/lang/core.ms,src/test/fmt/index.ms,src/test/helpers.ms,src/test/crypto/index.ms|src/test/c/index.ms,src/test/cSlow/index.ms,src/test/js/index.ms,src/test/handoff/index.ms,src/test/handoffSlow/index.ms,src/test/checker3pass/index.ms,src/test/lang/index.ms,src/test/fmt/index.ms,src/test/helpers.ms,src/test/crypto/index.ms|src/test/c/core.ms,src/test/helpers.ms|src/test/c/index.ms,src/test/cSlow/index.ms,src/test/helpers.ms|src/test/c/index.ms,src/test/cSlow/index.ms,src/test/js/index.ms,src/test/handoff/index.ms,src/test/handoffSlow/index.ms,src/test/lang/index.ms,src/test/helpers.ms|src/test/js/core.ms|src/test/c/index.ms,src/test/cSlow/index.ms,src/test/js/core.ms|src/test/c/index.ms,src/test/cSlow/index.ms,src/test/js/index.ms,src/test/handoff/index.ms,src/test/handoffSlow/index.ms,src/test/lang/index.ms|", scopeGot.concat([""]).join("|"));
 const joinedKeeps: string[][] = [scopeTiers(null, []), scopeTiers(null, ["src/test/c/index.ms", "src/test/cSlow/index.ms"]), scopeTiers(null, optionalTiers()), ["src/test/cSlow/index.ms"]];
-const joinedBySh = shFunctions(["TIERS", "SHARDED_TIERS", "CORE_TIERS", "JOINED_TIER", "JOINED_MEMBERS", "test_jobs", "joined_jobs", "joined_tiers", "member_filter", "joined_filter_args"],
-	`TEST_SHARDS=3; ` + joinedKeeps.map((keep: string[]): string => `printf '%s\\n' ${keep.join(" ")} >${root}/joined.keep; joined_csv=$(joined_tiers ${root}/joined.keep); `
-		+ `echo "$(test_jobs | awk -v k=${root}/joined.keep 'BEGIN { while ((getline l < k) > 0) w[l] = 1 } w[$1] { print }' | joined_jobs | paste -sd, -)|$joined_csv|$(joined_filter_args | paste -sd, -)"`).join("; "));
-const joinedByMs = joinedKeeps.map((keep: string[]): string => {
+const joinedGot = joinedKeeps.map((keep: string[]): string => {
 	const csv = joinedTiers(keep);
 	const jobs = joinedJobs(testJobs(3).filter((job: TestJob): boolean => keep.includes(job.file))).map((job: TestJob): string => `${job.file} ${job.shard}`).join(",");
 	return `${jobs}|${csv}|${csv == "" ? "" : csv.split(",").map((tier: string): string => `--tests-filter=${memberFilter(tier)}`).join(",")}`;
 });
-record("the joined tier's job, the members it keeps and their filters are those of tools/gate.sh",
-	"4 rows|the same rows", `${joinedBySh.length - 1} rows|${firstDifference(joinedBySh, joinedByMs.concat([""]))}`);
+record("the joined tier's job, the members it keeps and their filters",
+	"src/test/core.ms -|||src/test/c/index.ms 0/3,src/test/c/index.ms 1/3,src/test/c/index.ms 2/3,src/test/cSlow/index.ms 0/3,src/test/cSlow/index.ms 1/3,src/test/cSlow/index.ms 2/3,src/test/core.ms -|src/test/js/core.ms,src/test/handoff/core.ms,src/test/lang/core.ms,src/test/checker3pass/index.ms,src/test/fmt/index.ms,src/test/helpers.ms,src/test/crypto/index.ms|--tests-filter=/src/test/js/,--tests-filter=/src/test/handoff/,--tests-filter=/src/test/lang/,--tests-filter=/src/test/checker3pass/,--tests-filter=/src/test/fmt/,--tests-filter=/src/test/helpers.ms > ,--tests-filter=/src/test/crypto/|src/test/c/index.ms 0/3,src/test/c/index.ms 1/3,src/test/c/index.ms 2/3,src/test/cSlow/index.ms 0/3,src/test/cSlow/index.ms 1/3,src/test/cSlow/index.ms 2/3,src/test/js/index.ms -,src/test/handoff/index.ms 0/3,src/test/handoff/index.ms 1/3,src/test/handoff/index.ms 2/3,src/test/handoffSlow/index.ms -,src/test/core.ms -,src/test/lang/index.ms -|src/test/checker3pass/index.ms,src/test/fmt/index.ms,src/test/helpers.ms,src/test/crypto/index.ms|--tests-filter=/src/test/checker3pass/,--tests-filter=/src/test/fmt/,--tests-filter=/src/test/helpers.ms > ,--tests-filter=/src/test/crypto/|src/test/cSlow/index.ms 0/3,src/test/cSlow/index.ms 1/3,src/test/cSlow/index.ms 2/3|||", joinedGot.concat([""]).join("|"));
 const fmtDiffs: string[][] = [["1", "src/utils/a.ms", "std/x/b.ms", "src/utils/gone.ms", "runtime/drc.h"], ["1", "src/utils/a.ms", "src/parser/x.ms"], ["1", "src/test/fmt/run.ms", "std/x/b.ms"], ["0", "src/utils/a.ms"]];
-const fmtBySh = shFunctions(["FMT_OWN", "fmt_roots"], `d=${root}/fmtRoots; mkdir -p $d/src/utils $d/std/x; touch $d/src/utils/a.ms $d/std/x/b.ms; cd $d; `
-	+ fmtDiffs.map((diff: string[]): string => `echo "[$(land=${diff[0]} paths=$'${diff.slice(1).join("\\n")}' fmt_roots)]"`).join("; "));
-const fmtByMs = fmtDiffs.map((diff: string[]): string => `[${fmtRoots(diff[0] == "1", diff.slice(1), (path: string): boolean => path == "src/utils/a.ms" || path == "std/x/b.ms")}]`);
-record("the files a land's fmt lane formats are those of tools/gate.sh",
-	"4 rows|the same rows", `${fmtBySh.length - 1} rows|${firstDifference(fmtBySh, fmtByMs.concat([""]))}`);
+const fmtGot = fmtDiffs.map((diff: string[]): string => `[${fmtRoots(diff[0] == "1", diff.slice(1), (path: string): boolean => path == "src/utils/a.ms" || path == "std/x/b.ms")}]`);
+record("the files a land's fmt lane formats",
+	"[src/utils/a.ms,std/x/b.ms]|[]|[]|[]|", fmtGot.concat([""]).join("|"));
 const ownBuilder = platform == "windows" ? "msc.exe" : "msc";
-const buildersBySh = shFunctions(["standing_builder"], `d=${root}/builder; mkdir -p $d/own $d/none; printf '#!/bin/sh\\n' >$d/own/${ownBuilder}; chmod +x $d/own/${ownBuilder}; touch -t 200001010000 $d/own/${ownBuilder}; `
-	+ `[ "$(TOP=$d/own standing_builder)" = $d/own/msc ] && echo own; [ "$(TOP=$d/none standing_builder)" = "$(command -v msc)" ] && echo path`);
+inCheckout("bash", ["-c", `d=${root}/builder; mkdir -p $d/own $d/none && printf '#!/bin/sh\\n' >$d/own/${ownBuilder} && chmod +x $d/own/${ownBuilder} && touch -t 200001010000 $d/own/${ownBuilder}`]);
 const builderOnPath = rootBuilder(`${root}/builder/none`);
-const buildersByMs = [rootBuilder(`${root}/builder/own`) == `${root}/builder/own/${ownBuilder}` ? "own" : "", builderOnPath != "" && !builderOnPath.startsWith(root) ? "path" : ""];
-record("the builder is the checkout's own msc however old, and the one on PATH only without it, as tools/gate.sh takes it",
-	"2 rows|the same rows", `${buildersBySh.length - 1} rows|${firstDifference(buildersBySh, buildersByMs.concat([""]))}`);
+const buildersGot = [rootBuilder(`${root}/builder/own`) == `${root}/builder/own/${ownBuilder}` ? "own" : "", builderOnPath != "" && !builderOnPath.startsWith(root) ? "path" : ""];
+record("the builder is the checkout's own msc however old, and the one on PATH only without it",
+	"own|path|", buildersGot.concat([""]).join("|"));
 const suiteList = ["src/a.ms > one", "src/a.ms > two > three", "src/b.ms > slow"];
 const suitePaths: string[][] = [["src/x.ms", "src/a.md"], ["src/a.ms"], ["src/b.ms", "src/a.ms", "docs/a.md"]];
-const suiteBySh = shFunctions(["INERT", "SUITE_SLOW", "whole_flag", "suite_whole", "suite_slow_entries", "suite_edited", "suite_skips"],
-	`TOP=${root}/suite; mkdir -p $TOP/tools/gate; printf '# h\\n\\n%s\\n' ${suiteList.map((entry: string): string => `'${entry}'`).join(" ")} >$TOP/$SUITE_SLOW; lanes_arg=""; release=0; record=0; `
-	+ `for suite_option in 1 0; do for with_arg in "" suite; do for full in 0 1; do for paths in ${suitePaths.map((paths: string[]): string => `$'${paths.join("\\n")}'`).join(" ")}; do echo "$(suite_skips | paste -sd, -)#$(suite_edited | paste -sd, -)#$(suite_whole)"; done; done; done; done`);
-const suiteByMs: string[] = [];
+const suiteGot: string[] = [];
 for (const builderSkips of [true, false]) {
 	for (const added of [[], ["suite"]]) {
 		for (const full of [false, true]) {
 			for (const paths of suitePaths) {
 				const scope = suiteScope(suiteList, paths, { release: false, record: false, full, lanes: [], added, programs: [] }, builderSkips);
-				suiteByMs.push(`${scope.skips.join(",")}#${scope.edited.join(",")}#${scope.whole}`);
+				suiteGot.push(`${scope.skips.join(",")}#${scope.edited.join(",")}#${scope.whole}`);
 			}
 		}
 	}
 }
-record("the tests a land's suite leaves out, and the modules whose slow tests it runs, are those of tools/gate.sh",
-	"24 rows|the same rows", `${suiteBySh.length - 1} rows|${firstDifference(suiteBySh, suiteByMs.concat([""]))}`);
-const tierListsBySh = shFunctions(["SLOW_TIERS", "CORE_TIERS", "full_tier", "TIERS", "optional_tiers"], "echo $SLOW_TIERS; echo $CORE_TIERS; optional_tiers | paste -sd' ' -");
-record("the slow, core and optional tiers are those tools/gate.sh lists",
-	[SLOW_TIERS.join(" "), CORE_TIERS.join(" "), optionalTiers().join(" ")].join("|"), tierListsBySh.slice(0, 3).join("|"));
+record("the tests a land's suite leaves out, and the modules whose slow tests it runs",
+	"src/a.ms > one,src/a.ms > two > three,src/b.ms > slow##|src/b.ms > slow#src/a.ms#|#src/a.ms,src/b.ms#|##the full gate|#src/a.ms#the full gate|#src/a.ms,src/b.ms#the full gate|##--with suite|#src/a.ms#--with suite|#src/a.ms,src/b.ms#--with suite|##the full gate|#src/a.ms#the full gate|#src/a.ms,src/b.ms#the full gate|##the builder predates --tests-skip-from|#src/a.ms#the builder predates --tests-skip-from|#src/a.ms,src/b.ms#the builder predates --tests-skip-from|##the full gate|#src/a.ms#the full gate|#src/a.ms,src/b.ms#the full gate|##--with suite|#src/a.ms#--with suite|#src/a.ms,src/b.ms#--with suite|##the full gate|#src/a.ms#the full gate|#src/a.ms,src/b.ms#the full gate|", suiteGot.concat([""]).join("|"));
 function importsOf(file: string): string[] {
 	const text = readFile(`${cwd()}/${file}`);
 	return text.ok ? text.value.split("\n").filter((line: string): boolean => line.startsWith("import \"")) : ["unreadable"];
@@ -631,25 +547,22 @@ put(`${nodeLogs}/lsp.log`, "FAIL x: y\nSECS=1\nRC=1\nEND\n");
 put(`${nodeLogs}/hcr.log`, "quiet\n\nSECS=9\nRC=143\nEND\n");
 put(`${nodeLogs}/cache.log`, "SECS=9\nRC=0\nEND\n");
 function joined(lane: string): string {
-	const bySh = shFunctions(["graph_lane_log"], `graph_lane_log ${nodeLogs} ${lane}; echo "rc $?"`).join("|");
 	const names = readDirNames(nodeLogs);
 	const made = laneLog(lane, names.ok ? names.value : [], (name: string): string | null => { const text = readFile(`${nodeLogs}/${name}`); return text.ok ? text.value : null; });
-	const byMs = made.rc < 0 ? `graph: the build wrote no log of lane ${lane} in ${nodeLogs}|rc 1|` : `${made.text}rc ${made.rc}\n`.split("\n").join("|");
-	return bySh == byMs ? "the same" : `gate.sh: ${bySh} · gate.ms: ${byMs}`;
+	const byMs = made.rc < 0 ? `graph: the build wrote no log of lane ${lane} in <logs>|rc 1|` : `${made.text}rc ${made.rc}\n`.split("\n").join("|");
+	return byMs;
 }
-record("the logs of a lane's nodes join into the lane log tools/gate.sh reads, with its exit code",
-	"the same|the same|the same|the same|the same", ["guard", "lsp", "hcr", "cache", "fmt"].map((lane: string): string => joined(lane)).join("|"));
+const joinedLogs = ["guard", "lsp", "hcr", "cache", "fmt"].map((lane: string): string => joined(lane)).join("#");
+record("the logs of a lane's nodes join into one lane log, with its exit code", "ok a||boom||FAIL guard shard 1/4: exit 2 with no named failure|FAIL g: named|cut short|graph: guard.2.log ends without its SECS, RC and END lines|FAIL guard shard 2/4: exit 1 with no named failure|rc 1|#FAIL x: y|rc 1|#quiet||FAIL hcr shard log/1: exit 143 with no named failure|rc 143|#rc 0|#graph: the build wrote no log of lane fmt in <logs>|rc 1|", joinedLogs);
 
 const redBuild = "FAIL one: broke\n\nSECS=2\nRC=2\nEND\nerror: lane guard.1: bash -c x exited with 2, expected 0\nboom\n\nSECS=4\nRC=139\nEND\nerror: lane guard.2: bash -c y exited with 139, expected 0\nBuild Summary: 1/3 steps succeeded; 2 failed\n";
-put(`${root}/redBuild.out`, redBuild);
 function redBuildReading(lane: string): string {
-	const bySh = shFunctions(["failed_lane_logs", "graph_lane_log"], `d=${root}/redBuild.${lane}; rm -rf $d; mkdir $d; failed_lane_logs "$(cat ${root}/redBuild.out)" $d; if ls $d/${lane}.*.log >/dev/null 2>&1; then graph_lane_log $d ${lane}; echo "rc $?"; else echo none; fi`).join("|");
 	const made = failedBuildLog(lane, redBuild, []);
 	const byMs = made == null ? "none|" : `${made.text}rc ${made.rc}\n`.split("\n").join("|");
-	return bySh == byMs ? "the same" : `gate.sh: ${bySh} - gate.ms: ${byMs}`;
+	return byMs;
 }
-record("a failed build's red lane logs are read from its output as tools/gate.sh reads them",
-	"the same|the same", ["guard", "lsp"].map((lane: string): string => redBuildReading(lane)).join("|"));
+const redReadings = ["guard", "lsp"].map((lane: string): string => redBuildReading(lane)).join("#");
+record("a failed build's red lane logs are read from its output", "FAIL one: broke||boom||FAIL guard shard 2/2: exit 139 with no named failure|rc 139|#none|", redReadings);
 const redBuilt = failedBuildLog("guard", redBuild, []);
 const redLogs = new Map<string, string>();
 redLogs.set("guard.1.log", "FAIL one: broke\n\nSECS=2\nRC=2\nEND\n");
@@ -660,10 +573,9 @@ record("a red lane's log read from a failed build gives the verdict the lanes di
 	redBuilt == null ? "no verdict" : `${redBuilt.text}|${redBuilt.rc}|${redBuilt.rc}`);
 
 const summaryOf = "error: lane guard.1: x\nBuild Summary: 2/5 steps succeeded; 1 failed\nlanes dependency failure\n|  +- lane guard.0 success 5ms\n|  +- lane guard.1 failure 3ms\n+- lane guard.2 reused 1ms\n+- lane guard.3 success 2ms\n";
-put(`${root}/summary.out`, summaryOf);
-record("the nodes a build's summary shows passed are read as tools/gate.sh reads them",
-	"guard.0,guard.2,guard.3|guard.0,guard.3|guard.0,guard.2,guard.3|guard.0,guard.3",
-	`${laneNodesIn(summaryOf, ["success", "reused"]).join(",")}|${laneNodesIn(summaryOf, ["success"]).join(",")}|${shFunctions(["lane_nodes_in"], `lane_nodes_in "$(cat ${root}/summary.out)" success reused; lane_nodes_in "$(cat ${root}/summary.out)" success`).filter((l: string): boolean => l != "").join("|")}`);
+record("the nodes a build's summary shows passed are read from it",
+	"guard.0,guard.2,guard.3|guard.0,guard.3",
+	`${laneNodesIn(summaryOf, ["success", "reused"]).join(",")}|${laneNodesIn(summaryOf, ["success"]).join(",")}`);
 const greenBeside = failedBuildLog("guard", redBuild, [{ name: "guard.0", text: "ok a\n\nSECS=1\nRC=0\nEND\n" }, { name: "guard.3", text: "ok d\n\nSECS=1\nRC=0\nEND\n" }]);
 record("a failed build's red logs are read beside the logs of its green nodes, in shard order",
 	"ok a\n\nFAIL one: broke\n\nboom\n\nFAIL guard shard 2/4: exit 139 with no named failure\nok d\n\n|139",
@@ -671,32 +583,26 @@ record("a failed build's red logs are read beside the logs of its green nodes, i
 
 const brokenBuild = ["\x1b[31merror\x1b[0m: Undefined variable 'x'", "  \x1b[36m-->\x1b[0m src/a.ms:3:7", "   |", "error: lane fmt.runner: msc build exited with 1, expected 0"]
 	.concat(["noise 1", "noise 2", "noise 3", "noise 4", "noise 5", "error: in the tail", "  --> src/b.ms:1:1", ""]).join("\n");
-put(`${root}/brokenBuild.out`, brokenBuild);
 let manyErrors = "";
 for (let n = 0; n < 23; n++) manyErrors += `error: e${n}\n`;
 manyErrors += "last\n";
-put(`${root}/manyErrors.out`, manyErrors);
-put(`${root}/quietBuild.out`, "quiet\nend\n");
-record("a failed build shows its error lines and their places above the lines it keeps, as tools/gate.sh shows them",
-	"---- error lines above the last 4 lines|error: Undefined variable 'x'|  --> src/a.ms:3:7|error: lane fmt.runner: msc build exited with 1, expected 0|noise 4|noise 5|error: in the tail|  --> src/b.ms:1:1|#end|#---- 3 more error line(s) not shown|last|#the same",
-	`${failureTail(brokenBuild, 4).split("\n").join("|")}#${failureTail("quiet\nend\n", 1).split("\n").join("|")}#${failureTail(manyErrors, 1).split("\n").slice(21).join("|")}#${
-		shFunctions(["failure_tail"], `failure_tail 4 <${root}/brokenBuild.out; failure_tail 1 <${root}/quietBuild.out; failure_tail 1 <${root}/manyErrors.out`).join("\n") == `${failureTail(brokenBuild, 4)}${failureTail("quiet\nend\n", 1)}${failureTail(manyErrors, 1)}` ? "the same" : "gate.sh differs"}`);
+record("a failed build shows its error lines and their places above the lines it keeps",
+	"---- error lines above the last 4 lines|error: Undefined variable 'x'|  --> src/a.ms:3:7|error: lane fmt.runner: msc build exited with 1, expected 0|noise 4|noise 5|error: in the tail|  --> src/b.ms:1:1|#end|#---- 3 more error line(s) not shown|last|",
+	`${failureTail(brokenBuild, 4).split("\n").join("|")}#${failureTail("quiet\nend\n", 1).split("\n").join("|")}#${failureTail(manyErrors, 1).split("\n").slice(21).join("|")}`);
 
 const limits = [["12", "", "8", "010", "30"], ["12"], ["3", "4"], ["12", "4", "0"], ["12", "many"], ["12", "-2"]];
-const limitsBySh = shFunctions(["die", "say", "cap_jobs"], limits.map((l: string[]): string => `(cap_jobs ${l.map((a: string): string => `'${a}'`).join(" ")}) 2>&1; echo "rc $?"`).join("; "));
-const limitsByMs: string[] = [];
+const limitsGot: string[] = [];
 for (const l of limits) {
 	const least = capJobs(l[0].parseFloat(), l.slice(1));
-	limitsByMs.push(least.ok ? `${least.value}` : `gate: ${least.error}`);
-	limitsByMs.push(`rc ${least.ok ? 0 : 2}`);
+	limitsGot.push(least.ok ? `${least.value}` : `gate: ${least.error}`);
+	limitsGot.push(`rc ${least.ok ? 0 : 2}`);
 }
-record("the worker limits of a gate hold, and are refused, as tools/gate.sh holds and refuses them",
-	"12 rows|the same rows", `${limitsBySh.length - 1} rows|${firstDifference(limitsBySh, limitsByMs.concat([""]))}`);
+record("the worker limits of a gate hold, and are refused",
+	"8|rc 0|12|rc 0|3|rc 0|gate: worker limit must be a positive integer: '0'|rc 2|gate: worker limit must be a positive integer: 'many'|rc 2|gate: worker limit must be a positive integer: '-2'|rc 2|", limitsGot.concat([""]).join("|"));
 
 const shares: number[][] = [[32, 1, 5], [32, 3, 5], [4, 3, 5], [16, 2, 5], [10, 1, 3], [1, 1, 5]];
-const sharesBySh = shFunctions(["share_of_cores"], shares.map((s: number[]): string => `cores() { echo ${s[0]}; }; live_gates() { echo ${s[1]}; }; share_of_cores ${s[2]}`).join("; "));
-record("a gate takes the share of the host's cores tools/gate.sh takes",
-	"6 rows|the same rows", `${sharesBySh.length - 1} rows|${firstDifference(sharesBySh, shares.map((s: number[]): string => `${shareOfCores(s[0], s[1], s[2])}`).concat([""]))}`);
+record("a gate takes its share of the host's cores",
+	"6|2|1|1|3|1|", shares.map((s: number[]): string => `${shareOfCores(s[0], s[1], s[2])}`).concat([""]).join("|"));
 
 const readings = [
 	["cpu  100 0 100 700 100 0 0 0 0 0", "cpu  150 0 150 1050 150 0 0 0 0 0", "32"],
@@ -705,14 +611,8 @@ const readings = [
 	["cpu  1 0 1 10 0 0 0 0", "cpu  2 0 2 409 0 0 0 0", "6"],
 	["cpu 100 0 100 700", "cpu 150 0 150 1050", "4"],
 ];
-for (let i = 0; i < readings.length; i++) {
-	put(`${root}/stat/${i}.1`, `${readings[i][0]}\nrest\n`);
-	put(`${root}/stat/${i}.2`, `${readings[i][1]}\nrest\n`);
-}
-const freeBySh = inCheckout("bash", ["-c", `set -uo pipefail; source <(sed -n '/^idle_pct() {/,/^}/p;/^free_cores() {.*}$/p' tools/gate.sh | sed 's|-r /proc/stat|-d /|'); sleep() { :; }; ` + readings.map((r: string[], i: number): string =>
-	`n=0; head() { n=$((n + 1)); command head -1 ${root}/stat/${i}.$n; }; cores() { echo ${r[2]}; }; free_cores`).join("; ")]);
-record("the free cores of a host are read from two readings of its processor times as tools/gate.sh reads them",
-	"5 rows|the same rows", `${freeBySh.length - 1} rows|${firstDifference(freeBySh, readings.map((r: string[]): string => freeCores(idleBetween(r[0], r[1]), r[2].parseFloat())).concat([""]))}`);
+record("the free cores of a host are read from two readings of its processor times",
+	"25.6|28.3|0.0|6.0|3.1|", readings.map((r: string[]): string => freeCores(idleBetween(r[0], r[1]), r[2].parseFloat())).concat([""]).join("|"));
 
 interface RamRow {
 	available: number;
@@ -736,49 +636,28 @@ const rams: RamRow[] = [
 	{ available: 21000000, node: "tests.a", peaks: [], tickets: [], held: 0, windows: true },
 	{ available: 13583999, node: "suite", peaks: [], tickets: [], held: 0, windows: true },
 ];
-for (const side of ["sh", "ms"]) for (let i = 0; i < rams.length; i++) {
-	ensureDir(`${root}/ram/${side}/${i}`);
-	for (const peak of rams[i].peaks) put(`${root}/ram/${side}/${i}/peak.${peak.split(" ")[0]}`, `${peak.split(" ")[1]}\n`);
-	for (let t = 0; t < rams[i].tickets.length; t++) put(`${root}/ram/${side}/${i}/run.${t}`, `${rams[i].tickets[t]}\n`);
-	put(`${root}/mem/${i}`, memory(rams[i].available, rams[i].windows));
+for (let i = 0; i < rams.length; i++) {
+	ensureDir(`${root}/ram/${i}`);
+	for (const peak of rams[i].peaks) put(`${root}/ram/${i}/peak.${peak.split(" ")[0]}`, `${peak.split(" ")[1]}\n`);
+	for (let t = 0; t < rams[i].tickets.length; t++) put(`${root}/ram/${i}/run.${t}`, `${rams[i].tickets[t]}\n`);
 }
-const roomBySh = shFunctions(["TEST_JOB_KB", "test_peak_kb", "live_test_tickets", "test_ram_room"], rams.map((r: RamRow, i: number): string =>
-	`TEST_RAM=${root}/ram/sh/${i} MEMINFO=${root}/mem/${i}; test_rss_kb() { echo ${r.held}; }; test_ram_room ${r.node}; echo "rc $?"`).join("; "));
-const roomByMs = rams.map((r: RamRow, i: number): string => {
-	const ram = `${root}/ram/ms/${i}`;
+const roomGot = rams.map((r: RamRow, i: number): string => {
+	const ram = `${root}/ram/${i}`;
 	const owed = owedKb(liveTickets(ram).map((t: Ticket): number => t.kb), r.held);
 	return `rc ${ramRoom(memory(r.available, r.windows), testPeakKb(ram, r.node), owed) ? 0 : 1}`;
 });
-record("a test starts while the RAM holds its peak beside what running tests owe, by the reckoning of tools/gate.sh",
-	"9 rows|the same rows", `${roomBySh.length - 1} rows|${firstDifference(roomBySh, roomByMs.concat([""]))}`);
-record("a ticket of a gone gate goes, as tools/gate.sh drops it",
-	"gone|gone", `${exists(`${root}/ram/sh/4/run.0`) ? "kept" : "gone"}|${exists(`${root}/ram/ms/4/run.0`) ? "kept" : "gone"}`);
+record("a test starts while the RAM holds its peak beside what running tests owe",
+	"rc 0|rc 1|rc 0|rc 1|rc 0|rc 0|rc 1|rc 0|rc 1|", roomGot.concat([""]).join("|"));
+record("a ticket of a gone gate goes",
+	"gone", exists(`${root}/ram/4/run.0`) ? "kept" : "gone");
 
 const summaries = ["+- lane tests.handoff success 9m MaxRSS:6G\n+- msc reused 1s MaxRSS:150M", "MaxRSS:900K MaxRSS:3B", "failure"];
-const peaksBySh = shFunctions(["record_test_peak"], summaries.map((text: string, i: number): string =>
-	`TEST_RAM=${root}/peaks; record_test_peak n${i} '${text.split("\n").join("'$'\\n''")}'; cat ${root}/peaks/peak.n${i} 2>/dev/null || echo none`).join("; "));
-record("a test's peak is read from its build summary as tools/gate.sh reads it",
-	"3 rows|the same rows", `${peaksBySh.length - 1} rows|${firstDifference(peaksBySh, summaries.map((text: string): string => peakKbOf(text) == 0 ? "none" : `${peakKbOf(text)}`).concat([""]))}`);
+record("a test's peak is read from its build summary",
+	"6835937|879|none|", summaries.map((text: string): string => peakKbOf(text) == 0 ? "none" : `${peakKbOf(text)}`).concat([""]).join("|"));
 
-const resumed = `${root}/resume`;
-put(`${resumed}/builder`, "builder\n");
-put(`${resumed}/known`, "{}\n");
-put(`${resumed}/cand`, "cand\n");
 const exported = ["MSCORPUS_FILTER=leak", "GUARD_X=1", "HCR_SHARD=2", "MSCORPUS_BUILD_JOBS=3"];
-const resumeBySh = shFunctions(["say", "digest", "file_digest", "resume_key", "resume_open", "resume_kept", "resume_green", "resume_busy", "skip_lane"], [
-	`git() { case "$1" in status) ;; rev-parse) if [ "$2" = HEAD ]; then echo headsha; else echo basesha; fi ;; esac; }`,
-	`record=0 base=main lanes="build suite" release=0 lanes_arg="" select=1 raiser_on=0 reuse=0 OUT=${resumed} CAND=${resumed}/cand BUILDER=${resumed}/builder KNOWN=${resumed}/known KNOWN_LOCAL=${resumed}/absent`,
-	`export ${exported.join(" ")}`,
-	`resume_key; resume_open; echo "kept [$KEPT]"; resume_green build; resume_green suite; resume_busy; cat ${resumed}/resume`,
-	`resume_open >/dev/null; echo "kept [$KEPT]"`,
-	`printf 'x\\nEND\\n' >${resumed}/build.log; printf 'x\\n' >${resumed}/suite.log; for l in build suite corpus; do skip_lane $l; echo "skip $l $?"; done`,
-	`resume_green build; resume_busy; printf 'other\\n' >${resumed}/cand; resume_open; echo "kept [$KEPT]"`,
-	`lanes="build"; resume_key`,
-].join("; "));
-function resumeByMs(): string[] {
-	const names = exported.map((entry: string): string => entry.substring(0, entry.indexOf("=")));
+function resumeGot(): string[] {
 	const environment = exported.slice();
-	for (const pair of envPairs()) if (!names.includes(pair[0])) environment.push(`${pair[0]}=${pair[1]}`);
 	const facts: ResumeFacts = { head: "headsha", base: "basesha", lanes: ["build", "suite"], release: false, lanesAsked: "", narrowed: true, raiser: false,
 		builder: digestOf("builder\n"), known: digestOf("{}\n"), hostKnown: "none", environment };
 	const key = resumeKey(facts);
@@ -801,56 +680,38 @@ function resumeByMs(): string[] {
 	out.push(resumeKey(facts));
 	return out;
 }
-record("the record of a gate stopped by a busy host is keyed, kept and dropped as tools/gate.sh does",
-	"13 rows|the same rows|kept [build suite]",
-	`${resumeBySh.length - 1} rows|${firstDifference(resumeBySh, resumeByMs().concat([""]))}|${resumeBySh.length > 7 ? resumeBySh[7] : ""}`);
+record("the record of a gate stopped by a busy host is keyed, kept and dropped",
+	"23d97e6ee410587d53748679679336702c8cea070681244cfc3a0308fc12a86f|kept []|key 23d97e6ee410587d53748679679336702c8cea070681244cfc3a0308fc12a86f|green build|green suite|cand 5188fbeed025526e05ace6cb85bd22c236415e8cd477412eaa0970aa1b0e5e8c|busy|kept [build suite]|skip build 0|skip suite 1|skip corpus 1|kept []|61024304bcfb303463c13400398bb08a7082e48528459bb29b45b224c7fb5e7b|", resumeGot().concat([""]).join("|"));
 
 const scoped = `${root}/scoped`;
 const knownRows = ["a [c]", "a [raiser]", "b [c]", "b [js] late", "weird]x[raiser] y", "src/test/c/x.ms > t", "src/test/c/index.ms > i", "src/test/js/index.ms > u", "src/test/helpers.ms > v", "src/test/helpers.msx > w"];
 put(`${scoped}/rows`, knownRows.join("\n") + "\n");
 put(`${scoped}/kept/tier/keep`, "src/test/c/index.ms\nsrc/test/helpers.ms\n");
 const scopes = [["corpus", "", "0", "none"], ["corpus", "a", "1", "none"], ["san", "b,a", "0", "none"], ["tests", "", "0", "kept"], ["tests", "", "0", "none"], ["suite", "", "0", "kept"]];
-const scopedBySh = shFunctions(["scope_known"], scopes.map((c: string[]): string => `only_csv='${c[1]}' raiser_on=${c[2]} OUT=${scoped}/${c[3]}; echo "${c[0]}:"; scope_known ${c[0]} <${scoped}/rows`).join("; "));
-const scopedByMs: string[] = [];
+const scopedGot: string[] = [];
 for (const c of scopes) {
-	scopedByMs.push(`${c[0]}:`);
+	scopedGot.push(`${c[0]}:`);
 	const kept = scopeKnown(c[0], knownRows, { only: c[1] == "" ? [] : c[1].split(","), tiers: c[3] == "kept" ? ["src/test/c/index.ms", "src/test/helpers.ms"] : null, raiser: c[2] == "1" });
-	for (const row of kept) scopedByMs.push(row);
+	for (const row of kept) scopedGot.push(row);
 }
-record("known rows are held to what a lane ran as tools/gate.sh holds them",
-	"more than 20 rows|the same rows", `${scopedBySh.length > 20 ? "more than 20" : `${scopedBySh.length}`} rows|${firstDifference(scopedBySh, scopedByMs.concat([""]))}`);
+record("known rows are held to what a lane ran",
+	"corpus:|a [c]|b [c]|b [js] late|src/test/c/x.ms > t|src/test/c/index.ms > i|src/test/js/index.ms > u|src/test/helpers.ms > v|src/test/helpers.msx > w|corpus:|a [c]|a [raiser]|san:|a [c]|a [raiser]|b [c]|b [js] late|tests:|src/test/c/x.ms > t|src/test/c/index.ms > i|src/test/helpers.ms > v|tests:|a [c]|a [raiser]|b [c]|b [js] late|weird]x[raiser] y|src/test/c/x.ms > t|src/test/c/index.ms > i|src/test/js/index.ms > u|src/test/helpers.ms > v|src/test/helpers.msx > w|suite:|a [c]|a [raiser]|b [c]|b [js] late|weird]x[raiser] y|src/test/c/x.ms > t|src/test/c/index.ms > i|src/test/js/index.ms > u|src/test/helpers.ms > v|src/test/helpers.msx > w|", scopedGot.concat([""]).join("|"));
 
 const tierEdges = ["src/compiler/cc.ms", "src/compiler/ccx.ms", "src/compiler/deep/cc.ms", "src/raiser/a.ms", "src/codegen/raiser/a.ms", "src/codegen/raiserx/a.ms", "src/transform/raiserLowering.ms", "src/transform/raiserLowering.msx",
 	"src/test/corpus/", "src/test/corpus/run.ms", "src/test/corpus/programs/p/main.ms", "std/a.ms", "stdx/a.ms", "vendor/x/y.c", "runtime/a.h", "src/test/c/a.ms", "src/tests/a.ms", "src/a.ms", "srcs/a.ms", "tools/src/a.ms"];
-const everyPath = readFile(`${root}/paths`);
-const tierPaths = (everyPath.ok ? everyPath.value : "").split("\n").filter((path: string): boolean => path != "").concat(tierEdges);
-put(`${root}/tier.paths`, tierPaths.join("\n") + "\n");
-const blindBySh = shFunctions(["SELECT_BLIND", "compiler_changed"],
-	`grep -E "$SELECT_BLIND" <${root}/tier.paths | sed 's/^/blind /'; while read -r p; do printf '%s\\n' "$p" | compiler_changed && echo "compiler $p"; done <<'PATHS'\n${tierEdges.join("\n")}\nPATHS\ntrue`);
-const blindByMs = tierPaths.filter(blindToTiers).map((path: string): string => `blind ${path}`).concat(tierEdges.filter(compilerPath).map((path: string): string => `compiler ${path}`));
-record("the paths that stop tier selection are those tools/gate.sh stops on",
-	"more than 500 rows|the same rows", `${blindBySh.length > 500 ? "more than 500" : `${blindBySh.length}`} rows|${firstDifference(blindBySh, blindByMs.concat([""]))}`);
+const tierPaths = imagined.concat(tierEdges);
+const blindGot = tierPaths.filter(blindToTiers).map((path: string): string => `blind ${path}`).concat(tierEdges.filter(compilerPath).map((path: string): string => `compiler ${path}`));
+record("the paths that stop tier selection, and the paths of the compiler",
+	"blind vendor/x/y.c|blind runtime/drc.c|blind runtime/drc.d/a.h|blind runtime/arena.hpp|blind runtime/manual.h|blind runtime/manual.hx/a|blind runtime/manualMm.hx/a|blind runtime/mm.hx/a|blind runtime/types.hx/a|blind runtime/core/system.hx/a|blind runtime/core/systemic.h|blind runtime/process.h|blind runtime/processEnv.h|blind src/compiler/meta/hostTable.ms|blind std/serialize/json/a.ms|blind src/test/corpus/run.ms|blind src/compiler/cc.ms|blind src/raiser/a.ms|blind src/codegen/raiser/a.ms|blind src/transform/raiserLowering.ms|blind src/test/corpus/|blind src/test/corpus/run.ms|blind std/a.ms|blind vendor/x/y.c|blind runtime/a.h|compiler src/compiler/cc.ms|compiler src/compiler/ccx.ms|compiler src/compiler/deep/cc.ms|compiler src/raiser/a.ms|compiler src/codegen/raiser/a.ms|compiler src/codegen/raiserx/a.ms|compiler src/transform/raiserLowering.ms|compiler src/transform/raiserLowering.msx|compiler src/tests/a.ms|compiler src/a.ms|", blindGot.concat([""]).join("|"));
 
-put(`${root}/tier/deps`, `${root}/top/src/a.ms\n${root}/top/std/b.ms\n`);
 const touches = [["src/a.ms"], ["x", "std/b.ms"], ["src/a.msx"], ["a.ms"], [""]];
-const touchedBySh = shFunctions(["tier_touched"], touches.map((t: string[]): string => `printf '%s\\n' ${t.map((path: string): string => `'${path}'`).join(" ")} | tier_touched ${root}/tier/deps ${root}/top && echo yes || echo no`).join("; "));
-record("a tier is kept when it compiles a changed path, as tools/gate.sh keeps it",
-	"5 rows|the same rows", `${touchedBySh.length - 1} rows|${firstDifference(touchedBySh, touches.map((t: string[]): string => tierCompiles(`${root}/top/src/a.ms\n${root}/top/std/b.ms\n`, `${root}/top`, t) ? "yes" : "no").concat([""]))}`);
+record("a tier is kept when it compiles a changed path",
+	"yes|yes|no|no|no|", touches.map((t: string[]): string => tierCompiles(`${root}/top/src/a.ms\n${root}/top/std/b.ms\n`, `${root}/top`, t) ? "yes" : "no").concat([""]).join("|"));
 
 const ME = "5000";
 const LIVE = ["1001", "1002", ME];
-const shQueue = "kill() { case \"$2\" in 1001|1002|$$) return 0 ;; *) return 1 ;; esac; }; die() { echo \"die: $*\"; exit 2; }; ";
 function named(name: string): string {
 	return name == ME ? "SELF" : name;
-}
-function shFixture(dir: string, entries: string[][]): string {
-	return [`mkdir -p ${dir}`].concat(entries.map((e: string[]): string => {
-		const at = `${dir}/${e[0].split(ME).join("$$")}`;
-		return e[1] == "<dir>" ? `mkdir -p ${at}` : `printf '%b' '${e[1].split("\n").join("\\n")}' >${at}`;
-	})).join("; ");
-}
-function shLeft(dir: string): string {
-	return "echo \"left $(cd " + dir + " && find . -mindepth 1 | sed \"s/$$/SELF/\" | LC_ALL=C sort | tr '\\n' ' ')\"";
 }
 function leftIn(dir: string): string {
 	const top = readDirNames(dir);
@@ -863,9 +724,8 @@ function leftIn(dir: string): string {
 	}
 	return `left ${seen.sort().map((name: string): string => `${name} `).join("")}`;
 }
-function sameQueueRows(sh: string[], ms: string[], shDir: string, msDir: string): string {
-	const plain = (rows: string[], dir: string): string[] => rows.map((row: string): string => row.split(dir).join("<q>"));
-	return firstDifference(plain(sh, shDir), plain(ms, msDir).concat([""]));
+function plainRows(rows: string[], dir: string): string[] {
+	return rows.map((row: string): string => row.split(dir).join("<q>"));
 }
 
 const queueCases: string[][][] = [
@@ -884,11 +744,8 @@ const queueCases: string[][][] = [
 	[["1002", "x wait beta\n"]],
 	[["1001", "7 hold alpha\n"], ["1002", "3 hold\n"]],
 ];
-const scanSh = `${root}/queueSh`;
 const scanMs = `${root}/queueMs`;
-const scannedBySh = shFunctions(["queue_scan"], shQueue + queueCases.map((entries: string[][], i: number): string =>
-	"( " + shFixture(`${scanSh}/${i}`, entries) + "; GATES_DIR=" + `${scanSh}/${i}` + "; queue_scan; echo \"$Q_MAX|$Q_HOLDERS|${Q_FIRST/#$$/SELF}|$Q_AHEAD|$Q_BEHIND|${Q_BEHIND_PID/#$$/SELF}\" ); " + shLeft(`${scanSh}/${i}`)).join("; "));
-const scannedByMs: string[] = [];
+const scannedGot: string[] = [];
 for (let i = 0; i < queueCases.length; i++) {
 	const entries = queueCases[i];
 	const dir = `${scanMs}/${i}`;
@@ -896,12 +753,12 @@ for (let i = 0; i < queueCases.length; i++) {
 		const entry = entries.find((e: string[]): boolean => e[0] == name);
 		return entry == null ? null : entry[1];
 	});
-	scannedByMs.push(scan.refused != "" ? `die: ${scan.refused}` : `${scan.max}|${scan.holders}|${named(scan.first)}|${scan.ahead}|${scan.behind}|${named(scan.behindPid)}`);
+	scannedGot.push(scan.refused != "" ? `die: ${scan.refused}` : `${scan.max}|${scan.holders}|${named(scan.first)}|${scan.ahead}|${scan.behind}|${named(scan.behindPid)}`);
 	const left = entries.map((e: string[]): string => e[0]).filter((name: string): boolean => !scan.dead.includes(name)).map((name: string): string => `./${named(name)} `);
-	scannedByMs.push(`left ${left.sort().join("")}`);
+	scannedGot.push(`left ${left.sort().join("")}`);
 }
-record("the registry of waiting and running gates is read as tools/gate.sh reads it: who holds, who is first, who is dead, what is refused",
-	"28 rows|the same rows", `${scannedBySh.length - 1} rows|${sameQueueRows(scannedBySh, scannedByMs, scanSh, scanMs)}`);
+record("the registry of waiting and running gates is read: who holds, who is first, who is dead, what is refused",
+	"0|0||0|||left |2|1|SELF|0|alpha|1001|left ./1001 ./SELF |3|0|1001|2|beta|1002|left ./1001 ./1002 ./SELF |2|0|SELF|0|||left ./SELF |1|1|SELF|0|a gate whose registry row is empty|1001|left ./1001 ./SELF |die: gate queue: unparseable registry file <q>/5/1001|left ./1001 |die: gate queue: unexpected file <q>/6/notapid|left ./notapid |0|0||0|||left ./.lock ./.w.1001 |2|0|1001|2|beta|1002|left ./1001 ./1002 |2|0|1001|2|beta|1002|left ./1001 ./1002 ./SELF |die: gate queue: unparseable registry file <q>/10/1001|left ./1001 |5|1|SELF|0|the tree  name|1001|left ./1001 ./SELF |die: gate queue: unparseable registry file <q>/12/1002|left ./1002 |die: gate queue: unparseable registry file <q>/13/1002|left ./1001 ./1002 |", plainRows(scannedGot.concat([""]), scanMs).join("|"));
 
 const lockCases: string[][][] = [
 	[],
@@ -912,22 +769,19 @@ const lockCases: string[][][] = [
 	[[".lock", "<dir>"], [".lock/2001", "<dir>"], [".lock/1001", "<dir>"]],
 	[[".m.5000", "<dir>"], [".m.5000/9", "<dir>"]],
 ];
-const lockSh = `${root}/lockSh`;
 const lockMs = `${root}/lockMs`;
-const lockedBySh = shFunctions(["queue_lock"], shQueue + lockCases.map((entries: string[][], i: number): string =>
-	"( " + shFixture(`${lockSh}/${i}`, entries) + "; GATES_DIR=" + `${lockSh}/${i}` + "; queue_lock; echo \"rc $?\" ); " + shLeft(`${lockSh}/${i}`)).join("; "));
-const lockedByMs: string[] = [];
+const lockedGot: string[] = [];
 for (let i = 0; i < lockCases.length; i++) {
 	const entries = lockCases[i];
 	const dir = `${lockMs}/${i}`;
 	ensureDir(dir);
 	for (const e of entries) ensureDir(`${dir}/${e[0]}`);
 	const locked = lockQueue(dir, ME, (id: string): boolean => LIVE.includes(id));
-	lockedByMs.push(locked.ok ? `rc ${locked.value ? 0 : 1}` : `die: ${locked.error}`);
-	lockedByMs.push(leftIn(dir));
+	lockedGot.push(locked.ok ? `rc ${locked.value ? 0 : 1}` : `die: ${locked.error}`);
+	lockedGot.push(leftIn(dir));
 }
-record("the queue's lock is taken, left to a live holder and taken over from a dead one as tools/gate.sh does it",
-	"14 rows|the same rows", `${lockedBySh.length - 1} rows|${sameQueueRows(lockedBySh, lockedByMs, lockSh, lockMs)}`);
+record("the queue's lock is taken, left to a live holder and taken over from a dead one",
+	"rc 0|left ./.lock ./.lock/SELF |rc 0|left ./.lock ./.lock/SELF |rc 1|left ./.lock ./.lock/1001 |die: gate queue: unexpected entry <q>/3/.lock/x|left ./.lock ./.lock/x |rc 0|left ./.lock ./.lock/SELF |rc 1|left ./.lock ./.lock/1001 ./.lock/2001 |rc 0|left ./.lock ./.lock/SELF |", plainRows(lockedGot.concat([""]), lockMs).join("|"));
 
 function waits(name: string, entries: string[][], atPause: (dir: string, live: string[]) => string): string {
 	const dir = `${root}/wait/${name}`;

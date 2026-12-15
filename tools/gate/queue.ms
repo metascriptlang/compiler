@@ -1,6 +1,6 @@
 import { ensureDir, readDirNames, readFile, remove, removeAll, rename, rmdir, writeFile } from "std/fs";
 
-export const UNQUEUED = "a gate.sh without the queue";
+export const UNQUEUED = "a gate whose registry row is empty";
 
 export type Alive = (pid: string) => boolean;
 
