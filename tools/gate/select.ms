@@ -3,7 +3,7 @@ import { CORE_TIERS, optionalTiers, tierDirectory } from "./lanes";
 import { entryModule, malformedEntry, SUITE_SLOW } from "./suiteSlow";
 
 export const ORDER = ["tools", "build", "boundary", "cache", "suite", "lsp", "hcr", "tests", "crypto", "wasmmix", "fmt", "corpus", "san", "tsan", "guard", "solana", "toolchain"];
-export const LADDER = ["build", "boundary", "cache", "suite", "lsp", "hcr", "tests", "crypto", "wasmmix", "fmt", "corpus", "san", "guard", "solana", "toolchain"];
+export const LADDER = ["tools", "build", "boundary", "cache", "suite", "lsp", "hcr", "tests", "crypto", "wasmmix", "fmt", "corpus", "san", "guard", "solana", "toolchain"];
 export const LAND_LANES = ["tools", "build", "suite", "tests", "fmt", "corpus", "san"];
 export const PHASES = [["build"], ["tools", "boundary", "cache", "suite", "tests", "crypto", "wasmmix", "fmt", "lsp", "guard"], ["hcr"], ["corpus"], ["san"], ["tsan"], ["solana"], ["toolchain"]];
 const FLOOR = ["build", "suite"];

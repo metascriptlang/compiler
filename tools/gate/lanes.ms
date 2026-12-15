@@ -155,6 +155,10 @@ export function toolsNodes(changed: string[], isFile: (path: string) => boolean)
 	return unique;
 }
 
+export function toolsLaneNodes(ladder: boolean, lanesAsked: string, changed: string[], isFile: (path: string) => boolean): string[] {
+	return ladder || lanesAsked.split(",").includes("tools") ? ["tools"] : toolsNodes(changed, isFile);
+}
+
 export interface LaneRun {
 	subject: string;
 	limitSecs: number;
@@ -341,6 +345,14 @@ test "a changed tool selects its checks, and the gate's own modules run the gate
 	assert toolsNodes(["tools/bundler-plugin/gone.mjs"], (path: string): boolean => false).join(" ") == "tools.tools_bundler-plugin_test.mjs.check tools.tools_bundler-plugin_test.test.mjs.self-test";
 	assert toolsNodes(["tools/managedToolchain/fooTest.ms", "tools/managedToolchain/archiveBatchContractTest.ms", "tools/wt.sh"], there).join(" ")
 		== "tools.tools_landQueueTest.sh.self-test tools.tools_managedToolchain_archiveBatchContractTest.ms.check tools.tools_managedToolchain_fooTest.ms.check tools.tools_managedToolchain_fooTest.ms.run tools.tools_wt.sh.bash_-n";
+}
+
+test "the ladder and a --lanes naming tools run every tool check, and a land the checks of the tools it changes" {
+	const there = (path: string): boolean => true;
+	assert toolsLaneNodes(true, "", [], there).join(" ") == "tools";
+	assert toolsLaneNodes(false, "build,tools", ["--lanes"], there).join(" ") == "tools";
+	assert toolsLaneNodes(false, "", ["tools/wt.sh"], there).join(" ") == "tools.tools_landQueueTest.sh.self-test tools.tools_wt.sh.bash_-n";
+	assert toolsLaneNodes(false, "toolsx", ["tools/wt.sh"], there).join(" ") == "tools.tools_landQueueTest.sh.self-test tools.tools_wt.sh.bash_-n";
 }
 
 test "a lane's build names its nodes, the candidate, its limit and what the lane asks for" {
