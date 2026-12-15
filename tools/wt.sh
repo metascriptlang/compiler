@@ -594,7 +594,7 @@ cmd_land() {
         break
       fi
       runner_alive "$qd" || start_runner
-      sleep "${MSC_LAND_QUEUE_WAIT_POLL:-30}"
+      (cd "$MAIN" && ${MSC_LAND_WAITER:-msc run tools/landWait.ms} "$qd" "$name") >/dev/null || die "land: cannot watch $qd for the result of $name"
     done
     if [ -e "$qd/$name.done" ]; then say "land-queue: $name landed — $(cat "$qd/$name.done")"; exit 0; fi
     say "land-queue: $name RED, $BASE untouched:"; cat "$qd/$name.red" >&2; exit 1

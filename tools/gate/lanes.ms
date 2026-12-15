@@ -140,6 +140,7 @@ export function toolsNodes(changed: string[], isFile: (path: string) => boolean)
 			if (path == "tools/release.sh" || path == "tools/releaseToolchainTest.sh") release = true;
 		} else if (path.endsWith(".ms")) {
 			nodes.push(toolNode(`${path}: check`));
+			if (path == "tools/landWait.ms") queue = true;
 			if (portableToolchainTest(path)) nodes.push(toolNode(`${path}: run`));
 			else if (path == "tools/gate.ms" || path == "tools/gateTest.ms" || under(path, "tools/gate/")) nodes.push(toolNode("tools/gateTest.ms: run"));
 		}
@@ -342,6 +343,7 @@ test "a changed tool selects its checks, and the gate's own modules run the gate
 		== "tools.tools_gate.ms.check tools.tools_gate.sh.bash_-n tools.tools_gate.sh.self-test tools.tools_gateTest.ms.run tools.tools_gate_select.ms.check";
 	assert toolsNodes(["build.ms", "tools/build/removed.ms"], (path: string): boolean => false).join(" ") == "tools.buildGraph";
 	assert toolsNodes(["tools/gate.sh"], there).join(" ") == "tools.tools_gate.sh.bash_-n tools.tools_gate.sh.self-test tools.tools_gateTest.ms.run";
+	assert toolsNodes(["tools/landWait.ms"], there).join(" ") == "tools.tools_landQueueTest.sh.self-test tools.tools_landWait.ms.check";
 	assert toolsNodes(["tools/bundler-plugin/gone.mjs"], (path: string): boolean => false).join(" ") == "tools.tools_bundler-plugin_test.mjs.check tools.tools_bundler-plugin_test.test.mjs.self-test";
 	assert toolsNodes(["tools/managedToolchain/fooTest.ms", "tools/managedToolchain/archiveBatchContractTest.ms", "tools/wt.sh"], there).join(" ")
 		== "tools.tools_landQueueTest.sh.self-test tools.tools_managedToolchain_archiveBatchContractTest.ms.check tools.tools_managedToolchain_fooTest.ms.check tools.tools_managedToolchain_fooTest.ms.run tools.tools_wt.sh.bash_-n";

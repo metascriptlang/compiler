@@ -6,6 +6,8 @@ ADAPTER=$SRC/wt.sh
 WT=${MSC_WT_TOOL:-$HOME/nerdtools/claude/tools/wt.sh}
 [ -f "$WT" ] || { printf 'landQueueTest: the shared entrypoint %s is missing; set MSC_WT_TOOL\n' "$WT"; exit 1; }
 T=$(mktemp -d "${TMPDIR:-/tmp}/landQueueTest.XXXXXX") || exit 1
+WAITER=$T/landWait
+msc build "$SRC/landWait.ms" --output="$WAITER" >"$T/waiter.log" 2>&1 || { printf 'landQueueTest: tools/landWait.ms does not build\n'; cat "$T/waiter.log"; exit 1; }
 PASS=0 FAIL=0
 ok() { PASS=$((PASS + 1)); printf 'PASS %s\n' "$1"; }
 bad() {
@@ -42,7 +44,7 @@ setup() {
   stop_runner
   rm -rf "$T/ws" "$T/ctl" "$T/fakebin" "$T/decoy" "$T/decoy-wt"; mkdir -p "$T/ws/.wt" "$T/ctl" "$T/fakebin"
   export MSC_LAND_MAC=1 MSC_LAND_GATE=tools/fakeGate.sh LQ_TEST=$T/ctl MSC_LAND_QUEUE=$T/ws/queue MSC_WT_TOOL=$WT MSC_REMOTE_VERDICTS=$T/ws/verdicts
-  export MSC_LAND_QUEUE_WAIT_POLL=1
+  export MSC_LAND_WAITER=$WAITER
   unset MSC_WT_ROOT WT_CARD_ROOT WT_WORKTREE_ROOT WT_BASE CLAUDE_PROJECT_DIR GATE_PAR MSCORPUS_BUILD_JOBS
   R=$T/ws/repo
   git init -q -b main "$R"
