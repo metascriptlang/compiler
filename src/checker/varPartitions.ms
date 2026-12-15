@@ -22,10 +22,23 @@ import { sameUpToDistinct } from "./checkExprPass";
 import { isSpawnCall } from "./freestanding";
 import { refuseBorrowingHandleEscapes, actorCallBorrows, isActorMessageCall, rootedInImmortalConst, isActorRef } from "./sendable";
 import { recordBodyRead, recordFactRead } from "./bodyReads";
+import { PartitionsState, HandleKey, ParamResize, ResizeSummary, PendingLend, ReachInput, emptyReachTables, LentScan, LentMemo, RoutineReachMemo, emptyRoutineReach, LendsAwaitingCycle } from "./partitionsState";
 
 export const MAX_TIME: int32 = 999999;
 
 export const SF_IS_MUTATED: int32 = 1;
+
+export interface PartitionsWalk {
+	registry: DispatchRegistry;
+	state: PartitionsState;
+}
+
+// The state lives with the compile that instantiates: an instance body checked in its declaring module's context
+// still summarises and caches for the module whose check asked for it.
+export function partitionsWalk(ctx: CheckerContext): PartitionsWalk {
+	const host = ctx.instantiatingCtx != null ? ctx.instantiatingCtx : ctx;
+	return { registry: ctx.dispatchRegistry, state: host.dispatchRegistry.partitions };
+}
 
 export const CK_EMPTY_ROOT: int32 = 0;
 export const CK_DEPENDS_ON: int32 = 1;
@@ -352,140 +365,30 @@ const CELL_ANY: int32 = 0;
 const CELL_SHARED: int32 = 1;
 const CELL_VALUE: int32 = 2;
 
-interface HandleKey {
-	any: boolean;
-	text: boolean;
-	elem: Type | null;
-	cell: int32;
-	place: string;
-	inPlace: boolean;
-}
-
-interface ParamResize {
-	param: Symbol | null;
-	at: int32;
-	key: HandleKey;
-}
-
-interface ResizeSummary {
-	unknown: boolean;
-	opaque: boolean;
-	keys: HandleKey[];
-	outside: HandleKey[];
-	viaParams: ParamResize[];
-	paramCalls: Symbol[];
-	lendOnly: HandleKey[];
-	writes: boolean;
-	leavesRunning: boolean;
-	stopped: boolean;
-	writesAtStop: boolean;
-}
-
-let resizeDone = new HashMap<Symbol, ResizeSummary>();
-let resizeOpen = new HashMap<Symbol, ResizeSummary>();
-let resizeStack: Symbol[] = [];
-let resizeCyclic = false;
-
-export function resetResizeSummaries(): void {
-	resizeDone = new HashMap<Symbol, ResizeSummary>();
-	resizeOpen = new HashMap<Symbol, ResizeSummary>();
-	resizeStack = [];
-	resizeCyclic = false;
-	lendScansOpen = [];
-	forgetRoutineValues();
-	pendingDone = new HashMap<Node, PendingLend[]>();
-	pendingOpen = new HashMap<Node, PendingLend[]>();
-	pendingStack = [];
-	pendingCyclic = false;
-	reachDone = new HashMap<Node, ReachInput[]>();
-	reachOpen = new HashMap<Node, ReachInput[]>();
-	reachIndex = new HashMap<Node, int32>();
-	reachLow = new HashMap<Node, int32>();
-	reachStack = [];
-	reachCounter = 0;
-	reachCurrent = null;
-	reachSelf = [];
-	reachSettling = 0;
-	reachLate = [];
-	leaverScansOpen = [];
-	madeDone = new HashMap<Node, boolean>();
-	madeScansOpen = [];
-	madeCuts = 0;
-	idleReach = emptyReachTables();
-	lentScan = false;
-	lentMemo = new HashMap<Node, LentMemo[]>();
-	lentOpen = [];
-	lentStack = [];
-	lentCounter = 0;
-	forgetRoutineReach(LENDS_TO_TASK);
-	forgetRoutineReach(HOLDS_IN_FRAME);
-}
-
-export class ResizeSummariesState {
-	resizeDone: HashMap<Symbol, ResizeSummary>;
-	resizeOpen: HashMap<Symbol, ResizeSummary>;
-	resizeStack: Symbol[];
-	resizeCyclic: boolean;
-	pendingDone: HashMap<Node, PendingLend[]>;
-	pendingOpen: HashMap<Node, PendingLend[]>;
-	pendingStack: Node[];
-	pendingCyclic: boolean;
-	reachDone: HashMap<Node, ReachInput[]>;
-	reachOpen: HashMap<Node, ReachInput[]>;
-	reachIndex: HashMap<Node, int32>;
-	reachLow: HashMap<Node, int32>;
-	reachStack: Node[];
-	reachCounter: int32;
-	reachCurrent: Node | null;
-	reachSelf: Node[];
-	reachSettling: int32;
-	reachLate: Node[];
-	leaverScansOpen: Node[];
-	madeDone: HashMap<Node, boolean>;
-	madeScansOpen: Node[];
-	madeCuts: int32;
-	idleReach: ReachTables;
-	lentScan: boolean;
-	lentMemo: HashMap<Node, LentMemo[]>;
-	lentOpen: LentMemo[];
-	lentStack: LentMemo[];
-	lentCounter: int32;
-}
-
-export function swapResizeSummaries(next: ResizeSummariesState | null): ResizeSummariesState {
-	const prev: ResizeSummariesState = { resizeDone: resizeDone, resizeOpen: resizeOpen, resizeStack: resizeStack, resizeCyclic: resizeCyclic, pendingDone: pendingDone, pendingOpen: pendingOpen, pendingStack: pendingStack, pendingCyclic: pendingCyclic, reachDone: reachDone, reachOpen: reachOpen, reachIndex: reachIndex, reachLow: reachLow, reachStack: reachStack, reachCounter: reachCounter, reachCurrent: reachCurrent, reachSelf: reachSelf, reachSettling: reachSettling, reachLate: reachLate, leaverScansOpen: leaverScansOpen, madeDone: madeDone, madeScansOpen: madeScansOpen, madeCuts: madeCuts, idleReach: idleReach, lentScan: lentScan, lentMemo: lentMemo, lentOpen: lentOpen, lentStack: lentStack, lentCounter: lentCounter };
-	resetResizeSummaries();
-	if (next != null) {
-		resizeDone = next.resizeDone;
-		resizeOpen = next.resizeOpen;
-		resizeStack = next.resizeStack;
-		resizeCyclic = next.resizeCyclic;
-		pendingDone = next.pendingDone;
-		pendingOpen = next.pendingOpen;
-		pendingStack = next.pendingStack;
-		pendingCyclic = next.pendingCyclic;
-		reachDone = next.reachDone;
-		reachOpen = next.reachOpen;
-		reachIndex = next.reachIndex;
-		reachLow = next.reachLow;
-		reachStack = next.reachStack;
-		reachCounter = next.reachCounter;
-		reachCurrent = next.reachCurrent;
-		reachSelf = next.reachSelf;
-		reachSettling = next.reachSettling;
-		reachLate = next.reachLate;
-		leaverScansOpen = next.leaverScansOpen;
-		madeDone = next.madeDone;
-		madeScansOpen = next.madeScansOpen;
-		madeCuts = next.madeCuts;
-		idleReach = next.idleReach;
-		lentScan = next.lentScan;
-		lentMemo = next.lentMemo;
-		lentOpen = next.lentOpen;
-		lentStack = next.lentStack;
-		lentCounter = next.lentCounter;
-	}
-	return prev;
+export function resetResizeSummaries(s: PartitionsState): void {
+	s.resizeDone = new HashMap<Symbol, ResizeSummary>();
+	s.resizeOpen = new HashMap<Symbol, ResizeSummary>();
+	s.resizeStack = [];
+	s.resizeCyclic = false;
+	s.lendScansOpen = [];
+	forgetRoutineValues(s);
+	s.pendingDone = new HashMap<Node, PendingLend[]>();
+	s.pendingOpen = new HashMap<Node, PendingLend[]>();
+	s.pendingStack = [];
+	s.pendingCyclic = false;
+	s.reach = emptyReachTables();
+	s.leaverScansOpen = [];
+	s.madeDone = new HashMap<Node, boolean>();
+	s.madeScansOpen = [];
+	s.madeCuts = 0;
+	s.idleReach = emptyReachTables();
+	s.lentScan = false;
+	s.lentMemo = new HashMap<Node, LentMemo[]>();
+	s.lentOpen = [];
+	s.lentStack = [];
+	s.lentCounter = 0;
+	s.lendsToTask = emptyRoutineReach();
+	s.holdsInFrame = emptyRoutineReach();
 }
 
 function noResize(): ResizeSummary {
@@ -715,21 +618,21 @@ function valueCallSummary(call: Node): ResizeSummary {
 	return { unknown: true, opaque: true, keys: [], outside: [], viaParams: [], paramCalls: [], lendOnly: [], writes: true, leavesRunning: !answeredByItsMaker && handsOverPointer(call), stopped: false, writesAtStop: false };
 }
 
-function dispatchedSummary(dispatchRegistry: DispatchRegistry, sym: Symbol): ResizeSummary {
-	const entry = dispatchEntryFor(dispatchRegistry, sym)!;
-	let leavesRunning = leftRunningBy(dispatchRegistry, sym);
-	for (const o of dispatchOverridesFor(dispatchRegistry, entry.classSym, entry.methodName)) {
-		if (leftRunningBy(dispatchRegistry, o.sym)) leavesRunning = true;
+function dispatchedSummary(pw: PartitionsWalk, sym: Symbol): ResizeSummary {
+	const entry = dispatchEntryFor(pw.registry, sym)!;
+	let leavesRunning = leftRunningBy(pw, sym);
+	for (const o of dispatchOverridesFor(pw.registry, entry.classSym, entry.methodName)) {
+		if (leftRunningBy(pw, o.sym)) leavesRunning = true;
 	}
 	const s: ResizeSummary = { unknown: true, opaque: false, keys: [], outside: [], viaParams: [], paramCalls: [], lendOnly: [], writes: true, leavesRunning, stopped: false, writesAtStop: false };
 	const impls: Symbol[] = [sym];
-	for (const o of dispatchOverridesFor(dispatchRegistry, entry.classSym, entry.methodName)) { if (!impls.includes(o.sym)) impls.push(o.sym); }
+	for (const o of dispatchOverridesFor(pw.registry, entry.classSym, entry.methodName)) { if (!impls.includes(o.sym)) impls.push(o.sym); }
 	for (const impl of impls) {
 		if (routineBody(impl.declNode) == null || hasFlag(impl, SymbolFlag.ImportC)) {
 			s.opaque = true;
 			continue;
 		}
-		const c = summaryOf(dispatchRegistry, impl);
+		const c = summaryOf(pw, impl);
 		if (c.opaque || c.paramCalls.length > 0) s.opaque = true;
 		for (const k of c.keys) { addKey(s.lendOnly, k); }
 		for (const k of c.lendOnly) { addKey(s.lendOnly, k); }
@@ -744,28 +647,28 @@ function joinsPromises(sym: Symbol): boolean {
 	};
 }
 
-function calleeSummary(dispatchRegistry: DispatchRegistry, call: Node): ResizeSummary {
+function calleeSummary(pw: PartitionsWalk, call: Node): ResizeSummary {
 	const sym = call.resolvedSym;
 	if (sym == null) return valueCallSummary(call);
 	if (sym.symbolKind != SymbolKind.Function && sym.symbolKind != SymbolKind.Method) return valueCallSummary(call);
 	if (hasFlag(sym, SymbolFlag.GeneratedOp) || isActorMessageCall(call)) return noResize();
 	if (sym.builtinKind == BuiltinKind.Swap) return exchanges();
 	if (joinsPromises(sym)) return noResize();
-	if (isDispatched(dispatchRegistry, sym)) return dispatchedSummary(dispatchRegistry, sym);
+	if (isDispatched(pw.registry, sym)) return dispatchedSummary(pw, sym);
 	if (isExternalRoutine(sym)) {
 		if (receiverOf(call) != null && !hasFlag(sym, SymbolFlag.ImportC)) return noResize();
 		return externSummary(call, sym);
 	}
-	return summaryOf(dispatchRegistry, sym);
+	return summaryOf(pw, sym);
 }
 
-export function calleeMayWrite(dispatchRegistry: DispatchRegistry, call: Node): boolean {
-	const s = calleeSummary(dispatchRegistry, call);
+export function calleeMayWrite(pw: PartitionsWalk, call: Node): boolean {
+	const s = calleeSummary(pw, call);
 	return s.unknown || s.writes || s.keys.length > 0;
 }
 
-export function calleeMayResize(dispatchRegistry: DispatchRegistry, call: Node, elem: Type | null): boolean {
-	const s = calleeSummary(dispatchRegistry, call);
+export function calleeMayResize(pw: PartitionsWalk, call: Node, elem: Type | null): boolean {
+	const s = calleeSummary(pw, call);
 	const k = arrayKey(elem);
 	if (s.unknown || matchesAnyKey(k, s.outside)) return true;
 	for (const r of s.viaParams) {
@@ -793,10 +696,10 @@ function runMovesLent(run: ResizeSummary, elem: Type | null, shared: boolean, pl
 
 // A call may move the buffer of a view's source: for a shared array, by resizing an array of its element type in
 // place; for a value array, by resizing or replacing the value array at its place.
-export function calleeMayMoveLent(dispatchRegistry: DispatchRegistry, call: Node, elem: Type | null, shared: boolean, place: string): boolean {
+export function calleeMayMoveLent(pw: PartitionsWalk, call: Node, elem: Type | null, shared: boolean, place: string): boolean {
 	const local = calledLocalRoutine(call);
-	const s = call.kind == NodeKind.NewExpr ? constructorSummary(dispatchRegistry, call)
-		: local != null ? routineValueSummary(dispatchRegistry, local, true) : calleeSummary(dispatchRegistry, call);
+	const s = call.kind == NodeKind.NewExpr ? constructorSummary(pw, call)
+		: local != null ? routineValueSummary(pw, local, true) : calleeSummary(pw, call);
 	if (s == null || s.opaque) return true;
 	if (s.outside.some((k: HandleKey): boolean => lendMeets(k, elem, shared, place))) return true;
 	if (s.lendOnly.some((k: HandleKey): boolean => lendMeets(k, elem, shared, place))) return true;
@@ -808,15 +711,15 @@ export function calleeMayMoveLent(dispatchRegistry: DispatchRegistry, call: Node
 	for (const p of s.paramCalls) {
 		const actual = actualFor(call, { param: p, at: -1, key: anyKey() });
 		if (actual != null && !mayRun(actual)) continue;
-		const run = routineValueSummary(dispatchRegistry, actual);
+		const run = routineValueSummary(pw, actual);
 		if (run == null || runMovesLent(run, elem, shared, place)) return true;
 	}
 	return false;
 }
 
-function constructorSummary(dispatchRegistry: DispatchRegistry, made: Node): ResizeSummary | null {
+function constructorSummary(pw: PartitionsWalk, made: Node): ResizeSummary | null {
 	const init = made.resolvedSym;
-	return init != null && init.declNode != null && init.declNode.kind == NodeKind.ConstructorDecl && routineBody(init.declNode) != null ? summaryOf(dispatchRegistry, init) : null;
+	return init != null && init.declNode != null && init.declNode.kind == NodeKind.ConstructorDecl && routineBody(init.declNode) != null ? summaryOf(pw, init) : null;
 }
 
 export function lendPlace(root: Symbol | null, field: string): string {
@@ -914,14 +817,14 @@ function addViaArgument(s: ResizeSummary, at: int32, k: HandleKey): void {
 	s.viaParams.push({ param: null, at, key: k });
 }
 
-function joinCallSummary(dispatchRegistry: DispatchRegistry, s: ResizeSummary, c: ResizeSummary, call: Node, fresh: Symbol[], stable: Symbol[]): void {
+function joinCallSummary(pw: PartitionsWalk, s: ResizeSummary, c: ResizeSummary, call: Node, fresh: Symbol[], stable: Symbol[]): void {
 	if (c.opaque) s.opaque = true;
 	for (const k of c.lendOnly) { addKey(s.lendOnly, k); }
 	for (const p of c.paramCalls) {
 		const actual = actualFor(call, { param: p, at: -1, key: anyKey() });
 		const own = actual != null ? paramRoot(actual, stable) : null;
 		if (own != null) addParamCall(s, own);
-		else if (actual == null || mayRun(actual)) joinRoutineValue(dispatchRegistry, s, actual);
+		else if (actual == null || mayRun(actual)) joinRoutineValue(pw, s, actual);
 	}
 	if (c.unknown) {
 		s.unknown = true;
@@ -985,40 +888,36 @@ function keyAtActual(k: HandleKey, actual: Node): HandleKey {
 	return placedKey(k, cell, cell == CELL_VALUE ? arrayPlace(actual) : "", k.inPlace);
 }
 
-let lendScansOpen: Node[] = [];
-let routineValuesDone = new HashMap<Node, ResizeSummary>();
-let routineValuesByParamDone = new HashMap<Node, ResizeSummary>();
-
-function routineValueSummary(dispatchRegistry: DispatchRegistry, value: Node | null, byParam: boolean = false): ResizeSummary | null {
+function routineValueSummary(pw: PartitionsWalk, value: Node | null, byParam: boolean = false): ResizeSummary | null {
 	const v = peelConv(value);
 	if (v == null) return null;
 	if (v.kind == NodeKind.Identifier && v.resolvedSym != null && v.resolvedSym.symbolKind == SymbolKind.Function && routineBody(v.resolvedSym.declNode) != null
-		&& !isDispatched(dispatchRegistry, v.resolvedSym)) return summaryOf(dispatchRegistry, v.resolvedSym);
+		&& !isDispatched(pw.registry, v.resolvedSym)) return summaryOf(pw, v.resolvedSym);
 	const made = madeRoutine(v);
-	if (made == null || lendScansOpen.includes(made)) return null;
-	const memo = byParam ? routineValuesByParamDone : routineValuesDone;
+	if (made == null || pw.state.lendScansOpen.includes(made)) return null;
+	const memo = byParam ? pw.state.routineValuesByParamDone : pw.state.routineValuesDone;
 	const known = memo.get(made);
 	if (known != null) return known;
-	lendScansOpen.push(made);
+	pw.state.lendScansOpen.push(made);
 	const s = noResize();
 	const body = routineBody(made);
 	const fresh: Symbol[] = [];
-	freshLocals(dispatchRegistry, body, fresh);
+	freshLocals(pw, body, fresh);
 	const declared: Symbol[] = [];
 	declaredIn(made, declared);
-	scanBody(dispatchRegistry, body, s, fresh, declared, byParam ? stableParams(made, body) : NO_PARAMS);
-	lendScansOpen.pop();
-	if (lendScansOpen.length == 0) memo.set(made, s);
+	scanBody(pw, body, s, fresh, declared, byParam ? stableParams(made, body) : NO_PARAMS);
+	pw.state.lendScansOpen.pop();
+	if (pw.state.lendScansOpen.length == 0) memo.set(made, s);
 	return s;
 }
 
-function forgetRoutineValues(): void {
-	routineValuesDone = new HashMap<Node, ResizeSummary>();
-	routineValuesByParamDone = new HashMap<Node, ResizeSummary>();
+function forgetRoutineValues(s: PartitionsState): void {
+	s.routineValuesDone = new HashMap<Node, ResizeSummary>();
+	s.routineValuesByParamDone = new HashMap<Node, ResizeSummary>();
 }
 
-function joinRoutineValue(dispatchRegistry: DispatchRegistry, s: ResizeSummary, value: Node | null): void {
-	const run = routineValueSummary(dispatchRegistry, value);
+function joinRoutineValue(pw: PartitionsWalk, s: ResizeSummary, value: Node | null): void {
+	const run = routineValueSummary(pw, value);
 	if (run == null || run.opaque || run.paramCalls.length > 0) {
 		s.opaque = true;
 		return;
@@ -1038,11 +937,11 @@ function constructorOf(newNode: Node): Node | null {
 	return null;
 }
 
-function newSummary(dispatchRegistry: DispatchRegistry, node: Node): ResizeSummary {
+function newSummary(pw: PartitionsWalk, node: Node): ResizeSummary {
 	const init = node.resolvedSym != null ? node.resolvedSym.declNode : null;
 	if (init != null && init.kind == NodeKind.ConstructorDecl && routineBody(init) != null) {
 		const s = (node.data as NewExprData).newArguments.some((a: Node): boolean => reachesNonText(a.nodeType)) ? anyResize() : noResize();
-		return withLendOf(s, constructionSummary(dispatchRegistry, node.resolvedSym!, init));
+		return withLendOf(s, constructionSummary(pw, node.resolvedSym!, init));
 	}
 	const ctor = constructorOf(node);
 	if (ctor != null) {
@@ -1051,10 +950,10 @@ function newSummary(dispatchRegistry: DispatchRegistry, node: Node): ResizeSumma
 		const body = routineBody(ctor);
 		const fresh: Symbol[] = [];
 		if (node.resolvedSym != null) fresh.push(node.resolvedSym);
-		freshLocals(dispatchRegistry, body, fresh);
+		freshLocals(pw, body, fresh);
 		const declared: Symbol[] = [];
 		declaredIn(ctor, declared);
-		scanBody(dispatchRegistry, body, s, fresh, declared);
+		scanBody(pw, body, s, fresh, declared);
 		return s;
 	}
 	for (const a of (node.data as NewExprData).newArguments) {
@@ -1063,14 +962,14 @@ function newSummary(dispatchRegistry: DispatchRegistry, node: Node): ResizeSumma
 	return noResize();
 }
 
-function constructionSummary(dispatchRegistry: DispatchRegistry, init: Symbol, ctor: Node): ResizeSummary {
+function constructionSummary(pw: PartitionsWalk, init: Symbol, ctor: Node): ResizeSummary {
 	recordBodyRead(init.modulePath);
 	const s = noResize();
 	const fresh: Symbol[] = [init];
-	freshLocals(dispatchRegistry, routineBody(ctor), fresh);
+	freshLocals(pw, routineBody(ctor), fresh);
 	const declared: Symbol[] = [];
 	declaredIn(ctor, declared);
-	scanBody(dispatchRegistry, routineBody(ctor), s, fresh, declared);
+	scanBody(pw, routineBody(ctor), s, fresh, declared);
 	return s;
 }
 
@@ -1081,15 +980,15 @@ function withLendOf(s: ResizeSummary, made: ResizeSummary): ResizeSummary {
 	return s;
 }
 
-function superSummary(dispatchRegistry: DispatchRegistry, call: Node): ResizeSummary | null {
+function superSummary(pw: PartitionsWalk, call: Node): ResizeSummary | null {
 	const callee = peelConv((call.data as CallExprData).callee);
 	if (callee == null || callee.kind != NodeKind.Identifier || (callee.data as IdentifierData).name != "super") return null;
 	const parent = callee.resolvedSym ?? call.resolvedSym;
 	const ctor = parent != null ? parent.declNode : null;
-	const base = calleeSummary(dispatchRegistry, call);
+	const base = calleeSummary(pw, call);
 	const s = unknownCopy(base);
 	s.unknown = base.unknown;
-	if (ctor != null && ctor.kind == NodeKind.ConstructorDecl && routineBody(ctor) != null) return withLendOf(s, constructionSummary(dispatchRegistry, parent!, ctor));
+	if (ctor != null && ctor.kind == NodeKind.ConstructorDecl && routineBody(ctor) != null) return withLendOf(s, constructionSummary(pw, parent!, ctor));
 	s.opaque = (call.data as CallExprData).arguments.some((a: Node): boolean => reachesNonText(a.nodeType));
 	return s;
 }
@@ -1111,18 +1010,18 @@ function joinSummary(s: ResizeSummary, c: ResizeSummary): void {
 	if (c.writes) s.writes = true;
 }
 
-function freshLocals(dispatchRegistry: DispatchRegistry, node: Node | null, out: Symbol[]): void {
+function freshLocals(pw: PartitionsWalk, node: Node | null, out: Symbol[]): void {
 	const made: Symbol[] = [];
-	madeLocals(dispatchRegistry, node, made);
+	madeLocals(pw, node, made);
 	for (const sym of made) {
-		if (!hasFlag(sym, SymbolFlag.Mutable) || !reboundToOther(dispatchRegistry, node, sym)) out.push(sym);
+		if (!hasFlag(sym, SymbolFlag.Mutable) || !reboundToOther(pw, node, sym)) out.push(sym);
 	}
 }
 
-function madeLocals(dispatchRegistry: DispatchRegistry, node: Node | null, out: Symbol[]): void {
+function madeLocals(pw: PartitionsWalk, node: Node | null, out: Symbol[]): void {
 	if (node == null) return;
-	if (node.kind == NodeKind.VariableDecl && node.resolvedSym != null && isMadeBy(dispatchRegistry, (node.data as VariableDeclData).initializer)) out.push(node.resolvedSym);
-	forEachChild(node, (child: Node): void => { madeLocals(dispatchRegistry, child, out); });
+	if (node.kind == NodeKind.VariableDecl && node.resolvedSym != null && isMadeBy(pw, (node.data as VariableDeclData).initializer)) out.push(node.resolvedSym);
+	forEachChild(node, (child: Node): void => { madeLocals(pw, child, out); });
 }
 
 function isMadeValue(value: Node | null): boolean {
@@ -1130,13 +1029,9 @@ function isMadeValue(value: Node | null): boolean {
 	return v != null && (v.kind == NodeKind.NewExpr || v.kind == NodeKind.ObjectLiteral || v.kind == NodeKind.ArrayLiteral);
 }
 
-function isMadeBy(dispatchRegistry: DispatchRegistry, value: Node | null): boolean {
-	return isMadeValue(value) || returnsOnlyMade(dispatchRegistry, peelConv(value));
+function isMadeBy(pw: PartitionsWalk, value: Node | null): boolean {
+	return isMadeValue(value) || returnsOnlyMade(pw, peelConv(value));
 }
-
-let madeDone = new HashMap<Node, boolean>();
-let madeScansOpen: Node[] = [];
-let madeCuts: int32 = 0;
 
 function visibleCallee(dispatchRegistry: DispatchRegistry, call: Node): Node | null {
 	const sym = call.resolvedSym;
@@ -1147,27 +1042,27 @@ function visibleCallee(dispatchRegistry: DispatchRegistry, call: Node): Node | n
 	return impl.declNode;
 }
 
-function returnsOnlyMade(dispatchRegistry: DispatchRegistry, call: Node | null): boolean {
+function returnsOnlyMade(pw: PartitionsWalk, call: Node | null): boolean {
 	if (call == null || call.kind != NodeKind.CallExpr) return false;
-	const decl = visibleCallee(dispatchRegistry, call);
+	const decl = visibleCallee(pw.registry, call);
 	if (decl == null) return false;
-	const known = madeDone.get(decl);
+	const known = pw.state.madeDone.get(decl);
 	if (known != null) return known;
-	if (madeScansOpen.includes(decl)) {
-		madeCuts += 1;
+	if (pw.state.madeScansOpen.includes(decl)) {
+		pw.state.madeCuts += 1;
 		return false;
 	}
-	const cutsBefore = madeCuts;
+	const cutsBefore = pw.state.madeCuts;
 	const body = routineBody(decl)!;
-	madeScansOpen.push(decl);
+	pw.state.madeScansOpen.push(decl);
 	const fresh: Symbol[] = [];
-	freshLocals(dispatchRegistry, body, fresh);
+	freshLocals(pw, body, fresh);
 	const returned: Node[] = [];
 	if (body.kind == NodeKind.BlockStmt) returnedValues(body, returned);
 	else returned.push(body);
-	const made = returned.length > 0 && returned.every((r: Node): boolean => isMadeValue(r) || madeByTheCall(r, fresh) || returnsOnlyMade(dispatchRegistry, peelConv(r)));
-	madeScansOpen.pop();
-	if (made || madeCuts == cutsBefore) madeDone.set(decl, made);
+	const made = returned.length > 0 && returned.every((r: Node): boolean => isMadeValue(r) || madeByTheCall(r, fresh) || returnsOnlyMade(pw, peelConv(r)));
+	pw.state.madeScansOpen.pop();
+	if (made || pw.state.madeCuts == cutsBefore) pw.state.madeDone.set(decl, made);
 	return made;
 }
 
@@ -1176,12 +1071,12 @@ function isSym(node: Node | null, sym: Symbol): boolean {
 	return n != null && n.kind == NodeKind.Identifier && n.resolvedSym == sym;
 }
 
-function reboundToOther(dispatchRegistry: DispatchRegistry, node: Node | null, sym: Symbol): boolean {
+function reboundToOther(pw: PartitionsWalk, node: Node | null, sym: Symbol): boolean {
 	if (node == null) return false;
 	if (node.kind == NodeKind.BinaryExpr && isAssignOp((node.data as BinaryExprData).operator)) {
 		const d = node.data as BinaryExprData;
 		const left = peelConv(d.left);
-		if (isSym(left, sym) && !isMadeBy(dispatchRegistry, d.right)) return true;
+		if (isSym(left, sym) && !isMadeBy(pw, d.right)) return true;
 		if (left != null && (left.kind == NodeKind.ArrayLiteral || left.kind == NodeKind.ObjectLiteral) && mentions(left, sym)) return true;
 	}
 	if (node.kind == NodeKind.OutExpr && mentions(node, sym)) return true;
@@ -1189,31 +1084,31 @@ function reboundToOther(dispatchRegistry: DispatchRegistry, node: Node | null, s
 		const fnType = calledRoutineType(node);
 		const recv = receiverOf(node);
 		const ext = node.flags.has(NodeFlag.ExtCall) && recv != null;
-		if (ext && isSym(recv, sym) && isRefOrOut(formalAt(fnType, 0)) && rebindsThroughParam(dispatchRegistry, node, 0)) return true;
+		if (ext && isSym(recv, sym) && isRefOrOut(formalAt(fnType, 0)) && rebindsThroughParam(pw, node, 0)) return true;
 		const args = (node.data as CallExprData).arguments;
 		for (let i = 0; i < args.length; i += 1) {
 			const at = (i as int32) + (ext ? 1 : 0);
-			if (isSym(args[i], sym) && (fnType == null || (isRefOrOut(formalAt(fnType, at)) && rebindsThroughParam(dispatchRegistry, node, at)))) return true;
+			if (isSym(args[i], sym) && (fnType == null || (isRefOrOut(formalAt(fnType, at)) && rebindsThroughParam(pw, node, at)))) return true;
 		}
 	}
 	let found = false;
-	forEachChild(node, (child: Node): void => { if (!found) found = reboundToOther(dispatchRegistry, child, sym); });
+	forEachChild(node, (child: Node): void => { if (!found) found = reboundToOther(pw, child, sym); });
 	return found;
 }
 
-function rebindsThroughParam(dispatchRegistry: DispatchRegistry, call: Node, at: int32): boolean {
-	const decl = visibleCallee(dispatchRegistry, call);
+function rebindsThroughParam(pw: PartitionsWalk, call: Node, at: int32): boolean {
+	const decl = visibleCallee(pw.registry, call);
 	if (decl == null || decl.paramSyms == null) return true;
-	if (madeScansOpen.includes(decl)) {
-		madeCuts += 1;
+	if (pw.state.madeScansOpen.includes(decl)) {
+		pw.state.madeCuts += 1;
 		return true;
 	}
 	const receiverFirst = call.flags.has(NodeFlag.ExtCall) || decl.kind == NodeKind.MethodDecl || decl.kind == NodeKind.ConstructorDecl;
 	const i = receiverFirst && !call.flags.has(NodeFlag.ExtCall) ? at + 1 : at;
 	if (i >= decl.paramSyms.length) return true;
-	madeScansOpen.push(decl);
-	const rebinds = reboundToOther(dispatchRegistry, routineBody(decl), decl.paramSyms[i]);
-	madeScansOpen.pop();
+	pw.state.madeScansOpen.push(decl);
+	const rebinds = reboundToOther(pw, routineBody(decl), decl.paramSyms[i]);
+	pw.state.madeScansOpen.pop();
 	return rebinds;
 }
 
@@ -1248,8 +1143,8 @@ function madeRoutine(value: Node | null): Node | null {
 	return made;
 }
 
-function leftRunningBy(dispatchRegistry: DispatchRegistry, sym: Symbol): boolean {
-	return routineBody(sym.declNode) != null && summaryOf(dispatchRegistry, sym).leavesRunning;
+function leftRunningBy(pw: PartitionsWalk, sym: Symbol): boolean {
+	return routineBody(sym.declNode) != null && summaryOf(pw, sym).leavesRunning;
 }
 
 function mentions(node: Node | null, sym: Symbol): boolean {
@@ -1315,7 +1210,7 @@ function handsOverPointer(call: Node): boolean {
 	return false;
 }
 
-function writesOutside(dispatchRegistry: DispatchRegistry, node: Node | null, own: Symbol[]): boolean {
+function writesOutside(pw: PartitionsWalk, node: Node | null, own: Symbol[]): boolean {
 	if (node == null) return false;
 	const outside = (n: Node | null): boolean => {
 		const r = borrowedRoot(n);
@@ -1326,59 +1221,57 @@ function writesOutside(dispatchRegistry: DispatchRegistry, node: Node | null, ow
 		NodeKind.BinaryExpr => isAssignOp((node.data as BinaryExprData).operator) && outside((node.data as BinaryExprData).left),
 		NodeKind.UpdateExpr => outside((node.data as UpdateExprData).updateArg),
 		NodeKind.MoveExpr => outside((node.data as MoveExprData).moveArg),
-		NodeKind.CallExpr => ((recv != null && resizesReceiver(node, recv)) || calleeMayWrite(dispatchRegistry, node))
+		NodeKind.CallExpr => ((recv != null && resizesReceiver(node, recv)) || calleeMayWrite(pw, node))
 			&& ((recv != null && outside(recv)) || (node.data as CallExprData).arguments.some((a: Node): boolean => outside(a))),
 		_ => false,
 	};
-	forEachChild(node, (child: Node): void => { if (!found) found = writesOutside(dispatchRegistry, child, own); });
+	forEachChild(node, (child: Node): void => { if (!found) found = writesOutside(pw, child, own); });
 	return found;
 }
 
-function writesWhatItCaptures(dispatchRegistry: DispatchRegistry, value: Node | null): boolean {
+function writesWhatItCaptures(pw: PartitionsWalk, value: Node | null): boolean {
 	const made = madeRoutine(value);
 	if (made == null) return false;
 	const own: Symbol[] = [];
 	declaredIn(made, own);
-	return writesOutside(dispatchRegistry, routineBody(made), own);
+	return writesOutside(pw, routineBody(made), own);
 }
 
-let leaverScansOpen: Node[] = [];
-
-function handsOverLeaver(dispatchRegistry: DispatchRegistry, call: Node): boolean {
+function handsOverLeaver(pw: PartitionsWalk, call: Node): boolean {
 	for (const a of (call.data as CallExprData).arguments) {
 		if (a.nodeType == null || a.nodeType.kind != TypeKind.Function) continue;
 		const value = peelConv(a)!;
 		const made = madeRoutine(value);
 		if (made != null) {
-			if (leaverScansOpen.includes(made)) continue;
-			leaverScansOpen.push(made);
+			if (pw.state.leaverScansOpen.includes(made)) continue;
+			pw.state.leaverScansOpen.push(made);
 			const s = noResize();
-			scanBody(dispatchRegistry, routineBody(made), s, [], []);
-			leaverScansOpen.pop();
+			scanBody(pw, routineBody(made), s, [], []);
+			pw.state.leaverScansOpen.pop();
 			if (s.leavesRunning) return true;
 		} else if (value.kind == NodeKind.Identifier && value.resolvedSym != null && value.resolvedSym.symbolKind == SymbolKind.Function
-			&& leftRunningBy(dispatchRegistry, value.resolvedSym)) {
+			&& leftRunningBy(pw, value.resolvedSym)) {
 			return true;
 		}
 	}
 	return false;
 }
 
-function leavesWriterRunning(dispatchRegistry: DispatchRegistry, call: Node, joined: Node[]): boolean {
-	if (keepsRoutine(dispatchRegistry, call)) {
+function leavesWriterRunning(pw: PartitionsWalk, call: Node, joined: Node[]): boolean {
+	if (keepsRoutine(pw.registry, call)) {
 		for (const a of (call.data as CallExprData).arguments) {
-			if (writesWhatItCaptures(dispatchRegistry, peelConv(a))) return true;
+			if (writesWhatItCaptures(pw, peelConv(a))) return true;
 		}
 	}
 	if (!handsOverPointer(call)) return false;
-	const c = calleeSummary(dispatchRegistry, call);
-	return c.leavesRunning || handsOverLeaver(dispatchRegistry, call) || (staysPending(call) && !joined.includes(call) && (c.writes || c.unknown));
+	const c = calleeSummary(pw, call);
+	return c.leavesRunning || handsOverLeaver(pw, call) || (staysPending(call) && !joined.includes(call) && (c.writes || c.unknown));
 }
 
 const NOT_JOINED: Node[] = [];
 const NO_PARAMS: Symbol[] = [];
 
-function scanResizes(dispatchRegistry: DispatchRegistry, node: Node | null, s: ResizeSummary, fresh: Symbol[], declared: Symbol[], joined: Node[] = NOT_JOINED, stable: Symbol[] = NO_PARAMS): void {
+function scanResizes(pw: PartitionsWalk, node: Node | null, s: ResizeSummary, fresh: Symbol[], declared: Symbol[], joined: Node[] = NOT_JOINED, stable: Symbol[] = NO_PARAMS): void {
 	if (node == null || stopsAtRunningWriter(s)) return;
 	let joins = joined;
 	match (node.kind) {
@@ -1388,7 +1281,7 @@ function scanResizes(dispatchRegistry: DispatchRegistry, node: Node | null, s: R
 			if (value != null) joins = [value];
 		},
 		NodeKind.CallExpr => {
-			if (leavesWriterRunning(dispatchRegistry, node, joined)) s.leavesRunning = true;
+			if (leavesWriterRunning(pw, node, joined)) s.leavesRunning = true;
 			const recv = receiverOf(node);
 			if (recv != null && resizesReceiver(node, recv)) {
 				if (!madeByTheCall(recv, fresh)) {
@@ -1398,22 +1291,22 @@ function scanResizes(dispatchRegistry: DispatchRegistry, node: Node | null, s: R
 			} else if (!spawnsInlineThunk(node)) {
 				const viaParam = calledParam(node, stable);
 				const local = viaParam == null ? calledLocalRoutine(node) : null;
-				const parent = viaParam == null && local == null ? superSummary(dispatchRegistry, node) : null;
+				const parent = viaParam == null && local == null ? superSummary(pw, node) : null;
 				if (parent != null) {
-					joinCallSummary(dispatchRegistry, s, parent, node, fresh, stable);
+					joinCallSummary(pw, s, parent, node, fresh, stable);
 				} else if (viaParam != null || local != null) {
 					s.unknown = true;
-					const run = local != null ? routineValueSummary(dispatchRegistry, local, true) : null;
+					const run = local != null ? routineValueSummary(pw, local, true) : null;
 					if (viaParam != null) addParamCall(s, viaParam);
 					else if (run == null) s.opaque = true;
-					else joinCallSummary(dispatchRegistry, s, unknownCopy(run), node, fresh, stable);
+					else joinCallSummary(pw, s, unknownCopy(run), node, fresh, stable);
 				} else {
-					joinCallSummary(dispatchRegistry, s, calleeSummary(dispatchRegistry, node), node, fresh, stable);
+					joinCallSummary(pw, s, calleeSummary(pw, node), node, fresh, stable);
 				}
 			}
 		},
 		NodeKind.NewExpr => {
-			const made = newSummary(dispatchRegistry, node);
+			const made = newSummary(pw, node);
 			joinSummary(s, made);
 			if (made.leavesRunning) s.leavesRunning = true;
 		},
@@ -1434,8 +1327,8 @@ function scanResizes(dispatchRegistry: DispatchRegistry, node: Node | null, s: R
 	};
 	if (stopsAtRunningWriter(s)) return;
 	forEachChild(node, (child: Node): void => {
-		if (leavesItsMaker(node, child) && writesWhatItCaptures(dispatchRegistry, peelConv(child))) s.leavesRunning = true;
-		scanResizes(dispatchRegistry, child, s, fresh, declared, joins, stable);
+		if (leavesItsMaker(node, child) && writesWhatItCaptures(pw, peelConv(child))) s.leavesRunning = true;
+		scanResizes(pw, child, s, fresh, declared, joins, stable);
 	});
 }
 
@@ -1477,8 +1370,8 @@ function stopsAtRunningWriter(s: ResizeSummary): boolean {
 	return s.opaque && s.leavesRunning;
 }
 
-function scanBody(dispatchRegistry: DispatchRegistry, body: Node | null, s: ResizeSummary, fresh: Symbol[], declared: Symbol[], stable: Symbol[] = NO_PARAMS): void {
-	scanResizes(dispatchRegistry, body, s, fresh, declared, NOT_JOINED, stable);
+function scanBody(pw: PartitionsWalk, body: Node | null, s: ResizeSummary, fresh: Symbol[], declared: Symbol[], stable: Symbol[] = NO_PARAMS): void {
+	scanResizes(pw, body, s, fresh, declared, NOT_JOINED, stable);
 	if (s.stopped) s.writes = s.writesAtStop;
 }
 
@@ -1529,67 +1422,56 @@ function sameSummary(a: ResizeSummary, b: ResizeSummary): boolean {
 	return true;
 }
 
-function scanRoutine(dispatchRegistry: DispatchRegistry, sym: Symbol): ResizeSummary {
+function scanRoutine(pw: PartitionsWalk, sym: Symbol): ResizeSummary {
 	recordBodyRead(sym.modulePath);
 	const s = noResize();
-	resizeStack.push(sym);
+	pw.state.resizeStack.push(sym);
 	const body = routineBody(sym.declNode);
 	const fresh: Symbol[] = [];
-	freshLocals(dispatchRegistry, body, fresh);
+	freshLocals(pw, body, fresh);
 	const declared: Symbol[] = [];
 	declaredIn(sym.declNode, declared);
-	scanBody(dispatchRegistry, body, s, fresh, declared, stableParams(sym.declNode, body));
-	resizeStack.pop();
+	scanBody(pw, body, s, fresh, declared, stableParams(sym.declNode, body));
+	pw.state.resizeStack.pop();
 	return s;
 }
 
-function summaryOf(dispatchRegistry: DispatchRegistry, sym: Symbol): ResizeSummary {
-	const done = resizeDone.get(sym);
+function summaryOf(pw: PartitionsWalk, sym: Symbol): ResizeSummary {
+	const done = pw.state.resizeDone.get(sym);
 	if (done != null) return done;
-	if (resizeStack.includes(sym)) {
-		resizeCyclic = true;
-		const open = resizeOpen.get(sym);
+	if (pw.state.resizeStack.includes(sym)) {
+		pw.state.resizeCyclic = true;
+		const open = pw.state.resizeOpen.get(sym);
 		return open != null ? open : noResize();
 	}
-	const seen = resizeOpen.get(sym);
+	const seen = pw.state.resizeOpen.get(sym);
 	if (seen != null) return seen;
-	const s = scanRoutine(dispatchRegistry, sym);
-	resizeOpen.set(sym, s);
-	if (resizeStack.length > 0) return s;
-	let changed = resizeCyclic;
+	const s = scanRoutine(pw, sym);
+	pw.state.resizeOpen.set(sym, s);
+	if (pw.state.resizeStack.length > 0) return s;
+	let changed = pw.state.resizeCyclic;
 	while (changed) {
 		changed = false;
-		forgetRoutineValues();
+		forgetRoutineValues(pw.state);
 		const pending: Symbol[] = [];
-		for (const k of resizeOpen.keys()) { pending.push(k); }
+		for (const k of pw.state.resizeOpen.keys()) { pending.push(k); }
 		for (const k of pending) {
-			const next = scanRoutine(dispatchRegistry, k);
-			if (!sameSummary(next, resizeOpen.get(k)!)) {
-				resizeOpen.set(k, next);
+			const next = scanRoutine(pw, k);
+			if (!sameSummary(next, pw.state.resizeOpen.get(k)!)) {
+				pw.state.resizeOpen.set(k, next);
 				changed = true;
 			}
 		}
 	}
-	for (const k of resizeOpen.keys()) { resizeDone.set(k, resizeOpen.get(k)!); }
-	resizeOpen = new HashMap<Symbol, ResizeSummary>();
-	resizeCyclic = false;
-	return resizeDone.get(sym)!;
-}
-
-interface PendingLend {
-	input: int32;
-	capture: Symbol | null;
-	task: Node;
+	for (const k of pw.state.resizeOpen.keys()) { pw.state.resizeDone.set(k, pw.state.resizeOpen.get(k)!); }
+	pw.state.resizeOpen = new HashMap<Symbol, ResizeSummary>();
+	pw.state.resizeCyclic = false;
+	return pw.state.resizeDone.get(sym)!;
 }
 
 const THIS_INPUT: int32 = -1;
 const CAPTURE_INPUT: int32 = -2;
 const RESULT_INPUT: int32 = -3;
-
-let pendingDone = new HashMap<Node, PendingLend[]>();
-let pendingOpen = new HashMap<Node, PendingLend[]>();
-let pendingStack: Node[] = [];
-let pendingCyclic = false;
 
 function routineFlagsOf(decl: Node): string {
 	return match (decl.kind) {
@@ -1611,36 +1493,36 @@ function suspendsInFrame(decl: Node): boolean {
 	return flags.has(RoutineFlag.Async) || flags.has(RoutineFlag.Generator);
 }
 
-function pendingLends(dispatchRegistry: DispatchRegistry, decl: Node): PendingLend[] {
-	const done = pendingDone.get(decl);
+function pendingLends(pw: PartitionsWalk, decl: Node): PendingLend[] {
+	const done = pw.state.pendingDone.get(decl);
 	if (done != null) return done;
-	if (pendingStack.includes(decl)) {
-		pendingCyclic = true;
-		const open = pendingOpen.get(decl);
+	if (pw.state.pendingStack.includes(decl)) {
+		pw.state.pendingCyclic = true;
+		const open = pw.state.pendingOpen.get(decl);
 		return open != null ? open : [];
 	}
-	const seen = pendingOpen.get(decl);
+	const seen = pw.state.pendingOpen.get(decl);
 	if (seen != null) return seen;
-	const s = scanPending(dispatchRegistry, decl);
-	pendingOpen.set(decl, s);
-	if (pendingStack.length > 0) return s;
-	let changed = pendingCyclic;
+	const s = scanPending(pw, decl);
+	pw.state.pendingOpen.set(decl, s);
+	if (pw.state.pendingStack.length > 0) return s;
+	let changed = pw.state.pendingCyclic;
 	while (changed) {
 		changed = false;
 		const keys: Node[] = [];
-		for (const k of pendingOpen.keys()) { keys.push(k); }
+		for (const k of pw.state.pendingOpen.keys()) { keys.push(k); }
 		for (const k of keys) {
-			const next = scanPending(dispatchRegistry, k);
-			if (next.length != pendingOpen.get(k)!.length) {
-				pendingOpen.set(k, next);
+			const next = scanPending(pw, k);
+			if (next.length != pw.state.pendingOpen.get(k)!.length) {
+				pw.state.pendingOpen.set(k, next);
 				changed = true;
 			}
 		}
 	}
-	for (const k of pendingOpen.keys()) { pendingDone.set(k, pendingOpen.get(k)!); }
-	pendingOpen = new HashMap<Node, PendingLend[]>();
-	pendingCyclic = false;
-	return pendingDone.get(decl)!;
+	for (const k of pw.state.pendingOpen.keys()) { pw.state.pendingDone.set(k, pw.state.pendingOpen.get(k)!); }
+	pw.state.pendingOpen = new HashMap<Node, PendingLend[]>();
+	pw.state.pendingCyclic = false;
+	return pw.state.pendingDone.get(decl)!;
 }
 
 function declaredIn(node: Node | null, out: Symbol[]): void {
@@ -1681,6 +1563,7 @@ function aliasEdges(node: Node | null, from: Symbol[], to: Node[]): void {
 }
 
 interface PendingScan {
+	pw: PartitionsWalk;
 	decl: Node;
 	params: Symbol[];
 	declared: Symbol[];
@@ -1708,7 +1591,7 @@ function lendInput(s: PendingScan, root: Symbol, task: Node, seen: Symbol[]): vo
 		for (let i = 0; i < s.from.length; i += 1) {
 			if (s.from[i] != root || !carriesPointer(root.symbolType)) continue;
 			const sources: Symbol[] = [];
-			rootsOf(s.to[i], sources);
+			rootsOf(s.pw, s.to[i], sources);
 			for (const src of sources) { lendInput(s, src, task, seen); }
 		}
 	} else if (lendable(root) && !hasFlag(root, SymbolFlag.Global)) {
@@ -1716,7 +1599,7 @@ function lendInput(s: PendingScan, root: Symbol, task: Node, seen: Symbol[]): vo
 	}
 }
 
-function scanPendingBody(dispatchRegistry: DispatchRegistry, s: PendingScan, node: Node | null): void {
+function scanPendingBody(pw: PartitionsWalk, s: PendingScan, node: Node | null): void {
 	if (node == null || isScopeBoundary(node)) return;
 	if (node.kind == NodeKind.CallExpr) {
 		const args = (node.data as CallExprData).arguments;
@@ -1731,24 +1614,24 @@ function scanPendingBody(dispatchRegistry: DispatchRegistry, s: PendingScan, nod
 		} else {
 			const roots: Symbol[] = [];
 			const tasks: Node[] = [];
-			callLentRoots(dispatchRegistry, node, roots, tasks);
+			callLentRoots(pw, node, roots, tasks);
 			for (let i = 0; i < roots.length; i += 1) { lendInput(s, roots[i], tasks[i], []); }
 		}
 	}
-	forEachChild(node, (child: Node): void => { scanPendingBody(dispatchRegistry, s, child); });
+	forEachChild(node, (child: Node): void => { scanPendingBody(pw, s, child); });
 }
 
-function scanPending(dispatchRegistry: DispatchRegistry, decl: Node): PendingLend[] {
+function scanPending(pw: PartitionsWalk, decl: Node): PendingLend[] {
 	const out: PendingLend[] = [];
 	const body = routineBody(decl);
 	if (body == null || !isAsyncRoutine(decl)) return out;
-	pendingStack.push(decl);
+	pw.state.pendingStack.push(decl);
 	const declared: Symbol[] = [];
 	declaredIn(body, declared);
-	const s: PendingScan = { decl, params: decl.paramSyms ?? [], declared, from: [], to: [], out };
+	const s: PendingScan = { pw, decl, params: decl.paramSyms ?? [], declared, from: [], to: [], out };
 	aliasEdges(body, s.from, s.to);
-	scanPendingBody(dispatchRegistry, s, body);
-	pendingStack.pop();
+	scanPendingBody(pw, s, body);
+	pw.state.pendingStack.pop();
 	return out;
 }
 
@@ -1756,28 +1639,28 @@ function isMessageSend(call: Node): boolean {
 	return isActorMessageCall(call);
 }
 
-function pendingOfCall(dispatchRegistry: DispatchRegistry, call: Node): PendingLend[] {
+function pendingOfCall(pw: PartitionsWalk, call: Node): PendingLend[] {
 	if (isSpawnCall(call)) return [];
 	if (isMessageSend(call)) return actorCallBorrows(call).map((i: int32): PendingLend => ({ input: i, capture: null, task: call }));
 	const callee = peelConv((call.data as CallExprData).callee);
-	if (callee != null && (callee.kind == NodeKind.ArrowFunction || callee.kind == NodeKind.FunctionExpr)) return pendingLends(dispatchRegistry, callee);
-	return call.resolvedSym != null ? pendingOfRoutine(dispatchRegistry, call.resolvedSym) : [];
+	if (callee != null && (callee.kind == NodeKind.ArrowFunction || callee.kind == NodeKind.FunctionExpr)) return pendingLends(pw, callee);
+	return call.resolvedSym != null ? pendingOfRoutine(pw, call.resolvedSym) : [];
 }
 
-function pendingOfRoutine(dispatchRegistry: DispatchRegistry, sym: Symbol): PendingLend[] {
+function pendingOfRoutine(pw: PartitionsWalk, sym: Symbol): PendingLend[] {
 	if (sym.symbolKind != SymbolKind.Function && sym.symbolKind != SymbolKind.Method) return [];
 	const all: PendingLend[] = [];
-	pendingOfBody(dispatchRegistry, sym, all);
-	const entry = dispatchEntryFor(dispatchRegistry, sym);
+	pendingOfBody(pw, sym, all);
+	const entry = dispatchEntryFor(pw.registry, sym);
 	if (entry == null || entry.overloaded) return all;
-	for (const o of dispatchOverridesFor(dispatchRegistry, entry.classSym, entry.methodName)) { pendingOfBody(dispatchRegistry, o.sym, all); }
+	for (const o of dispatchOverridesFor(pw.registry, entry.classSym, entry.methodName)) { pendingOfBody(pw, o.sym, all); }
 	return all;
 }
 
-function pendingOfBody(dispatchRegistry: DispatchRegistry, sym: Symbol, out: PendingLend[]): void {
+function pendingOfBody(pw: PartitionsWalk, sym: Symbol, out: PendingLend[]): void {
 	if (sym.declNode == null || !isAsyncRoutine(sym.declNode)) return;
 	recordBodyRead(sym.modulePath);
-	for (const l of pendingLends(dispatchRegistry, sym.declNode)) { out.push(l); }
+	for (const l of pendingLends(pw, sym.declNode)) { out.push(l); }
 }
 
 function lentArgument(call: Node, input: int32): Node | null {
@@ -1787,14 +1670,14 @@ function lentArgument(call: Node, input: int32): Node | null {
 	return input < args.length ? args[input] : null;
 }
 
-function callLentRoots(dispatchRegistry: DispatchRegistry, call: Node, roots: Symbol[], tasks: Node[]): void {
-	for (const l of pendingOfCall(dispatchRegistry, call)) {
+function callLentRoots(pw: PartitionsWalk, call: Node, roots: Symbol[], tasks: Node[]): void {
+	for (const l of pendingOfCall(pw, call)) {
 		const found: Symbol[] = [];
 		if (l.input == CAPTURE_INPUT) {
 			found.push(l.capture!);
 		} else {
 			const arg = lentArgument(call, l.input);
-			if (arg != null && carriesPointer(arg.nodeType)) rootsOf(arg, found);
+			if (arg != null && carriesPointer(arg.nodeType)) rootsOf(pw, arg, found);
 		}
 		for (const r of found) {
 			if (roots.includes(r) || !lendable(r)) continue;
@@ -1804,20 +1687,20 @@ function callLentRoots(dispatchRegistry: DispatchRegistry, call: Node, roots: Sy
 	}
 }
 
-function lendsPastCall(dispatchRegistry: DispatchRegistry, call: Node, atModule: boolean): boolean {
+function lendsPastCall(pw: PartitionsWalk, call: Node, atModule: boolean): boolean {
 	if (isMessageSend(call)) return false;
 	const roots: Symbol[] = [];
-	callLentRoots(dispatchRegistry, call, roots, []);
+	callLentRoots(pw, call, roots, []);
 	for (const r of roots) {
 		if (atModule || !hasFlag(r, SymbolFlag.Global)) return true;
 	}
 	return false;
 }
 
-function lendsGlobal(dispatchRegistry: DispatchRegistry, call: Node): boolean {
+function lendsGlobal(pw: PartitionsWalk, call: Node): boolean {
 	if (isMessageSend(call)) return false;
 	const roots: Symbol[] = [];
-	callLentRoots(dispatchRegistry, call, roots, []);
+	callLentRoots(pw, call, roots, []);
 	return roots.some((r: Symbol): boolean => hasFlag(r, SymbolFlag.Global));
 }
 
@@ -1825,25 +1708,26 @@ function refuseGlobalCallLends(u: BorrowUnit, site: Node): void {
 	if (isMessageSend(site)) return;
 	const found: Symbol[] = [];
 	const tasks: Node[] = [];
-	callLentRoots(u.ctx.dispatchRegistry, site, found, tasks);
+	callLentRoots(u.pw, site, found, tasks);
 	for (let i = 0; i < found.length; i += 1) {
 		if (variableId(u.p, found[i]) < 0 && hasFlag(found[i], SymbolFlag.Global)) refuseModuleCallLend(u, site, found[i], tasks[i]);
 	}
 }
 
-function isActorLend(dispatchRegistry: DispatchRegistry, call: Node): boolean {
+function isActorLend(pw: PartitionsWalk, call: Node): boolean {
 	if (call.kind != NodeKind.CallExpr || !isMessageSend(call)) return false;
 	const roots: Symbol[] = [];
-	callLentRoots(dispatchRegistry, call, roots, []);
+	callLentRoots(pw, call, roots, []);
 	return roots.length > 0;
 }
 
-function opensCallLend(dispatchRegistry: DispatchRegistry, call: Node): boolean {
-	return call.flags.has(NodeFlag.LendsPastCall) || isActorLend(dispatchRegistry, call);
+function opensCallLend(pw: PartitionsWalk, call: Node): boolean {
+	return call.flags.has(NodeFlag.LendsPastCall) || isActorLend(pw, call);
 }
 
 interface BorrowUnit {
 	p: Partitions;
+	pw: PartitionsWalk;
 	pass: int32;
 	scope: int32[];
 	defers: Node[];
@@ -1962,67 +1846,67 @@ function ownsStorage(t: Type | null, depth: int32 = 0): boolean {
 	};
 }
 
-function rootsOf(node: Node | null, out: Symbol[]): void {
+function rootsOf(pw: PartitionsWalk, node: Node | null, out: Symbol[]): void {
 	if (node == null) return;
 	match (node.kind) {
 		NodeKind.Identifier => { if (node.resolvedSym != null) out.push(node.resolvedSym); },
-		NodeKind.MemberExpr => rootsOf((node.data as MemberExprData).object, out),
-		NodeKind.ArrayAccess => rootsOf((node.data as ArrayAccessData).array, out),
-		NodeKind.HiddenDeref | NodeKind.HiddenAddr => rootsOf((node.data as { expr: Node }).expr, out),
-		NodeKind.HiddenStdConv | NodeKind.HiddenSubConv => rootsOf((node.data as HiddenStdConvData).convExpr, out),
-		NodeKind.TypeAssertion => rootsOf((node.data as TypeAssertionData).asExpr, out),
-		NodeKind.MoveExpr => rootsOf((node.data as MoveExprData).moveArg, out),
-		NodeKind.OutExpr => rootsOf((node.data as OutExprData).outArg, out),
+		NodeKind.MemberExpr => rootsOf(pw, (node.data as MemberExprData).object, out),
+		NodeKind.ArrayAccess => rootsOf(pw, (node.data as ArrayAccessData).array, out),
+		NodeKind.HiddenDeref | NodeKind.HiddenAddr => rootsOf(pw, (node.data as { expr: Node }).expr, out),
+		NodeKind.HiddenStdConv | NodeKind.HiddenSubConv => rootsOf(pw, (node.data as HiddenStdConvData).convExpr, out),
+		NodeKind.TypeAssertion => rootsOf(pw, (node.data as TypeAssertionData).asExpr, out),
+		NodeKind.MoveExpr => rootsOf(pw, (node.data as MoveExprData).moveArg, out),
+		NodeKind.OutExpr => rootsOf(pw, (node.data as OutExprData).outArg, out),
 		NodeKind.ConditionalExpr => {
 			const d = node.data as { ternaryCondition: Node, ternaryConsequent: Node, ternaryAlternate: Node };
-			rootsOf(d.ternaryConsequent, out);
-			rootsOf(d.ternaryAlternate, out);
+			rootsOf(pw, d.ternaryConsequent, out);
+			rootsOf(pw, d.ternaryAlternate, out);
 		},
 		NodeKind.ArrayLiteral => {
 			for (const e of (node.data as ArrayLiteralData).elements) {
-				if (e.kind == NodeKind.SpreadExpr) spreadRoots(e, out);
-				else if (carriesPointer(e.nodeType)) rootsOf(e, out);
+				if (e.kind == NodeKind.SpreadExpr) spreadRoots(pw, e, out);
+				else if (carriesPointer(e.nodeType)) rootsOf(pw, e, out);
 			}
 		},
-		NodeKind.ObjectLiteral => { for (const e of (node.data as ObjectLiteralData).properties) { if (carriesPointer(e.nodeType) || e.kind == NodeKind.SpreadExpr) rootsOf(e, out); } },
+		NodeKind.ObjectLiteral => { for (const e of (node.data as ObjectLiteralData).properties) { if (carriesPointer(e.nodeType) || e.kind == NodeKind.SpreadExpr) rootsOf(pw, e, out); } },
 		NodeKind.NewExpr => {
 			if (carriesPointer(node.nodeType)) {
 				for (const a of (node.data as NewExprData).newArguments) {
-					if (carriesPointer(a.nodeType)) rootsOf(a, out);
+					if (carriesPointer(a.nodeType)) rootsOf(pw, a, out);
 				}
 			}
 		},
 		NodeKind.CallExpr => {
-			if (carriesPointer(node.nodeType) && !(lentScan && resultRoots(node, out))) {
+			if (carriesPointer(node.nodeType) && !(pw.state.lentScan && resultRoots(pw, node, out))) {
 				const d = node.data as CallExprData;
 				const recv = receiverOf(node);
-				if (recv != null && carriesPointer(recv.nodeType)) rootsOf(recv, out);
+				if (recv != null && carriesPointer(recv.nodeType)) rootsOf(pw, recv, out);
 				for (const a of d.arguments) {
-					if (carriesPointer(a.nodeType)) rootsOf(a, out);
+					if (carriesPointer(a.nodeType)) rootsOf(pw, a, out);
 				}
 			}
 		},
-		_ => { if (lentScan) valueRoots(node, out); },
+		_ => { if (pw.state.lentScan) valueRoots(pw, node, out); },
 	};
 }
 
-function spreadRoots(node: Node, out: Symbol[]): void {
+function spreadRoots(pw: PartitionsWalk, node: Node, out: Symbol[]): void {
 	const arg = (node.data as SpreadExprData).spreadArg;
 	let t = arg.nodeType;
 	while (t != null && (t.kind == TypeKind.Ref || t.kind == TypeKind.Var) && t.typeReturn != null) t = t.typeReturn;
-	if (t == null || t.kind != TypeKind.Array || carriesPointer(t.typeReturn)) itemSources(arg, out);
+	if (t == null || t.kind != TypeKind.Array || carriesPointer(t.typeReturn)) itemSources(pw, arg, out);
 }
 
-function itemSources(iterable: Node, out: Symbol[]): void {
+function itemSources(pw: PartitionsWalk, iterable: Node, out: Symbol[]): void {
 	const n = peelConv(iterable);
-	if (n == null || n.kind != NodeKind.CallExpr || (lentScan && carriesPointer(n.nodeType))) {
-		rootsOf(iterable, out);
+	if (n == null || n.kind != NodeKind.CallExpr || (pw.state.lentScan && carriesPointer(n.nodeType))) {
+		rootsOf(pw, iterable, out);
 		return;
 	}
 	const recv = receiverOf(n);
-	if (recv != null && feedsItems(recv)) itemSources(recv, out);
+	if (recv != null && feedsItems(recv)) itemSources(pw, recv, out);
 	for (const a of (n.data as CallExprData).arguments) {
-		if (feedsItems(a)) itemSources(a, out);
+		if (feedsItems(a)) itemSources(pw, a, out);
 	}
 }
 
@@ -2030,20 +1914,20 @@ function feedsItems(arg: Node): boolean {
 	return carriesPointer(arg.nodeType) || peelConv(arg)?.kind == NodeKind.CallExpr;
 }
 
-function valueRoots(node: Node, out: Symbol[]): void {
+function valueRoots(pw: PartitionsWalk, node: Node, out: Symbol[]): void {
 	match (node.kind) {
-		NodeKind.AwaitExpr => rootsOf((node.data as AwaitExprData).awaitArg, out),
-		NodeKind.TryExpr => rootsOf((node.data as TryExprData).tryArg, out),
+		NodeKind.AwaitExpr => rootsOf(pw, (node.data as AwaitExprData).awaitArg, out),
+		NodeKind.TryExpr => rootsOf(pw, (node.data as TryExprData).tryArg, out),
 		NodeKind.BinaryExpr => {
 			const d = node.data as BinaryExprData;
 			if (d.operator == "??" || d.operator == "||" || d.operator == "&&") {
-				rootsOf(d.left, out);
-				rootsOf(d.right, out);
+				rootsOf(pw, d.left, out);
+				rootsOf(pw, d.right, out);
 			}
 		},
-		NodeKind.SpreadExpr => spreadRoots(node, out),
+		NodeKind.SpreadExpr => spreadRoots(pw, node, out),
 		NodeKind.MatchExpr => {
-			for (const c of (node.data as MatchExprData).matchCases) rootsOf((c.data as MatchCaseData).caseBody, out);
+			for (const c of (node.data as MatchExprData).matchCases) rootsOf(pw, (c.data as MatchCaseData).caseBody, out);
 		},
 		_ => {},
 	};
@@ -2061,17 +1945,17 @@ function actualAt(call: Node, decl: Node, param: int32): Node | null {
 	return param == 0 ? receiverOf(call) : lentArgument(call, param - 1);
 }
 
-function resultRoots(call: Node, out: Symbol[]): boolean {
-	if (reachContext == null || isSpawnCall(call) || isMessageSend(call)) return false;
-	const bodies = calledBodies(call);
+function resultRoots(pw: PartitionsWalk, call: Node, out: Symbol[]): boolean {
+	if (pw.state.reachContext == null || isSpawnCall(call) || isMessageSend(call)) return false;
+	const bodies = calledBodies(pw, call);
 	if (bodies.length == 0) return false;
 	for (const b of bodies) {
-		for (const e of reachOf(reachContext, b.decl)) {
+		for (const e of reachOf(pw.state.reachContext, b.decl)) {
 			if (!e.returned) continue;
 			const actual = actualOfInput(call, b.decl, e);
-			if (actual != null && carriesPointer(actual.nodeType)) rootsOf(actual, out);
+			if (actual != null && carriesPointer(actual.nodeType)) rootsOf(pw, actual, out);
 			else if (actual == null && e.capture != null) out.push(e.capture);
-			for (const rest of restArguments(call, e.input)) { if (carriesPointer(rest.nodeType)) rootsOf(rest, out); }
+			for (const rest of restArguments(call, e.input)) { if (carriesPointer(rest.nodeType)) rootsOf(pw, rest, out); }
 		}
 	}
 	return true;
@@ -2370,7 +2254,7 @@ export function pathOf(node: Node | null): string {
 
 function mutateRoots(u: BorrowUnit, node: Node | null, site: Node, suffix: string = "", mark: string = ""): void {
 	const roots: Symbol[] = [];
-	rootsOf(node, roots);
+	rootsOf(u.pw, node, roots);
 	const path = mark + (roots.length == 1 ? pathOf(node) + suffix : "");
 	for (const r of roots) {
 		const id = variableId(u.p, r);
@@ -2529,7 +2413,7 @@ function deps(u: BorrowUnit, dest: Symbol | null, src: Node | null): void {
 function joinRegionOf(u: BorrowUnit, dest: Symbol, src: Node): void {
 	if (!carriesPointer(dest.symbolType)) return;
 	const sources: Symbol[] = [];
-	rootsOf(src, sources);
+	rootsOf(u.pw, src, sources);
 	for (const s of sources) { ufConnect(u.p, dest, s); }
 	markModuleSource(u, [dest], src);
 }
@@ -2559,7 +2443,7 @@ function moduleSourceOfValue(u: BorrowUnit, value: Node): EffectCause | null {
 	const direct = moduleSourceOf(effectWalk(u.ctx), value);
 	if (direct != null || !carriesPointer(value.nodeType)) return direct;
 	const roots: Symbol[] = [];
-	rootsOf(value, roots);
+	rootsOf(u.pw, value, roots);
 	for (const r of roots) {
 		const id = variableId(u.p, r);
 		const c = id >= 0 ? moduleSourceIn(u, id) : null;
@@ -2591,15 +2475,15 @@ function assign(u: BorrowUnit, node: Node, d: BinaryExprData): void {
 	if (d.operator != "=") return;
 	refuseModuleStore(u, left, d.right);
 	const targets0: Symbol[] = [];
-	rootsOf(left, targets0);
+	rootsOf(u.pw, left, targets0);
 	if (targets0.length == 1 && isViewType(left.nodeType) && isBorrower(u, targets0[0])) borrowFrom(u, targets0[0], d.right);
 	if (targets0.length != 1 || reachableByCalls(u, targets0[0], pathOf(left))) escape(u, d.right);
 	handOff(u, d.right, targets0.length == 1 ? scopeOf(u, targets0[0]) : NO_KEEP);
 	if (carriesPointer(left.nodeType)) {
 		const targets: Symbol[] = [];
-		rootsOf(left, targets);
+		rootsOf(u.pw, left, targets);
 		const sources: Symbol[] = [];
-		rootsOf(d.right, sources);
+		rootsOf(u.pw, d.right, sources);
 		for (const t of targets) {
 			for (const s of sources) { ufConnect(u.p, t, s); }
 		}
@@ -2622,7 +2506,7 @@ function escapeSym(u: BorrowUnit, sym: Symbol, captured: boolean): void {
 
 function escape(u: BorrowUnit, src: Node | null): void {
 	const sources: Symbol[] = [];
-	rootsOf(src, sources);
+	rootsOf(u.pw, src, sources);
 	for (const s of sources) { escapeSym(u, s, false); }
 }
 
@@ -2674,9 +2558,9 @@ function storedIntoOther(u: BorrowUnit, call: Node, args: Node[], summary: Resiz
 function joinStored(u: BorrowUnit, value: Node, into: Node): void {
 	if (!carriesPointer(into.nodeType)) return;
 	const targets: Symbol[] = [];
-	rootsOf(into, targets);
+	rootsOf(u.pw, into, targets);
 	const sources: Symbol[] = [];
-	rootsOf(value, sources);
+	rootsOf(u.pw, value, sources);
 	for (const t of targets) {
 		for (const s of sources) { ufConnect(u.p, t, s); }
 	}
@@ -2720,7 +2604,7 @@ function changeReachable(u: BorrowUnit, arg: Node, t: Type | null, viaRef: boole
 	const keys = effectKeys(keysOf(t, viaRef), summary);
 	if (keys.length == 0) return;
 	const roots: Symbol[] = [];
-	rootsOf(arg, roots);
+	rootsOf(u.pw, arg, roots);
 	if (roots.length == 1) {
 		const id = variableId(u.p, roots[0]);
 		if (id >= 0 && !u.p.vars[id].external && isBorrower(u, roots[0]) && u.p.vars[id].borrowsFrom.length > 0) {
@@ -2778,70 +2662,17 @@ export function resizesReceiver(node: Node, recv: Node): boolean {
 	return held.kind == TypeKind.Array || held.kind == TypeKind.String;
 }
 
-interface ReachInput {
-	input: int32;
-	capture: Symbol | null;
-	cause: EffectCause | null;
-	group: int32;
-	relayedTo: Symbol[];
-	returned: boolean;
-}
-
 interface Actual {
 	roots: Symbol[];
 	source: EffectCause | null;
 }
 
-let reachDone = new HashMap<Node, ReachInput[]>();
-let reachOpen = new HashMap<Node, ReachInput[]>();
-let reachIndex = new HashMap<Node, int32>();
-let reachLow = new HashMap<Node, int32>();
-let reachStack: Node[] = [];
-let reachCounter: int32 = 0;
-let reachCurrent: Node | null = null;
-let reachSelf: Node[] = [];
-let reachSettling: int32 = 0;
-let reachLate: Node[] = [];
-
 const REACH_SETTLE_ROUNDS: int32 = 64;
 
-interface ReachTables {
-	done: HashMap<Node, ReachInput[]>;
-	open: HashMap<Node, ReachInput[]>;
-	index: HashMap<Node, int32>;
-	low: HashMap<Node, int32>;
-	stack: Node[];
-	counter: int32;
-	current: Node | null;
-	self: Node[];
-	settling: int32;
-	late: Node[];
-}
-
-function emptyReachTables(): ReachTables {
-	return { done: new HashMap<Node, ReachInput[]>(), open: new HashMap<Node, ReachInput[]>(), index: new HashMap<Node, int32>(), low: new HashMap<Node, int32>(),
-		stack: [], counter: 0, current: null, self: [], settling: 0, late: [] };
-}
-
-// Summaries made under lentScan read a call's result by what the callee returns; sharing them
-// with the module-state rule would make its refusals depend on which scan ran first.
-let idleReach: ReachTables = emptyReachTables();
-let lentScan = false;
-
-function swapReachTables(): void {
-	const mine: ReachTables = { done: reachDone, open: reachOpen, index: reachIndex, low: reachLow, stack: reachStack, counter: reachCounter,
-		current: reachCurrent, self: reachSelf, settling: reachSettling, late: reachLate };
-	reachDone = idleReach.done;
-	reachOpen = idleReach.open;
-	reachIndex = idleReach.index;
-	reachLow = idleReach.low;
-	reachStack = idleReach.stack;
-	reachCounter = idleReach.counter;
-	reachCurrent = idleReach.current;
-	reachSelf = idleReach.self;
-	reachSettling = idleReach.settling;
-	reachLate = idleReach.late;
-	idleReach = mine;
+function swapReachTables(pw: PartitionsWalk): void {
+	const mine = pw.state.reach;
+	pw.state.reach = pw.state.idleReach;
+	pw.state.idleReach = mine;
 }
 
 function reachShape(entries: ReachInput[]): string {
@@ -2852,66 +2683,69 @@ function reachShape(entries: ReachInput[]): string {
 	return shape;
 }
 
-function lowerReach(decl: Node, to: int32): void {
-	const low = reachLow.get(decl);
+function lowerReach(pw: PartitionsWalk, decl: Node, to: int32): void {
+	const low = pw.state.reach.low.get(decl);
 	if (low == null) throw new Error(`internal: the routine at ${decl.location.line}:${decl.location.column} reached a caller still being summarised only while its own component was settling`);
-	if (to < low) reachLow.set(decl, to);
+	if (to < low) pw.state.reach.low.set(decl, to);
 }
 
 function reachOf(ctx: CheckerContext, decl: Node): ReachInput[] {
-	const done = reachDone.get(decl);
+	const pw = partitionsWalk(ctx);
+	const done = pw.state.reach.done.get(decl);
 	if (done != null) return done;
-	const open = reachOpen.get(decl);
+	const open = pw.state.reach.open.get(decl);
 	if (open != null) {
-		const at = reachIndex.get(decl);
-		if (at != null && reachCurrent != null) {
-			if (decl == reachCurrent && !reachSelf.includes(decl)) reachSelf.push(decl);
-			lowerReach(reachCurrent, at);
+		const at = pw.state.reach.index.get(decl);
+		if (at != null && pw.state.reach.current != null) {
+			if (decl == pw.state.reach.current && !pw.state.reach.self.includes(decl)) pw.state.reach.self.push(decl);
+			lowerReach(pw, pw.state.reach.current, at);
 		}
 		return open;
 	}
 	visitReach(ctx, decl);
-	const low = reachLow.get(decl);
-	if (low != null && reachCurrent != null) lowerReach(reachCurrent, low);
-	return reachDone.get(decl) ?? reachOpen.get(decl)!;
+	const low = pw.state.reach.low.get(decl);
+	if (low != null && pw.state.reach.current != null) lowerReach(pw, pw.state.reach.current, low);
+	return pw.state.reach.done.get(decl) ?? pw.state.reach.open.get(decl)!;
 }
 
 function visitReach(ctx: CheckerContext, decl: Node): void {
-	const outer = reachCurrent;
-	const at = reachCounter;
-	reachCounter += 1;
-	reachIndex.set(decl, at);
-	reachLow.set(decl, at);
-	reachStack.push(decl);
-	reachOpen.set(decl, []);
-	reachCurrent = decl;
-	reachOpen.set(decl, scanReach(ctx, decl));
-	reachCurrent = outer;
-	if (reachLow.get(decl) != at) return;
+	const pw = partitionsWalk(ctx);
+	const outer = pw.state.reach.current;
+	const at = pw.state.reach.counter;
+	pw.state.reach.counter += 1;
+	pw.state.reach.index.set(decl, at);
+	pw.state.reach.low.set(decl, at);
+	pw.state.reach.stack.push(decl);
+	pw.state.reach.open.set(decl, []);
+	pw.state.reach.current = decl;
+	pw.state.reach.open.set(decl, scanReach(ctx, decl));
+	pw.state.reach.current = outer;
+	if (pw.state.reach.low.get(decl) != at) return;
 	const members: Node[] = [];
 	while (true) {
-		const m = reachStack.pop()!;
-		reachIndex.delete(m);
-		reachLow.delete(m);
+		const m = pw.state.reach.stack.pop()!;
+		pw.state.reach.index.delete(m);
+		pw.state.reach.low.delete(m);
 		members.push(m);
 		if (m == decl) break;
 	}
-	const recursive = members.length > 1 || reachSelf.includes(decl);
-	reachSelf = reachSelf.filter((n: Node): boolean => !members.includes(n));
-	if (reachSettling > 0) {
-		for (const m of members) { reachLate.push(m); }
+	const recursive = members.length > 1 || pw.state.reach.self.includes(decl);
+	pw.state.reach.self = pw.state.reach.self.filter((n: Node): boolean => !members.includes(n));
+	if (pw.state.reach.settling > 0) {
+		for (const m of members) { pw.state.reach.late.push(m); }
 		return;
 	}
 	if (recursive) settleReach(ctx, members);
 	for (const m of members) {
-		reachDone.set(m, reachOpen.get(m)!);
-		reachOpen.delete(m);
+		pw.state.reach.done.set(m, pw.state.reach.open.get(m)!);
+		pw.state.reach.open.delete(m);
 	}
 }
 
 function settleReach(ctx: CheckerContext, members: Node[]): void {
-	const outer = reachCurrent;
-	reachSettling += 1;
+	const pw = partitionsWalk(ctx);
+	const outer = pw.state.reach.current;
+	pw.state.reach.settling += 1;
 	let rounds: int32 = 0;
 	let changed = true;
 	while (changed) {
@@ -2919,24 +2753,25 @@ function settleReach(ctx: CheckerContext, members: Node[]): void {
 		rounds += 1;
 		if (rounds > REACH_SETTLE_ROUNDS) throw new Error(`internal: the module-state reach of the routine at ${members[0].location.line}:${members[0].location.column} did not settle in ${REACH_SETTLE_ROUNDS} rounds`);
 		for (let i = 0; i < members.length; i += 1) {
-			reachCurrent = members[i];
+			pw.state.reach.current = members[i];
 			const next = scanReach(ctx, members[i]);
-			if (reachShape(next) != reachShape(reachOpen.get(members[i])!)) {
-				reachOpen.set(members[i], next);
+			if (reachShape(next) != reachShape(pw.state.reach.open.get(members[i])!)) {
+				pw.state.reach.open.set(members[i], next);
 				changed = true;
 			}
 		}
-		if (reachLate.length > 0) {
-			for (const m of reachLate) { members.push(m); }
-			reachLate = [];
+		if (pw.state.reach.late.length > 0) {
+			for (const m of pw.state.reach.late) { members.push(m); }
+			pw.state.reach.late = [];
 			changed = true;
 		}
 	}
-	reachSettling -= 1;
-	reachCurrent = outer;
+	pw.state.reach.settling -= 1;
+	pw.state.reach.current = outer;
 }
 
 function scanReach(ctx: CheckerContext, decl: Node): ReachInput[] {
+	const pw = partitionsWalk(ctx);
 	const body = routineBody(decl);
 	if (body == null) return [];
 	const reported = ctx.errors.length;
@@ -2947,7 +2782,7 @@ function scanReach(ctx: CheckerContext, decl: Node): ReachInput[] {
 	runPass(u, body, 2);
 	if (ctx.errors.length > reported) throw new Error(`internal: the module-state reach scan of the routine at ${decl.location.line}:${decl.location.column} reported an error`);
 	const params = decl.paramSyms ?? [];
-	const back: int32[] = lentScan ? returnedGroups(u, body) : [];
+	const back: int32[] = pw.state.lentScan ? returnedGroups(u, body) : [];
 	const all: ReachInput[] = [];
 	for (let i = 0; i < u.p.vars.length; i += 1) {
 		const v = u.p.vars[i];
@@ -2976,7 +2811,7 @@ function returnedGroups(u: BorrowUnit, body: Node): int32[] {
 	for (const value of values) {
 		if (!carriesPointer(value.nodeType)) continue;
 		const roots: Symbol[] = [];
-		rootsOf(value, roots);
+		rootsOf(u.pw, value, roots);
 		for (const r of roots) {
 			const id = variableId(u.p, r);
 			if (id >= 0) out.push(ufRoot(u.p, id));
@@ -3005,22 +2840,22 @@ function returnedValues(node: Node, out: Node[]): void {
 	forEachChild(node, (child: Node): void => { if (!isScopeBoundary(child)) returnedValues(child, out); });
 }
 
-let reachContext: CheckerContext | null = null;
-
 export function prepareResultReach(ctx: CheckerContext): void {
-	reachContext = ctx;
-	installResultReach(ctx, resultReachOf);
-	installLentUse(ctx, receiverLentUse);
+	const pw = partitionsWalk(ctx);
+	pw.state.reachContext = ctx;
+	installResultReach(ctx, (value: Node): EffectCause | null => resultReachOf(pw, value));
+	installLentUse(ctx, (method: Node, param: int32): LentUse | null => receiverLentUse(pw, method, param));
 }
 
 function reachedCause(ctx: CheckerContext, decl: Node, input: int32): EffectCause | null {
+	const pw = partitionsWalk(ctx);
 	const found = reachOf(ctx, decl).find((e: ReachInput): boolean => e.input == input);
-	if (found == null && !reachDone.has(decl)) noteSourceCut(ctx);
+	if (found == null && !pw.state.reach.done.has(decl)) noteSourceCut(ctx);
 	return found != null ? found.cause : null;
 }
 
-function resultReachOf(value: Node): EffectCause | null {
-	const ctx = reachContext;
+function resultReachOf(pw: PartitionsWalk, value: Node): EffectCause | null {
+	const ctx = pw.state.reachContext;
 	const n = peelConv(value);
 	if (ctx == null || n == null) return null;
 	if (n.kind == NodeKind.NewExpr) {
@@ -3029,7 +2864,7 @@ function resultReachOf(value: Node): EffectCause | null {
 		return through(n, "constructs '" + (n.data as NewExprData).newCallee.resolvedSym!.name + "'", reachedCause(ctx, ctor, 0));
 	}
 	if (n.kind != NodeKind.CallExpr) return null;
-	for (const target of calledBodies(n)) {
+	for (const target of calledBodies(pw, n)) {
 		const r = through(n, target.what, reachedCause(ctx, target.decl, RESULT_INPUT));
 		if (r != null) return r;
 	}
@@ -3042,14 +2877,14 @@ interface CalledBody {
 	sym: Symbol | null;
 }
 
-function calledBodies(call: Node): CalledBody[] {
-	const out = calledRoutines(call);
+function calledBodies(pw: PartitionsWalk, call: Node): CalledBody[] {
+	const out = calledRoutines(pw, call);
 	for (const b of out) { if (b.sym != null) recordBodyRead(b.sym!.modulePath); }
 	return out;
 }
 
 // The routines a call runs, found from its declarations alone: a caller that reads one's body records it.
-function calledRoutines(call: Node): CalledBody[] {
+function calledRoutines(pw: PartitionsWalk, call: Node): CalledBody[] {
 	const out: CalledBody[] = [];
 	const made = madeRoutine(peelConv((call.data as CallExprData).callee));
 	if (made != null) {
@@ -3062,9 +2897,9 @@ function calledRoutines(call: Node): CalledBody[] {
 	if (impl.declNode != null && !hasFlag(impl, SymbolFlag.ImportC) && routineBody(impl.declNode) != null) {
 		out.push({ decl: impl.declNode, what: "calls '" + calleeName(call) + "'", sym: impl });
 	}
-	const entry = dispatchEntryFor(reachContext!.dispatchRegistry, impl);
+	const entry = dispatchEntryFor(pw.state.reachContext!.dispatchRegistry, impl);
 	if (entry != null && !entry.overloaded) {
-		for (const o of dispatchOverridesFor(reachContext!.dispatchRegistry, entry.classSym, entry.methodName)) {
+		for (const o of dispatchOverridesFor(pw.state.reachContext!.dispatchRegistry, entry.classSym, entry.methodName)) {
 			if (o.sym.declNode == null || routineBody(o.sym.declNode) == null) continue;
 			out.push({ decl: o.sym.declNode, what: "calls '" + entry.methodName + "' as overridden in '" + o.classSym.name + "'", sym: o.sym });
 		}
@@ -3076,7 +2911,7 @@ function actualOf(u: BorrowUnit, parts: Node[]): Actual {
 	const out: Actual = { roots: [], source: null };
 	for (const a of parts) {
 		if (!carriesPointer(a.nodeType)) continue;
-		rootsOf(a, out.roots);
+		rootsOf(u.pw, a, out.roots);
 		out.source = out.source ?? moduleSourceOfValue(u, a);
 	}
 	return out;
@@ -3232,7 +3067,7 @@ function tieCallInputs(u: BorrowUnit, call: Node): void {
 
 function reachCallEffects(u: BorrowUnit, node: Node, recv: Node | null): void {
 	if (!runsVisibleBody(node)) {
-		const summary = calleeSummary(u.ctx.dispatchRegistry, node);
+		const summary = calleeSummary(u.pw, node);
 		const all: Node[] = [];
 		if (recv != null) all.push(recv);
 		const keepsArguments = recv != null && mayStoreIntoReceiver(node);
@@ -3255,9 +3090,9 @@ function reachAssign(u: BorrowUnit, d: BinaryExprData): void {
 	}
 	if (!carriesPointer(left.nodeType)) return;
 	const targets: Symbol[] = [];
-	rootsOf(left, targets);
+	rootsOf(u.pw, left, targets);
 	const sources: Symbol[] = [];
-	rootsOf(d.right, sources);
+	rootsOf(u.pw, d.right, sources);
 	for (const t of targets) {
 		for (const s of sources) { ufConnect(u.p, t, s); }
 	}
@@ -3268,7 +3103,7 @@ function reachAssign(u: BorrowUnit, d: BinaryExprData): void {
 function storeIntoModuleState(u: BorrowUnit, target: Node, value: Node): void {
 	if (!carriesPointer(value.nodeType)) return;
 	const sources: Symbol[] = [];
-	rootsOf(value, sources);
+	rootsOf(u.pw, value, sources);
 	markModuleSource(u, sources, target);
 }
 
@@ -3314,7 +3149,7 @@ function callEffects(u: BorrowUnit, node: Node): void {
 		reachCallEffects(u, node, recv);
 		return;
 	}
-	const summary = calleeSummary(u.ctx.dispatchRegistry, node);
+	const summary = calleeSummary(u.pw, node);
 	let offset: int32 = 0;
 	const resizes = recv != null && resizesReceiver(node, recv);
 	if (recv != null) {
@@ -3344,7 +3179,7 @@ function callEffects(u: BorrowUnit, node: Node): void {
 	const local = sym != null && sym.declNode != null && u.routines.includes(sym.declNode);
 	const runsClosures = summary.unknown || passesRoutine || local;
 	changeEscaped(u, node, passesRoutine ? anyResize() : summary, runsClosures);
-	if (summary.writes || runsClosures) noteCallWrite(u, node, all, fnType, recv != null && !node.flags.has(NodeFlag.ExtCall) ? -1 : 0, runsClosures, summary.leavesRunning || handsOverLeaver(u.ctx.dispatchRegistry, node));
+	if (summary.writes || runsClosures) noteCallWrite(u, node, all, fnType, recv != null && !node.flags.has(NodeFlag.ExtCall) ? -1 : 0, runsClosures, summary.leavesRunning || handsOverLeaver(u.pw, node));
 	if (u.lends.length > 0 && keepsRoutine(u.ctx.dispatchRegistry, node)) noteKeptRoutines(u, node);
 	if (u.tracksReach) tieCallInputs(u, node);
 }
@@ -3378,7 +3213,7 @@ function noteCallWrite(u: BorrowUnit, site: Node, parts: Node[], fnType: Type | 
 	for (let i = 0; i < parts.length; i += 1) {
 		const formal = i + offset >= 0 ? formalAt(fnType, i + offset) : null;
 		if (!carriesPointer(parts[i].nodeType) || (formal != null && isReadonlyView(formal))) continue;
-		rootsOf(parts[i], roots);
+		rootsOf(u.pw, parts[i], roots);
 	}
 	if (runsClosures) {
 		for (const w of u.writers) { roots.push(w); }
@@ -3426,10 +3261,10 @@ function recordClosure(u: BorrowUnit, node: Node): void {
 	const body = routineBody(node);
 	const s = noResize();
 	const fresh: Symbol[] = [];
-	freshLocals(u.ctx.dispatchRegistry, body, fresh);
+	freshLocals(u.pw, body, fresh);
 	const declared: Symbol[] = [];
 	declaredIn(node, declared);
-	scanResizes(u.ctx.dispatchRegistry, body, s, fresh, declared);
+	scanResizes(u.pw, body, s, fresh, declared);
 	if (!s.unknown) capturedWrites(u, body, s);
 	const captured: Symbol[] = [];
 	capturedBy(u, body, captured);
@@ -3686,7 +3521,7 @@ function walk(u: BorrowUnit, node: Node | null): void {
 			for (const a of d.arguments) { walk(u, a); }
 			u.p.site = node;
 			if (full && u.pass == 1 && isSpawnCall(node) && d.arguments.length > 0) openLend(u, node, d.arguments[0]);
-			if (full && u.pass == 1 && opensCallLend(u.ctx.dispatchRegistry, node)) openCallLend(u, node);
+			if (full && u.pass == 1 && opensCallLend(u.pw, node)) openCallLend(u, node);
 			else if (full && u.pass == 1 && node.kind == NodeKind.CallExpr) refuseGlobalCallLends(u, node);
 			if (u.pass == 2 && !isSpawnCall(node)) callEffects(u, node);
 			if (full && u.pass == 2 && isMessageSend(node)) refuseModuleArgs(u, node);
@@ -3697,7 +3532,7 @@ function walk(u: BorrowUnit, node: Node | null): void {
 			for (const a of d.newArguments) { walk(u, a); }
 			u.p.site = node;
 			if (u.pass == 2 && full) {
-				const summary = newSummary(u.ctx.dispatchRegistry, node);
+				const summary = newSummary(u.pw, node);
 				for (const a of d.newArguments) { argEffect(u, a, null, false, summary); }
 				if (summary.writes) noteCallWrite(u, node, d.newArguments, null, 0, false, summary.leavesRunning);
 			}
@@ -3758,7 +3593,7 @@ function walk(u: BorrowUnit, node: Node | null): void {
 				const binding = node.resolvedSym;
 				if (u.pass == 2 && binding != null && carriesPointer(binding.symbolType)) {
 					const sources: Symbol[] = [];
-					itemSources(d.forOfIterable, sources);
+					itemSources(u.pw, d.forOfIterable, sources);
 					for (const s of sources) { ufConnect(u.p, binding, s); }
 					markModuleSource(u, [binding], d.forOfIterable);
 				}
@@ -3767,7 +3602,7 @@ function walk(u: BorrowUnit, node: Node | null): void {
 					const bound: Symbol[] = [];
 					patternSyms(d.forOfPattern, bound);
 					const sources: Symbol[] = [];
-					itemSources(d.forOfIterable, sources);
+					itemSources(u.pw, d.forOfIterable, sources);
 					for (const b of bound) {
 						if (!carriesPointer(b.symbolType)) continue;
 						for (const s of sources) { ufConnect(u.p, b, s); }
@@ -3792,7 +3627,7 @@ function walk(u: BorrowUnit, node: Node | null): void {
 		NodeKind.FunctionDecl | NodeKind.ArrowFunction | NodeKind.FunctionExpr => {
 			u.p.abstractTime -= 1;
 			u.p.site = node;
-			if (full && u.pass == 1 && lendsCapturesToActors(u.ctx.dispatchRegistry, node)) openCaptureLend(u, node);
+			if (full && u.pass == 1 && lendsCapturesToActors(u.pw, node)) openCaptureLend(u, node);
 			if (full && u.pass == 2) recordClosure(u, node);
 			if (u.pass == 2 && u.tracksReach && !isBoundHere(u, node)) tieCaptures(u, node, node, "is captured by the function made", u.runByCall.includes(node));
 		},
@@ -3974,10 +3809,10 @@ function racedBy(node: Node): Node[] {
 
 function markJoins(u: BorrowUnit, node: Node): void {
 	for (const op of racedBy(node)) {
-		if (opensCallLend(u.ctx.dispatchRegistry, op)) u.raceSites.push(op);
+		if (opensCallLend(u.pw, op)) u.raceSites.push(op);
 	}
 	for (const op of joinedBy(node)) {
-		if (isSpawnCall(op) || opensCallLend(u.ctx.dispatchRegistry, op)) {
+		if (isSpawnCall(op) || opensCallLend(u.pw, op)) {
 			u.closerSites.push(op);
 			u.closerAwaits.push(node);
 		}
@@ -4024,7 +3859,7 @@ function openCallLend(u: BorrowUnit, site: Node): void {
 	if (reopenLend(u, site)) return;
 	const found: Symbol[] = [];
 	const tasks: Node[] = [];
-	callLentRoots(u.ctx.dispatchRegistry, site, found, tasks);
+	callLentRoots(u.pw, site, found, tasks);
 	const roots: Symbol[] = [];
 	const kept: Node[] = [];
 	for (let i = 0; i < found.length; i += 1) {
@@ -4049,13 +3884,13 @@ function onlyActorCaptureLends(pending: PendingLend[]): boolean {
 	return pending.length > 0 && pending.every((l: PendingLend): boolean => l.input == CAPTURE_INPUT && isMessageSend(l.task));
 }
 
-function lendsCapturesToActors(dispatchRegistry: DispatchRegistry, node: Node): boolean {
-	return (node.kind == NodeKind.ArrowFunction || node.kind == NodeKind.FunctionExpr) && onlyActorCaptureLends(pendingLends(dispatchRegistry, node));
+function lendsCapturesToActors(pw: PartitionsWalk, node: Node): boolean {
+	return (node.kind == NodeKind.ArrowFunction || node.kind == NodeKind.FunctionExpr) && onlyActorCaptureLends(pendingLends(pw, node));
 }
 
 function openCaptureLend(u: BorrowUnit, fn: Node): void {
 	if (reopenLend(u, fn)) return;
-	const pending = pendingLends(u.ctx.dispatchRegistry, fn);
+	const pending = pendingLends(u.pw, fn);
 	pushLend(u, fn, pending.map((l: PendingLend): Symbol => l.capture!), [], pending.map((l: PendingLend): Node => l.task), "");
 }
 
@@ -4076,7 +3911,7 @@ function refuseModuleArgs(u: BorrowUnit, call: Node): void {
 function refuseModuleStore(u: BorrowUnit, left: Node, value: Node): void {
 	if (u.actorCtor == "" || left.kind != NodeKind.MemberExpr) return;
 	const roots: Symbol[] = [];
-	rootsOf((left.data as MemberExprData).object, roots);
+	rootsOf(u.pw, (left.data as MemberExprData).object, roots);
 	if (roots.length != 1 || roots[0].name != "this") return;
 	const c = moduleSourceOfValue(u, value);
 	if (c == null) return;
@@ -4196,16 +4031,16 @@ interface UnitScan {
 	module: boolean;
 }
 
-function scanUnitBody(dispatchRegistry: DispatchRegistry, node: Node | null, scan: UnitScan): void {
+function scanUnitBody(pw: PartitionsWalk, node: Node | null, scan: UnitScan): void {
 	if (node == null) return;
-	if (lendsCapturesToActors(dispatchRegistry, node)) scan.spawn = true;
+	if (lendsCapturesToActors(pw, node)) scan.spawn = true;
 	if (node.kind == NodeKind.FunctionDecl || node.kind == NodeKind.ArrowFunction || node.kind == NodeKind.FunctionExpr
 		|| node.kind == NodeKind.ClassDecl || node.kind == NodeKind.MethodDecl || node.kind == NodeKind.ConstructorDecl) return;
 	if (!scan.spawn && (isSpawnCall(node) || (node.kind == NodeKind.CallExpr && isMessageSend(node)))) scan.spawn = true;
-	if (node.kind == NodeKind.CallExpr && (lendsPastCall(dispatchRegistry, node, scan.module) || isActorLend(dispatchRegistry, node))) {
+	if (node.kind == NodeKind.CallExpr && (lendsPastCall(pw, node, scan.module) || isActorLend(pw, node))) {
 		node.flags = node.flags.incl(NodeFlag.LendsPastCall);
 		scan.spawn = true;
-	} else if (!scan.spawn && node.kind == NodeKind.CallExpr && lendsGlobal(dispatchRegistry, node)) scan.spawn = true;
+	} else if (!scan.spawn && node.kind == NodeKind.CallExpr && lendsGlobal(pw, node)) scan.spawn = true;
 	if (!scan.view && node.resolvedSym != null && (node.kind == NodeKind.VariableDecl || node.kind == NodeKind.ForOfStmt)
 		&& holdsViewSkippingClear(node.resolvedSym.symbolType, scan.clear)) scan.view = true;
 	if (!scan.view && node.kind == NodeKind.DestructuringDecl && bindsView((node.data as DestructuringDeclData).destrPattern, scan.clear)) scan.view = true;
@@ -4218,7 +4053,7 @@ function scanUnitBody(dispatchRegistry: DispatchRegistry, node: Node | null, sca
 			scan.pointers.push(d.left.resolvedSym);
 		}
 	}
-	forEachChild(node, (child: Node): void => { scanUnitBody(dispatchRegistry, child, scan); });
+	forEachChild(node, (child: Node): void => { scanUnitBody(pw, child, scan); });
 }
 
 function bindsView(pattern: Node, clear: TypeVisitSet): boolean {
@@ -4248,7 +4083,7 @@ function runPass(u: BorrowUnit, body: Node, pass: int32): void {
 
 function newUnit(ctx: CheckerContext, pointers: Symbol[], worker: boolean): BorrowUnit {
 	return {
-		p: createPartitions(), pass: 1, scope: [], defers: [], ctx, pointers, blocks: [], captured: [], routines: [], suspends: [], suspendSites: [], escaped: [],
+		p: createPartitions(), pw: partitionsWalk(ctx), pass: 1, scope: [], defers: [], ctx, pointers, blocks: [], captured: [], routines: [], suspends: [], suspendSites: [], escaped: [],
 		lends: [], closerSites: [], closerAwaits: [], raceSites: [], thunks: [], writers: [], callWrites: [], joins: [], joinTimes: [], named: [], namedSyms: [],
 		closures: [], closureWrites: [], leavers: [], worker, actorCtor: "", tracksReach: false, reachFor: null, relays: [], runByCall: [],
 	};
@@ -4298,7 +4133,7 @@ function refuseWorkerWrites(parent: BorrowUnit, l: Lend): void {
 	}
 	const pointers: Symbol[] = [];
 	const scan: UnitScan = { pointers, view: true, spawn: true, clear: new TypeVisitSet(), module: false };
-	for (const b of bodies) { scanUnitBody(parent.ctx.dispatchRegistry, b, scan); }
+	for (const b of bodies) { scanUnitBody(parent.pw, b, scan); }
 	const u = newUnit(parent.ctx, pointers, true);
 	for (let pass = 1; pass <= 2; pass += 1) {
 		for (const b of bodies) { runPass(u, b, pass); }
@@ -4375,24 +4210,25 @@ function escapeReported(up: Node[], call: Node): boolean {
 }
 
 function refuseLeavingLends(ctx: CheckerContext, node: Node | null, up: Node[]): void {
+	const pw = partitionsWalk(ctx);
 	if (node == null || node.kind == NodeKind.ImportDecl || node.kind == NodeKind.ExportDecl) return;
 	const parent = up.length > 0 ? up[up.length - 1] : null;
 	const asCallee = parent != null && parent.kind == NodeKind.CallExpr && peelConv((parent.data as CallExprData).callee) == node;
 	if (node.kind == NodeKind.ArrowFunction || node.kind == NodeKind.FunctionExpr) {
-		const pending = asCallee ? [] : pendingLends(ctx.dispatchRegistry, node);
+		const pending = asCallee ? [] : pendingLends(pw, node);
 		if (pending.length > 0 && !onlyActorCaptureLends(pending)) refuseLendingValue(ctx, node, "this async function value cannot be made", node, pending);
 		return;
 	}
 	if (isScopeBoundary(node)) return;
 	if ((node.kind == NodeKind.Identifier || node.kind == NodeKind.MemberExpr) && !asCallee && node.resolvedSym != null) {
 		const sym = node.resolvedSym;
-		const pending = pendingOfRoutine(ctx.dispatchRegistry, sym);
+		const pending = pendingOfRoutine(pw, sym);
 		if (pending.length > 0) refuseLendingValue(ctx, node, `'${sym.name}' cannot become a function value`, sym.declNode!, pending);
 	}
 	if (node.kind == NodeKind.CallExpr && node.flags.has(NodeFlag.LendsPastCall) && parent != null) {
 		const roots: Symbol[] = [];
 		const tasks: Node[] = [];
-		callLentRoots(ctx.dispatchRegistry, node, roots, tasks);
+		callLentRoots(pw, node, roots, tasks);
 		const lent = roots.length > 0 ? `'${roots[0].name}'` : "what it is passed";
 		const spawnAt = tasks.length > 0 ? `${tasks[0].location.line}:${tasks[0].location.column}` : "?";
 		const toActor = isMessageSend(node);
@@ -4410,9 +4246,10 @@ function refuseLeavingLends(ctx: CheckerContext, node: Node | null, up: Node[]):
 }
 
 function checkUnit(ctx: CheckerContext, body: Node | null, routine: Node | null = null, name: string = "", actorCtor: string = ""): void {
+	const pw = partitionsWalk(ctx);
 	if (body == null) return;
 	const scan: UnitScan = { pointers: [], view: false, spawn: false, clear: new TypeVisitSet(), module: body.kind == NodeKind.Program };
-	scanUnitBody(ctx.dispatchRegistry, body, scan);
+	scanUnitBody(pw, body, scan);
 	refuseLeavingLends(ctx, body, []);
 	if (scan.spawn) refuseBorrowingHandleEscapes(ctx, body);
 	const viewChannel = viewStructResult(routine) != null || hasViewRefParam(routine);
@@ -4489,7 +4326,7 @@ function assignPattern(u: BorrowUnit, target: Node | null, src: Node | null): vo
 		},
 		_ => {
 			const roots: Symbol[] = [];
-			rootsOf(target, roots);
+			rootsOf(u.pw, target, roots);
 			if (roots.length == 1 && isViewType(target.nodeType) && isBorrower(u, roots[0])) borrowFrom(u, roots[0], src);
 		},
 	};
@@ -4514,7 +4351,7 @@ function refuseViewTargetThroughRefParam(u: BorrowUnit, target: Node | null): bo
 	const written = target.nodeType != null && target.nodeType.kind == TypeKind.Var ? target.nodeType.typeReturn : target.nodeType;
 	if (!isViewType(written)) return false;
 	const roots: Symbol[] = [];
-	rootsOf(target, roots);
+	rootsOf(u.pw, target, roots);
 	for (const r of roots) {
 		const t = r.symbolType;
 		if (r.symbolKind != SymbolKind.Parameter || t == null || t.kind != TypeKind.Var) continue;
@@ -4529,7 +4366,7 @@ function refuseViewRefParamAddress(u: BorrowUnit, node: Node): void {
 	const held = taken.nodeType != null && taken.nodeType.kind == TypeKind.Var ? taken.nodeType.typeReturn : taken.nodeType;
 	if (!isViewType(held)) return;
 	const roots: Symbol[] = [];
-	rootsOf(taken, roots);
+	rootsOf(u.pw, taken, roots);
 	for (const r of roots) {
 		const t = r.symbolType;
 		if (r.symbolKind != SymbolKind.Parameter || t == null || t.kind != TypeKind.Var) continue;
@@ -4918,25 +4755,6 @@ function isOwnParam(routine: Node, sym: Symbol): boolean {
 	return sym.name == "this";
 }
 
-// Kept: an actor's lent parameter, every way a callee could keep or change it. Task: a spawn's
-// BORROW captures, where writes and stores are refused by the worker checks and what is left is
-// a frame that counts the lent value on the task's thread. Lends: a parameter the routine hands
-// to a spawn whose task holds it in such a frame.
-enum LentScan {
-	Kept,
-	Task,
-	Lends,
-}
-
-interface LentMemo {
-	decl: Node;
-	input: int32;
-	scan: LentScan;
-	use: LentUse | null;
-	index: int32;
-	low: int32;
-}
-
 interface LentWalk {
 	u: BorrowUnit;
 	roots: int32[];
@@ -4945,10 +4763,6 @@ interface LentWalk {
 }
 
 const CLOSURE_SCAN: int32 = -1;
-let lentMemo = new HashMap<Node, LentMemo[]>();
-let lentOpen: LentMemo[] = [];
-let lentStack: LentMemo[] = [];
-let lentCounter: int32 = 0;
 
 function lentHit(site: Node, writes: boolean, action: string): LentUse {
 	return { site, writes, action };
@@ -4961,7 +4775,7 @@ function inLent(w: LentWalk, sym: Symbol | null): boolean {
 
 function rootedInLent(w: LentWalk, node: Node | null): boolean {
 	const roots: Symbol[] = [];
-	rootsOf(node, roots);
+	rootsOf(w.u.pw, node, roots);
 	return roots.some((r: Symbol): boolean => inLent(w, r));
 }
 
@@ -5094,10 +4908,10 @@ function lentClosureUse(w: LentWalk, made: Node, handed: boolean): LentUse | nul
 	}
 	const body = routineBody(made);
 	if (lent.length == 0 || body == null) return null;
-	if (lentOpen.some((m: LentMemo): boolean => m.decl == made && m.input == CLOSURE_SCAN && m.scan == w.scan)) return null;
-	lentOpen.push({ decl: made, input: CLOSURE_SCAN, scan: w.scan, use: null, index: -1, low: -1 });
+	if (w.u.pw.state.lentOpen.some((m: LentMemo): boolean => m.decl == made && m.input == CLOSURE_SCAN && m.scan == w.scan)) return null;
+	w.u.pw.state.lentOpen.push({ decl: made, input: CLOSURE_SCAN, scan: w.scan, use: null, index: -1, low: -1 });
 	const use = scanLent(w.u.ctx, made, body, lent, false, w.scan);
-	lentOpen.pop();
+	w.u.pw.state.lentOpen.pop();
 	return use;
 }
 
@@ -5116,8 +4930,8 @@ function lentTaskUse(w: LentWalk, spawn: Node): LentUse | null {
 function lentCallUse(w: LentWalk, call: Node, parent: Node | null): LentUse | null {
 	if (isMessageSend(call)) return null;
 	if (isSpawnCall(call)) return w.scan == LentScan.Lends ? lentTaskUse(w, call) : null;
-	if (w.scan == LentScan.Lends && !callReaches(call, LENDS_TO_TASK)) return null;
-	if (w.scan == LentScan.Task && !callReaches(call, HOLDS_IN_FRAME)) return null;
+	if (w.scan == LentScan.Lends && !callReaches(call, lendsToTask(w.u.pw))) return null;
+	if (w.scan == LentScan.Task && !callReaches(call, holdsInFrame(w.u.pw))) return null;
 	const ctx = w.u.ctx;
 	const d = call.data as CallExprData;
 	const recv = receiverOf(call);
@@ -5150,7 +4964,7 @@ function lentCallUse(w: LentWalk, call: Node, parent: Node | null): LentUse | nu
 		const inner = lentClosureUse(w, made, handsLent);
 		if (inner != null) return lentHit(call, inner.writes, "passes it to '" + name + "' with a function that " + inner.action);
 	}
-	const bodies = calledBodies(call);
+	const bodies = calledBodies(w.u.pw, call);
 	for (const b of bodies) {
 		const params = b.decl.paramSyms ?? [];
 		const framed = suspendsInFrame(b.decl) && !(staysPending(call) && !joinedCall(w.u, call, parent));
@@ -5179,7 +4993,7 @@ function lentNewUse(w: LentWalk, node: Node): LentUse | null {
 	const ctor = constructedBy(node);
 	const args = (node.data as NewExprData).newArguments;
 	if (ctor == null) return null;
-	if (w.scan != LentScan.Kept && !routineReaches(ctor, w.scan == LentScan.Lends ? LENDS_TO_TASK : HOLDS_IN_FRAME)) return null;
+	if (w.scan != LentScan.Kept && !routineReaches(ctor, w.scan == LentScan.Lends ? lendsToTask(w.u.pw) : holdsInFrame(w.u.pw))) return null;
 	for (let i = 0; i < args.length; i += 1) {
 		if (!reachesLent(w, args[i])) continue;
 		const use = lentParamUse(w.u.ctx, ctor, (i + 1) as int32, w.scan);
@@ -5228,10 +5042,11 @@ function lentWalk(w: LentWalk, node: Node | null, parent: Node | null): LentUse 
 }
 
 function scanLent(ctx: CheckerContext, decl: Node, body: Node, lent: Symbol[], receiver: boolean, scan: LentScan = LentScan.Kept): LentUse | null {
-	const entered = !lentScan;
+	const pw = partitionsWalk(ctx);
+	const entered = !pw.state.lentScan;
 	if (entered) {
-		lentScan = true;
-		swapReachTables();
+		pw.state.lentScan = true;
+		swapReachTables(pw);
 	}
 	const reported = ctx.errors.length;
 	const u = newUnit(ctx, [], false);
@@ -5247,61 +5062,62 @@ function scanLent(ctx: CheckerContext, decl: Node, body: Node, lent: Symbol[], r
 		if (!roots.includes(root)) roots.push(root);
 	}
 	const fresh: Symbol[] = [];
-	freshLocals(ctx.dispatchRegistry, body, fresh);
+	freshLocals(pw, body, fresh);
 	const w: LentWalk = { u, roots, fresh, scan };
 	const use = (receiver ? keptByReceiver(w, lent, body) : null) ?? lentWalk(w, body, null);
 	if (entered) {
-		swapReachTables();
-		lentScan = false;
+		swapReachTables(pw);
+		pw.state.lentScan = false;
 	}
 	return use;
 }
 
 function lentParamUse(ctx: CheckerContext, decl: Node, input: int32, scan: LentScan = LentScan.Kept): LentUse | null {
-	for (const m of lentMemo.get(decl) ?? []) { if (m.input == input && m.scan == scan) return m.use; }
-	for (const m of lentStack) {
+	const pw = partitionsWalk(ctx);
+	for (const m of pw.state.lentMemo.get(decl) ?? []) { if (m.input == input && m.scan == scan) return m.use; }
+	for (const m of pw.state.lentStack) {
 		if (m.decl != decl || m.input != input || m.scan != scan) continue;
-		lowerLentLow(m.index);
+		lowerLentLow(pw, m.index);
 		return null;
 	}
 	const body = routineBody(decl);
 	const params = decl.paramSyms ?? [];
 	if (body == null || input < 0 || input >= params.length) return null;
-	const entry: LentMemo = { decl, input, scan, use: null, index: lentCounter, low: lentCounter };
-	lentCounter += 1;
-	lentStack.push(entry);
-	lentOpen.push(entry);
+	const entry: LentMemo = { decl, input, scan, use: null, index: pw.state.lentCounter, low: pw.state.lentCounter };
+	pw.state.lentCounter += 1;
+	pw.state.lentStack.push(entry);
+	pw.state.lentOpen.push(entry);
 	entry.use = scanLent(ctx, decl, body, [params[input]], false, scan);
-	lentOpen.pop();
+	pw.state.lentOpen.pop();
 	if (entry.low == entry.index) {
 		while (true) {
-			const top = lentStack.pop()!;
-			if (top.use != null || entry.use == null) rememberLentUse(top);
+			const top = pw.state.lentStack.pop()!;
+			if (top.use != null || entry.use == null) rememberLentUse(pw, top);
 			if (top == entry) break;
 		}
 	} else {
-		lowerLentLow(entry.low);
+		lowerLentLow(pw, entry.low);
 	}
 	return entry.use;
 }
 
-function lowerLentLow(to: int32): void {
-	for (let i = lentOpen.length - 1; i >= 0; i -= 1) {
-		const m = lentOpen[i];
+function lowerLentLow(pw: PartitionsWalk, to: int32): void {
+	for (let i = pw.state.lentOpen.length - 1; i >= 0; i -= 1) {
+		const m = pw.state.lentOpen[i];
 		if (m.input == CLOSURE_SCAN) continue;
 		if (to < m.low) m.low = to;
 		return;
 	}
 }
 
-function rememberLentUse(m: LentMemo): void {
-	const known = lentMemo.get(m.decl);
+function rememberLentUse(pw: PartitionsWalk, m: LentMemo): void {
+	const known = pw.state.lentMemo.get(m.decl);
 	if (known != null) known.push(m);
-	else lentMemo.set(m.decl, [m]);
+	else pw.state.lentMemo.set(m.decl, [m]);
 }
 
-function receiverLentUse(method: Node, param: int32): LentUse | null {
-	const ctx = reachContext;
+function receiverLentUse(pw: PartitionsWalk, method: Node, param: int32): LentUse | null {
+	const ctx = pw.state.reachContext;
 	const body = routineBody(method);
 	const params = method.paramSyms ?? [];
 	if (ctx == null || body == null || param < 0 || param >= params.length) return null;
@@ -5309,41 +5125,37 @@ function receiverLentUse(method: Node, param: int32): LentUse | null {
 }
 
 interface RoutineReach {
+	pw: PartitionsWalk;
 	here: (n: Node) => boolean;
 	fact: SymbolFlag;
 	judged: boolean;
-	done: HashMap<Node, boolean>;
-	index: HashMap<Node, int32>;
-	low: HashMap<Node, int32>;
-	stack: Node[];
-	counter: int32;
-	current: Node | null;
+	memo: RoutineReachMemo;
 }
 
-function routineReach(here: (n: Node) => boolean, fact: SymbolFlag, judged: boolean): RoutineReach {
-	return { here, fact, judged, done: new HashMap<Node, boolean>(), index: new HashMap<Node, int32>(), low: new HashMap<Node, int32>(), stack: [], counter: 0, current: null };
+function startsTaskAt(n: Node): boolean {
+	return n.kind == NodeKind.CallExpr && isSpawnCall(n);
 }
 
-const LENDS_TO_TASK = routineReach((n: Node): boolean => n.kind == NodeKind.CallExpr && isSpawnCall(n), SymbolFlag.StartsTask, true);
-const HOLDS_IN_FRAME = routineReach((n: Node): boolean => n.kind == NodeKind.CallExpr ? staysPending(n) : isRoutineNode(n) && suspendsInFrame(n), SymbolFlag.StartsTask, false);
+function holdsInFrameAt(n: Node): boolean {
+	return n.kind == NodeKind.CallExpr ? staysPending(n) : isRoutineNode(n) && suspendsInFrame(n);
+}
+
+function lendsToTask(pw: PartitionsWalk): RoutineReach {
+	return { pw, here: startsTaskAt, fact: SymbolFlag.StartsTask, judged: true, memo: pw.state.lendsToTask };
+}
+
+function holdsInFrame(pw: PartitionsWalk): RoutineReach {
+	return { pw, here: holdsInFrameAt, fact: SymbolFlag.StartsTask, judged: false, memo: pw.state.holdsInFrame };
+}
 
 function callReaches(call: Node, r: RoutineReach): boolean {
 	if (r.here(call)) return true;
-	for (const b of calledRoutines(call)) { if (calledReaches(b, r)) return true; }
+	for (const b of calledRoutines(r.pw, call)) { if (calledReaches(b, r)) return true; }
 	for (const a of (call.data as CallExprData).arguments) {
 		const made = a.nodeType != null && a.nodeType.kind == TypeKind.Function ? madeRoutine(peelConv(a)) : null;
 		if (made != null && routineReaches(made, r)) return true;
 	}
 	return false;
-}
-
-function forgetRoutineReach(r: RoutineReach): void {
-	r.done = new HashMap<Node, boolean>();
-	r.index = new HashMap<Node, int32>();
-	r.low = new HashMap<Node, int32>();
-	r.stack = [];
-	r.counter = 0;
-	r.current = null;
 }
 
 function calledReaches(b: CalledBody, r: RoutineReach): boolean {
@@ -5401,43 +5213,44 @@ export function classMethodsOf(classSym: Symbol): Symbol[] {
 
 // Judged once the module's import cycle is checked, before its interface digest is taken; a module that waits on its cycle leaves them unjudged, so a caller reads the bodies.
 function judgeReachFacts(ctx: CheckerContext, judge: boolean): void {
+	const pw = partitionsWalk(ctx);
 	const routines = judgedRoutinesOf(ctx);
 	for (const j of routines) j.sym.symFlags = j.sym.symFlags.excl(SymbolFlag.ReachJudged).excl(SymbolFlag.StartsTask);
 	if (!judge) return;
 	for (const j of routines) {
-		const starts = j.decl != null && routineReaches(j.decl!, LENDS_TO_TASK);
+		const starts = j.decl != null && routineReaches(j.decl!, lendsToTask(pw));
 		j.sym.symFlags = j.sym.symFlags.incl(SymbolFlag.ReachJudged);
 		if (starts) j.sym.symFlags = j.sym.symFlags.incl(SymbolFlag.StartsTask);
 	}
 }
 
 function lowerReachLow(r: RoutineReach, to: int32): void {
-	const at = r.current;
-	if (at != null && to < r.low.get(at)!) r.low.set(at, to);
+	const at = r.memo.current;
+	if (at != null && to < r.memo.low.get(at)!) r.memo.low.set(at, to);
 }
 
 function routineReaches(decl: Node, r: RoutineReach): boolean {
-	const known = r.done.get(decl);
+	const known = r.memo.done.get(decl);
 	if (known != null) return known;
-	const seen = r.index.get(decl);
+	const seen = r.memo.index.get(decl);
 	if (seen != null) {
 		lowerReachLow(r, seen);
 		return false;
 	}
-	const own = r.counter;
-	r.counter += 1;
-	r.index.set(decl, own);
-	r.low.set(decl, own);
-	r.stack.push(decl);
-	const outer = r.current;
-	r.current = decl;
+	const own = r.memo.counter;
+	r.memo.counter += 1;
+	r.memo.index.set(decl, own);
+	r.memo.low.set(decl, own);
+	r.memo.stack.push(decl);
+	const outer = r.memo.current;
+	r.memo.current = decl;
 	const found = r.here(decl) || bodyReaches(routineBody(decl), r);
-	r.current = outer;
-	const low = r.low.get(decl)!;
+	r.memo.current = outer;
+	const low = r.memo.low.get(decl)!;
 	if (found || low == own) {
 		while (true) {
-			const top = r.stack.pop()!;
-			r.done.set(top, found);
+			const top = r.memo.stack.pop()!;
+			r.memo.done.set(top, found);
 			if (top == decl) break;
 		}
 	} else {
@@ -5499,10 +5312,10 @@ function refuseFramedSpawnLend(ctx: CheckerContext, spawn: Node, named: Node | n
 	}
 }
 
-function forwardsOwnParam(arg: Node, named: Node | null): boolean {
+function forwardsOwnParam(pw: PartitionsWalk, arg: Node, named: Node | null): boolean {
 	if (named == null) return false;
 	const roots: Symbol[] = [];
-	rootsOf(arg, roots);
+	rootsOf(pw, arg, roots);
 	const own = named.paramSyms ?? [];
 	return roots.length > 0 && roots.every((r: Symbol): boolean => own.includes(r));
 }
@@ -5514,21 +5327,22 @@ function sharedArgument(ctx: CheckerContext, arg: Node): boolean {
 }
 
 function refuseFramedCallLend(ctx: CheckerContext, call: Node, named: Node | null): void {
+	const pw = partitionsWalk(ctx);
 	if (call.resolvedSym == null || call.nodeType == null || isMessageSend(call)) return;
 	const recv = receiverOf(call);
 	const passed = (call.data as CallExprData).arguments;
-	const lendable = (a: Node): boolean => countedOnEachThread(a.nodeType) && !forwardsOwnParam(a, named) && !sharedArgument(ctx, a);
+	const lendable = (a: Node): boolean => countedOnEachThread(a.nodeType) && !forwardsOwnParam(pw, a, named) && !sharedArgument(ctx, a);
 	if (!(recv != null && lendable(recv)) && !passed.some(lendable)) return;
 	let starts = false;
 	let asked = false;
-	for (const b of calledRoutines(call)) {
+	for (const b of calledRoutines(pw, call)) {
 		const params = b.decl.paramSyms ?? [];
 		for (let i = 0; i < params.length; i += 1) {
 			const arg = actualAt(call, b.decl, i as int32);
-			if (arg == null || !countedOnEachThread(arg.nodeType) || forwardsOwnParam(arg, named) || sharedArgument(ctx, arg)) continue;
+			if (arg == null || !countedOnEachThread(arg.nodeType) || forwardsOwnParam(pw, arg, named) || sharedArgument(ctx, arg)) continue;
 			if (!asked) {
 				asked = true;
-				starts = callReaches(call, LENDS_TO_TASK);
+				starts = callReaches(call, lendsToTask(pw));
 			}
 			if (!starts) return;
 			if (b.sym != null) recordBodyRead(b.sym!.modulePath);
@@ -5552,27 +5366,21 @@ function refuseFramedTaskLends(ctx: CheckerContext, node: Node | null, named: No
 	forEachChild(node, (child: Node): void => { refuseFramedTaskLends(ctx, child, inside); });
 }
 
-interface LendsAwaitingCycle {
-	ctx: CheckerContext;
-	program: Node;
-}
-
-let lendsAwaitingCycle: LendsAwaitingCycle[] = [];
-
 function refuseFramedTaskLendsOnceCycleChecked(ctx: CheckerContext, program: Node): void {
+	const pw = partitionsWalk(ctx);
 	const cycle = moduleCycleOf(ctx.moduleGraph, ctx.modulePath);
 	if (cycle.size == 0) {
 		judgeReachFacts(ctx, true);
 		refuseFramedTaskLends(ctx, program, null);
 		return;
 	}
-	lendsAwaitingCycle = lendsAwaitingCycle.filter((w: LendsAwaitingCycle): boolean => w.ctx.modulePath != ctx.modulePath);
-	lendsAwaitingCycle.push({ ctx, program });
+	pw.state.lendsAwaitingCycle = pw.state.lendsAwaitingCycle.filter((w: LendsAwaitingCycle): boolean => w.ctx.modulePath != ctx.modulePath);
+	pw.state.lendsAwaitingCycle.push({ ctx, program });
 	judgeReachFacts(ctx, false);
 	for (const path of cycle) { if (!bodiesChecked(ctx, path)) return; }
 	judgeReachFacts(ctx, true);
-	const ready = lendsAwaitingCycle.filter((w: LendsAwaitingCycle): boolean => cycle.has(w.ctx.modulePath));
-	lendsAwaitingCycle = lendsAwaitingCycle.filter((w: LendsAwaitingCycle): boolean => !cycle.has(w.ctx.modulePath));
+	const ready = pw.state.lendsAwaitingCycle.filter((w: LendsAwaitingCycle): boolean => cycle.has(w.ctx.modulePath));
+	pw.state.lendsAwaitingCycle = pw.state.lendsAwaitingCycle.filter((w: LendsAwaitingCycle): boolean => !cycle.has(w.ctx.modulePath));
 	for (const w of ready) {
 		prepareResultReach(w.ctx);
 		judgeEffectsAs(w.ctx, (): void => { refuseFramedTaskLends(w.ctx, w.program, null); });

@@ -9,7 +9,7 @@ import { env } from "std/process";
 import { CheckerContext } from "./context";
 import { receiverOf } from "./effects";
 import { isPrimitiveKind, skipModifier } from "./types";
-import { carriesPointer, calleeMayWrite } from "./varPartitions";
+import { carriesPointer, calleeMayWrite, partitionsWalk } from "./varPartitions";
 import { MoveScan, MoveEvent, numberNodes, reachingMove } from "./moveCheck";
 import { Passed, isRefFormal, passedOf } from "./refExclusive";
 import {
@@ -173,7 +173,7 @@ function listCall(u: Unit, call: Node): void {
 			}
 		}
 		if (!refused && !hidden && crossesShared(rp)) {
-			say(u, "2b", calleeMayWrite(u.ctx.dispatchRegistry, call) ? "rule-a" : "rule-a-filtered", call, ref);
+			say(u, "2b", calleeMayWrite(partitionsWalk(u.ctx), call) ? "rule-a" : "rule-a-filtered", call, ref);
 		}
 	}
 }
@@ -188,7 +188,7 @@ function nestedChange(u: Unit, rp: Place, node: Node): string {
 			if (p != null && structuralOverlap(rp, p, false) != Overlap.Disjoint) found = `${n.kind == NodeKind.MoveExpr ? "move" : "out"} ${placeText(p)}`;
 		}
 		if (found == "" && n.kind == NodeKind.CallExpr) {
-			const writes = calleeMayWrite(u.ctx.dispatchRegistry, n);
+			const writes = calleeMayWrite(partitionsWalk(u.ctx), n);
 			for (const q of passedOf(n)) {
 				if (!isRefFormal(q.formal) && !(writes && carriesPointer(q.node.nodeType))) continue;
 				for (const s of sourcesOf(u.scope, q.node)) {

@@ -8,7 +8,7 @@ import { CheckerContext, addOnce } from "./context";
 import { receiverOf, calledRoutineType, routineBody } from "./effects";
 import { hasFlag, SymbolFlag } from "./symbol";
 import { skipModifier, valueCopyRepr, isReadonlyView } from "./types";
-import { carriesPointer, formalAt, calleeMayResize, resizesReceiver, calleeMayMoveLent, calleeMayWrite, lendPlace } from "./varPartitions";
+import { carriesPointer, formalAt, calleeMayResize, resizesReceiver, calleeMayMoveLent, calleeMayWrite, lendPlace, partitionsWalk } from "./varPartitions";
 import {
 	Place, PlaceScope, RootKind, Overlap, BufferSlot, PlaceStep, StepKind, IndexKind,
 	placeOf, placesOf, sourcesOf, structuralOverlap, bufferOf, pathText, pathBase,
@@ -153,7 +153,7 @@ function laterResize(ctx: CheckerContext, scope: PlaceScope, rp: Place, b: Buffe
 				const recv = receiverOf(n);
 				const grown = recv != null && resizesReceiver(n, recv) ? touches(scope, rp, recv) : null;
 				if (grown != null) found = `resizes '${pathText(grown.written)}'`;
-				if (found == "" && !heldByCaller && calleeMayResize(ctx.dispatchRegistry, n, b.elem) && othersResize(scope, rp, b, passedOf(n), -1)) {
+				if (found == "" && !heldByCaller && calleeMayResize(partitionsWalk(ctx), n, b.elem) && othersResize(scope, rp, b, passedOf(n), -1)) {
 					found = `calls ${calleeName(n)}, which may resize the array it is in`;
 				}
 			},
@@ -194,7 +194,7 @@ function checkRef(ctx: CheckerContext, scope: PlaceScope, call: Node, passed: Pa
 		addOnce(ctx, `cannot pass '${pathText(r.node)}' by 'ref' to ${g}: a later argument ${change}, which moves the element — do that before the call, into a local`, r.node);
 		return;
 	}
-	if (calleeMayResize(ctx.dispatchRegistry, call, b.elem) && othersResize(scope, rp!, b, passed, ri)) {
+	if (calleeMayResize(partitionsWalk(ctx), call, b.elem) && othersResize(scope, rp!, b, passed, ri)) {
 		addOnce(ctx, `cannot pass '${pathText(r.node)}' by 'ref' to ${g}: it is an element of an array ${g} can reach another way and may resize or replace, which moves or frees the element — copy it into a local, call, then write it back`, r.node);
 	}
 }
@@ -226,7 +226,7 @@ function checkView(ctx: CheckerContext, scope: PlaceScope, call: Node, passed: P
 
 function writtenBesideByAddress(ctx: CheckerContext, scope: PlaceScope, call: Node, passed: Passed[], ri: int32, rp: Place): boolean {
 	for (let ai = 0; ai < passed.length; ai += 1) {
-		if (ai != ri && isRefFormal(passed[ai].formal) && touches(scope, rp, passed[ai].node) != null) return calleeMayWrite(ctx.dispatchRegistry, call);
+		if (ai != ri && isRefFormal(passed[ai].formal) && touches(scope, rp, passed[ai].node) != null) return calleeMayWrite(partitionsWalk(ctx), call);
 	}
 	return false;
 }
@@ -247,7 +247,7 @@ function viewedText(arg: Node): string {
 function checkWritableLend(ctx: CheckerContext, scope: PlaceScope, call: Node, passed: Passed[], ri: int32, rp: Place, b: BufferSlot): void {
 	if (b.view || (!b.cell && !othersResize(scope, rp, b, passed, ri))) return;
 	const place = b.cell ? "" : lendPlace(b.atRoot ? rp.root : null, b.field);
-	if (!calleeMayMoveLent(ctx.dispatchRegistry, call, b.elem, b.cell, place) && (b.cell || !writtenBesideByAddress(ctx, scope, call, passed, ri, rp))) return;
+	if (!calleeMayMoveLent(partitionsWalk(ctx), call, b.elem, b.cell, place) && (b.cell || !writtenBesideByAddress(ctx, scope, call, passed, ri, rp))) return;
 	const g = calleeName(call);
 	addOnce(ctx, `cannot pass '${viewedText(passed[ri].node)}' as a writable Span to ${g}: ${g} may resize or replace the array it views another way, which would lose the writes made through it — take the array by 'ref', or declare the parameter Readonly<Span> if ${g} only reads it`, passed[ri].node);
 }
@@ -277,7 +277,7 @@ function checkBorrow(ctx: CheckerContext, scope: PlaceScope, call: Node, passed:
 			addOnce(ctx, `cannot pass '${pathText(r.node)}' as a Borrow to ${g}: a later argument ${change}, which moves the element — do that before the call, into a local`, r.node);
 			return;
 		}
-		if (calleeMayResize(ctx.dispatchRegistry, call, b.elem) && othersResize(scope, rp, b, passed, ri)) {
+		if (calleeMayResize(partitionsWalk(ctx), call, b.elem) && othersResize(scope, rp, b, passed, ri)) {
 			addOnce(ctx, `cannot pass '${pathText(r.node)}' as a Borrow to ${g}: it is an element of an array ${g} can reach another way and may resize or replace, which moves or frees the element — pass a copy, or read it before the call`, r.node);
 			return;
 		}

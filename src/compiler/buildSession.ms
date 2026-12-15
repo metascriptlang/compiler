@@ -4,7 +4,6 @@ import { forEachChild } from "../ast/visitor";
 import { CheckSession, createCheckSession } from "../checker/orchestrator";
 import { swapInstantiationState, InstantiationState, instanceArgsOf } from "../checker/instantiate";
 import { KeptRaiseWalk } from "../checker/raisesState";
-import { swapResizeSummaries, ResizeSummariesState } from "../checker/varPartitions";
 import { swapDuVariantRegistry, DuVariantRegistry, swapHeldTypes, TypeHold, swapWellKnownTypes, clearHeldNoteLog } from "../checker/types";
 import { swapDuHashes, DuHashesState } from "../analyzer/classify";
 import { swapLinkState, LinkState } from "../utils/linkState";
@@ -279,7 +278,6 @@ export function createBuildSession(keep: boolean, routines: HostRoutines = creat
 
 export class BuildState {
 	instantiation: InstantiationState;
-	resizes: ResizeSummariesState;
 	duVariants: DuVariantRegistry;
 	duHashes: DuHashesState;
 	link: LinkState;
@@ -299,7 +297,6 @@ export class BuildState {
 export function swapBuildState(next: BuildState | null): BuildState {
 	return {
 		instantiation: swapInstantiationState(next != null ? next.instantiation : null),
-		resizes: swapResizeSummaries(next != null ? next.resizes : null),
 		duVariants: swapDuVariantRegistry(next != null ? next.duVariants : null),
 		duHashes: swapDuHashes(next != null ? next.duHashes : null),
 		link: swapLinkState(next != null ? next.link : null),

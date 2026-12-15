@@ -297,6 +297,7 @@ export const DISPATCH_REGISTRY_FIELD_ROLES: { [K in keyof DispatchRegistry]-?: F
 	effects: encodedAs("row e: the modules whose bodies were judged; the rest is at rest between checks, which the writer asserts (effectsAtRestAfter)"),
 	raises: derivedAs("fresh, as a reading registry makes it: the raise inference runs on a compile's lowered trees, never in a graph check"),
 	flow: derivedAs("fresh, as a reading registry makes it: memos of flow queries over checked bodies, cleared at each module bind"),
+	partitions: derivedAs("fresh, as a reading registry makes it: summaries of checked bodies, rebuilt on demand; no lend waits on a cycle once its graph is checked"),
 };
 
 export const DISP_METHOD_ENTRY_FIELD_ROLES: { [K in keyof DispMethodEntry]-?: FieldRole } = {

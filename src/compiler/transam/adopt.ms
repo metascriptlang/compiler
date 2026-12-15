@@ -268,7 +268,7 @@ export function adoptStmt(out: Adoption, stmt: Node): void {
 	}
 	if (sym != null && !out.summariesDropped) {
 		out.summariesDropped = true;
-		resetResizeSummaries();
+		resetResizeSummaries(out.dispatchRegistry.partitions);
 	}
 	const wasBody = classBodyOf(was.key);
 	const nowBody = classBodyOf(decl);
