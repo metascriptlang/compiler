@@ -4328,7 +4328,8 @@ export function blockElementAccess(s: RaiserCompState, node: Node): ArrayAccessD
 		const op = (d.index.data as BinaryExprData).operator;
 		if (op == ".." || op == "...") return null;
 	}
-	return blockStrideOfArray(s, d.array.nodeType) > 0 ? d : null;
+	if (blockStrideOfArray(s, d.array.nodeType) == 0) return null;
+	return heldInCell(s, node) ? d : null;
 }
 
 // An element address is only good until the array next grows, so a write through one reads its array and index first, evaluates the
