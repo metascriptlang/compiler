@@ -97,3 +97,23 @@ run();
 		assert result.ok, (js ? "js: " : "c: ") + (result.ok ? "" : result.error);
 	}
 }
+
+test "an extern reads the T[] it receives through a value Vec<T>, so module state it compares stays out of a lent array on C and JS, while a Vec of a class it can write through keeps it" {
+	const source = (call: string): string => `class Node { next: Node | null = null; v: int32 = 1; }
+const SHARED = new Node();
+extern function hasAny<T>(this arr: Vec<T>, value: T): boolean from "&msGenericArrayPush";
+extern function linkFirst(this arr: Vec<Node>, value: Node): boolean from "&msGenericArrayPush";
+async function run(): Promise<int32> {
+	const seen: Node[] = [new Node()];
+	if (seen.${call}(SHARED)) return 0;
+	return await spawn(() => seen.length);
+}
+run();
+`;
+	for (const js of [false, true]) {
+		const reads = js ? compileToJSWithStd(source("hasAny")) : compileToCWithStd(source("hasAny"));
+		assert reads.ok, (js ? "js: " : "c: ") + (reads.ok ? "" : reads.error);
+		const links = js ? compileToJSWithStd(source("linkFirst")) : compileToCWithStd(source("linkFirst"));
+		assert !links.ok && links.error.contains("uses module-level 'SHARED'"), (js ? "js: " : "c: ") + (links.ok ? "compiled" : links.error);
+	}
+}
