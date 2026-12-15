@@ -6,6 +6,7 @@
 // @stdout: retLit: R5 got6;
 // @stdout: arrArg: R1 R2;
 // @stdout: arrRaise: R0 R7 caught;
+// @stdout: nestedSink: R3 sunk4;
 struct R { id: int32; }
 struct Pair { a: R; b: R; }
 struct One { r: R; n: int32; }
@@ -29,6 +30,7 @@ function made(): One { return { r: mk(5), n: num(6) }; }
 function retLit(): void { const o = made(); seen += ` got${o.n}`; }
 function arrArg(): void { takeArr([mk(1), mk(2)]); }
 function arrRaise(): void { takeArr([mk(7), mk(300)]); }
+function nestedSink(): void { sinkOne({ r: mk(num(3)), n: num(4) }); }
 function report(name: string, f: () => void): void {
 	seen = "";
 	try { f(); } catch (e) { seen += " caught"; }
@@ -42,3 +44,4 @@ report("raiseMid", raiseMid);
 report("retLit", retLit);
 report("arrArg", arrArg);
 report("arrRaise", arrRaise);
+report("nestedSink", nestedSink);
