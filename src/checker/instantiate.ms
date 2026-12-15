@@ -806,51 +806,54 @@ export function forgetInstances(ctx: CheckerContext): void {
 
 // ===== Helpers =====
 
-const _instanceLeft: Type[] = [];
-const _instanceRight: Type[] = [];
+interface OpenPair {
+	a: Unowned<Type>;
+	b: Unowned<Type>;
+	outer: Unowned<OpenPair> | null;
+}
 
 export function sameInstanceType(a: Type | null, b: Type | null): boolean {
+	return sameTypeUnder(a, b, null);
+}
+
+function sameTypeUnder(a: Type | null, b: Type | null, outer: OpenPair | null): boolean {
 	if (a == b) return true;
 	if (a == null || b == null) return false;
 	if (a.kind != b.kind) return sameType(a, b);
 	if (instanceIdentityFlags(a.typeFlags) != instanceIdentityFlags(b.typeFlags)) return false;
-	for (let i = 0; i < _instanceLeft.length; i += 1) {
-		if (_instanceLeft[i] == a && _instanceRight[i] == b) return true;
+	for (let pair = outer; pair != null; pair = pair.outer) {
+		if (pair.a == a && pair.b == b) return true;
 	}
-	_instanceLeft.push(a);
-	_instanceRight.push(b);
-	const result = sameInstanceTypeBody(a, b);
-	_instanceLeft.pop();
-	_instanceRight.pop();
-	return result;
-}
-
-function sameInstanceTypeBody(a: Type, b: Type): boolean {
 	if (a.kind == TypeKind.GenericInstance) {
-		return sameInstanceType(a.typeExtra, b.typeExtra) && sameInstanceArgs(a.typeChildren, b.typeChildren);
+		const open: OpenPair = { a, b, outer };
+		return sameTypeUnder(a.typeExtra, b.typeExtra, open) && sameArgsUnder(a.typeChildren, b.typeChildren, open);
 	}
-	if (isMaybeType(a) && isMaybeType(b)) return sameInstanceType(a.typeReturn, b.typeReturn);
+	if (isMaybeType(a) && isMaybeType(b)) return sameTypeUnder(a.typeReturn, b.typeReturn, { a, b, outer });
 	if (a.kind == TypeKind.Union && (a.typeName != "" || b.typeName != "")) {
 		if (a.typeName != b.typeName || (a.sym != null ? a.sym.modulePath : "") != (b.sym != null ? b.sym.modulePath : "")) return false;
 	}
-	if (isBrandDistinct(a) && isBrandDistinct(b)) return a.typeName == b.typeName && sameInstanceType(a.typeReturn, b.typeReturn);
+	if (isBrandDistinct(a) && isBrandDistinct(b)) return a.typeName == b.typeName && sameTypeUnder(a.typeReturn, b.typeReturn, { a, b, outer });
 	if (a.kind == TypeKind.Struct || a.kind == TypeKind.Enum || a.kind == TypeKind.Distinct) {
 		if (a.sym != null || b.sym != null) {
 			if (a.sym == null || a.sym != b.sym) return false;
-			return !a.typeFlags.has(TypeFlag.DuVariant) || sameInstanceArgs(a.typeChildren, b.typeChildren);
+			return !a.typeFlags.has(TypeFlag.DuVariant) || sameArgsUnder(a.typeChildren, b.typeChildren, { a, b, outer });
 		}
 		if (a.typeFlags.has(TypeFlag.Spelled)) return a.typeName == b.typeName;
 		if (a.typeName != "" || b.typeName != "") return false;
 	}
 	if (!sameType(a, b)) return false;
-	if (!sameInstanceType(a.typeReturn, b.typeReturn)) return false;
-	return sameInstanceArgs(a.typeChildren, b.typeChildren);
+	const open: OpenPair = { a, b, outer };
+	return sameTypeUnder(a.typeReturn, b.typeReturn, open) && sameArgsUnder(a.typeChildren, b.typeChildren, open);
 }
 
 export function sameInstanceArgs(a: readonly Unowned<Type>[], b: readonly Unowned<Type>[]): boolean {
+	return sameArgsUnder(a, b, null);
+}
+
+function sameArgsUnder(a: readonly Unowned<Type>[], b: readonly Unowned<Type>[], outer: OpenPair | null): boolean {
 	if (a.length != b.length) return false;
 	for (let i = 0; i < a.length; i += 1) {
-		if (!sameInstanceType(a[i], b[i])) return false;
+		if (!sameTypeUnder(a[i], b[i], outer)) return false;
 	}
 	return true;
 }
