@@ -3110,8 +3110,9 @@ export function isActorRef(t: Type | null): boolean {
 	return bare.kind == TypeKind.Ref && bare.sym != null && bare.sym.symbolKind == SymbolKind.Actor;
 }
 
-// Moving a part writes through the parameter, so refuseKeptBorrow refuses every lend of it (ULTRALOCK V6) and
-// each caller hands it over by a move this walk checked (V2): the method owns the graph.
+// Holds only for the reply check, the one caller that runs after the body has set paramSyms: a reply crosses only on
+// a message call, which hands over a parameter whose part moves (ULTRALOCK V3; V6 refuses lending it). A self-call
+// `this.m(b)` hands nothing over, so the spawn and actor-argument walks must keep treating the parameter as the caller's.
 function handedOverToActor(ctx: CheckerContext, sym: Symbol): boolean {
 	if (sym.symbolKind != SymbolKind.Parameter || ctx.currentActor == null || ctx.currentFunction == null) return false;
 	let dn = ctx.currentFunction!.declNode;
