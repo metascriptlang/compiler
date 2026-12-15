@@ -282,6 +282,7 @@ function isDynamicArrayOfHookedValues(lit: Node): boolean {
 // element at a time: each call result is pushed as soon as it exists, so no call temporary is moved from
 // and destroyed on zeros. Numbers and counted refs destroy as a no-op there and keep the sized-once literal.
 function hoistLiteral(lit: Node, hoisted: Node[], ctx: TransformContext): Node {
+	if (functionDepth > 0 && !ctx.jsBackend && !ctx.raiserBackend && aggregateInitType(lit) != null && holdsRaisingCall(lit)) return buildLiteralInPlace(lit, hoisted, ctx);
 	callsToStatements += 1;
 	if (isLowerableSpreadLiteral(lit) || (isDynamicArrayOfHookedValues(lit) && holdsRaisingCall(lit))) {
 		hoistSpreadLiteralInOrder(lit, hoisted, ctx);
@@ -368,6 +369,30 @@ function expandAggregateDecl(stmt: Node, ctx: TransformContext): Node[] {
 	const target = makeTypedIdentResolved(stmt.resolvedSym!, stmt.nodeType, stmt.location);
 	initializeAggregate(target, initializer, result, ctx);
 	return result;
+}
+
+function buildLiteralInPlace(lit: Node, hoisted: Node[], ctx: TransformContext): Node {
+	const loc = lit.location;
+	const sym = freshOwnedSym(ctx, "lit", lit.nodeType);
+	setFlag(sym, SymbolFlag.HoistedCall);
+	const empty = lit.kind == NodeKind.ObjectLiteral
+		? makeObjectLiteral([], [], loc)
+		: createNode(NodeKind.ArrayLiteral, { elements: [] }, syntheticToken(loc));
+	empty.nodeType = lit.nodeType;
+	const decl = makeVarDecl(sym.name, empty, DeclKind.Let, loc);
+	decl.resolvedSym = sym;
+	decl.nodeType = lit.nodeType;
+	hoisted.push(decl);
+	initializeAggregate(makeTypedIdentResolved(sym, lit.nodeType, loc), lit, hoisted, ctx);
+	const ref = makeIdentResolved(sym, loc);
+	lit.kind = ref.kind;
+	lit.data = ref.data;
+	lit.flags = ref.flags;
+	lit.resolvedSym = sym;
+	lit.variantSlot = 0;
+	lit.typeArg = "";
+	lit.typeExpr = null;
+	return lit;
 }
 
 function hoistSpreadOperand(spread: Node, hoisted: Node[], ctx: TransformContext): Node {

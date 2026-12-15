@@ -1015,13 +1015,21 @@ function destructiveMoveVar(srcExpr: Node, rcInfo: RcInfo, dctx: DrcContext): No
 function releaseConsumedHoistedTemp(sym: Symbol | null, dctx: DrcContext): boolean {
 	if (sym == null || !hasFlag(sym, SymbolFlag.HoistedCall)) return false;
 	let at = dctx.currentStmtIdx - 1;
-	while (at >= 0 && dctx.currentStmtList[at].flags.has(NodeFlag.CannotRaise)) at -= 1;
+	while (at >= 0 && (dctx.currentStmtList[at].flags.has(NodeFlag.CannotRaise) || buildsFieldOf(dctx.currentStmtList[at], sym))) at -= 1;
 	if (at < 0) return false;
 	const before = dctx.currentStmtList[at];
 	if (before.kind != NodeKind.VariableDecl || before.resolvedSym != sym || storedOverByEachLoopTest(sym, dctx)) return false;
 	const vi = findVarInfoInContext(dctx, sym);
 	if (vi != null) vi.rcInfo = noRcInfo();
 	return true;
+}
+
+function buildsFieldOf(stmt: Node, sym: Symbol): boolean {
+	if (stmt.kind != NodeKind.ExprStmt) return false;
+	const e = (stmt.data as ExprStmtData).expr;
+	if (e.kind != NodeKind.BinaryExpr || !e.flags.has(NodeFlag.FirstWrite)) return false;
+	const target = (e.data as BinaryExprData).left;
+	return target.kind != NodeKind.Identifier && getRootSym(target) == sym;
 }
 
 function storedOverByEachLoopTest(sym: Symbol, dctx: DrcContext): boolean {
