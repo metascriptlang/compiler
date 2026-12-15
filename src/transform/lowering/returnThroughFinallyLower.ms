@@ -72,7 +72,7 @@ export function holdResultPastBody(body: Node, result: Symbol): Node {
 	return exitBlock(rewriteReturns(body, result, true, false), result);
 }
 
-function exitBlock(body: Node, label: Symbol): Node {
+export function exitBlock(body: Node, label: Symbol): Node {
 	return createNode(NodeKind.DoWhileStmt, { doBody: body, doCondition: makeBool(false, body.location), dwLabel: label.name, dwSwitchWrapper: false }, syntheticToken(body.location));
 }
 
