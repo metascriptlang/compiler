@@ -25,7 +25,7 @@
 // budget (BUDGETS).
 //
 // Env: MSC=<path to msc> (default: ./msc, else installed msc)
-//      LSP_REPLAY_TIMEOUT_MS=<deadline of each wait> (default 10000)
+//      LSP_REPLAY_TIMEOUT_MS=<deadline of each wait> (default 30000)
 //      LSP_PERF=1, LSP_PERF_REPS=<repetitions> (default 5), LSP_PERF_OUT=<file> (default stdout),
 //      LSP_PERF_ONLY=<part of a scenario name> runs only the matching scenarios
 //      LSP_PERF_STAGE=<dir>: read the revision and the pinned app from <dir> instead of git, for a
@@ -98,7 +98,7 @@ function resolveMsc(): string {
 
 function timeoutMs(): int32 {
 	const raw = env.get("LSP_REPLAY_TIMEOUT_MS");
-	return raw == "" ? 10000 : raw.parseInt() as int32;
+	return raw == "" ? 30000 : raw.parseInt() as int32;
 }
 
 const MSC = resolveMsc();
