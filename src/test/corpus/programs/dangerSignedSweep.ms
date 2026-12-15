@@ -16,7 +16,7 @@ let allHash: uint32 = 2166136261;
 let allLines: int32 = 0;
 
 function note(line: string): void {
-	for (const c of line) {
+	for (const c of line.asBytes()) {
 		hash = (hash ^ (c as uint32)) * 16777619;
 		allHash = (allHash ^ (c as uint32)) * 16777619;
 	}

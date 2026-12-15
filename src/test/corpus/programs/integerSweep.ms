@@ -15,7 +15,7 @@
 // @stdout: int32 as unsigned 11 464828124
 // @stdout: int64 as unsigned 11 3763266286
 // @stdout: integer-sweep 1389 1565672222
-// note: every line of a group is folded into an FNV-1a hash; the pinned hashes were computed modulo 2^n outside MetaScript, so cells that agree on a wrong result still fail.
+// note: every line of a group is folded into an FNV-1a hash of its UTF-8 bytes; the pinned hashes were computed modulo 2^n outside MetaScript, so cells that agree on a wrong result still fail.
 
 let hash: uint32 = 2166136261;
 let lines: int32 = 0;
@@ -23,7 +23,7 @@ let allHash: uint32 = 2166136261;
 let allLines: int32 = 0;
 
 function note(line: string): void {
-	for (const c of line) {
+	for (const c of line.asBytes()) {
 		hash = (hash ^ (c as uint32)) * 16777619;
 		allHash = (allHash ^ (c as uint32)) * 16777619;
 	}
