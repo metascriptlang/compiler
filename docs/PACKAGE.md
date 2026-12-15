@@ -1659,6 +1659,23 @@ capped at 20). Registry deps resolve through `msc.lock` to `~/.metascript/cache/
 entry resolves to `cache/extracted/<url>@<commit>/` when it carries a `commit`; `msc add` writes the entry
 and fills that directory, `msc install` fills it again when it is missing.
 
+A name resolves to one directory for the whole build, whoever declares it, so every build is refused when two
+declarers map one name to two directories: the project, a `file:` dependency at any depth, or a lock entry, which the
+project's `build.ms` or a locked git package declares. Key order and depth no longer pick one; the project's own
+entry does not override a dependent's, as two git commits of one name are refused (§`msc.lock`):
+
+```
+error: wings has two roots in the graph: file:../wingsA (/…/wingsA) wanted by alloium; file:../wingsB (/…/wingsB) wanted by the project. A package name resolves to one directory for the whole build, so the graph needs one root of wings
+error: wings has two roots in the graph: file:../wingsA (/…/wingsA) wanted by lib; git:file:///…/wingsG.git@92e155f9… wanted by the project. A package name resolves to one directory for the whole build, so the graph needs one root of wings
+```
+
+One directory declared by several, or spelled by an absolute and a relative path, builds. A lock entry nobody declares
+any more (left by `msc add <name>@file:…` after a git add of the name) yields to the `file:` root. Measured 2026-12-15
+on m1m (macOS) with a candidate of this change, `src/test/packageGitDeps.ms`: 42 pass; with msc `56a191ea8f54` the
+two key orders built (`x via B B`, `x via A A`) and a library's `file:` root overrode the project's locked git pin.
+Not verified: Linux and Windows hosts, a registry lock entry against a `file:` root, two roots reached only through a
+dependency's `devDeps`, the editor (the LSP logs the message and keeps serving).
+
 ### `msc.lock`
 
 Plain JSON, written by `msc add` for registry and git sources, read by every build. `file:` deps
