@@ -5055,19 +5055,35 @@ function calledReaches(b: CalledBody, r: RoutineReach): boolean {
 	return routineReaches(b.decl, r);
 }
 
-// The routines of a module whose reach facts its interface carries: its exported functions, their overloads and the methods of its exported classes.
-export function judgedRoutinesOf(ctx: CheckerContext): Symbol[] {
-	const out: Symbol[] = [];
+interface JudgedRoutine {
+	sym: Symbol;
+	decl: Node | null;
+}
+
+// The routines of a module whose reach facts its interface carries: its exported functions, their overloads, the methods
+// of its exported classes, and each such class itself, which stands for the constructor a `new` of it runs.
+function judgedRoutinesOf(ctx: CheckerContext): JudgedRoutine[] {
+	const out: JudgedRoutine[] = [];
 	for (const sym of ctx.interf) {
 		if (sym.modulePath != ctx.modulePath) continue;
 		if (sym.symbolKind == SymbolKind.Function) {
-			out.push(sym);
-			for (const ov of sym.overloads) out.push(ov);
+			for (const f of [sym, ...sym.overloads]) { if (f.declNode != null && !hasFlag(f, SymbolFlag.ImportC)) out.push({ sym: f, decl: f.declNode }); }
 		} else if (sym.symbolKind == SymbolKind.Class) {
-			for (const m of classMethodsOf(sym)) out.push(m);
+			out.push({ sym, decl: classConstructorOf(sym) });
+			for (const m of classMethodsOf(sym)) out.push({ sym: m, decl: m.declNode });
 		}
 	}
 	return out;
+}
+
+function classConstructorOf(classSym: Symbol): Node | null {
+	const decl = unpackDecl(classSym.declNode);
+	if (decl == null || decl.kind != NodeKind.ClassDecl) return null;
+	for (const m of membersOf(decl)) {
+		const member = unpackDecl(m);
+		if (member != null && member.kind == NodeKind.ConstructorDecl) return member;
+	}
+	return null;
 }
 
 export function classMethodsOf(classSym: Symbol): Symbol[] {
@@ -5083,15 +5099,13 @@ export function classMethodsOf(classSym: Symbol): Symbol[] {
 
 // Judged once the module's import cycle is checked, before its interface digest is taken; a module that waits on its cycle leaves them unjudged, so a caller reads the bodies.
 function judgeReachFacts(ctx: CheckerContext, judge: boolean): void {
-	for (const sym of judgedRoutinesOf(ctx)) {
-		sym.symFlags = sym.symFlags.excl(SymbolFlag.ReachJudged).excl(SymbolFlag.StartsTask);
-	}
+	const routines = judgedRoutinesOf(ctx);
+	for (const j of routines) j.sym.symFlags = j.sym.symFlags.excl(SymbolFlag.ReachJudged).excl(SymbolFlag.StartsTask);
 	if (!judge) return;
-	for (const sym of judgedRoutinesOf(ctx)) {
-		if (sym.declNode == null || hasFlag(sym, SymbolFlag.ImportC)) continue;
-		const starts = routineReaches(sym.declNode!, LENDS_TO_TASK);
-		sym.symFlags = sym.symFlags.incl(SymbolFlag.ReachJudged);
-		if (starts) sym.symFlags = sym.symFlags.incl(SymbolFlag.StartsTask);
+	for (const j of routines) {
+		const starts = j.decl != null && routineReaches(j.decl!, LENDS_TO_TASK);
+		j.sym.symFlags = j.sym.symFlags.incl(SymbolFlag.ReachJudged);
+		if (starts) j.sym.symFlags = j.sym.symFlags.incl(SymbolFlag.StartsTask);
 	}
 }
 
@@ -5134,11 +5148,18 @@ function bodyReaches(node: Node | null, r: RoutineReach): boolean {
 	if (node == null) return false;
 	if (r.here(node)) return true;
 	if (node.kind == NodeKind.CallExpr && callReaches(node, r)) return true;
-	if (node.kind == NodeKind.NewExpr) {
-		const ctor = constructedBy(node);
-		if (ctor != null && routineReaches(ctor, r)) return true;
-	}
+	if (node.kind == NodeKind.NewExpr && constructionReaches(node, r)) return true;
 	return anyChild(node, (child: Node): boolean => bodyReaches(child, r));
+}
+
+function constructionReaches(node: Node, r: RoutineReach): boolean {
+	const classSym = (node.data as NewExprData).newCallee.resolvedSym;
+	if (r.judged && classSym != null && hasFlag(classSym, SymbolFlag.ReachJudged)) {
+		recordFactRead(classSym.modulePath);
+		return hasFlag(classSym, r.fact);
+	}
+	const ctor = constructedBy(node);
+	return ctor != null && routineReaches(ctor, r);
 }
 
 const FRAME_COUNT_RULE = "; a frame counts what it holds without atomics, so the threads that share it race on its count";
