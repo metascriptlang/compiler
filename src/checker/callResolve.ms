@@ -7478,7 +7478,7 @@ export function checkMemberExpr(ctx: CheckerContext, node: Node, expectedType: T
 				const receiverType = methType.typeChildren[0];
 				if ((isReadonlyView(objType) || isReadonlyView(resolvedObjType)) && !isReadonlyView(receiverType)
 						&& (fieldOwnerSym == null || fieldOwnerSym.symbolKind != SymbolKind.Actor)) {
-					if (isGetterRoutine(classMethSym)) deferGetterViewRead(node, d.property.substring(4), typeDisplayName(objType));
+					if (isGetterRoutine(classMethSym)) deferGetterViewRead(ctx, node, d.property.substring(4), typeDisplayName(objType));
 					else refuseReadonlyViewCall(ctx, node, d.property, objType, typeNameOf(receiverType));
 				}
 				const eb = createUnifyBindings();
@@ -7578,7 +7578,7 @@ export function checkMemberExpr(ctx: CheckerContext, node: Node, expectedType: T
 			}
 			if (!ext.isStatic && isReadonlyView(objType) && !arrayView
 					&& !(extFnT.typeChildren.length > 0 && (isReadonlyView(extFnT.typeChildren[0]) || extFnT.typeChildren[0].kind == TypeKind.GenericParam))) {
-				if (isGetterRoutine(ext.sym)) deferGetterViewRead(node, d.property.substring(4), typeDisplayName(objType));
+				if (isGetterRoutine(ext.sym)) deferGetterViewRead(ctx, node, d.property.substring(4), typeDisplayName(objType));
 				else refuseReadonlyViewCall(ctx, node, d.property, objType, extReceiverDisplay(ext));
 			}
 			if (!ext.isStatic && extFnT.typeChildren.length > 0) {

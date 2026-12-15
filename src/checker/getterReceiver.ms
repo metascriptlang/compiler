@@ -18,8 +18,8 @@ export function isGetterRoutine(sym: Symbol | null): boolean {
 
 // A getter has no receiver to declare (TS2784), so a read through a Readonly<C> view is
 // legal when its checked body neither writes its receiver nor hands it to a writer.
-export function deferGetterViewRead(at: Node, property: string, viewName: string): void {
-	deferEffectCheck(at, "getterViewRead", (ctx: CheckerContext): void => {
+export function deferGetterViewRead(ctx: CheckerContext, at: Node, property: string, viewName: string): void {
+	deferEffectCheck(ctx, at, "getterViewRead", (ctx: CheckerContext): void => {
 		const getter = at.resolvedSym;
 		if (getter == null) throw new Error(`internal: the read of '${property}' through ${viewName} has no resolved getter`);
 		const c = getterReceiverWrite(ctx.dispatchRegistry, getter);

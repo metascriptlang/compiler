@@ -63,9 +63,8 @@ test "a view of the shared prelude brings what loading that prelude puts in the 
 
 test "a prelude checked from source settles the effect checks its modules queued, so none runs in a later program's check" {
 	resetBuildState();
-	const before = deferredEffectMark();
-	preludeWithoutPack();
-	assert deferredEffectMark() == before, `${deferredEffectMark() - before} deferred effect checks left by the prelude`;
+	const left = deferredEffectMark(preludeWithoutPack());
+	assert left == 0, `${left} deferred effect checks left by the prelude`;
 }
 
 const PACK_ENV = ["HOME", "MSC_GLOBAL_CACHE_DIR", "MSC_NO_GLOBAL_CACHE", "MSC_NO_PRELUDE_PACK"];

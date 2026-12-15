@@ -1,4 +1,5 @@
 import { Symbol } from "../ast/node";
+import { EffectsState, createEffectsState } from "./effectsState";
 
 export interface DispMethodEntry {
 	classSym: Symbol;
@@ -27,6 +28,7 @@ export class DispatchRegistry {
 	seeded: HashSet<DispatchRecords>;
 	boundModules: HashSet<string>;
 	unloadedModules: HashSet<string>;
+	effects: EffectsState;
 }
 
 export function createDispatchRegistry(): DispatchRegistry {
@@ -41,6 +43,7 @@ export function createDispatchRegistry(): DispatchRegistry {
 		seeded: new HashSet<DispatchRecords>(),
 		boundModules: new HashSet<string>(),
 		unloadedModules: new HashSet<string>(),
+		effects: createEffectsState(),
 	};
 }
 

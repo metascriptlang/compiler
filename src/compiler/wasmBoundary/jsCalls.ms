@@ -759,7 +759,7 @@ function reachOf(main: string, others: MapEntry[] = []): (name: string) => boole
 	const ctx: CheckerContext = lookupModuleCtx(entryPath)!;
 	if (ctx.errors.length > 0) throw new Error(ctx.errors.map((e) => e.message).join("; "));
 	const now = declNamed(program, "now");
-	installJsOnly((decl: Node): boolean => decl == now);
+	installJsOnly(ctx.dispatchRegistry, (decl: Node): boolean => decl == now);
 	return (name: string): boolean => runsJs(ctx, declNamed(program, name).resolvedSym!) != null;
 }
 
@@ -778,7 +778,6 @@ test "a function reaches a JS call only through its own call chain" {
 	].join("\n"));
 	assert !reaches("pure") && !reaches("sums");
 	assert reaches("direct") && reaches("chained") && reaches("helper");
-	installJsOnly(null);
 }
 
 test "a function value, a passed routine and an async start count as reaching JS" {
@@ -797,7 +796,6 @@ test "a function value, a passed routine and an async start count as reaching JS
 	].join("\n"));
 	assert reaches("viaVariable") && reaches("passes") && reaches("starts");
 	assert !reaches("plain");
-	installJsOnly(null);
 }
 
 test "an override that runs JS is reached by a call through its base, imported under an alias" {
@@ -809,7 +807,6 @@ test "an override that runs JS is reached by a call through its base, imported u
 		"function plain(x: float64): float64 { return x + 1; }",
 	].join("\n"), [{ entryPath: "src/b.ms", entrySource: "export class Base { run(): float64 { return 1; } }" }]);
 	assert reaches("viaBase") && !reaches("plain");
-	installJsOnly(null);
 }
 
 test "a getter, a constructor, a field initializer and a lifecycle hook that run JS are reached" {
@@ -826,7 +823,6 @@ test "a getter, a constructor, a field initializer and a lifecycle hook that run
 	].join("\n"));
 	assert reaches("reads") && reaches("builds") && reaches("drops");
 	assert !reaches("quiet");
-	installJsOnly(null);
 }
 
 function jmsPlan(domSource: string, reachedNames: string[], wasmNames: string[], bindNamed: boolean = false, reversed: boolean = false, isNamed: (decl: Node) => boolean = (decl: Node): boolean => true): JsCallPlan {

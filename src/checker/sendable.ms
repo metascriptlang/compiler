@@ -9,7 +9,7 @@ import { isScopeBoundary } from "../ast/shape";
 import { exportedFunctionOf, decoratorNamed } from "./decoratorHelpers";
 import { CheckerContext, DispatchRegistry, addError, isGenericFn, isOutsideResolvedStd } from "./context";
 import { isAsyncFunctionNode } from "./freestanding";
-import { Effect, EffectCause, FreshScope, cellOperationReceiver, isImmortalModuleConst, moduleSourceOf, aliasTarget, boundRoutine, callEffect, constructionParent, constructionUnits, deferEffectCheck, unpackDecl, isFreshValue, newEffect, overridersOf, peelView, receiverOf, receiverLentUse, routineEffect, walkEffect, walkWithViews } from "./effects";
+import { Effect, EffectCause, EffectWalk, FreshScope, effectWalk, cellOperationReceiver, isImmortalModuleConst, moduleSourceOf, aliasTarget, boundRoutine, callEffect, constructionParent, constructionUnits, deferEffectCheck, unpackDecl, isFreshValue, newEffect, overridersOf, peelView, receiverOf, receiverLentUse, routineEffect, walkEffect, walkWithViews } from "./effects";
 import { constBindingInitializer } from "./constFold";
 import { MOVED_PREFIX, markConsumedName, symbolConsumeKey } from "./spawnAffinity";
 import { ScopeKind, SymbolFlag, hasFlag, setFlag, lookupSymbol, scopeHolding, isPromiseBuiltin } from "./symbol";
@@ -163,7 +163,7 @@ function replyScope(ctx: CheckerContext): FreshScope {
 	return {
 		moveNames: [],
 		table: null,
-		buildsAlone: (site: Node): boolean => (site.kind == NodeKind.NewExpr ? newEffect(ctx.dispatchRegistry, site, Effect.SideEffect) : callEffect(ctx.dispatchRegistry, site, Effect.SideEffect)) == null,
+		buildsAlone: (site: Node): boolean => (site.kind == NodeKind.NewExpr ? newEffect(effectWalk(ctx), site, Effect.SideEffect) : callEffect(effectWalk(ctx), site, Effect.SideEffect)) == null,
 		movesAlone: (mv: Node): boolean => {
 			if (movesOutOfThis(mv)) followMoveRoot(ctx, mv, mv.location, []);
 			return true;
@@ -235,7 +235,7 @@ function rewordSoleOwnerAsReply(ctx: CheckerContext, name: string, method: strin
 function checkReplyBindingSoleOwner(ctx: CheckerContext, sym: Symbol, result: Node, at: SourceLocation, method: string): void {
 	checkMoveSoleOwner(ctx, sym, [], result, at);
 	rewordSoleOwnerAsReply(ctx, sym.name, method, at);
-	deferEffectCheck(result, "replyWording", (late: CheckerContext): void => rewordSoleOwnerAsReply(late, sym.name, method, at));
+	deferEffectCheck(ctx, result, "replyWording", (late: CheckerContext): void => rewordSoleOwnerAsReply(late, sym.name, method, at));
 }
 
 function firstSharedReplyPart(ctx: CheckerContext, nodes: Node[], result: Node, method: string): Node | null {
@@ -448,7 +448,7 @@ function judgeActorArg(ctx: CheckerContext, call: Node, argNode: Node, pi: numbe
 	}
 	if (sendClass) refuseSentClosures(ctx, argNode, argNode);
 	if (isSendable(t, sent, sendClass)) {
-		if (isPlainRefBorrow || (ctx.awaitedCall === call && lendsAClosure(sent, t))) refuseKeptBorrow(call, argNode, pi);
+		if (isPlainRefBorrow || (ctx.awaitedCall === call && lendsAClosure(sent, t))) refuseKeptBorrow(ctx, call, argNode, pi);
 		return isPlainRefBorrow;
 	}
 	const argLabel = sent.kind == NodeKind.Identifier
@@ -744,10 +744,10 @@ function keptSiteAction(site: Node): string {
 
 // The receiving parameter of an awaited CALL is lent for the call only: the actor neither
 // writes through it nor keeps it, and leaves no code running that still reads it.
-function refuseKeptBorrow(call: Node, argNode: Node, pi: number): void {
+function refuseKeptBorrow(ctx: CheckerContext, call: Node, argNode: Node, pi: number): void {
 	const method = routineParts(call.resolvedSym);
 	if (method == null || method.kind != NodeKind.MethodDecl) return;
-	deferEffectCheck(argNode, "keptBorrow", (ctx: CheckerContext): void => {
+	deferEffectCheck(ctx, argNode, "keptBorrow", (ctx: CheckerContext): void => {
 		const index = (firstArgParam(method, call) + pi) as int32;
 		if (method.paramSyms == null || index >= method.paramSyms!.length) return;
 		const param = method.paramSyms![index];
@@ -762,7 +762,7 @@ function refuseKeptBorrow(call: Node, argNode: Node, pi: number): void {
 			}
 			return;
 		}
-		const use = receiverLentUse(method, index);
+		const use = receiverLentUse(ctx, method, index);
 		if (use == null) return;
 		const at = `${use.site.location.line}:${use.site.location.column}`;
 		addError(ctx, use.writes
@@ -920,7 +920,7 @@ function edgeUnits(ctx: CheckerContext, node: Node): Node[] {
 		const sym = node.resolvedSym;
 		addRoutine(ctx, sym, out);
 		if (sym != null) {
-			for (const o of overridersOf(ctx.dispatchRegistry, sym)) addRoutine(ctx, o.sym, out);
+			for (const o of overridersOf(effectWalk(ctx), sym)) addRoutine(ctx, o.sym, out);
 		}
 	}
 	return out;
@@ -1688,7 +1688,7 @@ function refuseBorrowedAwaitable(ctx: CheckerContext, fn: Node, at: Node): void 
 	const borrowed = views.filter((v: Symbol): boolean => !moved.includes(v) && reachesAwaitable(v.symbolType, []));
 	if (borrowed.length == 0) return;
 	const body = routineParamsAndBody(thunk).body;
-	deferEffectCheck(at, "borrowedAwaitable", (later: CheckerContext): void => {
+	deferEffectCheck(ctx, at, "borrowedAwaitable", (later: CheckerContext): void => {
 		const via: string[] = [];
 		const use = borrowedAwaitableUse(body, borrowed, [], via);
 		if (use == null) return;
@@ -2040,7 +2040,7 @@ function lendTargets(ctx: CheckerContext, call: Node): Symbol[] {
 	const sym = call.resolvedSym ?? peelView((call.data as CallExprData).callee).resolvedSym;
 	if (sym == null) return [];
 	const targets: Symbol[] = [sym!];
-	for (const o of overridersOf(ctx.dispatchRegistry, sym!)) targets.push(o.sym);
+	for (const o of overridersOf(effectWalk(ctx), sym!)) targets.push(o.sym);
 	return targets;
 }
 
@@ -2198,8 +2198,8 @@ export function refuseUnownedCrossing(ctx: CheckerContext, what: string, t: Type
 function refuseViewResult(ctx: CheckerContext, thunk: Node): void {
 	const fn = thunk.nodeType;
 	if (fn != null && fn.kind == TypeKind.Function && holdsView(fn.typeReturn, [])) {
-		deferEffectCheck(thunk, "spawnViewResult", (ctx: CheckerContext): void => {
-			if (resultsShareImmortalConsts(ctx.dispatchRegistry, thunk)) return;
+		deferEffectCheck(ctx, thunk, "spawnViewResult", (ctx: CheckerContext): void => {
+			if (resultsShareImmortalConsts(effectWalk(ctx), thunk)) return;
 			addError(ctx, `spawn thunk returns ${typeDisplayName(fn.typeReturn)}, which reaches a value the parent only lends to the task; a borrowed view never leaves the task as its result — return a copy, or a scalar or string read out of it (PARALOCK E24)`,
 				thunk.location.line, thunk.location.column);
 		});
@@ -2220,24 +2220,24 @@ function refuseViewResult(ctx: CheckerContext, thunk: Node): void {
 	}
 }
 
-function resultsShareImmortalConsts(dispatchRegistry: DispatchRegistry, thunk: Node): boolean {
+function resultsShareImmortalConsts(fx: EffectWalk, thunk: Node): boolean {
 	const body = routineParamsAndBody(thunk).body;
 	if (body == null) return false;
 	const results: Node[] = [];
 	if (body.kind == NodeKind.BlockStmt) collectResults(body, results);
 	else results.push(body);
-	return results.length > 0 && results.every((r: Node): boolean => rootedInImmortalConst(dispatchRegistry, r));
+	return results.length > 0 && results.every((r: Node): boolean => rootedInImmortalConst(fx, r));
 }
 
-export function rootedInImmortalConst(dispatchRegistry: DispatchRegistry, n: Node): boolean {
+export function rootedInImmortalConst(fx: EffectWalk, n: Node): boolean {
 	const p = peelOperand(n);
 	if (p.kind == NodeKind.NullLiteral) return true;
 	if (p.kind == NodeKind.ConditionalExpr) {
 		const c = p.data as ConditionalExprData;
-		return rootedInImmortalConst(dispatchRegistry, c.ternaryConsequent) && rootedInImmortalConst(dispatchRegistry, c.ternaryAlternate);
+		return rootedInImmortalConst(fx, c.ternaryConsequent) && rootedInImmortalConst(fx, c.ternaryAlternate);
 	}
 	const root = p.kind == NodeKind.Identifier ? p : pathRoot(p);
-	return root != null && root.resolvedSym != null && isImmortalModuleConst(dispatchRegistry, root.resolvedSym!);
+	return root != null && root.resolvedSym != null && isImmortalModuleConst(fx, root.resolvedSym!);
 }
 
 function collectResults(node: Node, out: Node[]): void {
@@ -2306,15 +2306,15 @@ function borrowedCapture(ctx: CheckerContext, node: Node): Node | null {
 }
 
 function spawnEffectOf(ctx: CheckerContext, fn: Node, e: Effect, views: Symbol[] = []): EffectCause | null {
-	if (fn.kind != NodeKind.Identifier) return walkWithViews(ctx.dispatchRegistry, fn, e, views);
+	if (fn.kind != NodeKind.Identifier) return walkWithViews(effectWalk(ctx), fn, e, views);
 	const sym = aliasTarget(fn.resolvedSym);
 	if (sym == null) return null;
-	if (sym.symbolKind == SymbolKind.Function) return routineEffect(ctx.dispatchRegistry, sym, e);
+	if (sym.symbolKind == SymbolKind.Function) return routineEffect(effectWalk(ctx), sym, e);
 	const bound = constBindingInitializer(sym);
 	if (bound == null) return null;
 	const declared = peelHidden(bound);
 	const isRoutine = declared.kind == NodeKind.FunctionDecl || declared.kind == NodeKind.ArrowFunction || declared.kind == NodeKind.FunctionExpr;
-	return isRoutine ? walkWithViews(ctx.dispatchRegistry, declared, e, views) : null;
+	return isRoutine ? walkWithViews(effectWalk(ctx), declared, e, views) : null;
 }
 
 function spawnedClosure(fn: Node): Node {
@@ -2328,7 +2328,7 @@ function requireSpawnSafe(ctx: CheckerContext, fn: Node, runs: string, at: Node)
 	const moved: Symbol[] = [];
 	collectBorrowCaptures(ctx, spawnedClosure(peelHidden(fn)), views, moved);
 	const borrowed = views.filter((v: Symbol): boolean => !moved.includes(v));
-	deferEffectCheck(at, "spawnSafe", (ctx: CheckerContext): void => {
+	deferEffectCheck(ctx, at, "spawnSafe", (ctx: CheckerContext): void => {
 		const stored = spawnEffectOf(ctx, peelHidden(fn), Effect.StoresBorrowed, borrowed);
 		if (stored != null) addError(ctx, runs + ", but it " + stored.text + "; " + (stored.advice ?? storedValueName(stored.site) + " is a view the task does not own and a view takes no count, so pass it to a routine whose parameters are Readonly (the borrow form), or store an explicit copy of it (clone or spread) when the container must own its elements"), at.location.line, at.location.column);
 		const c = spawnEffectOf(ctx, peelHidden(fn), Effect.SpawnUnsafe, views);
@@ -2339,67 +2339,67 @@ function requireSpawnSafe(ctx: CheckerContext, fn: Node, runs: string, at: Node)
 
 const MODULE_STATE_RULE = "; module state crosses threads only as a const value, a Locked<T> or an Arc<T>, or an Atomic<T> used through its operations";
 
-export function checkActorStoredClosures(actorName: string, body: Node[]): void {
+export function checkActorStoredClosures(ctx: CheckerContext, actorName: string, body: Node[]): void {
 	for (const raw of body) {
 		const m = raw.kind == NodeKind.DecoratedDecl ? (raw.data as DecoratedDeclData).decoratedNode : raw;
 		if (m == null) continue;
 		if (m.kind == NodeKind.PropertyDecl) {
 			const pd = m.data as PropertyDeclData;
 			if (!pd.propIsStatic && pd.propInitializer != null) {
-				refuseStoredClosureReach(actorName, pd.propName, pd.propInitializer!);
-				refuseModuleInitializer(actorName, pd.propName, pd.propInitializer!);
+				refuseStoredClosureReach(ctx, actorName, pd.propName, pd.propInitializer!);
+				refuseModuleInitializer(ctx, actorName, pd.propName, pd.propInitializer!);
 			}
 		} else if (m.kind == NodeKind.ConstructorDecl) {
-			collectCtorKeptClosures(actorName, (m.data as ConstructorDeclData).ctorBody);
+			collectCtorKeptClosures(ctx, actorName, (m.data as ConstructorDeclData).ctorBody);
 		}
 	}
 }
 
-function collectCtorKeptClosures(actorName: string, node: Node | null): void {
+function collectCtorKeptClosures(ctx: CheckerContext, actorName: string, node: Node | null): void {
 	if (node == null) return;
 	if (node.kind == NodeKind.BinaryExpr) {
 		const d = node.data as BinaryExprData;
 		if (d.operator == "=" && d.left.kind == NodeKind.MemberExpr && isThisIdent((d.left.data as MemberExprData).object)) {
-			refuseStoredClosureReach(actorName, "stored in '" + (d.left.data as MemberExprData).property + "'", d.right);
+			refuseStoredClosureReach(ctx, actorName, "stored in '" + (d.left.data as MemberExprData).property + "'", d.right);
 		}
 	} else if (node.kind == NodeKind.CallExpr || node.kind == NodeKind.NewExpr) {
 		const args = node.kind == NodeKind.NewExpr ? (node.data as NewExprData).newArguments : (node.data as CallExprData).arguments;
-		for (const a of args) refuseStoredClosureReach(actorName, "its constructor hands to the call at " + node.location.line + ":" + node.location.column + ", which may keep it as the actor's job,", a);
+		for (const a of args) refuseStoredClosureReach(ctx, actorName, "its constructor hands to the call at " + node.location.line + ":" + node.location.column + ", which may keep it as the actor's job,", a);
 	}
-	forEachChild(node, (child: Node): void => { collectCtorKeptClosures(actorName, child); });
+	forEachChild(node, (child: Node): void => { collectCtorKeptClosures(ctx, actorName, child); });
 }
 
-function refuseModuleInitializer(actorName: string, field: string, value: Node): void {
-	deferEffectCheck(value, "actorModuleState", (ctx: CheckerContext): void => {
-		const c = moduleSourceOf(ctx.dispatchRegistry, value);
+function refuseModuleInitializer(ctx: CheckerContext, actorName: string, field: string, value: Node): void {
+	deferEffectCheck(ctx, value, "actorModuleState", (ctx: CheckerContext): void => {
+		const c = moduleSourceOf(effectWalk(ctx), value);
 		if (c == null) return;
 		addError(ctx, "actor '" + actorName + "' keeps '" + field + "' on whichever thread takes its message, but its initializer " + c.text + MODULE_STATE_RULE, value.location.line, value.location.column);
 	});
 }
 
-function refuseStoredClosureReach(actorName: string, held: string, value: Node): void {
+function refuseStoredClosureReach(ctx: CheckerContext, actorName: string, held: string, value: Node): void {
 	const v = peelHidden(value);
 	const closure = v.kind == NodeKind.ArrowFunction || v.kind == NodeKind.FunctionExpr ? v
 		: v.kind == NodeKind.Identifier ? boundRoutine(v.resolvedSym) : null;
 	if (closure == null) return;
-	deferEffectCheck(closure, "actorModuleState", (ctx: CheckerContext): void => {
-		const c = walkEffect(ctx.dispatchRegistry, closure, Effect.ActorReach);
+	deferEffectCheck(ctx, closure, "actorModuleState", (ctx: CheckerContext): void => {
+		const c = walkEffect(effectWalk(ctx), closure, Effect.ActorReach);
 		if (c == null) return;
 		addError(ctx, "actor '" + actorName + "' runs the closure " + held + " on whichever thread takes its message, but it " + c.text + (c.advice ?? MODULE_STATE_RULE), closure.location.line, closure.location.column);
 	});
 }
 
-export function checkActorMethodModuleState(actorName: string, raw: Node): void {
+export function checkActorMethodModuleState(ctx: CheckerContext, actorName: string, raw: Node): void {
 	const method = raw.kind == NodeKind.DecoratedDecl ? (raw.data as DecoratedDeclData).decoratedNode : raw;
 	if (method == null || method.kind != NodeKind.MethodDecl) return;
 	const md = method.data as MethodDeclData;
 	if (md.methodIsStatic) return;
-	markKeptParams(method);
-	deferEffectCheck(method, "actorModuleState", (ctx: CheckerContext): void => {
+	markKeptParams(ctx, method);
+	deferEffectCheck(ctx, method, "actorModuleState", (ctx: CheckerContext): void => {
 		const runs = "actor '" + actorName + "' runs '" + md.methodName + "' on whichever thread takes its message, but it ";
-		const stored = walkWithViews(ctx.dispatchRegistry, method, Effect.StoresBorrowed, []);
+		const stored = walkWithViews(effectWalk(ctx), method, Effect.StoresBorrowed, []);
 		if (stored != null) addError(ctx, runs + stored.text + "; " + (stored.advice ?? "a module const is shared by every thread and a read of it takes no count, so store an explicit copy of it (clone or spread)"), method.location.line, method.location.column);
-		const c = walkEffect(ctx.dispatchRegistry, method, Effect.ActorReach);
+		const c = walkEffect(effectWalk(ctx), method, Effect.ActorReach);
 		if (c == null) return;
 		addError(ctx, runs + c.text + (c.advice ?? MODULE_STATE_RULE), method.location.line, method.location.column);
 	});
@@ -2408,17 +2408,17 @@ export function checkActorMethodModuleState(actorName: string, raw: Node): void 
 // A ref parameter the method keeps takes its caller's moved count, as in a send: the CALL proxy
 // lends only what the method leaves alone (V6) and hands over the rest (V3). The decision is the
 // method's own, so it holds for every caller and every cached build.
-function markKeptParams(raw: Node): void {
+function markKeptParams(ctx: CheckerContext, raw: Node): void {
 	const method = raw.kind == NodeKind.DecoratedDecl ? (raw.data as DecoratedDeclData).decoratedNode : raw;
 	if (method == null || method.kind != NodeKind.MethodDecl) return;
 	if ((method.data as MethodDeclData).methodIsStatic) return;
-	deferEffectCheck(method, "keptParams", (ctx: CheckerContext): void => {
+	deferEffectCheck(ctx, method, "keptParams", (ctx: CheckerContext): void => {
 		const params = method.paramSyms;
 		if (params == null) return;
 		for (let i = 1; i < params.length; i += 1) {
 			const t = params[i].symbolType;
 			if (t == null || t.kind != TypeKind.Ref || isAtomicRef(t) || isActorRef(t)) continue;
-			if (receiverLentUse(method, i as int32) != null) setFlag(params[i], SymbolFlag.ActorKeptParam);
+			if (receiverLentUse(ctx, method, i as int32) != null) setFlag(params[i], SymbolFlag.ActorKeptParam);
 		}
 	});
 }
@@ -2448,13 +2448,13 @@ function isLockedSection(ctx: CheckerContext, sym: Symbol | null): boolean {
 }
 
 function lockCallbackEffect(ctx: CheckerContext, fn: Node): EffectCause | null {
-	if (fn.kind == NodeKind.ArrowFunction || fn.kind == NodeKind.FunctionExpr) return walkEffect(ctx.dispatchRegistry, fn, Effect.Suspends);
+	if (fn.kind == NodeKind.ArrowFunction || fn.kind == NodeKind.FunctionExpr) return walkEffect(effectWalk(ctx), fn, Effect.Suspends);
 	const sym = fn.kind == NodeKind.Identifier ? aliasTarget(fn.resolvedSym) : null;
-	if (sym != null && sym.symbolKind == SymbolKind.Function) return routineEffect(ctx.dispatchRegistry, sym, Effect.Suspends);
+	if (sym != null && sym.symbolKind == SymbolKind.Function) return routineEffect(effectWalk(ctx), sym, Effect.Suspends);
 	const bound = sym != null ? constBindingInitializer(sym) : null;
 	if (bound != null) {
 		const declared = peelHidden(bound);
-		if (declared.kind == NodeKind.ArrowFunction || declared.kind == NodeKind.FunctionExpr) return walkEffect(ctx.dispatchRegistry, declared, Effect.Suspends);
+		if (declared.kind == NodeKind.ArrowFunction || declared.kind == NodeKind.FunctionExpr) return walkEffect(effectWalk(ctx), declared, Effect.Suspends);
 	}
 	return { site: fn, text: "is a function value at " + fn.location.line + ":" + fn.location.column };
 }
@@ -2464,7 +2464,7 @@ export function refuseSuspendingLockCallback(ctx: CheckerContext, call: Node): v
 	const args = (call.data as CallExprData).arguments;
 	if (args.length != 2) return;
 	const name = call.resolvedSym!.instantiatedFrom != null ? call.resolvedSym!.instantiatedFrom!.name : call.resolvedSym!.name;
-	deferEffectCheck(call, "lockCallback", (ctx: CheckerContext): void => {
+	deferEffectCheck(ctx, call, "lockCallback", (ctx: CheckerContext): void => {
 		const c = lockCallbackEffect(ctx, peelHidden(args[1]));
 		if (c == null) return;
 		addError(ctx, "the callback of '" + name + "' runs while the Locked cell is held and must not spawn, await or call a function value, but it " + c.text, call.location.line, call.location.column);
@@ -2497,7 +2497,7 @@ export function refuseKeptView(ctx: CheckerContext, call: Node): void {
 	if (call.kind != NodeKind.CallExpr || !isViewCall(call)) return;
 	const args = (call.data as CallExprData).arguments;
 	if (args.length == 0) return;
-	deferEffectCheck(call, "keptView", (ctx: CheckerContext): void => {
+	deferEffectCheck(ctx, call, "keptView", (ctx: CheckerContext): void => {
 		const callback = viewCallbackOf(args[args.length - 1]);
 		if (callback == null || callback.paramSyms == null || callback.paramSyms!.length == 0) return;
 		const param = callback.paramSyms![0];
@@ -2565,8 +2565,8 @@ export function checkNoThrowSource(ctx: CheckerContext, expr: Node, target: Type
 		addError(ctx, subject + " is marked @throws" + refusal, expr.location.line, expr.location.column);
 		return false;
 	}
-	deferEffectCheck(source, "noThrowSource", (late: CheckerContext): void => {
-		const c = sym != null ? routineEffect(late.dispatchRegistry, sym, Effect.Throws) : walkEffect(late.dispatchRegistry, source, Effect.Throws);
+	deferEffectCheck(ctx, source, "noThrowSource", (late: CheckerContext): void => {
+		const c = sym != null ? routineEffect(effectWalk(late), sym, Effect.Throws) : walkEffect(effectWalk(late), source, Effect.Throws);
 		if (c == null) return;
 		addError(late, subject + " " + c.text + refusal, expr.location.line, expr.location.column);
 	});
@@ -2990,9 +2990,9 @@ function requireFreshBinding(init: Node | null, w: OwnerWalk): void {
 }
 
 function requireNoSideEffect(site: Node, w: OwnerWalk): void {
-	deferEffectCheck(site, "noSideEffect", (ctx: CheckerContext): void => {
+	deferEffectCheck(w.ctx, site, "noSideEffect", (ctx: CheckerContext): void => {
 		if (w.reported) return;
-		const c = site.kind == NodeKind.NewExpr ? newEffect(ctx.dispatchRegistry, site, Effect.SideEffect) : callEffect(ctx.dispatchRegistry, site, Effect.SideEffect);
+		const c = site.kind == NodeKind.NewExpr ? newEffect(effectWalk(ctx), site, Effect.SideEffect) : callEffect(effectWalk(ctx), site, Effect.SideEffect);
 		if (c != null) reportNotSoleOwner(w, "a call with side effects may keep an alias of it: " + c.text);
 	});
 }

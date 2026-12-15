@@ -293,6 +293,7 @@ export const DISPATCH_REGISTRY_FIELD_ROLES: { [K in keyof DispatchRegistry]-?: F
 	seeded: refusedUnlessNull("empty: a graph prelude seeds no dispatch records"),
 	boundModules: derivedAs("the graphs dbBindGraph binds to the reading registry"),
 	unloadedModules: derivedAs("the graphs dbBindGraph binds to the reading registry"),
+	effects: encodedAs("row e: the modules whose bodies were judged; the rest is at rest between checks, which the writer asserts (effectsAtRestAfter)"),
 };
 
 export const DISP_METHOD_ENTRY_FIELD_ROLES: { [K in keyof DispMethodEntry]-?: FieldRole } = {
@@ -412,7 +413,7 @@ export function noteGraphCheck(): void {
 	_graphChecks += 1;
 }
 
-export function processFreshness(): string {
+export function processFreshness(registry: DispatchRegistry | null): string {
 	if (_graphChecks > 0) return "this process ran an earlier graph check";
 	if (maybeCacheSize() != 0) return "the Maybe cache is not empty";
 	if (duVariantsSinceReset() != 0) return "the union variant registry holds more than a reset leaves";
@@ -426,7 +427,7 @@ export function processFreshness(): string {
 	if (hooks.owners.length != 0 || hooks.scannedOwners.length != 0 || hooks.typedOwners.length != 0) return "instance hook tables are not empty";
 	const held = heldBeyondRows();
 	if (held.syms.length != 0 || held.slots.length != 0) return "held-beyond tables are not empty";
-	if (effectsCheckedModules().length != 0) return "the effect checker saw a module";
+	if (registry != null && effectsCheckedModules(registry).length != 0) return "the effect checker saw a module";
 	if (registeredModuleCount() != 0) return "module contexts are registered";
 	if (localGenericCount() != 0) return "a local generic is declared";
 	if (forwardTablesPending() != 0) return "forward type tables are not empty";
@@ -934,7 +935,7 @@ function putGlobals(o: UnitOut, u: StdUnitInput): void {
 		o.end();
 	}
 	o.begin("e");
-	o.putTexts(sortedTexts(effectsCheckedModules()));
+	o.putTexts(sortedTexts(effectsCheckedModules(u.graph.dispatchRegistry)));
 	o.end();
 	const ops = opsFrom(0);
 	o.begin("o");

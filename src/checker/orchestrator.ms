@@ -185,10 +185,10 @@ export function checkModuleGraph(graph: ModuleGraph, stdPath: string, backendExt
 	shareGenericInstances(true);
 	defer shareGenericInstances(false);
 	const unitWanted = stdUnitRequested();
-	const unitFresh = unitWanted ? processFreshness() : "";
+	const kept: TransAmDb | null = session != null ? session.db : null;
+	const unitFresh = unitWanted ? processFreshness(kept != null ? kept.dispatchRegistry : null) : "";
 	const unitEngine = unitWanted ? engineMark() : "";
 	noteGraphCheck();
-	const kept: TransAmDb | null = session != null ? session.db : null;
 	const db = kept != null ? kept : createTransAmDb(session != null && session.keep);
 	db.routines = session != null ? session.routines : null;
 	graph.dispatchRegistry = db.dispatchRegistry;

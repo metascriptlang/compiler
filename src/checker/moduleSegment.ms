@@ -951,7 +951,7 @@ function restoreGroup(this s: GraphSegments, group: int32, homes: HomeTable): st
 	}
 	for (let i = 0; i < reads.length; i += 1) {
 		restoreSegment(reads[i], s.db);
-		noteEffectsChecked(paths[i]);
+		noteEffectsChecked(s.db.dispatchRegistry, paths[i]);
 		s.reads.set(paths[i], reads[i]);
 		s.ifaces.set(paths[i], reads[i].records.iface);
 		const objs = opened[i].u.objs;

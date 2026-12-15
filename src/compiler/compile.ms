@@ -2759,10 +2759,10 @@ function placeWasmModules(
 		const ctx = lookupModuleCtx(f.modulePath);
 		return ctx == null || runsJs(ctx!, symOf(f)) != null;
 	};
-	installJsOnly((decl: Node): boolean => jsOnly.has(decl));
+	installJsOnly(graph.dispatchRegistry, (decl: Node): boolean => jsOnly.has(decl));
 	for (const cls of errorClasses) cls.jsRef = classNameOf(cls);
 	const bindings = jsBindings({ functions, errors: [], handles: [], errorClasses }, `./${basename(outStem)}.wasm.mjs`, (f: BoundaryFunction): string => f.member != null || f.initializes == true ? f.exportSymbol : nameOf(f, symOf(f)), { checked: (bundleName: string): boolean => opts.mode != MODE_DANGER && reachableFromForeignJs(bundleName), dev: opts.mode == MODE_DEBUG, jsCalls: jsCalls.calls, jsCallsChecked: opts.mode != MODE_DANGER, reachesJs });
-	installJsOnly(null);
+	installJsOnly(graph.dispatchRegistry, null);
 	return bindings;
 }
 

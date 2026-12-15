@@ -12,7 +12,7 @@ import { forEachChild, anyChild } from "../ast/visitor";
 import { isAssignOp } from "../ast/operators";
 import { isRoutineNode, isScopeBoundary } from "../ast/shape";
 import { moduleCycleOf } from "../module/graph";
-import { receiverOf, returnsView, routineBody, viewCallSources, isViewCall, aliasTarget, boundRoutine, isImmortalModuleConst, moduleSourceOf, moduleStateCause, mayStoreIntoReceiver, runsVisibleBody, calledRoutine, unpackDecl, installResultReach, noteSourceCut, EffectCause, cause, through, LentUse, installLentUse, foreignTakesNothing, calledRoutineType, isExternalRoutine, declaredAtModuleLevel, bodiesChecked, judgeEffectsAs } from "./effects";
+import { receiverOf, returnsView, routineBody, viewCallSources, isViewCall, aliasTarget, boundRoutine, isImmortalModuleConst, moduleSourceOf, moduleStateCause, EffectWalk, effectWalk, mayStoreIntoReceiver, runsVisibleBody, calledRoutine, unpackDecl, installResultReach, noteSourceCut, EffectCause, cause, through, LentUse, installLentUse, foreignTakesNothing, calledRoutineType, isExternalRoutine, declaredAtModuleLevel, bodiesChecked, judgeEffectsAs } from "./effects";
 import { hasGenericParams, valueCopyRepr, isAwaitable, isOwnedRef, ownsNoStorage, typeVisitAdd, viewStructChangesInPlace, isPrimitiveKind, isViewType, isViewStruct, findViewType, nestedViewType, nestedViewShown, ownedAlternativeOf, holdsViewSkippingClear, TypeVisitSet, isReadonlyView, isStructType, typeDisplayName, isLockedRef, isAtomicRef, typeCarriesRef, withoutReadonlyView, withoutNullMember, isSendableFunction } from "./types";
 import { hasFlag, SymbolFlag, RoutineFlag, routineFlagSet } from "./symbol";
 import { CheckerContext, DispatchRegistry, addError, dispatchEntryFor, dispatchOverridesFor } from "./context";
@@ -2234,7 +2234,7 @@ function joinRegionOf(u: BorrowUnit, dest: Symbol, src: Node): void {
 
 function markModuleSource(u: BorrowUnit, dests: Symbol[], src: Node | null): void {
 	if (!u.tracksReach) return;
-	const c = moduleSourceOf(u.ctx.dispatchRegistry, src);
+	const c = moduleSourceOf(effectWalk(u.ctx), src);
 	if (c == null) return;
 	for (const d of dests) {
 		const id = variableId(u.p, d);
@@ -2247,14 +2247,14 @@ function moduleSourceIn(u: BorrowUnit, id: int32, upTo: int32 = MAX_TIME, site: 
 	if (site == null) return null;
 	const root = ufRoot(u.p, id);
 	for (let i = 0; i < u.p.vars.length; i += 1) {
-		const held = ufRoot(u.p, i) == root ? moduleStateCause(u.ctx.dispatchRegistry, u.p.vars[i].sym, site) : null;
+		const held = ufRoot(u.p, i) == root ? moduleStateCause(effectWalk(u.ctx), u.p.vars[i].sym, site) : null;
 		if (held != null) return held;
 	}
 	return null;
 }
 
 function moduleSourceOfValue(u: BorrowUnit, value: Node): EffectCause | null {
-	const direct = moduleSourceOf(u.ctx.dispatchRegistry, value);
+	const direct = moduleSourceOf(effectWalk(u.ctx), value);
 	if (direct != null || !carriesPointer(value.nodeType)) return direct;
 	const roots: Symbol[] = [];
 	rootsOf(value, roots);
@@ -2707,13 +2707,13 @@ let reachContext: CheckerContext | null = null;
 
 export function prepareResultReach(ctx: CheckerContext): void {
 	reachContext = ctx;
-	installResultReach(resultReachOf);
-	installLentUse(receiverLentUse);
+	installResultReach(ctx, resultReachOf);
+	installLentUse(ctx, receiverLentUse);
 }
 
 function reachedCause(ctx: CheckerContext, decl: Node, input: int32): EffectCause | null {
 	const found = reachOf(ctx, decl).find((e: ReachInput): boolean => e.input == input);
-	if (found == null && !reachDone.has(decl)) noteSourceCut();
+	if (found == null && !reachDone.has(decl)) noteSourceCut(ctx);
 	return found != null ? found.cause : null;
 }
 
@@ -3738,7 +3738,7 @@ function openCallLend(u: BorrowUnit, site: Node): void {
 
 function refuseModuleCallLend(u: BorrowUnit, site: Node, sym: Symbol, task: Node): void {
 	if (isMessageSend(task)) return;
-	const held = moduleStateCause(u.ctx.dispatchRegistry, sym, site);
+	const held = moduleStateCause(effectWalk(u.ctx), sym, site);
 	if (held == null) return;
 	addError(u.ctx, `'${sym.name}' is lent to the spawn at ${task.location.line}:${task.location.column}, which the call of '${calleeName(site)}' at ${site.location.line}:${site.location.column} starts, but it ${held.text}${MODULE_LEND_RULE}`, site.location.line, site.location.column);
 }
@@ -3827,7 +3827,7 @@ function checkLends(u: BorrowUnit, unitEnd: string): void {
 			const spawnAt = `${actor ? "actor call of '" + calleeName(task) + "'" : "spawn"} at ${task.location.line}:${task.location.column}${via}`;
 			const reader = actor ? "the actor" : "the task";
 			const id = variableId(u.p, r);
-			const held = actor ? null : moduleStateCause(u.ctx.dispatchRegistry, r, l.site);
+			const held = actor ? null : moduleStateCause(effectWalk(u.ctx), r, l.site);
 			if (held != null && l.callee != "") {
 				addError(u.ctx, `'${r.name}' is lent to the ${spawnAt}, but it ${held.text}${MODULE_LEND_RULE}`, l.site.location.line, l.site.location.column);
 				break;
@@ -4491,12 +4491,12 @@ function checkClosureViewReturns(ctx: CheckerContext, routine: Node, body: Node 
 function refuseViewReturns(ctx: CheckerContext, arms: Node[], routine: Node, name: string, result: Type): void {
 	let view: Node | null = null;
 	for (const arm of arms) {
-		if (!isNullArm(arm) && viewReturnFault(ctx.dispatchRegistry, arm, routine, false) == "") { view = arm; break; }
+		if (!isNullArm(arm) && viewReturnFault(effectWalk(ctx), arm, routine, false) == "") { view = arm; break; }
 	}
 	const shown = typeDisplayName(result);
 	const owning = owningResult(result);
 	for (const arm of arms) {
-		const why = viewReturnFault(ctx.dispatchRegistry, arm, routine, false);
+		const why = viewReturnFault(effectWalk(ctx), arm, routine, false);
 		if (why == "") continue;
 		const at = `${arm.location.line}:${arm.location.column}`;
 		if (view == null) {
@@ -4514,37 +4514,37 @@ function owningResult(t: Type): string {
 	return parts.join(" | ");
 }
 
-function viewReturnFault(dispatchRegistry: DispatchRegistry, node: Node, routine: Node, stepped: boolean): string {
+function viewReturnFault(fx: EffectWalk, node: Node, routine: Node, stepped: boolean): string {
 	match (node.kind) {
 		NodeKind.NullLiteral => { return ""; },
 		NodeKind.ConditionalExpr => {
 			const d = node.data as ConditionalExprData;
-			const a = viewReturnFault(dispatchRegistry, d.ternaryConsequent, routine, stepped);
-			return a != "" ? a : viewReturnFault(dispatchRegistry, d.ternaryAlternate, routine, stepped);
+			const a = viewReturnFault(fx, d.ternaryConsequent, routine, stepped);
+			return a != "" ? a : viewReturnFault(fx, d.ternaryAlternate, routine, stepped);
 		},
 		NodeKind.BinaryExpr => {
 			const d = node.data as BinaryExprData;
 			if (d.operator != "??") return "cannot borrow from this expression, it is not a path expression";
-			const a = viewReturnFault(dispatchRegistry, d.left, routine, stepped);
-			return a != "" ? a : viewReturnFault(dispatchRegistry, d.right, routine, stepped);
+			const a = viewReturnFault(fx, d.left, routine, stepped);
+			return a != "" ? a : viewReturnFault(fx, d.right, routine, stepped);
 		},
-		NodeKind.MemberExpr => { return viewReturnFault(dispatchRegistry, (node.data as MemberExprData).object, routine, true); },
-		NodeKind.ArrayAccess => { return viewReturnFault(dispatchRegistry, (node.data as ArrayAccessData).array, routine, true); },
-		NodeKind.HiddenDeref | NodeKind.HiddenAddr => { return viewReturnFault(dispatchRegistry, (node.data as { expr: Node }).expr, routine, stepped); },
-		NodeKind.HiddenStdConv | NodeKind.HiddenSubConv => { return viewReturnFault(dispatchRegistry, (node.data as HiddenStdConvData).convExpr, routine, stepped); },
-		NodeKind.TypeAssertion => { return viewReturnFault(dispatchRegistry, (node.data as TypeAssertionData).asExpr, routine, stepped); },
+		NodeKind.MemberExpr => { return viewReturnFault(fx, (node.data as MemberExprData).object, routine, true); },
+		NodeKind.ArrayAccess => { return viewReturnFault(fx, (node.data as ArrayAccessData).array, routine, true); },
+		NodeKind.HiddenDeref | NodeKind.HiddenAddr => { return viewReturnFault(fx, (node.data as { expr: Node }).expr, routine, stepped); },
+		NodeKind.HiddenStdConv | NodeKind.HiddenSubConv => { return viewReturnFault(fx, (node.data as HiddenStdConvData).convExpr, routine, stepped); },
+		NodeKind.TypeAssertion => { return viewReturnFault(fx, (node.data as TypeAssertionData).asExpr, routine, stepped); },
 		NodeKind.CallExpr => {
 			if (!isViewCall(node)) return "cannot borrow from this expression, it is not a path expression";
 			const sources: Node[] = [];
 			viewCallSources(node, sources);
 			for (const a of sources) {
 				if (!carriesBorrow(a)) continue;
-				const why = viewReturnFault(dispatchRegistry, a, routine, true);
+				const why = viewReturnFault(fx, a, routine, true);
 				if (why != "") return why;
 			}
 			return "";
 		},
-		NodeKind.Identifier => { return viewRootFault(dispatchRegistry, node, routine, stepped); },
+		NodeKind.Identifier => { return viewRootFault(fx, node, routine, stepped); },
 		_ => { return "cannot borrow from this expression, it is not a path expression"; },
 	};
 }
@@ -4553,7 +4553,7 @@ function carriesBorrow(arg: Node): boolean {
 	return arg.nodeType == null || typeCarriesRef(arg.nodeType);
 }
 
-function viewRootFault(dispatchRegistry: DispatchRegistry, id: Node, routine: Node, stepped: boolean): string {
+function viewRootFault(fx: EffectWalk, id: Node, routine: Node, stepped: boolean): string {
 	const sym = id.resolvedSym;
 	if (sym == null) return signatureParamFault(routine, (id.data as IdentifierData).name) ?? "cannot borrow from this expression, it is not a path expression";
 	if (sym.symbolKind == SymbolKind.Parameter) {
@@ -4562,15 +4562,15 @@ function viewRootFault(dispatchRegistry: DispatchRegistry, id: Node, routine: No
 	}
 	if (hasFlag(sym, SymbolFlag.Global) && !hasFlag(sym, SymbolFlag.StaticLocal)) {
 		if (hasFlag(sym, SymbolFlag.Mutable) || sym.symbolKind != SymbolKind.Variable || !isReadonlyView(sym.symbolType)) return `'${sym.name}' is not a Readonly module constant`;
-		if (stepped && !isImmortalModuleConst(dispatchRegistry, sym)) return `a path below the module constant '${sym.name}' can be released while borrowed`;
+		if (stepped && !isImmortalModuleConst(fx, sym)) return `a path below the module constant '${sym.name}' can be released while borrowed`;
 		return "";
 	}
 	const bound = constRefAlias(sym);
-	if (bound != null && viewReturnFault(dispatchRegistry, bound, routine, stepped) == "") return "";
+	if (bound != null && viewReturnFault(fx, bound, routine, stepped) == "") return "";
 	if (hasFlag(sym, SymbolFlag.ForVar) && !hasFlag(sym, SymbolFlag.Mutable) && sym.symbolType != null && holdsReference(sym)) {
 		const iterated: Node[] = [];
 		collectForOfIterable(routine, sym, iterated);
-		if (iterated.length == 1 && viewReturnFault(dispatchRegistry, iterated[0], routine, true) == "") return "";
+		if (iterated.length == 1 && viewReturnFault(fx, iterated[0], routine, true) == "") return "";
 	}
 	return `'${sym.name}' escapes its stack frame`;
 }
@@ -5167,7 +5167,7 @@ const FRAME_COUNT_RULE = "; a frame counts what it holds without atomics, so the
 function sharedByEveryThread(ctx: CheckerContext, sym: Symbol): boolean {
 	const target = aliasTarget(sym) ?? sym;
 	if (target.symbolKind == SymbolKind.Function) return declaredAtModuleLevel(target);
-	return isImmortalModuleConst(ctx.dispatchRegistry, target) || declaredAtModuleLevel(target);
+	return isImmortalModuleConst(effectWalk(ctx), target) || declaredAtModuleLevel(target);
 }
 
 function taskCaptures(ctx: CheckerContext, node: Node | null, inner: Symbol[], out: Symbol[]): void {
@@ -5208,7 +5208,7 @@ function forwardsOwnParam(arg: Node, named: Node | null): boolean {
 function sharedArgument(ctx: CheckerContext, arg: Node): boolean {
 	const p = peelConv(arg);
 	if (p != null && p.kind == NodeKind.Identifier && p.resolvedSym != null && sharedByEveryThread(ctx, p.resolvedSym!)) return true;
-	return rootedInImmortalConst(ctx.dispatchRegistry, arg);
+	return rootedInImmortalConst(effectWalk(ctx), arg);
 }
 
 function refuseFramedCallLend(ctx: CheckerContext, call: Node, named: Node | null): void {
@@ -5267,7 +5267,7 @@ function refuseFramedTaskLendsOnceCycleChecked(ctx: CheckerContext, program: Nod
 	lendsAwaitingCycle = lendsAwaitingCycle.filter((w: LendsAwaitingCycle): boolean => w.ctx.modulePath != ctx.modulePath);
 	lendsAwaitingCycle.push({ ctx, program });
 	judgeReachFacts(ctx, false);
-	for (const path of cycle) { if (!bodiesChecked(path)) return; }
+	for (const path of cycle) { if (!bodiesChecked(ctx, path)) return; }
 	judgeReachFacts(ctx, true);
 	const ready = lendsAwaitingCycle.filter((w: LendsAwaitingCycle): boolean => cycle.has(w.ctx.modulePath));
 	lendsAwaitingCycle = lendsAwaitingCycle.filter((w: LendsAwaitingCycle): boolean => !cycle.has(w.ctx.modulePath));

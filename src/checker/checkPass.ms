@@ -2040,7 +2040,7 @@ function checkActorDecl(ctx: CheckerContext, node: Node): void {
 				addError(ctx, `actor methods cannot be generators — '${md.methodName}' uses yield which is incompatible with message passing`,
 					m.location.line, m.location.column);
 			}
-			if (md.methodName == "onTerminate") checkActorHookEffects(m, md.methodName, d.actorName);
+			if (md.methodName == "onTerminate") checkActorHookEffects(ctx, m, md.methodName, d.actorName);
 			// Lifecycle hooks: validate signatures
 			if (md.methodName == "onTerminate") {
 				if (md.methodParams.length != 2) {
@@ -2096,9 +2096,9 @@ function checkActorDecl(ctx: CheckerContext, node: Node): void {
 		checkActorStaticField(ctx, member);
 		checkActorNonisolatedField(ctx, sym, member);
 		if (!hasGenerics) checkActorReplies(ctx, member);
-		checkActorMethodModuleState(d.actorName, member);
+		checkActorMethodModuleState(ctx, d.actorName, member);
 	}
-	checkActorStoredClosures(d.actorName, d.actorBody);
+	checkActorStoredClosures(ctx, d.actorName, d.actorBody);
 	if (hasGenerics) {
 		ctx.inGenericContext -= 1;
 		closeScope(ctx.table);
@@ -3968,7 +3968,7 @@ export function runThreePasses(ctx: CheckerContext, program: Node): void {
 }
 
 function checkPreludeModule(ctx: CheckerContext, program: Node): void {
-	const ownChecks = deferredEffectMark();
+	const ownChecks = deferredEffectMark(ctx);
 	runThreePasses(ctx, program);
 	settleDeferredChecksSince(ctx, ownChecks);
 }
