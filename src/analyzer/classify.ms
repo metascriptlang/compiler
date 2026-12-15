@@ -57,7 +57,7 @@ export function raiserCountedBlockEligible(t: Type | null): boolean {
 	let body = t;
 	while (true) {
 		if (packedHasUserHook(body) || body.kind == TypeKind.GenericInstance && body.typeExtra != null && packedHasUserHook(body.typeExtra)) return false;
-		if ((body.kind != TypeKind.Alias && body.kind != TypeKind.GenericInstance) || body.typeReturn == null) break;
+		if ((body.kind != TypeKind.Alias && body.kind != TypeKind.Distinct && body.kind != TypeKind.GenericInstance) || body.typeReturn == null) break;
 		body = body.typeReturn;
 	}
 	if (body.kind != TypeKind.Struct || !isStructType(body) || isMaybeType(body) || isAwaitable(body)) return false;

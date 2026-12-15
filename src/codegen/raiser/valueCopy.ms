@@ -9,7 +9,7 @@ import { peelTransparentInstance, classParentOf, distinctBody, enumMemberValue, 
 import { RaiserOpcode, RaiserInstruction, RaiserRegClass, raiserABC, raiserAx, MAX_SLOT, arrayClassSlot, ElemWidth, slotPlace, MAX_PLACE_OFFSET, immField, RaiserSlotShape, TYPED_SLOTS } from "../../raiser/bytecode";
 import { MemKind, VmPlacement, NOT_MAYBE } from "../../raiser/layout";
 import { VmLayouts, memKindOf, vmLayoutOf, vmStructPlacement, structPlacementFits, isScalarClass } from "./layout";
-import { raiserPackedEligible, raiserCountedBlockEligible, raiserStructSlotUnion, raiserStructArm, packedHasUserHook } from "../../analyzer/classify";
+import { raiserPackedEligible, raiserCountedBlockEligible, raiserStructSlotUnion, raiserStructArm } from "../../analyzer/classify";
 import { RaiserValue, RaiserValueKind, createClassType, setClassPlacement, CLOSURE_LAYOUT, raiserInt, raiserConstString, raiserFloat, raiserBool, raiserNil, RAISER_NO_CLASS, ARITY_ADAPTER_LAYOUT } from "../../raiser/value";
 import { isMetaWireSym } from "../../compiler/meta/nodeSym";
 import { createNameSet } from "../../transform/context";
@@ -598,14 +598,7 @@ export function isUnionCell(t: Type): boolean {
 // and its parts are read and written at that address plus the part's byte offset. The answer comes from the type alone,
 // so a caller and a callee in any chunk agree on it.
 export function addressedStructOf(s: RaiserCompState, t: Type | null): Type | null {
-	return scalarAddressedOf(s, t) ?? countedAddressedOf(s, t);
-}
-
-// A distinct of such a struct is laid as its base, as scalarTreeOf takes it, so a delegate and its base agree on the register class.
-function countedAddressedOf(s: RaiserCompState, t: Type | null): Type | null {
-	let bare = skipModifier(t);
-	while (bare != null && (bare.kind == TypeKind.Distinct || bare.kind == TypeKind.Alias || bare.kind == TypeKind.GenericInstance) && bare.typeReturn != null && !packedHasUserHook(bare)) bare = bare.typeReturn;
-	return bare == null ? null : countedStructOf(s, bare);
+	return scalarAddressedOf(s, t) ?? countedStructOf(s, t);
 }
 
 function scalarAddressedOf(s: RaiserCompState, t: Type | null): Type | null {
