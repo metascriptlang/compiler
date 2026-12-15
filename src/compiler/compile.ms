@@ -9076,7 +9076,7 @@ export function compileRaiserChunks(filePath: string, opts: CliOptions, session:
 	}
 }
 
-export function compileRaiser(filePath: string, opts: CliOptions, session: BuildSession | null = null, exportRoutines: boolean = false, buildNative: boolean = false, loaded: string[] | null = null): RaiserModule {
+export function compileRaiser(filePath: string, opts: CliOptions, session: BuildSession | null = null, exportRoutines: boolean = false, buildNative: boolean = false, loaded: string[] | null = null, savedArtifact: uint8[][] | null = null): RaiserModule {
 	const units = lowerRaiserUnits(filePath, opts, session, exportRoutines, loaded);
 	const graph = units.graph;
 	const modules = units.modules;
@@ -9100,7 +9100,7 @@ export function compileRaiser(filePath: string, opts: CliOptions, session: Build
 			demands = linked.nativeDemands;
 			queued = linked.diagnostics;
 			for (const e of takeRaiserCompileErrors()) queued.push(e);
-			if (opts.viaArtifact && !queued.some((e: CheckerError): boolean => e.fatal)) raiserMod = throughArtifact(built.set, opts);
+			if (opts.viaArtifact && !queued.some((e: CheckerError): boolean => e.fatal)) raiserMod = throughArtifact(built.set, opts, demands.length == 0 ? savedArtifact : null);
 		} else {
 			raiserMod = generateRaiserProject(modules, graph.dispatchRegistry, plan, exported, exportRoutines);
 			collectNativeDemands(false);
@@ -9126,9 +9126,10 @@ export function compileRaiser(filePath: string, opts: CliOptions, session: Build
 }
 
 // --via-artifact: the module the run gets is the one the saved bytes load back as.
-function throughArtifact(set: RaiserChunkSet, opts: CliOptions): RaiserModule {
+function throughArtifact(set: RaiserChunkSet, opts: CliOptions, savedArtifact: uint8[][] | null): RaiserModule {
 	const os = definedValue(opts.defines, "os");
 	const bytes = encodeRaiserArtifact(set, RAISER_RUNTIME_FINGERPRINT, os, defineIdentity(opts.defines));
+	if (savedArtifact != null) savedArtifact.push(bytes);
 	const dump = env.get("MSC_RAISER_ARTIFACT_DUMP");
 	if (dump != "") {
 		const written = writeFileBytes(dump, bytes);

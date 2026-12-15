@@ -4,6 +4,9 @@ import { CliOptions, Target, newCliOptions, seedOptionDefines } from "../options
 import { setParserDefines } from "../../parser/context";
 import { ModuleError } from "../../module/graph";
 import { RaiserModule } from "../../raiser/module";
+import { loadRaiserArtifact } from "../../raiser/artifact";
+import { RAISER_RUNTIME_FINGERPRINT } from "../../raiser/fingerprint";
+import { definedValue, defineIdentity } from "../defines";
 import { RaiserContext } from "../../raiser/context";
 import { RaiserValueKind } from "../../raiser/value";
 import { RaiserHostValue, field, length, at, text, boxString, unboxString, unboxFloat } from "../../raiser/marshal";
@@ -12,9 +15,9 @@ import { storeHostIn, HostCapability } from "../../raiser/hostRegistry";
 import { ensureHostTableLoaded } from "../meta/hostTable";
 import { MODE_RELEASE, MODE_DANGER } from "../options";
 import { resolve, join, dirname, basename, isAbsolute } from "std/fs/path";
-import { exists, readFile, readDir, realpath } from "std/fs";
+import { exists, readFile, readFileBytes, readDir, realpath, rename, writeFileBytes } from "std/fs";
 import { compileGlob, globMatch, globReachesInto, Glob } from "std/fs/glob";
-import { execPath, env, platform } from "std/process";
+import { execPath, env, pid, platform } from "std/process";
 import { raiseFromHost } from "../../raiser/hostRegistry";
 import { parseJson, jsonStringify, jsonValueOf, jsonValueToStruct } from "std/serialize/json";
 import { hashFile, compilerStamp } from "../cache";
@@ -138,7 +141,16 @@ interface GlobListing {
 	listing: string;
 }
 
-const CONFIGURE_FORMAT = "cfg16";
+const CONFIGURE_FORMAT = "cfg17";
+
+interface SavedConfigurer {
+	format: string;
+	compiler: string;
+	defines: string;
+	sources: string[];
+	hashes: string[];
+	artifact: string;
+}
 
 export interface GraphOption {
 	name: string;
@@ -553,8 +565,49 @@ function configureOptions(opts: CliOptions): CliOptions {
 	raiser.targetExplicit = true;
 	raiser.projectRoot = opts.projectRoot;
 	raiser.resolve = opts.resolve;
+	raiser.viaChunks = true;
+	raiser.viaArtifact = true;
 	seedOptionDefines(raiser);
 	return raiser;
+}
+
+function configurerFiles(buildFile: string): { record: string; artifact: string } {
+	const dir = join(dirname(buildFile), "out/.configure");
+	return { record: join(dir, "configurer.json"), artifact: join(dir, "configurer.bin") };
+}
+
+function savedConfigurer(buildFile: string, raiser: CliOptions, loaded: string[]): RaiserModule | null {
+	const files = configurerFiles(buildFile);
+	if (!exists(files.record) || !exists(files.artifact)) return null;
+	const parsed = parseJson(try readFile(files.record) catch "");
+	if (!parsed.ok) return null;
+	const s: SavedConfigurer = jsonValueToStruct(parsed.value, null as SavedConfigurer | null);
+	if (s.format != CONFIGURE_FORMAT || s.compiler != compilerStamp() || s.defines != defineIdentity(raiser.defines)) return null;
+	if (s.sources.length != s.hashes.length || hashFile(files.artifact) != s.artifact) return null;
+	for (let i = 0; i < s.sources.length; i += 1) {
+		if (hashFile(s.sources[i]) != s.hashes[i]) return null;
+	}
+	const bytes = readFileBytes(files.artifact);
+	if (!bytes.ok) return null;
+	const artifact: uint8[] = [];
+	for (let i = 0; i < bytes.value.length; i += 1) artifact.push(bytes.value[i]);
+	const module = loadRaiserArtifact(artifact, RAISER_RUNTIME_FINGERPRINT, definedValue(raiser.defines, "os"));
+	if (!module.ok) return null;
+	for (const source of s.sources) loaded.push(source);
+	return module.value;
+}
+
+function saveConfigurer(buildFile: string, raiser: CliOptions, loaded: string[], bytes: uint8[]): void {
+	const files = configurerFiles(buildFile);
+	ensureDir(dirname(files.artifact));
+	const staged = `${files.artifact}.${pid}`;
+	if (!writeFileBytes(staged, bytes).ok) return;
+	if (!rename(staged, files.artifact).ok) return;
+	const s: SavedConfigurer = {
+		format: CONFIGURE_FORMAT, compiler: compilerStamp(), defines: defineIdentity(raiser.defines),
+		sources: loaded, hashes: loaded.map((p: string): string => hashFile(p)), artifact: hashFile(files.artifact),
+	};
+	atomicWriteFile(files.record, jsonStringify(s));
 }
 
 export function configure(buildFile: string, opts: CliOptions, loaded: string[] = []): Result<BuildGraph, ConfigureProblem[]> {
@@ -576,11 +629,15 @@ export function configure(buildFile: string, opts: CliOptions, loaded: string[] 
 		problems.push({ file: file == "" ? buildFile : file, line: e.line, message: e.message });
 	});
 	setRecoverableBuild(true);
-	let compiled: RaiserModule | null = null;
-	try {
-		compiled = compileRaiser(buildFile, raiser, null, true, false, loaded);
-	} catch (e) {
-		if (e.message != BUILD_STOPPED) problems.push({ file: buildFile, line: 0, message: `internal: ${e.message}` });
+	let compiled = savedConfigurer(buildFile, raiser, loaded);
+	if (compiled == null) {
+		const artifact: uint8[][] = [];
+		try {
+			compiled = compileRaiser(buildFile, raiser, null, true, false, loaded, artifact);
+		} catch (e) {
+			if (e.message != BUILD_STOPPED) problems.push({ file: buildFile, line: 0, message: `internal: ${e.message}` });
+		}
+		if (compiled != null && artifact.length == 1) saveConfigurer(buildFile, raiser, loaded, artifact[0]);
 	}
 	setRecoverableBuild(false);
 	setDiagnosticHook(null);
@@ -633,12 +690,12 @@ function configureKey(opts: CliOptions): string {
 	return key;
 }
 
-function cacheFile(buildFile: string): string {
-	return join(dirname(buildFile), "out/.configure.json");
+function cacheFile(buildFile: string, key: string): string {
+	return join(dirname(buildFile), `out/.configure/${hashContent(key).slice(0, 16)}.json`);
 }
 
 function cachedGraph(buildFile: string, key: string): BuildGraph | null {
-	const file = cacheFile(buildFile);
+	const file = cacheFile(buildFile, key);
 	if (!exists(file)) return null;
 	const parsed = parseJson(try readFile(file) catch "");
 	if (!parsed.ok) return null;
@@ -660,8 +717,8 @@ function saveGraph(g: BuildGraph, key: string, loaded: string[]): void {
 		format: CONFIGURE_FORMAT, key, sources: loaded, hashes: loaded.map((p: string): string => hashFile(p)), globs: globsListed, exe: exeRead ? execPath : "",
 		nodes: g.nodes, exportNames: g.exportNames, exportIds: g.exportIds, defaultId: g.defaultId, options: g.options, systemLibraries: g.systemLibraries,
 	};
-	ensureDir(dirname(cacheFile(g.buildFile)));
-	atomicWriteFile(cacheFile(g.buildFile), jsonStringify(c));
+	ensureDir(dirname(cacheFile(g.buildFile, key)));
+	atomicWriteFile(cacheFile(g.buildFile, key), jsonStringify(c));
 }
 
 // The graph of the last configure when nothing it loaded, the compiler or the options changed;
