@@ -3234,7 +3234,7 @@ function releaseClosureArgs(s: RaiserCompState, c: ClosureArgs): void {
 	if (c.route >= 0) emitInst(s, raiserABC(RaiserOpcode.FinallyEnd, c.route, 0, 0));
 }
 
-function emitIntConst(s: RaiserCompState, value: int64): int32 {
+export function emitIntConst(s: RaiserCompState, value: int64): int32 {
 	const reg = allocWord(s);
 	emitLoadConst(s, reg, raiserInt(value));
 	return reg;

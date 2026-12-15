@@ -10,7 +10,7 @@ import { makeCall, makeTypedIdentResolved } from "../../transform/util";
 import { raiserFlatCellUnion, raiserBareUnion, raiserStructSlotUnion, raiserPackedEligible } from "../../analyzer/classify";
 import { isUnionSlotLocation } from "../../analyzer/alias";
 import { userHookOf, maybePayloadRunsCopyHook, sinkRunsUserOnMove } from "../../transform/lowering/destructorLifting";
-import { blockElementAccess, refuseUnboundIdentifier, storedFramePlace, copyPackedExpr, movePackedExpr, compileExpr, compileIndex, isAddressIdentifier, isAddressValue, storeStructAt, pointerDerefOf, compileAddressOperand, inlineFieldOffset, compileInlineAddress, compileFieldOwner, storeInlineField, releaseSunkCell, sunkCellRegister, addressedMemberOf, storeInlinePart, isCountedInline, storeInlineCounted, countedStoreMode, zeroInlineCountedField, destroyInlineCounted, holdInlineCounted, inlineCountedToCell, storeCountedAt, zeroCountedAt, holdCountedAt, addressCountedToCell } from "./expressions";
+import { blockElementAccess, refuseUnboundIdentifier, storedFramePlace, copyPackedExpr, movePackedExpr, compileExpr, compileIndex, isAddressIdentifier, isAddressValue, storeStructAt, pointerDerefOf, compileAddressOperand, inlineFieldOffset, compileInlineAddress, compileFieldOwner, storeInlineField, releaseSunkCell, sunkCellRegister, emitIntConst, addressedMemberOf, storeInlinePart, isCountedInline, storeInlineCounted, countedStoreMode, zeroInlineCountedField, destroyInlineCounted, holdInlineCounted, inlineCountedToCell, storeCountedAt, zeroCountedAt, holdCountedAt, addressCountedToCell } from "./expressions";
 import { allocPackedValue, emitPackedCopy, isCountedBlock, emitReleaseCounted, emitPackedToAddress, emitAddressToPacked, emitPackedToLegacy } from "./packedValues";
 import { allocFor, fieldInst, aggregateAssignPlan, isUnionCell, emitValueCopy, emitZeroValue, nullIsZeroValue, emitCellSwap, isInPlaceCell, isNilBranch, emitZeroNilElements, addressedStructOf, slotUncountedOf, slotCyclicOf, isInlineSlot, regClassOf, countedStructOf } from "./valueCopy";
 import {
@@ -470,15 +470,31 @@ function freeMovedTempCell(s: RaiserCompState, source: Node): void {
 
 function freeInPlaceFieldCells(s: RaiserCompState, cell: int32, type: Type | null): void {
 	const t = skipModifier(type);
-	if (t == null || !isStructType(t)) return;
-	for (let i = 0; i < t.typeNames.length; i += 1) {
-		const fieldType = skipModifier(t.typeChildren[i]);
-		if (fieldType == null || !isInPlaceCell(s, fieldType)) continue;
-		const held = allocFor(s, fieldType);
-		emitInst(s, fieldInst(s, t, t.typeNames[i], RaiserOpcode.LoadField, RaiserOpcode.LoadSlot, held, cell, addConst(s, raiserConstString(t.typeNames[i]))));
-		freeInPlaceFieldCells(s, held, fieldType);
+	if (t == null) return;
+	if (isStructType(t)) {
+		for (let i = 0; i < t.typeNames.length; i += 1) {
+			const fieldType = skipModifier(t.typeChildren[i]);
+			if (fieldType == null || !isValueCellType(s, fieldType)) continue;
+			const held = allocFor(s, fieldType);
+			emitInst(s, fieldInst(s, t, t.typeNames[i], RaiserOpcode.LoadField, RaiserOpcode.LoadSlot, held, cell, addConst(s, raiserConstString(t.typeNames[i]))));
+			freeInPlaceFieldCells(s, held, fieldType);
+			emitInst(s, raiserABC(RaiserOpcode.WasMoved, held, 1, 0));
+		}
+		return;
+	}
+	const count = t.kind == TypeKind.Tuple ? t.typeChildren.length : t.kind == TypeKind.SizedArray ? t.typeValue : 0;
+	for (let i = 0; i < count; i += 1) {
+		const elementType = skipModifier(t.kind == TypeKind.Tuple ? t.typeChildren[i] : t.typeReturn);
+		if (elementType == null || !isValueCellType(s, elementType)) continue;
+		const held = allocFor(s, elementType);
+		emitInst(s, raiserABC(RaiserOpcode.LoadIndex, held, cell, emitIntConst(s, i as int64)));
+		freeInPlaceFieldCells(s, held, elementType);
 		emitInst(s, raiserABC(RaiserOpcode.WasMoved, held, 1, 0));
 	}
+}
+
+function isValueCellType(s: RaiserCompState, type: Type): boolean {
+	return isInPlaceCell(s, type) || type.kind == TypeKind.Tuple || type.kind == TypeKind.SizedArray;
 }
 
 function sinkRunsOnMoveHook(type: Type | null): boolean {

@@ -1,5 +1,4 @@
 // @skip-js: user lifecycle hooks run where the DRC runs; JS has no destructors
-// @xfail(raiser): a move temp of a hooked onMove field runs the source's onDestroy on the Raiser, where C runs none, so destroys reads 10 (inbox 2026-12-15-raiser-a-move-temp-of-a-hooked-onmove-field-runs-the-sources-ondestroy-where-c-runs-none)
 // @stdout: tuple c=1 a=1 copies=1
 // @stdout: sized c=2 a=2 copies=2
 // @stdout: deep c=5 a=5 copies=1
