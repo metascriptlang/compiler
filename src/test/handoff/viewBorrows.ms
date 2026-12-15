@@ -256,6 +256,30 @@ test "a writable view argument whose stores reach the array still compiles" {
 	}
 }
 
+test "a writable view argument stays legal where the callee resizes only an array it creates from the view" {
+	const call = "\nfunction main(): void { let xs: int32[] = [1, 2]; console.log(f(xs)); }\nmain();";
+	const spread = "function f(xs: Span<int32>): int32 { const c: int32[] = [...xs]; return c.length; }" + call;
+	const spreadAfter = "function f(xs: Span<int32>): int32 { const c: int32[] = [0, ...xs]; c.length = 1; return c.length; }" + call;
+	const pushLoop = "function f(xs: Span<int32>): int32 { let c: int32[] = []; for (const x of xs) c.push(x); return c.length; }" + call;
+	const hooked = "function f(xs: Span<S>): int32 { const c: S[] = [...xs]; return c.length; }\nfunction main(): void { let xs: S[] = [{ n: 1, name: \"a\" }]; console.log(f(xs)); }\nmain();";
+	for (const body of [spread, spreadAfter, pushLoop, hooked]) {
+		const source = HEAD + body;
+		const c = compileToCWithStd(source);
+		const js = compileProjectToJSWithStd([{ entryPath: "test/wview.ms", entrySource: source }], "test/wview.ms");
+		assert c.ok && !js.startsWith("ERROR:"), source + "\n" + (c.ok ? js : c.error);
+	}
+	const grows = "let g: int32[] = [1];\nfunction f(xs: Span<int32>): void { const c: int32[] = [...xs]; for (const x of c) g.push(x); xs[0] = 9; }\nf(g);";
+	const replaces = "let v: Vec<int32> = [1, 2];\nfunction f(xs: Span<int32>): void { v = [...xs, 3]; xs[0] = 9; }\nf(v);";
+	const beside = "function f(a: int32[], xs: Span<int32>): void { const c: int32[] = [...xs]; for (const x of c) a.push(x); xs[0] = 9; }\nconst ys: int32[] = [1];\nf(ys, ys);";
+	const rebound = "let g: int32[] = [1];\nfunction f(xs: Span<int32>): void { let c: int32[] = [...xs]; c = g; c.length = 64; xs[0] = 9; }\nf(g);";
+	let failures = "";
+	for (const source of [grows, replaces, beside, rebound]) {
+		const why = bothRefuse(source, "as a writable Span to 'f'");
+		if (why != "") failures = failures + source + "\n" + why + "\n";
+	}
+	assert failures == "", failures;
+}
+
 test "a writable view argument is refused where the callee grows or lends the source it views before it stores" {
 	const loop = "for (let i = 0; i < 64; i++)";
 	const global = `let g: int32[] = [1];\nfunction growG(): void { ${loop} g.push(0); }\nfunction writeAfterGrow(s: Span<int32>): void { growG(); s[0] = 9; }\nwriteAfterGrow(g);`;
