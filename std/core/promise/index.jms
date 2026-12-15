@@ -17,7 +17,9 @@ export extern class Promise<T> {
 	static extern allSettled<T>(promises: Promise<T>[]): Promise<T[]>;
 	@builtin("PromiseAny")
 	static extern any<T>(promises: Promise<T>[]): Promise<T>;
+	@builtin("PromiseResolve")
 	static extern resolve(value: T): Promise<T>;
+	@builtin("PromiseResolve")
 	static extern resolve(): Promise<void>;
 	static extern reject(error: Error): Promise<never>;
 
