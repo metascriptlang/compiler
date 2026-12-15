@@ -2,7 +2,7 @@ import {
 	Node, NodeKind, Symbol, SymbolKind, FlowNode, FlowFlag, FlowList,
 	IdentifierData, BinaryExprData, MoveExprData, OutExprData, CallExprData, NewExprData,
 	HiddenDerefData, HiddenStdConvData, ArrayLiteralData, ObjectLiteralData, SpreadExprData,
-	UpdateExprData, TypeKind, BlockStmtData, ProgramData, ReturnStmtData, Type,
+	UpdateExprData, TypeKind, BlockStmtData, ProgramData, ReturnStmtData, VariableDeclData, Type,
 	FunctionDeclData, MethodDeclData, ConstructorDeclData, ArrowFunctionData, FunctionExprData, MemberExprData, ArrayAccessData, TestDeclData,
 } from "../ast/node";
 import { forEachChild } from "../ast/visitor";
@@ -29,11 +29,24 @@ interface RootFault {
 	why: string;
 }
 
+class CursorFrame {
+	fresh = new HashSet<Symbol>();
+	escaped = new HashSet<Symbol>();
+	readThrough = new HashSet<Node>();
+	receivers = new HashSet<Node>();
+	pending: PendingDangler[] = [];
+}
+
+interface PendingDangler {
+	sym: Symbol;
+	fault: RootFault;
+}
+
 export class MoveScan {
 	moves: MoveEvent[] = [];
 	faults: RootFault[] = [];
 	danglers: RootFault[] = [];
-	locals: HashSet<Symbol>[] = [];
+	cursorFrames: CursorFrame[] = [];
 	deferScopes = new HashMap<Node, Node>();
 	firstOrder = new HashMap<Node, int32>();
 	moved = new HashSet<Symbol>();
@@ -129,20 +142,53 @@ function calleeName(call: Node): string {
 	return "the call";
 }
 
-// NIM-REF CK-191: why the value stored into a Cursor dies with the routine, or "" when it may outlive it.
-function scopedLifetime(scan: MoveScan, value: Node | null, routines: Node[]): string {
-	const v = stripHidden(value);
-	if (v == null || routines.length == 0 || !isOwningRef(v.nodeType)) return "";
-	const where = routineName(routines[routines.length - 1]);
-	if (v.kind == NodeKind.NewExpr) return `the new '${typeDisplayName(v.nodeType)}' is a temporary of '${where}'`;
-	if (v.kind == NodeKind.CallExpr) return `the result of '${calleeName(v)}()' is a temporary of '${where}'`;
-	const sym = v.kind == NodeKind.Identifier ? v.resolvedSym : null;
-	if (sym == null || hasFlag(sym, SymbolFlag.Global)) return "";
-	if (scan.locals[scan.locals.length - 1].has(sym)) return `'${sym.name}' is local to '${where}'`;
-	if (sym.symbolKind == SymbolKind.Parameter && isSinkTypeForParam(sym.symbolType) && routineOwning(sym, routines) == routines[routines.length - 1]) {
-		return `'${sym.name}' is a sink parameter of '${where}'`;
+function constructs(v: Node | null): boolean {
+	return v != null && (v.kind == NodeKind.NewExpr || (v.kind == NodeKind.ObjectLiteral && isOwningRef(v.nodeType)));
+}
+
+function returnsOnlyConstructions(call: Node): boolean {
+	const callee = call.resolvedSym;
+	const body = callee != null ? routineBody(callee.declNode) : null;
+	if (body == null) return false;
+	const returned: Node[] = [];
+	collectReturned(body, returned);
+	return returned.length > 0 && returned.every((r: Node): boolean => constructs(stripHidden(r)));
+}
+
+function collectReturned(n: Node | null, out: Node[]): void {
+	if (n == null || routineParams(n) != null) return;
+	if (n.kind == NodeKind.ReturnStmt) {
+		const arg = (n.data as ReturnStmtData).argument;
+		out.push(arg != null ? arg : n);
+		return;
 	}
-	return "";
+	forEachChild(n, (c: Node): void => { collectReturned(c, out); });
+}
+
+function freshlyBuilt(v: Node | null): boolean {
+	return constructs(v) || (v != null && v.kind == NodeKind.CallExpr && returnsOnlyConstructions(v));
+}
+
+// NIM-REF CK-191: a Cursor is refused only a value certain to die with the routine: a construction, a call that
+// returns only constructions, or a local or sink parameter holding one that reaches no other owner.
+function storedLifetime(scan: MoveScan, value: Node | null, routines: Node[], fault: (why: string) => RootFault): void {
+	const v = stripHidden(value);
+	if (v == null || routines.length == 0 || scan.cursorFrames.length == 0 || !isOwningRef(v.nodeType)) return;
+	const where = routineName(routines[routines.length - 1]);
+	if (constructs(v)) {
+		scan.danglers.push(fault(`the new '${typeDisplayName(v.nodeType)}' is a temporary of '${where}'`));
+		return;
+	}
+	if (v.kind == NodeKind.CallExpr) {
+		if (returnsOnlyConstructions(v)) scan.danglers.push(fault(`the result of '${calleeName(v)}()' is a temporary of '${where}'`));
+		return;
+	}
+	const sym = v.kind == NodeKind.Identifier ? v.resolvedSym : null;
+	const frame = scan.cursorFrames[scan.cursorFrames.length - 1];
+	if (sym == null || !frame.fresh.has(sym)) return;
+	frame.readThrough.add(v);
+	const why = sym.symbolKind == SymbolKind.Parameter ? `'${sym.name}' is a sink parameter of '${where}'` : `'${sym.name}' is local to '${where}'`;
+	frame.pending.push({ sym, fault: fault(why) });
 }
 
 function escapingRoot(slot: Node | null): Symbol | null {
@@ -169,16 +215,59 @@ function slotText(slot: Node | null): string {
 function danglingStore(scan: MoveScan, slot: Node, value: Node | null, routines: Node[]): void {
 	const root = escapingRoot(slot);
 	if (root == null) return;
-	const why = scopedLifetime(scan, value, routines);
-	if (why == "") return;
 	const from = root.symbolKind == SymbolKind.Parameter ? "parameter" : "module variable";
-	scan.danglers.push({ at: stripHidden(value)!, why: `${why}, so storing it in '${slotText(slot)}' (a Cursor reached from ${from} '${root.name}') leaves a Cursor to a destroyed object; store an owning reference, or keep the object alive in an owner that outlives '${root.name}'` });
+	storedLifetime(scan, value, routines, (why: string): RootFault => ({ at: stripHidden(value)!, why: `${why}, so storing it in '${slotText(slot)}' (a Cursor reached from ${from} '${root.name}') leaves a Cursor to a destroyed object; store an owning reference, or keep the object alive in an owner that outlives '${root.name}'` }));
 }
 
 function danglingReturn(scan: MoveScan, value: Node | null, ret: Type, routines: Node[]): void {
-	const why = scopedLifetime(scan, value, routines);
-	if (why == "") return;
-	scan.danglers.push({ at: stripHidden(value)!, why: `${why}, so returning it as '${typeDisplayName(ret)}' leaves a Cursor to a destroyed object; return an owning reference, or keep the object alive in an owner that outlives the call` });
+	storedLifetime(scan, value, routines, (why: string): RootFault => ({ at: stripHidden(value)!, why: `${why}, so returning it as '${typeDisplayName(ret)}' leaves a Cursor to a destroyed object; return an owning reference, or keep the object alive in an owner that outlives the call` }));
+}
+
+function openCursorFrame(scan: MoveScan, routine: Node): void {
+	const frame = new CursorFrame();
+	for (const p of routine.paramSyms ?? []) {
+		if (p != null && isSinkTypeForParam(p.symbolType) && isOwningRef(p.symbolType)) frame.fresh.add(p);
+	}
+	scan.cursorFrames.push(frame);
+}
+
+function closeCursorFrame(scan: MoveScan): void {
+	const frame = scan.cursorFrames.pop()!;
+	for (const d of frame.pending) {
+		if (!frame.escaped.has(d.sym)) scan.danglers.push(d.fault);
+	}
+}
+
+function noteCursorUse(scan: MoveScan, node: Node): void {
+	if (scan.cursorFrames.length == 0) return;
+	const frame = scan.cursorFrames[scan.cursorFrames.length - 1];
+	match (node.kind) {
+		NodeKind.VariableDecl => {
+			if (node.resolvedSym != null && freshlyBuilt(stripHidden((node.data as VariableDeclData).initializer))) frame.fresh.add(node.resolvedSym!);
+		},
+		NodeKind.CallExpr => {
+			const callee = stripHidden((node.data as CallExprData).callee);
+			if (callee != null && callee.kind == NodeKind.MemberExpr) frame.receivers.add(stripHidden((callee.data as MemberExprData).object)!);
+		},
+		NodeKind.MemberExpr => {
+			const object = stripHidden((node.data as MemberExprData).object);
+			if (object != null && !frame.receivers.has(object)) frame.readThrough.add(object);
+		},
+		NodeKind.ArrayAccess => {
+			const array = stripHidden((node.data as ArrayAccessData).array);
+			if (array != null) frame.readThrough.add(array);
+		},
+		NodeKind.BinaryExpr => {
+			const d = node.data as BinaryExprData;
+			const left = d.operator == "=" ? stripHidden(d.left) : null;
+			if (left != null && left.kind == NodeKind.Identifier) frame.readThrough.add(left);
+		},
+		NodeKind.Identifier => {
+			const sym = node.resolvedSym;
+			if (sym != null && frame.fresh.has(sym) && !frame.readThrough.has(node)) frame.escaped.add(sym);
+		},
+		_ => {},
+	};
 }
 
 function collectMoves(node: Node | null, scan: MoveScan, routines: Node[]): void {
@@ -199,9 +288,6 @@ function collectMoves(node: Node | null, scan: MoveScan, routines: Node[]): void
 				scan.byAddressIn.push(routines.length > 0 ? routines[routines.length - 1] : null);
 			}
 		},
-		NodeKind.VariableDecl => {
-			if (node.resolvedSym != null && scan.locals.length > 0) scan.locals[scan.locals.length - 1].add(node.resolvedSym!);
-		},
 		NodeKind.ReturnStmt => {
 			const ret = routineReturn(routines);
 			if (isCursorSlot(ret)) danglingReturn(scan, (node.data as ReturnStmtData).argument, ret!, routines);
@@ -212,15 +298,16 @@ function collectMoves(node: Node | null, scan: MoveScan, routines: Node[]): void
 		},
 		_ => {},
 	};
+	noteCursorUse(scan, node);
 	const routine = routineParams(node) != null;
 	if (routine) {
 		routines.push(node);
-		scan.locals.push(new HashSet<Symbol>());
+		openCursorFrame(scan, node);
 	}
 	forEachChild(node, (child: Node): void => { collectMoves(child, scan, routines); });
 	if (routine) {
 		routines.pop();
-		scan.locals.pop();
+		closeCursorFrame(scan);
 	}
 }
 
