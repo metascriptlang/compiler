@@ -5,7 +5,7 @@ import { RaiserBuiltChunks, linkRaiserChunks } from "../../codegen/raiser/chunks
 import { encodeRaiserChunk, encodeRaiserProgram } from "../../raiser/chunk";
 import { RaiserModule } from "../../raiser/module";
 import { KeyedOp } from "../../codegen/c/types";
-import { Symbol } from "../../ast/node";
+import { Symbol, Type } from "../../ast/node";
 import { mkdirExclusive, ensureDir, removeAll, writeFile, readFile } from "std/fs";
 import { tmpDir } from "std/os";
 import { setRecoverableBuild, BUILD_STOPPED } from "../../compiler/io";
@@ -807,9 +807,58 @@ function flowCount(name: string): int32 {
 	return 0;
 }
 
+// Per kept memo, the Symbols and Types its raise walk names that only lowering generations other than its own hold, the
+// session's aside: how many, and how many of them no generation the memo reaches holds. `gens` holds every generation, so
+// none is freed here.
+function raiseNamesOutside(session: BuildSession, gens: CompileArena[]): int32[] {
+	const symOwners = new HashMap<Cursor<Readonly<Symbol>>, CompileArena[]>();
+	const typeOwners = new HashMap<Cursor<Readonly<Type>>, CompileArena[]>();
+	for (const gen of gens) {
+		for (const sym of gen.symbols) {
+			if (!symOwners.has(sym)) symOwners.set(sym, []);
+			symOwners.get(sym)!.push(gen);
+		}
+		for (const type of gen.types.types) {
+			if (!typeOwners.has(type)) typeOwners.set(type, []);
+			typeOwners.get(type)!.push(gen);
+		}
+	}
+	const inSession = new HashSet<Cursor<Readonly<Symbol>>>();
+	for (const sym of session.arena.symbols) inSession.add(sym);
+	const counts: int32[] = [0, 0];
+	for (const held of session.raiserVariants.values()) {
+		for (const memo of held) {
+			const walk = memo.raiseWalk;
+			if (walk == null) continue;
+			const reach = new HashSet<CompileArena>();
+			const add = (gen: CompileArena | null): void => {
+				if (gen == null || reach.has(gen)) return;
+				reach.add(gen);
+				for (const used of gen.uses) add(used);
+			};
+			add(memo.arena);
+			const note = (owners: CompileArena[] | null): void => {
+				if (owners == null || owners.includes(memo.arena!)) return;
+				counts[0] += 1;
+				if (!owners.some((gen: CompileArena): boolean => reach.has(gen))) counts[1] += 1;
+			};
+			const syms: Cursor<Readonly<Symbol>>[] = [...walk.routines, ...walk.writes];
+			const s = walk.settled;
+			if (s != null) {
+				for (const target of s.targets) if (target != null) syms.push(target);
+				for (const sym of s.consulted) syms.push(sym);
+				for (const sym of s.finals) syms.push(sym);
+				for (const type of s.destroyTypes) note(typeOwners.get(type) ?? null);
+			}
+			for (const sym of syms) if (!inSession.has(sym)) note(symOwners.get(sym) ?? null);
+		}
+	}
+	return counts;
+}
+
 // Per edit: the chunks built again, whether the raise inference walked few of the program's trees or all of them, and whether
-// some units stood on the verdicts they settled before;
-// each step's chunks are then held against a fresh compile of the same sources.
+// some units stood on the verdicts they settled before; a step whose kept raise walks name what no generation of theirs
+// holds says so. Each step's chunks are then held against a fresh compile of the same sources.
 function walkSteps(files: string[][], entryAt: string, edits: string[][][]): string {
 	const dir = freshDir("walks");
 	checkSettledRaises(true);
@@ -818,6 +867,7 @@ function walkSteps(files: string[][], entryAt: string, edits: string[][][]): str
 		const entry = `${dir}/${entryAt}`;
 		const session = createBuildSession(true);
 		let before = compileRaiserChunks(entry, newCliOptions(), session);
+		const gens: CompileArena[] = [session.lowering!];
 		const steps: string[] = [];
 		const kept: Encoded[] = [];
 		for (const edit of edits) {
@@ -827,7 +877,9 @@ function walkSteps(files: string[][], entryAt: string, edits: string[][][]): str
 			const walked = flowCount("raises.walked");
 			const settled = flowCount("raises.settled");
 			flowsEnable(false);
-			steps.push(`${rebuilt(before, after)} ${walked * 4 < session.raiserUnits.size ? "few" : "all"}${settled > 0 ? " settled" : ""}`);
+			gens.push(session.lowering!);
+			const names = raiseNamesOutside(session, gens);
+			steps.push(`${rebuilt(before, after)} ${walked * 4 < session.raiserUnits.size ? "few" : "all"}${settled > 0 ? " settled" : ""}${names[1] > 0 ? ` naming ${names[1]} unheld` : ""}`);
 			kept.push(encoded(after));
 			before = after;
 		}
@@ -854,6 +906,15 @@ test "a raise verdict that moves in a module lowered again redoes the kept modul
 	const twice = OVERRIDES.replace("return 2", "return 3");
 	const steps = walkSteps([["main.ms", dispatchMain(OVERRIDES)], ["lib.ms", DISPATCH_LIB]], "main.ms", [[["main.ms", dispatchMain(twice)]], [["main.ms", dispatchMain(OVERRIDES)]], [["main.ms", dispatchMain(THROWS)]]]);
 	assert steps == "lib.ms,main.ms all | lib.ms,main.ms few settled | lib.ms,main.ms few settled", steps;
+}
+
+const HELD_UTIL = (n: int32): string => `export function one(): int32 {\n\treturn 1;\n}\n\nexport function other(): int32 {\n\treturn ${n};\n}\n`;
+const HELD_LEAF = "import { one } from \"./util\";\n\nfunction counted(): int32 {\n\tconst counts: number[] = [one()];\n\tconst names: string[] = [\"a\"];\n\treturn counts.length + names.length;\n}\n\nconsole.log(counted());\n";
+const HELD_MAIN = "import \"./leaf\";\n\nclass Holder {\n\tcounts: number[] = [1];\n\tnames: string[] = [\"x\"];\n}\n\nfunction run(): int32 {\n\tconst holder = new Holder();\n\treturn holder.counts.length + holder.names.length;\n}\n\nconsole.log(run());\n";
+
+test "a kept unit beside a module lowered again on every save settles its raise verdicts on names its memo holds" {
+	const steps = walkSteps([["main.ms", HELD_MAIN], ["leaf.ms", HELD_LEAF], ["util.ms", HELD_UTIL(1)]], "main.ms", [[["util.ms", HELD_UTIL(2)]], [["util.ms", HELD_UTIL(3)]], [["util.ms", HELD_UTIL(4)]]]);
+	assert steps == "util.ms,leaf.ms all | util.ms,leaf.ms few settled | util.ms,leaf.ms few settled", steps;
 }
 
 test "a kept session's later compiles run what a fresh compile runs" {
