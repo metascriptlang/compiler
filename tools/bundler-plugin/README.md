@@ -4,7 +4,7 @@ Public options and entry points are defined by the adjacent `.d.ts` files.
 
 ## Source discovery skips node_modules
 
-In source-declaration watch, the webpack and Rollup adapters find new sources under the project root but never enter a directory named `node_modules`: the webpack source inventory does not read it, and neither watcher descends into it (Vite's own watcher already ignores it). Files the compiler reports as dependencies stay watched one by one. A MetaScript package installed after an import of it failed is therefore picked up on the next edit of a project source or a restart. With a glob `watchOptions.ignored`, webpack cannot exclude the directory without its files, so it keeps watching `node_modules` unless those globs cover it.
+In source-declaration watch, the webpack and Rollup adapters find new sources under the project root but never enter a directory named `node_modules`: the webpack source inventory does not read it, and neither watcher descends into it (Vite's own watcher already ignores it). Files the compiler reports as dependencies stay watched one by one. The directory of a source outside the project root is watched too, so a new file there is found; the directory of the project's `build.ms` or `msc.lock` is not, because it is often a whole repository and every write in it would start a rebuild. A MetaScript package installed after an import of it failed is therefore picked up on the next edit of a project source or a restart. With a glob `watchOptions.ignored`, webpack cannot exclude the directory without its files, so it keeps watching `node_modules` unless those globs cover it.
 
 ## Rollup source-declaration watch
 

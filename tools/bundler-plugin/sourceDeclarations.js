@@ -1,6 +1,6 @@
 import { randomUUID } from "node:crypto";
 import { existsSync, lstatSync, mkdirSync, readFileSync, renameSync, rmdirSync, unlinkSync, writeFileSync } from "node:fs";
-import { dirname, isAbsolute, join, parse, resolve, sep, win32 } from "node:path";
+import { basename, dirname, isAbsolute, join, parse, resolve, sep, win32 } from "node:path";
 import { canonicalPath, sourceRootOfOutput } from "./compilerCore.js";
 
 const ledgerName = ".msc-source-ledger.json";
@@ -130,9 +130,12 @@ export function createSourceDeclarationPublisher(options, projectRoot) {
  });
 }
 
+const projectConfiguration = new Set(["build.ms", "msc.lock"]);
+
 export function sourceDeclarationWatchRoots(projectRoot, sourceRoot, dependencies = []) {
  const roots = new Set([canonicalPath(resolve(projectRoot)), sourceRoot]);
  for (const file of dependencies) {
+  if (projectConfiguration.has(basename(file))) continue;
   if (![...roots].some(root => file === root || file.startsWith(`${root}/`))) {
    const parent = dirname(file);
    if (parent !== parse(parent).root) roots.add(parent);

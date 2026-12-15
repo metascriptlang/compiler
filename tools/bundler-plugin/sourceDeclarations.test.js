@@ -127,3 +127,12 @@ test("owned output globs refuse project paths with glob characters", async () =>
   "/tmp/My App (1)/types/**/*.d.ms.ts", "/tmp/My App (1)/types/**/*.d.jms.ts", "/tmp/My App (1)/types/**/*.d.ts",
  ]);
 });
+
+test("a project configuration above the bundler root does not make its whole directory watched", async t => {
+ const { sourceDeclarationWatchRoots } = await import("./sourceDeclarations.js");
+ const repo = realpathSync(mkdtempSync(join(tmpdir(), "msc-watch-roots-")));
+ t.after(() => rmSync(repo, {recursive:true, force:true}));
+ const app = join(repo, "packages/app"), shared = join(repo, "packages/shared");
+ mkdirSync(app, {recursive:true});
+ assert.deepEqual(sourceDeclarationWatchRoots(app, app, [join(app, "main.ms"), join(shared, "util.ms"), join(repo, "build.ms"), join(repo, "msc.lock")]), [app, shared]);
+});
