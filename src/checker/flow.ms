@@ -36,6 +36,7 @@ import { typeRelation, TypeRelation, sameType, findVariantByEnumMember, declares
 import { parseNumberLiteral } from "../utils/string";
 import { declaredNames } from "./bindNames";
 import { isMutatingArrayMethod } from "./paramMutationAnalysis";
+import { FlowMemos, ContainerAssignments, AssignmentWrite, AliasPath, EnumFacts } from "./flowMemos";
 
 // ===== FlowType =====
 //
@@ -84,13 +85,14 @@ export interface FlowState {
 	declaredFlow: FlowType;          // the declared type as a complete flow type, built once per query
 	flowLoopStack: FlowLoopInfo[];   // in-progress loop analyses (re-entry detection)
 	reduceLabels: FlowReduceLabelData[];
+	memos: FlowMemos;
 	// Phase 6 deferred fields (not yet used):
 	//   - initialType: Type — distinguish declaredType (widened) from
 	//     initialType (usually equal, but differs for parameters with init
 	//     expressions). Needed when let-variable narrowing lands in Phase 6.
 }
 
-function createFlowState(refNode: Node, declaredType: Type): FlowState {
+function createFlowState(memos: FlowMemos, refNode: Node, declaredType: Type): FlowState {
 	return {
 		reference: refNode,
 		declaredType: declaredType,
@@ -99,6 +101,7 @@ function createFlowState(refNode: Node, declaredType: Type): FlowState {
 		declaredFlow: flowType(declaredType, false),
 		flowLoopStack: [],
 		reduceLabels: [],
+		memos,
 	};
 }
 
@@ -237,13 +240,13 @@ function isNullLiteral(node: Node): boolean {
 
 // ===== Entry point =====
 
-export function getFlowTypeOfReference(refNode: Node, declaredType: Type): Type {
+export function getFlowTypeOfReference(fm: FlowMemos, refNode: Node, declaredType: Type): Type {
 	if (refNode == null) return declaredType;
 	if (declaredType == null) return declaredType;
 	const flow = refNode.flowNode;
 	if (flow == null) return declaredType;
 	const base = instantiatedUnionBehind(declaredType);
-	const state = createFlowState(refNode, base);
+	const state = createFlowState(fm, refNode, base);
 	if (endsInNeverCall(flow)) return declaredType;
 	const ft = getTypeAtFlowNode(state, flow);
 	const t = ft.t;
@@ -347,9 +350,9 @@ function isSuperCall(node: Node | null): boolean {
 //
 // Unlike getFlowTypeOfReference, this doesn't construct a refined Type —
 // it returns a boolean answer. Used by checkMemberExpr:strictNullChecks.
-export function isDefinitelyNonNullAt(refNode: Node): boolean {
+export function isDefinitelyNonNullAt(fm: FlowMemos, refNode: Node): boolean {
 	if (refNode == null || refNode.flowNode == null) return false;
-	const state = createFlowState(refNode, nullType());
+	const state = createFlowState(fm, refNode, nullType());
 	return walkForNonNullCheck(state, refNode.flowNode, refNode);
 }
 
@@ -488,7 +491,7 @@ function getTypeAtFlowNode(state: FlowState, flow: FlowNode | null): FlowType {
 			break;
 		}
 		if (flags.has(FlowFlag.Start)) {
-			const created = capturedFlowAt(state.reference, current.node);
+			const created = capturedFlowAt(state.memos, state.reference, current.node);
 			if (created != null) {
 				current = created;
 				continue;
@@ -597,8 +600,8 @@ function getTypeAtFlowNode(state: FlowState, flow: FlowNode | null): FlowType {
 		const narrowed = cnode.flags.has(FlowFlag.Call)
 			? narrowTypeByAssertion(result.t, cnode.node!, state.reference)
 			: cnode.switchClauseData != null
-			? narrowTypeByMatchArm(result.t, cnode.switchClauseData, state.reference)
-			: narrowType(result.t, cnode.node, state.reference, cnode.flags.has(FlowFlag.TrueCondition));
+			? narrowTypeByMatchArm(state.memos, result.t, cnode.switchClauseData, state.reference)
+			: narrowType(state.memos, result.t, cnode.node, state.reference, cnode.flags.has(FlowFlag.TrueCondition));
 		result = flowType(narrowed, result.incomplete);
 		pi = pi - 1;
 	}
@@ -654,7 +657,7 @@ function getTypeAtSwitchClause(state: FlowState, flow: FlowNode): FlowType {
 	// Phase 6 territory.
 	if (isTypeofOperand(disc)) {
 		if (!isMatchingReference((disc.data as UnaryExprData).operand, state.reference) || parent.t == null) return parent;
-		return flowType(narrowTypeBySwitchOnTypeof(parent.t, sd, clauseData.clauseStart, clauseData.clauseEnd), parent.incomplete);
+		return flowType(narrowTypeBySwitchOnTypeof(state.memos, parent.t, sd, clauseData.clauseStart, clauseData.clauseEnd), parent.incomplete);
 	}
 	if (disc.kind != NodeKind.MemberExpr) return parent;
 	const md = disc.data as MemberExprData;
@@ -696,37 +699,37 @@ function getTypeAtSwitchClause(state: FlowState, flow: FlowNode): FlowType {
 
 // A match arm holds when the discriminant equals one of its patterns: the narrowing of
 // `disc === p1 || disc === p2 || ...` assumed true, the union of each equality's narrowing.
-function narrowTypeByMatchArm(t: Type | null, arm: FlowSwitchClauseData, refNode: Node): Type | null {
+function narrowTypeByMatchArm(fm: FlowMemos, t: Type | null, arm: FlowSwitchClauseData, refNode: Node): Type | null {
 	if (t == null || refNode == null) return t;
-	if (_narrowDepth >= NARROW_DEPTH_LIMIT) return t;
+	if (fm.narrowDepth >= NARROW_DEPTH_LIMIT) return t;
 	const match = arm.switchStatement;
 	const disc = match.kind == NodeKind.MatchStmt ? (match.data as MatchStmtData).matchStmtDisc : (match.data as MatchExprData).matchDisc;
 	const cases = match.kind == NodeKind.MatchStmt ? (match.data as MatchStmtData).matchStmtCases : (match.data as MatchExprData).matchCases;
 	const patterns = (cases[arm.clauseStart].data as MatchCaseData).casePatterns;
-	_narrowDepth = _narrowDepth + 1;
+	fm.narrowDepth = fm.narrowDepth + 1;
 	const peeled = peelTransparentInstance(t);
 	const parts: Type[] = [];
 	let whole = false;
 	for (let i = 0; i < patterns.length; i += 1) {
-		const one = narrowTypeByEqualityAt(peeled, disc, patterns[i], refNode);
+		const one = narrowTypeByEqualityAt(fm, peeled, disc, patterns[i], refNode);
 		if (one == null || one == peeled) { whole = true; break; }
 		parts.push(one);
 	}
-	_narrowDepth = _narrowDepth - 1;
+	fm.narrowDepth = fm.narrowDepth - 1;
 	return whole || parts.length == 0 ? t : joinNarrowings(peeled, parts);
 }
 
-function narrowTypeByEqualityAt(t: Type, disc: Node, pattern: Node, refNode: Node): Type | null {
-	if (_narrowDepth >= NARROW_DEPTH_LIMIT) return t;
-	_narrowDepth = _narrowDepth + 1;
+function narrowTypeByEqualityAt(fm: FlowMemos, t: Type, disc: Node, pattern: Node, refNode: Node): Type | null {
+	if (fm.narrowDepth >= NARROW_DEPTH_LIMIT) return t;
+	fm.narrowDepth = fm.narrowDepth + 1;
 	const peeled = peelTransparentInstance(t);
-	const result = narrowTypeByEquality(peeled, disc, pattern, "===", refNode, true);
-	_narrowDepth = _narrowDepth - 1;
+	const result = narrowTypeByEquality(fm, peeled, disc, pattern, "===", refNode, true);
+	fm.narrowDepth = fm.narrowDepth - 1;
 	return result == peeled ? t : result;
 }
 
 // A case narrows by its own tests; a default narrows by excluding every other case.
-function narrowTypeBySwitchOnTypeof(t: Type, sd: SwitchStmtData, clauseStart: int32, clauseEnd: int32): Type {
+function narrowTypeBySwitchOnTypeof(fm: FlowMemos, t: Type, sd: SwitchStmtData, clauseStart: int32, clauseEnd: int32): Type {
 	let hasDefault = false;
 	for (let ci = clauseStart; ci < clauseEnd && ci < sd.switchCases.length; ci += 1) {
 		if ((sd.switchCases[ci].data as SwitchCaseData).isDefault) hasDefault = true;
@@ -750,7 +753,7 @@ function narrowTypeBySwitchOnTypeof(t: Type, sd: SwitchStmtData, clauseStart: in
 		}
 	}
 	if (kept.length == 0) return t;
-	return unionOfTypes(kept, t);
+	return joinFlowTypes(fm, kept, t);
 }
 
 // ===== Branch label joining =====
@@ -820,7 +823,7 @@ function getTypeAtBranchLabel(state: FlowState, antecedentList: FlowList | null)
 	const joined = subtypeReduction ? withoutSubclasses(uniq) : uniq;
 	if (joined.length == 0) return flowType(state.declaredType, anyIncomplete);
 	if (joined.length == 1) return flowType(joined[0], anyIncomplete);
-	return flowType(joinNarrowedTypes(state.declaredType, joined), anyIncomplete);
+	return flowType(joinNarrowedTypes(state.memos, state.declaredType, joined), anyIncomplete);
 }
 
 function declaredMembers(declared: Type): readonly Unowned<Type>[] {
@@ -891,7 +894,7 @@ function getTypeAtFlowLoopLabel(state: FlowState, flow: FlowNode): FlowType {
 	// stack, return the current accumulated union.
 	const existing = findPopulatedLoopInfo(state.flowLoopStack, flow);
 	if (existing != null) {
-		return flowType(unionOfTypes(existing.types, state.declaredType), true);
+		return flowType(joinFlowTypes(state.memos, existing.types, state.declaredType), true);
 	}
 	// First visit: walk antecedents in REVERSE order. The binder prepends
 	// antecedents (addAntecedent puts new entries at the list head), so the
@@ -935,7 +938,7 @@ function getTypeAtFlowLoopLabel(state: FlowState, flow: FlowNode): FlowType {
 	if (info.types.length == 0) {
 		return flowType(state.declaredType, false);
 	}
-	const joined = unionOfTypes(subtypeReduction ? withoutSubclasses(info.types) : info.types, state.declaredType);
+	const joined = joinFlowTypes(state.memos, subtypeReduction ? withoutSubclasses(info.types) : info.types, state.declaredType);
 	// Incomplete iff the first (non-looping) antecedent was itself incomplete.
 	const incomplete = firstAnteType != null && firstAnteType.incomplete;
 	return flowType(joined, incomplete);
@@ -1017,9 +1020,9 @@ export function canonicalizeBranchJoin(t: Type): Type {
 	return nullableUnionOf(rebuilt);
 }
 
-function joinNarrowedTypes(parent: Type | null, members: Type[]): Type {
+function joinNarrowedTypes(fm: FlowMemos, parent: Type | null, members: Type[]): Type {
 	if (parent != null && parent.kind == TypeKind.Enum) {
-		const enumJoin = joinEnumMembers(parent, members);
+		const enumJoin = joinEnumMembers(fm, parent, members);
 		if (enumJoin != null) return enumJoin;
 	}
 	if (parent != null && parent.kind == TypeKind.Union) {
@@ -1060,9 +1063,8 @@ function sameConstituents(a: Type, b: Type): boolean {
 	return true;
 }
 
-export function unionOfTypes(types: Type[], parent: Type | null): Type {
-	if (types.length == 0) return inferredType();
-	if (types.length == 1) return types[0];
+function distinctMembers(types: Type[]): Type[] {
+	if (types.length <= 1) return types;
 	const uniq: Type[] = [];
 	for (const t of types) {
 		if (t == null) continue;
@@ -1074,9 +1076,21 @@ export function unionOfTypes(types: Type[], parent: Type | null): Type {
 		}
 		if (!seen) uniq.push(t);
 	}
+	return uniq;
+}
+
+function joinFlowTypes(fm: FlowMemos, types: Type[], parent: Type | null): Type {
+	const uniq = distinctMembers(types);
 	if (uniq.length == 0) return inferredType();
 	if (uniq.length == 1) return uniq[0];
-	return joinNarrowedTypes(parent, uniq);
+	return joinNarrowedTypes(fm, parent, uniq);
+}
+
+export function unionOfTypes(types: Type[]): Type {
+	const uniq = distinctMembers(types);
+	if (uniq.length == 0) return inferredType();
+	if (uniq.length == 1) return uniq[0];
+	return canonicalizeBranchJoin(createUnion(uniq));
 }
 
 // ===== narrowType dispatch =====
@@ -1088,32 +1102,31 @@ export function unionOfTypes(types: Type[], parent: Type | null): Type {
 // Recursion depth for narrowType — bounds aliased-condition unwinding and
 // mutual `&&`/`||` descent. Pathological chains stop narrowing; the caller
 // keeps the parent type (sound, just imprecise).
-let _narrowDepth: int32 = 0;
 const NARROW_DEPTH_LIMIT: int32 = 20;
 
-export function narrowType(t: Type | null, expr: Node | null, refNode: Node, assumeTrue: boolean): Type | null {
+export function narrowType(fm: FlowMemos, t: Type | null, expr: Node | null, refNode: Node, assumeTrue: boolean): Type | null {
 	if (t == null || expr == null || refNode == null) return t;
-	if (_narrowDepth >= NARROW_DEPTH_LIMIT) return t;
-	_narrowDepth = _narrowDepth + 1;
+	if (fm.narrowDepth >= NARROW_DEPTH_LIMIT) return t;
+	fm.narrowDepth = fm.narrowDepth + 1;
 	const peeled = peelTransparentInstance(t);
-	const result = narrowTypeInner(peeled, expr, refNode, assumeTrue);
-	_narrowDepth = _narrowDepth - 1;
+	const result = narrowTypeInner(fm, peeled, expr, refNode, assumeTrue);
+	fm.narrowDepth = fm.narrowDepth - 1;
 	return result == peeled ? t : result;
 }
 
-function narrowTypeInner(t: Type | null, expr: Node, refNode: Node, assumeTrue: boolean): Type | null {
-	if (expr.kind == NodeKind.SatisfiesExpr) return narrowType(t, (expr.data as SatisfiesExprData).satisfiesExpr, refNode, assumeTrue);
+function narrowTypeInner(fm: FlowMemos, t: Type | null, expr: Node, refNode: Node, assumeTrue: boolean): Type | null {
+	if (expr.kind == NodeKind.SatisfiesExpr) return narrowType(fm, t, (expr.data as SatisfiesExprData).satisfiesExpr, refNode, assumeTrue);
 	if (expr.kind == NodeKind.UnaryExpr) {
 		const d = expr.data as UnaryExprData;
 		if (d.unaryOp == "!") {
-			return narrowType(t, d.operand, refNode, !assumeTrue);
+			return narrowType(fm, t, d.operand, refNode, !assumeTrue);
 		}
 	}
 	if (expr.kind == NodeKind.BinaryExpr) {
 		const d = expr.data as BinaryExprData;
 		if (d.operator == "===" || d.operator == "!=="
 			|| d.operator == "==" || d.operator == "!=") {
-			return narrowTypeByEquality(t, d.left, d.right, d.operator, refNode, assumeTrue);
+			return narrowTypeByEquality(fm, t, d.left, d.right, d.operator, refNode, assumeTrue);
 		}
 		// instanceof narrowing: `x instanceof Foo` narrows x to Foo (or
 		// excludes Foo from a union in the falsy branch).
@@ -1134,24 +1147,24 @@ function narrowTypeInner(t: Type | null, expr: Node, refNode: Node, assumeTrue: 
 		//   false → both fail: narrow by !a, then by !b (intersection)
 		if (d.operator == "&&") {
 			if (assumeTrue) {
-				const afterLeft = narrowType(t, d.left, refNode, true);
-				return narrowType(afterLeft, d.right, refNode, true);
+				const afterLeft = narrowType(fm, t, d.left, refNode, true);
+				return narrowType(fm, afterLeft, d.right, refNode, true);
 			}
 			// false branch: !(a && b) = !a || !b → union of negations.
-			const withoutLeft = narrowType(t, d.left, refNode, false);
-			const withoutRight = narrowType(t, d.right, refNode, false);
+			const withoutLeft = narrowType(fm, t, d.left, refNode, false);
+			const withoutRight = narrowType(fm, t, d.right, refNode, false);
 			if (withoutLeft == null || withoutRight == null || withoutLeft == t || withoutRight == t) return t;
 			if (withoutLeft == withoutRight) return withoutLeft;
 			return t == null ? createUnion([withoutLeft, withoutRight]) : joinNarrowings(t, [withoutLeft, withoutRight]);
 		}
 		if (d.operator == "||") {
 			if (!assumeTrue) {
-				const afterLeft = narrowType(t, d.left, refNode, false);
-				return narrowType(afterLeft, d.right, refNode, false);
+				const afterLeft = narrowType(fm, t, d.left, refNode, false);
+				return narrowType(fm, afterLeft, d.right, refNode, false);
 			}
 			// true branch: a || b → union of positives.
-			const withLeft = narrowType(t, d.left, refNode, true);
-			const withRight = narrowType(t, d.right, refNode, true);
+			const withLeft = narrowType(fm, t, d.left, refNode, true);
+			const withRight = narrowType(fm, t, d.right, refNode, true);
 			if (withLeft == null || withRight == null || withLeft == t || withRight == t) return t;
 			if (withLeft == withRight) return withLeft;
 			return t == null ? createUnion([withLeft, withRight]) : joinNarrowings(t, [withLeft, withRight]);
@@ -1163,8 +1176,8 @@ function narrowTypeInner(t: Type | null, expr: Node, refNode: Node, assumeTrue: 
 	// (matches the reference's getTypeOfDottedName + narrowTypeByAliasedCondition).
 	if (expr.kind == NodeKind.Identifier && !isMatchingReference(expr, refNode)) {
 		const aliased = getAliasedCondition(expr);
-		if (aliased != null && aliasStillHolds(expr, refNode)) {
-			return narrowType(t, aliased, refNode, assumeTrue);
+		if (aliased != null && aliasStillHolds(fm, expr, refNode)) {
+			return narrowType(fm, t, aliased, refNode, assumeTrue);
 		}
 	}
 	// Type predicate call: `if (isString(val)) { ... }` — if the callee is a
@@ -1174,7 +1187,7 @@ function narrowTypeInner(t: Type | null, expr: Node, refNode: Node, assumeTrue: 
 	if (expr.kind == NodeKind.CallExpr) {
 		const cd = expr.data as CallExprData;
 		if (isSynthesizedNullableEquality(cd)) {
-			return narrowTypeByEquality(t, skipHiddenConv(cd.arguments[0]), skipHiddenConv(cd.arguments[1]), "===", refNode, assumeTrue);
+			return narrowTypeByEquality(fm, t, skipHiddenConv(cd.arguments[0]), skipHiddenConv(cd.arguments[1]), "===", refNode, assumeTrue);
 		}
 		return narrowTypeByPredicate(t, expr, refNode, assumeTrue);
 	}
@@ -1806,7 +1819,7 @@ function isConstBinding(refNode: Node): boolean {
 
 // ===== Captured bindings =====
 
-function capturedFlowAt(reference: Node, closure: Node | null): FlowNode | null {
+function capturedFlowAt(fm: FlowMemos, reference: Node, closure: Node | null): FlowNode | null {
 	if (closure == null || closure.flowNode == null) return null;
 	if (!isNestedFlowBody(closure)) return null;
 	const top = stripHidden(reference);
@@ -1814,7 +1827,7 @@ function capturedFlowAt(reference: Node, closure: Node | null): FlowNode | null 
 	const sym = top.resolvedSym!;
 	if (declaresParam(closure, sym)) return null;
 	if (isConstantSymbol(sym)) return closure.flowNode;
-	if (isParameterOrMutableLocal(sym) && isPastLastAssignment(sym, closure)) return closure.flowNode;
+	if (isParameterOrMutableLocal(sym) && isPastLastAssignment(fm, sym, closure)) return closure.flowNode;
 	return null;
 }
 
@@ -1853,27 +1866,27 @@ function paramNamesOf(container: Node): string[] {
 	return [];
 }
 
-function isPastLastAssignment(sym: Symbol, closure: Node): boolean {
-	const [container, created] = declaringContainerOf(sym, closure);
+function isPastLastAssignment(fm: FlowMemos, sym: Symbol, closure: Node): boolean {
+	const [container, created] = declaringContainerOf(fm, sym, closure);
 	if (container == null) return false;
-	const scan = assignmentsIn(container!);
-	return scan.ordinals.has(created) && lastAssignmentOf(sym, scan) < scan.ordinals.get(created)!;
+	const scan = assignmentsIn(fm, container!);
+	return scan.ordinals.has(created) && lastAssignmentOf(fm, sym, scan) < scan.ordinals.get(created)!;
 }
 
-function declaringContainerOf(sym: Symbol, closure: Node): [Node | null, Node] {
+function declaringContainerOf(fm: FlowMemos, sym: Symbol, closure: Node): [Node | null, Node] {
 	let inner = closure;
 	while (true) {
-		const container = enclosingContainer(inner);
+		const container = enclosingContainer(fm, inner);
 		if (container == null) break;
-		if (declaresParam(container!, sym) || (sym.declNode != null && assignmentsIn(container!).ordinals.has(sym.declNode))) return [container, inner];
+		if (declaresParam(container!, sym) || (sym.declNode != null && assignmentsIn(fm, container!).ordinals.has(sym.declNode))) return [container, inner];
 		if (!isNestedFlowBody(container!)) break;
 		inner = container!;
 	}
 	return [null, inner];
 }
 
-function enclosingContainer(closure: Node): Node | null {
-	if (closureContainers.has(closure)) return closureContainers.get(closure)!;
+function enclosingContainer(fm: FlowMemos, closure: Node): Node | null {
+	if (fm.closureContainers.has(closure)) return fm.closureContainers.get(closure)!;
 	if (closure.flowNode == null) return null;
 	const seen = new HashSet<FlowNode>();
 	const todo: FlowNode[] = [closure.flowNode!];
@@ -1883,7 +1896,7 @@ function enclosingContainer(closure: Node): Node | null {
 		seen.add(flow);
 		if (flow.flags.has(FlowFlag.Start)) {
 			if (flow.node == null) return null;
-			closureContainers.set(closure, flow.node!);
+			fm.closureContainers.set(closure, flow.node!);
 			return flow.node;
 		}
 		if (flow.antecedent != null) todo.push(flow.antecedent);
@@ -1898,80 +1911,29 @@ function enclosingContainer(closure: Node): Node | null {
 
 const WRITTEN_LATER: int32 = 2147483647;
 
-class AssignmentWrite {
-	name: string;
-	sym: Symbol | null;
-	at: int32;
-	nested: boolean;
-	open: int32[];
-
-	constructor(name: string, sym: Symbol | null, at: int32, nested: boolean, open: int32[]) {
-		this.name = name;
-		this.sym = sym;
-		this.at = at;
-		this.nested = nested;
-		this.open = open;
-	}
+export function capturedAssignmentCount(fm: FlowMemos): int32 {
+	return fm.containerAssignments.size + fm.lastAssignments.size + fm.closureContainers.size;
 }
 
-class ContainerAssignments {
-	ordinal: int32 = 0;
-	ordinals: HashMap<Node, int32> = new HashMap<Node, int32>();
-	writes: AssignmentWrite[] = [];
-	statementStart: int32[] = [];
-	statementEnd: int32[] = [];
-	open: int32[] = [];
-	shadowed: string[] = [];
+export function resetCapturedAssignments(fm: FlowMemos): void {
+	fm.containerAssignments = new HashMap<Node, ContainerAssignments>();
+	fm.lastAssignments = new HashMap<Symbol, int32>();
+	fm.closureContainers = new HashMap<Node, Node>();
+	fm.aliasPaths = new HashMap<Node, AliasPath>();
+	fm.enumFacts = new HashMap<Type, EnumFacts>();
 }
 
-let containerAssignments = new HashMap<Node, ContainerAssignments>();
-let lastAssignments = new HashMap<Symbol, int32>();
-let closureContainers = new HashMap<Node, Node>();
-
-export function capturedAssignmentCount(): int32 {
-	return containerAssignments.size + lastAssignments.size + closureContainers.size;
-}
-
-export function resetCapturedAssignments(): void {
-	containerAssignments = new HashMap<Node, ContainerAssignments>();
-	lastAssignments = new HashMap<Symbol, int32>();
-	closureContainers = new HashMap<Node, Node>();
-	aliasPaths = new HashMap<Node, AliasPath>();
-	enumFacts = new HashMap<Type, EnumFacts>();
-}
-
-export class CapturedAssignmentsState {
-	containerAssignments: HashMap<Node, ContainerAssignments>;
-	lastAssignments: HashMap<Symbol, int32>;
-	closureContainers: HashMap<Node, Node>;
-	aliasPaths: HashMap<Node, AliasPath>;
-	enumFacts: HashMap<Type, EnumFacts>;
-}
-
-export function swapCapturedAssignments(next: CapturedAssignmentsState | null): CapturedAssignmentsState {
-	const prev: CapturedAssignmentsState = { containerAssignments: containerAssignments, lastAssignments: lastAssignments, closureContainers: closureContainers, aliasPaths: aliasPaths, enumFacts: enumFacts };
-	resetCapturedAssignments();
-	if (next != null) {
-		containerAssignments = next.containerAssignments;
-		lastAssignments = next.lastAssignments;
-		closureContainers = next.closureContainers;
-		aliasPaths = next.aliasPaths;
-		enumFacts = next.enumFacts;
-	}
-	return prev;
-}
-
-function assignmentsIn(container: Node): ContainerAssignments {
-	const known = containerAssignments.get(container);
+function assignmentsIn(fm: FlowMemos, container: Node): ContainerAssignments {
+	const known = fm.containerAssignments.get(container);
 	if (known != null) return known;
 	const scan = new ContainerAssignments();
 	forEachChild(container, (child: Node): void => { scanAssignments(scan, child, false); });
-	containerAssignments.set(container, scan);
+	fm.containerAssignments.set(container, scan);
 	return scan;
 }
 
-function lastAssignmentOf(sym: Symbol, scan: ContainerAssignments): int32 {
-	if (lastAssignments.has(sym)) return lastAssignments.get(sym)!;
+function lastAssignmentOf(fm: FlowMemos, sym: Symbol, scan: ContainerAssignments): int32 {
+	if (fm.lastAssignments.has(sym)) return fm.lastAssignments.get(sym)!;
 	const declAt = sym.declNode != null && scan.ordinals.has(sym.declNode) ? scan.ordinals.get(sym.declNode)! : 0;
 	let last = 0;
 	for (const write of scan.writes) {
@@ -1989,7 +1951,7 @@ function lastAssignmentOf(sym: Symbol, scan: ContainerAssignments): int32 {
 		}
 		if (at > last) last = at;
 	}
-	lastAssignments.set(sym, last);
+	fm.lastAssignments.set(sym, last);
 	return last;
 }
 
@@ -2098,17 +2060,9 @@ function writesReference(node: Node | null, refNode: Node): boolean {
 	return false;
 }
 
-class AliasPath {
-	from: FlowNode;
-	reachesStart: boolean = false;
-	writers: FlowNode[] = [];
-	constructor(from: FlowNode) { this.from = from; }
-}
 
-let aliasPaths = new HashMap<Node, AliasPath>();
-
-function aliasPathOf(aliasId: Node, from: FlowNode, decl: Node | null): AliasPath {
-	const known = aliasPaths.get(aliasId);
+function aliasPathOf(fm: FlowMemos, aliasId: Node, from: FlowNode, decl: Node | null): AliasPath {
+	const known = fm.aliasPaths.get(aliasId);
 	if (known != null && known.from == from) return known;
 	const path = new AliasPath(from);
 	const seen = new HashSet<FlowNode>();
@@ -2134,14 +2088,14 @@ function aliasPathOf(aliasId: Node, from: FlowNode, decl: Node | null): AliasPat
 			list = list.next;
 		}
 	}
-	aliasPaths.set(aliasId, path);
+	fm.aliasPaths.set(aliasId, path);
 	return path;
 }
 
-function aliasStillHolds(aliasId: Node, refNode: Node): boolean {
+function aliasStillHolds(fm: FlowMemos, aliasId: Node, refNode: Node): boolean {
 	if (isConstBinding(refNode)) return true;
 	if (aliasId.flowNode == null || aliasId.resolvedSym == null) return false;
-	const path = aliasPathOf(aliasId, aliasId.flowNode, aliasId.resolvedSym.declNode);
+	const path = aliasPathOf(fm, aliasId, aliasId.flowNode, aliasId.resolvedSym.declNode);
 	if (path.reachesStart) return false;
 	for (const flow of path.writers) {
 		if (flow.flags.has(FlowFlag.Assignment) ? writesReference(flow.node, refNode) : callWritesInto(flow.node, refNode)) return false;
@@ -2149,7 +2103,7 @@ function aliasStillHolds(aliasId: Node, refNode: Node): boolean {
 	return true;
 }
 
-function narrowTypeByEquality(
+function narrowTypeByEquality(fm: FlowMemos, 
 	t: Type | null, left: Node, right: Node, op: string, refNode: Node, assumeTrue: boolean
 ): Type | null {
 	// !== and != invert the sense
@@ -2187,10 +2141,10 @@ function narrowTypeByEquality(
 	//   `x === null` — narrow x to non-null (or null if eff = true)
 	//   `x === "literal"` — narrow x to the literal type (no-op if already)
 	if (left != null && isMatchingReference(left, refNode)) {
-		return narrowByLiteralEquality(t, right, eff);
+		return narrowByLiteralEquality(fm, t, right, eff);
 	}
 	if (right != null && isMatchingReference(right, refNode)) {
-		return narrowByLiteralEquality(t, left, eff);
+		return narrowByLiteralEquality(fm, t, left, eff);
 	}
 	return t;
 }
@@ -2382,7 +2336,7 @@ function unionPreservingDiscriminant(parent: Type, remaining: Type[]): Type {
 // `=== "a"` and `=== 2` filter a union's members: the true branch drops every
 // scalar member of another base and every literal of the same base with
 // another value, the false branch drops the literal itself.
-function narrowByLiteralEquality(t: Type | null, literal: Node, assumeTrue: boolean): Type | null {
+function narrowByLiteralEquality(fm: FlowMemos, t: Type | null, literal: Node, assumeTrue: boolean): Type | null {
 	if (t == null) return t;
 	if (isNullLiteral(literal)) {
 		// Delegate to the shared helpers — they uniformly handle Union(T,null),
@@ -2395,7 +2349,7 @@ function narrowByLiteralEquality(t: Type | null, literal: Node, assumeTrue: bool
 	const value = equalityLiteralType(exactLiteralOf(member));
 	if (value == null) {
 		const enumValue = enumMemberLiteralOf(member);
-		return enumValue == null || assumeTrue ? t : withoutEnumMember(t, enumValue);
+		return enumValue == null || assumeTrue ? t : withoutEnumMember(fm, t, enumValue);
 	}
 	if (isMaybeType(t) && t.typeReturn != null) {
 		const narrowed = filterByLiteral(t.typeReturn!, value, assumeTrue);
@@ -2408,26 +2362,16 @@ function narrowByLiteralEquality(t: Type | null, literal: Node, assumeTrue: bool
 	return narrowed.kind == TypeKind.Never && assumeTrue ? t : narrowed;
 }
 
-// The members an enum or a union of its members still holds after `!== member`;
-// nothing left is `never`. A read of the reference widens a partial remainder back to the enum.
-// A member set is one interned union over one literal per member, so a remainder costs a scan, not a union build.
-class EnumFacts {
-	literals: Type[] = [];
-	index: HashMap<string, int32> = new HashMap<string, int32>();
-	remainders: HashMap<string, Type> = new HashMap<string, Type>();
-}
 
-let enumFacts = new HashMap<Type, EnumFacts>();
-
-function enumFactsOf(enumType: Type): EnumFacts {
-	const known = enumFacts.get(enumType);
+function enumFactsOf(fm: FlowMemos, enumType: Type): EnumFacts {
+	const known = fm.enumFacts.get(enumType);
 	if (known != null) return known;
 	const facts = new EnumFacts();
 	for (let i = 0; i < enumType.typeNames.length; i += 1) {
 		facts.literals.push(createEnumLiteral(enumType, enumType.typeNames[i]));
 		facts.index.set(enumType.typeNames[i], i);
 	}
-	enumFacts.set(enumType, facts);
+	fm.enumFacts.set(enumType, facts);
 	return facts;
 }
 
@@ -2467,10 +2411,10 @@ function enumRemainder(enumType: Type, facts: EnumFacts, mask: boolean[]): Type 
 	return union;
 }
 
-function withoutEnumMember(t: Type, member: Type): Type {
+function withoutEnumMember(fm: FlowMemos, t: Type, member: Type): Type {
 	const enumType = member.typeReturn;
 	if (enumType == null) return t;
-	const facts = enumFactsOf(enumType);
+	const facts = enumFactsOf(fm, enumType);
 	const mask = enumMask(t, enumType, facts);
 	const at = facts.index.get(member.typeNames[0]);
 	if (mask == null || at == null || !mask[at]) return t;
@@ -2479,8 +2423,8 @@ function withoutEnumMember(t: Type, member: Type): Type {
 }
 
 // The join of branches that each hold members of the declared enum: the union of their member sets.
-function joinEnumMembers(declared: Type, members: Type[]): Type | null {
-	const facts = enumFactsOf(declared);
+function joinEnumMembers(fm: FlowMemos, declared: Type, members: Type[]): Type | null {
+	const facts = enumFactsOf(fm, declared);
 	const joined: boolean[] = [];
 	for (let i = 0; i < facts.literals.length; i += 1) joined.push(false);
 	for (const m of members) {

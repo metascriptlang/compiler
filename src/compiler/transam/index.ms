@@ -1582,7 +1582,7 @@ function dbBindModule(db: TransAmDb, filePath: string, program: Node, imports: I
 		else addModule(graph, mod);
 	}
 	const prelude = dbPrelude(db);
-	resetCapturedAssignments();
+	resetCapturedAssignments(db.dispatchRegistry.flow);
 	registerModuleProgram(filePath, program);
 	db.cache.bound += 1;
 	const adoption = earlyAdoptions(db, filePath);
@@ -3404,10 +3404,10 @@ function capturedFlowKept(libPath: string, usePath: string, lib: string, use: st
 		return errors.length == 0 ? "" : errors[0].message;
 	};
 	for (let k = 0; k < 2; k += 1) { if (edit(k) != "") return edit(k); }
-	const afterTwo = capturedAssignmentCount();
+	const afterTwo = capturedAssignmentCount(db.dispatchRegistry.flow);
 	if (afterTwo == 0) return "no captured assignment was recorded, the pin observes nothing";
 	for (let k = 2; k < 8; k += 1) { if (edit(k) != "") return edit(k); }
-	const grown = capturedAssignmentCount() - afterTwo;
+	const grown = capturedAssignmentCount(db.dispatchRegistry.flow) - afterTwo;
 	return grown == 0 ? "" : `${grown} captured-assignment entries stayed`;
 }
 

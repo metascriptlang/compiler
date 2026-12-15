@@ -36,6 +36,7 @@ import { getModuleDir, appendFlag } from "../utils/string";
 import { bindFlowGraph } from "../binder/index";
 import { bindContainerNames, bindModuleNames, bindTemplateBodyNames, releaseNames, paramSymbol, genericBodyOutsideReads } from "./bindNames";
 import { getFlowTypeOfReference, isEndOfBodyReachable, isPostSuperFlowNode } from "./flow";
+import { FlowMemos } from "./flowMemos";
 import { analyzeParamMutations } from "./paramMutationAnalysis";
 import { checkViewBorrows, prepareResultReach } from "./varPartitions";
 import { checkMovesIn } from "./moveCheck";
@@ -6417,7 +6418,7 @@ test "flow: string DU narrowing produces correct variant" {
 	assert declared != null;
 	assert declared.kind == TypeKind.Union;
 	// Query the flow — should narrow to the "circle" variant (a struct)
-	const narrowed = getFlowTypeOfReference(sRef, declared);
+	const narrowed = getFlowTypeOfReference(new FlowMemos(), sRef, declared);
 	assert narrowed != null;
 	assert narrowed.kind == TypeKind.Ref && narrowed.typeReturn != null && narrowed.typeReturn.kind == TypeKind.Struct;
 	// The "circle" variant has `kind` and `radius` fields
@@ -6452,7 +6453,7 @@ test "flow: string DU negative narrowing (else branch)" {
 	assert sRef.flowNode != null;
 	const declared = sRef.resolvedSym.symbolType;
 	assert declared.kind == TypeKind.Union;
-	const narrowed = getFlowTypeOfReference(sRef, declared);
+	const narrowed = getFlowTypeOfReference(new FlowMemos(), sRef, declared);
 	// After the if-then returns early, `s` is narrowed to NOT "circle" →
 	// the "square" variant (only remaining).
 	assert narrowed != null;
@@ -6478,7 +6479,7 @@ test "flow: no narrowing returns declared type" {
 	assert xRef.resolvedSym != null;
 	const declared = xRef.resolvedSym.symbolType;
 	assert declared != null;
-	const result = getFlowTypeOfReference(xRef, declared);
+	const result = getFlowTypeOfReference(new FlowMemos(), xRef, declared);
 	assert result == declared;
 }
 
@@ -6508,7 +6509,7 @@ test "flow: while loop preserves narrowing in body" {
 	// happens here, but the query must return successfully without infinite
 	// recursion. This proves the loop fixed-point terminates.
 	const declared = xRef.resolvedSym.symbolType;
-	const narrowed = getFlowTypeOfReference(xRef, declared);
+	const narrowed = getFlowTypeOfReference(new FlowMemos(), xRef, declared);
 	assert narrowed != null;
 	assert narrowed.kind == TypeKind.String;
 }
@@ -6541,7 +6542,7 @@ test "flow: narrowing inside loop body via discriminant check" {
 	assert declared.kind == TypeKind.Union;
 	// Narrowing via condition inside loop body — the LoopLabel walk back
 	// must traverse the TrueCondition(s.kind === "circle") correctly.
-	const narrowed = getFlowTypeOfReference(sRef, declared);
+	const narrowed = getFlowTypeOfReference(new FlowMemos(), sRef, declared);
 	assert narrowed != null;
 	assert narrowed.kind == TypeKind.Ref && narrowed.typeReturn != null && narrowed.typeReturn.kind == TypeKind.Struct;
 	let hasRadius = false;
@@ -6573,7 +6574,7 @@ test "flow: nested loops don't infinite-recurse" {
 	assert iRef != null;
 	assert iRef.flowNode != null;
 	const declared = iRef.resolvedSym.symbolType;
-	const narrowed = getFlowTypeOfReference(iRef, declared);
+	const narrowed = getFlowTypeOfReference(new FlowMemos(), iRef, declared);
 	assert narrowed != null;  // must not hang
 }
 
@@ -6606,7 +6607,7 @@ test "flow: do-while narrowing inside body" {
 	assert sRef != null;
 	const declared = sRef.resolvedSym.symbolType;
 	assert declared.kind == TypeKind.Union;
-	const narrowed = getFlowTypeOfReference(sRef, declared);
+	const narrowed = getFlowTypeOfReference(new FlowMemos(), sRef, declared);
 	assert narrowed != null;
 	assert narrowed.kind == TypeKind.Ref && narrowed.typeReturn != null && narrowed.typeReturn.kind == TypeKind.Struct;
 }
@@ -6637,7 +6638,7 @@ test "flow: classic for loop narrowing inside body" {
 	assert sRef != null;
 	const declared = sRef.resolvedSym.symbolType;
 	assert declared.kind == TypeKind.Union;
-	const narrowed = getFlowTypeOfReference(sRef, declared);
+	const narrowed = getFlowTypeOfReference(new FlowMemos(), sRef, declared);
 	assert narrowed != null;
 	assert narrowed.kind == TypeKind.Ref && narrowed.typeReturn != null && narrowed.typeReturn.kind == TypeKind.Struct;
 	// Narrowed to the "square" variant
@@ -6676,7 +6677,7 @@ test "flow: narrowing survives across loop back-edge" {
 	assert xRef != null;
 	assert xRef.flowNode != null;
 	const declared = xRef.resolvedSym.symbolType;
-	const narrowed = getFlowTypeOfReference(xRef, declared);
+	const narrowed = getFlowTypeOfReference(new FlowMemos(), xRef, declared);
 	// Must not hang; result should be the declared union (no narrowing from
 	// a reference that appears BEFORE its narrowing check — fine for Phase 3).
 	assert narrowed != null;
@@ -6703,7 +6704,7 @@ test "flow: break inside loop preserves post-loop flow" {
 	const iRef = findFlowRef(fnBody, "i");
 	assert iRef != null;
 	const declared = iRef.resolvedSym.symbolType;
-	const narrowed = getFlowTypeOfReference(iRef, declared);
+	const narrowed = getFlowTypeOfReference(new FlowMemos(), iRef, declared);
 	assert narrowed != null;
 	assert narrowed.kind == TypeKind.Number;
 }
@@ -6728,7 +6729,7 @@ test "flow: reassignment inside loop does not hang" {
 	const iRef = findFlowRef(fnBody, "i");
 	assert iRef != null;
 	const declared = iRef.resolvedSym.symbolType;
-	const narrowed = getFlowTypeOfReference(iRef, declared);
+	const narrowed = getFlowTypeOfReference(new FlowMemos(), iRef, declared);
 	assert narrowed != null;
 }
 
@@ -6763,7 +6764,7 @@ test "flow: switch clause narrows DU" {
 	assert sRef.flowNode != null;
 	const declared = sRef.resolvedSym.symbolType;
 	assert declared.kind == TypeKind.Union;
-	const narrowed = getFlowTypeOfReference(sRef, declared);
+	const narrowed = getFlowTypeOfReference(new FlowMemos(), sRef, declared);
 	assert narrowed != null;
 	assert narrowed.kind == TypeKind.Ref && narrowed.typeReturn != null && narrowed.typeReturn.kind == TypeKind.Struct;
 	let hasRadius = false;
@@ -6790,7 +6791,7 @@ test "flow: typeof narrows union to primitive" {
 	assert xRef.flowNode != null;
 	const declared = xRef.resolvedSym.symbolType;
 	assert declared.kind == TypeKind.Union;
-	const narrowed = getFlowTypeOfReference(xRef, declared);
+	const narrowed = getFlowTypeOfReference(new FlowMemos(), xRef, declared);
 	assert narrowed != null;
 	assert narrowed.kind == TypeKind.Number;
 }
@@ -6811,7 +6812,7 @@ test "flow: typeof negation in else" {
 	assert xRef != null;
 	assert xRef.flowNode != null;
 	const declared = xRef.resolvedSym.symbolType;
-	const narrowed = getFlowTypeOfReference(xRef, declared);
+	const narrowed = getFlowTypeOfReference(new FlowMemos(), xRef, declared);
 	// After `typeof x === "number"` returns, x is narrowed to string (union minus number).
 	assert narrowed != null;
 	assert narrowed.kind == TypeKind.String;
@@ -6842,7 +6843,7 @@ test "flow: enum DU narrowing via match-syntax discriminated union" {
 	const declared = vRef.resolvedSym.symbolType;
 	assert declared != null;
 	assert declared.kind == TypeKind.Union;
-	const narrowed = getFlowTypeOfReference(vRef, declared);
+	const narrowed = getFlowTypeOfReference(new FlowMemos(), vRef, declared);
 	assert narrowed != null;
 	// Narrowed to the A-variant (has `x`), a reference to the object the arm writes
 	assert narrowed.kind == TypeKind.Ref && narrowed.typeReturn != null && narrowed.typeReturn.kind == TypeKind.Struct;

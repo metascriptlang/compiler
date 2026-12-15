@@ -1,5 +1,6 @@
 import { platform } from "std/process";
 import { DispatchRegistry, DispatchRecords, DispatchReadSink, DispMethodEntry, createDispatchRegistry } from "./dispatchRegistry";
+import type { FlowMemos } from "./flowMemos";
 import { DefineTable, createDefineTable } from "../compiler/defines";
 export { DispatchRegistry, DispatchRecords, DispatchReadSink, DispMethodEntry, createDispatchRegistry } from "./dispatchRegistry";
 import { sameDeclaredSym, isNumeric, peelThrough, PEEL_ALIAS, TargetInfo, hostTargetInfo, unknownRefusal, UnknownRefusal, noneType, inferredType, isUnresolvedType, hasGenericParams, unifyType, createUnifyBindings, typeNameOf, typeDisplayName, createFunction, getMinArity, setMinArity, withoutReadonlyView, createReadonlyView, classParentOf, declaredBasesOf, classDeclaredParentOf, distinctWidenBody, isArrayShaped, sameGenericBaseKey } from "./types";
@@ -2169,6 +2170,12 @@ export function stampItem(ctx: CheckerContext, sym: Symbol): void {
 
 export function mintingCtx(ctx: CheckerContext): CheckerContext {
 	return ctx.instantiatingCtx != null ? ctx.instantiatingCtx : ctx;
+}
+
+// An instance body checked in its declaring module's context narrows with the memos of the compile that instantiates it.
+export function flowMemosOf(ctx: CheckerContext): FlowMemos {
+	const host = ctx.instantiatingCtx != null ? ctx.instantiatingCtx : ctx;
+	return host.dispatchRegistry.flow;
 }
 
 export function newSym(ctx: CheckerContext, kind: SymbolKind, name: string, symType: Type | null): Symbol {

@@ -13,7 +13,7 @@ import { findChar, splitTopLevel } from "../utils/string";
 import { WriteSite, isLocation, placeBehindAssertions, lvalueText, viewRefusal, writeRefusal, readonlyRootType, writeThroughArc } from "./assignable";
 import { callCheckStmt, callReadonlyFieldWrite, callDemandReturn, callDemandField, callSelfReadType, callEvalComptimeBlock, callExpandMacroInvocation, callInstantiateGeneric, callCheckExpr, checkInTypeSlot, boundModuleCtx } from "./checkerCallbacks";
 import { isCompileTimeValue, isUserOperatorConstant } from "./constFold";
-import { macroPreludeKind, markUsedIn, noteImported, shadowedImportOf, refusesTypeAsValue, CheckerContext, ExtensionMethod, addError, addErrorRange, addWarning, extractGenericNames, filterExtsByReceiverType, findAllExtensionsByName, findExportedSymbol, findFirstMatchingExt, getExtFnType, isEngineCheckMode, isGenericFn, sgRecordSym, stripReceiverParam, errorCount, extDeclaresReceiver, extReceiverDisplay, extReceiverSym, filterStaticExtsByOwner, nominalTypeSym, stampItem, defaultCheckedAtDeclaration, sourceOfDefault, hasAccessor, accessorNamesOf, dispatchMethodOf, dispatchEntryFor, declaredKeyHash, stdSymbol, assignTemp, boundRead, hoistedTemp, getExtTypeName, isStaticExtensionFlag, ExtensionRegistry, resolveUserOperator, findVecRefusedExt, vecRefusalMessage } from "./context";
+import { flowMemosOf, macroPreludeKind, markUsedIn, noteImported, shadowedImportOf, refusesTypeAsValue, CheckerContext, ExtensionMethod, addError, addErrorRange, addWarning, extractGenericNames, filterExtsByReceiverType, findAllExtensionsByName, findExportedSymbol, findFirstMatchingExt, getExtFnType, isEngineCheckMode, isGenericFn, sgRecordSym, stripReceiverParam, errorCount, extDeclaresReceiver, extReceiverDisplay, extReceiverSym, filterStaticExtsByOwner, nominalTypeSym, stampItem, defaultCheckedAtDeclaration, sourceOfDefault, hasAccessor, accessorNamesOf, dispatchMethodOf, dispatchEntryFor, declaredKeyHash, stdSymbol, assignTemp, boundRead, hoistedTemp, getExtTypeName, isStaticExtensionFlag, ExtensionRegistry, resolveUserOperator, findVecRefusedExt, vecRefusalMessage } from "./context";
 import { duVariantIndexOfType, findVariantByEnumMember, CandidateScore, convertsImplicitly, numericConvRefuses, numericRefusalReason, checkGenericSpecialization, cmpCandidates, complexDisambiguation, emptyCandidateScore, explainStructuralPrefix, findFirstMismatch, isAssignable, foldTypeParamCandidates, TypeParamFold, isNoMatch, isNominalMismatch, needsStdConv, expectsEnumMember, sameType, scoreCandidateWithSkip, takesAddressAtCArg, TypeRelation, countRelation, unmetConstraint, typeRelation, unknownReturnRefusal, returnReprRefusal, unownedElementsRefusal, arityAdapts, dropsReadonlyView, nonNullMemberOfNullable, functionRefusalReason, builtinMemberType } from "./compat";
 import { iteratorSlotArgument, heldOfPlace, declaredTypeOfLocation, branchFitsSlot, nullConstantOfRead, comparesAtBase, convertsBetweenUnions, convertUnionToUnion, fitUnionIntoUnion, numericUnionRefusal, checkSwitchCase, recordOverloadArgContexts, convertIntoUnknown, fitIntegerConstant, storedTypeOfNullRead, fitJoinedBranch, fitNode, slotRefuses, instantiateGenericFnValue, isFittingNumericConstant, float32ConstantLiteral, widenNumberLiteral, numericConstantForCarrier, fitNumericIntoUnion, reportNumericConvConstAware, isNodeIntLit, intLiteralExactInFloat, joinBranchTypes, literalFitsInType, narrowUnionToVariant, synthCStringConv, synthClosureThunk, synthMaybeWrap, tryAdoptAnonStruct, tryApplyConverter, valueOfInPlace, widenMaybePayload, viewNullablePayload, widenVariantToUnion, declaredTagUnionOf, propagatedErrorConverter, synthStringify, refDerefHint, cstringIntoStringHint, adoptLiteralArms, adoptLiteralTo, kindArmHandled, distinctText, refuseNamespaceText, distinctTextRefusal, textlessValue, wrappedFnText, wrapInConv, tryStructUpcast, boundCallOf, variantIntoObjectRefusal, offersProtocol, fitSendable, fitNoThrow, refuseDanglingCString, fitOwnership, checkedProjection, isSlotUnion, tagUnionMemberSlot, convertsUnionImplicitly, formsOwnedClosure, pickOverloadAsValue, refuseGenericRoutineBinding, nullTakesSlot } from "./fit";
 import { checkImportCall } from "./importCall";
@@ -7007,7 +7007,7 @@ export function checkMemberExpr(ctx: CheckerContext, node: Node, expectedType: T
 	// Phase 4: uses the flow graph's isDefinitelyNonNullAt walker (replaced the
 	// fact-stack-based impliesNotNull).
 	if (ctx.strictNullChecks && unwrapRefNullUnion(objType) != null && d.object.kind == NodeKind.Identifier) {
-		if (!isDefinitelyNonNullAt(d.object)) {
+		if (!isDefinitelyNonNullAt(flowMemosOf(ctx), d.object)) {
 			const objName = (d.object.data as IdentifierData).name;
 			addWarning(ctx, "accessing member '" + d.property + "' on potentially null class '" + objName + "'",
 				node.location.line, node.location.column);
@@ -7243,7 +7243,7 @@ export function checkMemberExpr(ctx: CheckerContext, node: Node, expectedType: T
 	// so for generic match-type aliases (`Result<T, E> = Ref<ResultData<T, E>>`)
 	// we already see the underlying Union here.
 	if (resolvedObjType.kind == TypeKind.Union) {
-		const narrowedObjType = getFlowTypeOfReference(d.object, resolvedObjType);
+		const narrowedObjType = getFlowTypeOfReference(flowMemosOf(ctx), d.object, resolvedObjType);
 		// 1-based union variant slot when the access is pinned to a single C offset;
 		// stamped on the per-site property sym so codegen routes `.v<slot-1>.field`
 		// instead of guessing by field name (which is offset-blind).
@@ -7387,7 +7387,7 @@ export function checkMemberExpr(ctx: CheckerContext, node: Node, expectedType: T
 			return propType;
 		}
 		const readType = isStaticClassAccess ? propType : heldProperty(resolvedObjType, d.property) ?? propType;
-		const narrowed = getFlowTypeOfReference(node, readType);
+		const narrowed = getFlowTypeOfReference(flowMemosOf(ctx), node, readType);
 		return narrowed != null ? narrowed : readType;
 	}
 

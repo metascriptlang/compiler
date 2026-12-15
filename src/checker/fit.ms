@@ -129,7 +129,7 @@ export function joinBranchTypes(types: readonly Unowned<Type>[]): Type {
 	}
 	const numericJoined = joinNumericMembers(prepared);
 	if (numericJoined != null) return numericJoined;
-	return canonicalizeBranchJoin(unionOfTypes(prepared, null));
+	return canonicalizeBranchJoin(unionOfTypes(prepared));
 }
 
 function joinArmMembers(arm: Type, out: Type[]): void {
@@ -164,7 +164,7 @@ function joinNumericMembers(prepared: Type[]): Type | null {
 	const parts: Type[] = [joinBranchTypes(numerics)];
 	for (const o of others) parts.push(o);
 	if (nullable) parts.push(nullType());
-	return canonicalizeBranchJoin(unionOfTypes(parts, null));
+	return canonicalizeBranchJoin(unionOfTypes(parts));
 }
 
 function dropSubclassMembers(members: Type[]): void {
@@ -1127,7 +1127,7 @@ export function shortCircuitLeftShare(op: string, left: Type): Type | null {
 		const payload = nonNullMemberOfNullable(held);
 		if (payload != null) return payload;
 	}
-	return kept.length == 1 ? kept[0] : unionOfTypes(kept, null);
+	return kept.length == 1 ? kept[0] : unionOfTypes(kept);
 }
 
 function isEnumOperand(t: Type | null): boolean {
