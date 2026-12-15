@@ -36,6 +36,7 @@ export class TransformContext {
 	raiserBackend: boolean;
 	reloadableModules: string[];
 	rangeChecks: boolean;
+	fatalRecoverable: boolean;
 	jsOverflowChecks: boolean;
 	boundChecks: boolean;
 	objChecks: boolean;
@@ -70,7 +71,7 @@ export interface EnumToStringCopy {
 }
 
 export function createTransformContext(): TransformContext {
-	return { tempCounter: 0, checkerCtx: null as unknown as CheckerContext, jsBackend: false, raiserBackend: false, reloadableModules: [], rangeChecks: true, jsOverflowChecks: true, boundChecks: true, objChecks: true, keepBuiltinMemberCalls: false, pendingTupleOps: [], pendingUnionEqs: [], cyclicCache: createNameSet(), acyclicCache: createNameSet(), liftCounter: 0, instanceLiftCounters: new HashMap<string, number>(), liftedEnvNames: [], actorImpls: new HashMap<Symbol, Symbol>(), lendingImpls: new HashSet<Symbol>(), jsEnumToStrings: [], tdzFlags: new HashMap<Symbol, Symbol>(), liftTables: null, importClosure: null, frameReach: null, facts: 0 as BitSet<ModuleFact>, factsCollected: false, deferPending: false };
+	return { tempCounter: 0, checkerCtx: null as unknown as CheckerContext, jsBackend: false, raiserBackend: false, reloadableModules: [], rangeChecks: true, fatalRecoverable: false, jsOverflowChecks: true, boundChecks: true, objChecks: true, keepBuiltinMemberCalls: false, pendingTupleOps: [], pendingUnionEqs: [], cyclicCache: createNameSet(), acyclicCache: createNameSet(), liftCounter: 0, instanceLiftCounters: new HashMap<string, number>(), liftedEnvNames: [], actorImpls: new HashMap<Symbol, Symbol>(), lendingImpls: new HashSet<Symbol>(), jsEnumToStrings: [], tdzFlags: new HashMap<Symbol, Symbol>(), liftTables: null, importClosure: null, frameReach: null, facts: 0 as BitSet<ModuleFact>, factsCollected: false, deferPending: false };
 }
 
 export function createTransformContextWithChecker(cc: CheckerContext): TransformContext {

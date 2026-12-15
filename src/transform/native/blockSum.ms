@@ -48,7 +48,7 @@ export function versionReductions(program: Node, ctx: TransformContext): Node {
 function versionLoop(loop: Node, ctx: TransformContext): Node {
 	const sum = matchSumLoop(loop);
 	if (sum != null) return sumLoop(sum, loop, ctx);
-	const stored = matchStoreLoop(loop);
+	const stored = ctx.fatalRecoverable ? null : matchStoreLoop(loop);
 	return stored != null ? storeLoop(stored, loop, ctx) : loop;
 }
 

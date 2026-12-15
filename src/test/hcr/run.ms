@@ -1382,6 +1382,8 @@ function stepCrash(): void {
 		"STEP rolled back logic exception then 2 frame=0",
 		"STEP rolled back logic fatal then 2 frame=0",
 		"STEP rolled back logic fatal then 2 frame=0",
+		"STEP rolled back logic fatal then 2 frame=0",
+		"STEP store left -1 -1 -1",
 		"STEP reloaded 3",
 	];
 	if (!succeeded(ran) || seen.join("\n") != want.join("\n")) {

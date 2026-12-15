@@ -1,0 +1,10 @@
+import { dst, src } from "./buffers";
+
+function fill(out: int32[], from: int32[]): void {
+	for (let i = 0; i < from.length; i++) out[i] = from[i] * 2;
+}
+
+export function work(n: int32): int32 {
+	fill(dst, src);
+	return n;
+}
