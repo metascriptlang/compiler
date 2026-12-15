@@ -970,21 +970,12 @@ export function elemWidthOf(cls: RaiserRegClass, t: Type | null): ElemWidth {
 	};
 }
 
-// The entry structs of the std Map and Set: the native table callbacks (`nativeMap.ms`) read their entries as cells of a handle
-// array, so those arrays stay cell arrays until the callbacks read block elements.
-const NATIVE_TABLE_ENTRIES: string[] = ["HashMapEntry", "HashSetEntry", "OrderedMapEntry", "OrderedSetEntry"];
-
-function isNativeTableEntry(body: Type): boolean {
-	for (const name of NATIVE_TABLE_ENTRIES) if (body.typeName.startsWith(name)) return true;
-	return false;
-}
-
 // The bytes one element takes in an array that holds its structs in its own memory (a block array), 0 for any
 // other element: a struct of scalars and flat strings at its C layout, whose address is the array's memory plus the index times this.
 export function blockElementStride(s: RaiserCompState, t: Type | null): number {
 	if (t == null || (t.kind != TypeKind.Struct && t.kind != TypeKind.Alias && t.kind != TypeKind.Distinct && t.kind != TypeKind.GenericInstance)) return 0;
 	const body = addressedStructOf(s, t);
-	if (body == null || isNativeTableEntry(body)) return 0;
+	if (body == null) return 0;
 	const size = sizeOfType(s.layouts.target, body);
 	const align = alignOfType(s.layouts.target, body);
 	return size > 0 && size <= 65535 && align >= 1 && align <= 8 && size % align == 0 ? size : 0;

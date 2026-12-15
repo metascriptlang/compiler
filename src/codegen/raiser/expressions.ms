@@ -785,13 +785,12 @@ function hostBlockShape(s: RaiserCompState, resultType: Type | null): RaiserSlot
 	return kind == MemKind.I64 || kind == MemKind.U64 || kind == MemKind.F64 ? shape : null;
 }
 
-// `params` are the declared parameter types of a call site that names them (a Map call), null when each argument keeps its own class;
-// `entry` is the entry struct a Map insert allocates, which the call carries as one more Word argument naming its class type.
-interface HostCallSite { sym: Symbol; name: string; args: Node[]; callee: Node; params: readonly Unowned<Type>[] | null; entry: Type | null; }
+// `params` are the declared parameter types of a call site that names them (a Map call), null when each argument keeps its own class.
+interface HostCallSite { sym: Symbol; name: string; args: Node[]; callee: Node; params: readonly Unowned<Type>[] | null; }
 
 // A call of the std Map's `set`, `has` or mutable `get` whose key and value are builtin scalars is the native kernel at the call site, chosen by
 // the types alone, as the reference's builtin is chosen by the routine's name; the kernel does the whole operation and never hands back to the body.
-interface MapKernelCall { name: string; params: readonly Unowned<Type>[]; entry: Type | null; }
+interface MapKernelCall { name: string; params: readonly Unowned<Type>[]; }
 
 function mapKernelCall(node: Node): MapKernelCall | null {
 	if (node.kind != NodeKind.CallExpr) return null;
@@ -811,10 +810,7 @@ function mapKernelCall(node: Node): MapKernelCall | null {
 	if (name == MAP_GET_KERNEL && isReadonlyView(unwrapRef(params[0]))) return null;
 	const map = unwrapRef(params[0]);
 	if (map.kind != TypeKind.GenericInstance || map.typeChildren.length != 2 || !isBuiltinKeyType(map.typeChildren[0]) || !isBuiltinKeyType(map.typeChildren[1])) return null;
-	const log = declaredFieldType(params[0], "log");
-	const entry = log != null && log.kind == TypeKind.Array ? log.typeReturn : null;
-	if (entry == null) throw new Error("internal: the Map of '" + typeDisplayName(map) + "' has no entry array type");
-	return { name, params, entry: name == MAP_SET_KERNEL ? entry : null };
+	return { name, params };
 }
 
 function hostCallSite(node: Node): HostCallSite | null {
@@ -828,7 +824,7 @@ function hostCallSite(node: Node): HostCallSite | null {
 	const all: Node[] = [];
 	if (d.callee.kind == NodeKind.MemberExpr && !node.flags.has(NodeFlag.ExtStatic)) all.push((d.callee.data as MemberExprData).object);
 	for (const a of d.arguments) all.push(a);
-	return { sym, name, args: hostValues(all), callee: d.callee, params: kernel != null ? kernel.params : null, entry: kernel != null ? kernel.entry : null };
+	return { sym, name, args: hostValues(all), callee: d.callee, params: kernel != null ? kernel.params : null };
 }
 
 function emitHostCall(s: RaiserCompState, node: Node, site: HostCallSite): int32 {
@@ -843,15 +839,13 @@ function emitHostCall(s: RaiserCompState, node: Node, site: HostCallSite): int32
 	} else if (site.params != null) {
 		const classes: RaiserRegClass[] = [regClassOf(s, node.nodeType)];
 		for (let i = 0; i < site.args.length; i += 1) classes.push(argumentClass(s, i < site.params.length ? site.params[i] : null, site.args[i]));
-		if (site.entry != null) classes.push(RaiserRegClass.Word);
 		dest = allocBlock(s, classes);
 	} else {
 		dest = callBlock(s, node.nodeType, site.args, null);
 	}
 	const first = dest + (block ? 2 : 1);
 	for (let i = 0; i < site.args.length; i = i + 1) compileClosureArg(s, site.args[i], first + i, closures.held[i]);
-	if (site.entry != null) emitLoadConst(s, first + site.args.length, raiserInt(structShapeOperand(s, site.entry, site.entry, layoutOf(site.entry), slotKindsOf(s, site.entry))));
-	const call = raiserABC(RaiserOpcode.CallHost, dest, addConst(s, raiserConstString(site.name)), site.args.length + (site.entry != null ? 1 : 0));
+	const call = raiserABC(RaiserOpcode.CallHost, dest, addConst(s, raiserConstString(site.name)), site.args.length);
 	if (block) call.slot = 3;
 	emitInst(s, call);
 	releaseClosureArgs(s, closures);

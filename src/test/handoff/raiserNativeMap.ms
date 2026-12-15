@@ -3,6 +3,7 @@ import { newCliOptions } from "../../compiler/options";
 import { RaiserModule } from "../../raiser/module";
 import { execModule } from "../../raiser/vm";
 import { disasmFunc } from "../../raiser/disasm";
+import { RaiserOpcode } from "../../raiser/bytecode";
 import { nativeMapHostCalls, resetNativeMapHostCalls } from "../../raiser/nativeMap";
 import { mkdirExclusive, removeAll, writeFile } from "std/fs";
 import { tmpDir } from "std/os";
@@ -190,4 +191,17 @@ test "a Map of each key and value class agrees with a model through insert, grow
 	assert vm.error == "", vm.error;
 	assert vm.output == "0\n0\n0\n0\n0\n0\n0\n0\n", vm.output;
 	assert nativeMapHostCalls() > 5000, `${nativeMapHostCalls()} host calls: the kernels were not reached`;
+}
+
+function opCount(mod: RaiserModule, prefix: string, op: RaiserOpcode): int32 {
+	let n: int32 = 0;
+	for (const f of mod.functions) if (f.name.startsWith(prefix)) for (const inst of f.code) if (inst.op == op) n += 1;
+	return n;
+}
+
+test "the entries of a Map are block elements: a std Map insert opens its entry in the entry array and the array of a scalar Map is a block array" {
+	const mod = compiled(STRING_OPS);
+	assert opCount(mod, "Map_set", RaiserOpcode.ArrayOpen) >= 1 && opCount(mod, "Map_set", RaiserOpcode.ArrayPush) == 0, disasmOf(mod, "Map_set");
+	const scalar = compiled(SCALAR_OPS);
+	assert opCount(scalar, "", RaiserOpcode.NewBlockArray) >= 1, "a Map of scalars made no block array for its entries";
 }

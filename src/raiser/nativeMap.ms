@@ -5,12 +5,11 @@
 // the callback does the whole operation (probe, insert, growth, the writing guard): none of them hands back to the std body.
 // `std/core/struct` names the routines the Set and the indirect calls still use (`mapEntryScalar`, `setEntryScalar`, `mapSetExisting`).
 
-import { RaiserClassType, seqCellOf, classTypeAt, objectCellHandle, raiserInt, raiserFloat, raiserBool } from "./value";
-import { RaiserVM, addRuntimeInPlace, hostArgBits, hostArgIsFloat, hostClassType, hostFatalExit, hostReturn, hostReturnNull, hostReturnInt, hostReturnBool } from "./vm";
+import { RaiserClassType, seqCellOf, classTypeAt, raiserInt, raiserFloat, raiserBool } from "./value";
+import { RaiserVM, addRuntimeInPlace, hostArgBits, hostArgIsFloat, hostFatalExit, hostReturn, hostReturnNull, hostReturnInt, hostReturnBool } from "./vm";
 import { HostCapability, HostRoutines } from "./hostRegistry";
-import { seqLen, seqLoad, seqDataAt, seqWidth, seqPush, seqSetLen } from "./vmSeq";
+import { seqLen, seqDataAt, seqWidth, seqSetLen, seqElemAddr, seqOpen, seqBlockType } from "./vmSeq";
 import { ld64, memLoad, memStore, cellTypeIndex } from "./memory";
-import { objectCellNew } from "./objectCell";
 import { MemKind } from "./layout";
 import { ElemWidth, RaiserRegClass } from "./bytecode";
 import { hashWangYi1, hashNumber } from "std/core/struct";
@@ -45,7 +44,6 @@ const VALUE_SLOT = 2;
 const INITIAL_CAPACITY: int64 = 32;
 const MIN_EMPTY_SLOTS: int64 = 4;
 const ZERO_HASH_REPLACEMENT: int64 = 314159265;
-const ENTRY_TYPE_ARG = 3;
 
 function slotWord(cell: int64, type: RaiserClassType, i: number): int64 {
 	const p = type.placement;
@@ -57,6 +55,13 @@ function slotWord(cell: int64, type: RaiserClassType, i: number): int64 {
 function slotSet(cell: int64, type: RaiserClassType, i: number, v: int64): void {
 	const p = type.placement;
 	memStore(cell + (p.offsets[i] as int64), p.mems[i], v);
+}
+
+// The entries of a table are the elements of its block array, laid as the struct type the array names says.
+function entryTypeOf(entries: int64): RaiserClassType {
+	const type = seqBlockType(entries);
+	if (type == 0) throw new Error("internal: the entry array of a Map or Set is not a block array of its entry struct");
+	return classTypeAt(type - 1);
 }
 
 function sameKey(stored: int64, bits: int64, isFloat: boolean): boolean {
@@ -81,15 +86,14 @@ function entryIndexOf(map: int64, mapType: RaiserClassType, hc: int64, bits: int
 	if (mask < 0) return -1;
 	if (seqWidth(indices) != ElemWidth.I32) throw new Error("internal: the index table of a Map or Set is not an int32 array");
 	const entries = seqCellOf(slotWord(map, mapType, ENTRIES_SLOT));
+	const entryType = entryTypeOf(entries);
 	const indexAt = seqDataAt(indices);
-	let entryType: RaiserClassType | null = null;
 	let h: int32 = (hc & (mask as int64)) as int32;
 	while (true) {
 		const slot = indexWord(indexAt, h);
 		if (slot == -1) return -1;
 		if (slot != -2) {
-			const entry = seqCellOf(seqLoad(entries, slot as number));
-			if (entryType == null) entryType = classTypeAt(cellTypeIndex(entry));
+			const entry = seqElemAddr(entries, slot as int64);
 			if (slotWord(entry, entryType, HCODE_SLOT) == hc && sameKey(slotWord(entry, entryType, KEY_SLOT), bits, isFloat)) return slot;
 		}
 		h = (h + 1) & mask;
@@ -119,8 +123,8 @@ function mapSetExisting(vm: RaiserVM): void {
 		hostReturnBool(vm, false);
 		return;
 	}
-	const entry = seqCellOf(seqLoad(seqCellOf(slotWord(map, mapType, ENTRIES_SLOT)), index as number));
-	slotSet(entry, classTypeAt(cellTypeIndex(entry)), VALUE_SLOT, hostArgBits(vm, 2));
+	const entries = seqCellOf(slotWord(map, mapType, ENTRIES_SLOT));
+	slotSet(seqElemAddr(entries, index as int64), entryTypeOf(entries), VALUE_SLOT, hostArgBits(vm, 2));
 	hostReturnBool(vm, true);
 }
 
@@ -137,13 +141,9 @@ function rebuildIndices(vm: RaiserVM, map: int64, mapType: RaiserClassType, indi
 	const mask: int32 = (capacity as int32) - 1;
 	const entries = seqCellOf(slotWord(map, mapType, ENTRIES_SLOT));
 	const count = seqLen(entries);
-	let entryType: RaiserClassType | null = null;
+	const entryType = entryTypeOf(entries);
 	for (let i = 0; i < count; i += 1) {
-		const handle = seqLoad(entries, i);
-		if (handle == 0) continue;
-		const entry = seqCellOf(handle);
-		if (entryType == null || cellTypeIndex(entry) != entryType.tableIndex) entryType = classTypeAt(cellTypeIndex(entry));
-		const hc = slotWord(entry, entryType, HCODE_SLOT);
+		const hc = slotWord(seqElemAddr(entries, i as int64), entryType, HCODE_SLOT);
 		if (hc == 0) continue;
 		let h: int32 = (hc & (mask as int64)) as int32;
 		while (indexWord(at, h) != -1) h = (h + 1) & mask;
@@ -166,8 +166,8 @@ function mapSet(vm: RaiserVM): void {
 	if (seqLen(indices) == 0) emptyIndices(vm, indices, INITIAL_CAPACITY);
 	const found = entryIndexOf(map, mapType, hc, bits, isFloat);
 	if (found >= 0) {
-		const entry = seqCellOf(seqLoad(seqCellOf(slotWord(map, mapType, ENTRIES_SLOT)), found as number));
-		slotSet(entry, classTypeAt(cellTypeIndex(entry)), VALUE_SLOT, hostArgBits(vm, 2));
+		const entries = seqCellOf(slotWord(map, mapType, ENTRIES_SLOT));
+		slotSet(seqElemAddr(entries, found as int64), entryTypeOf(entries), VALUE_SLOT, hostArgBits(vm, 2));
 		return;
 	}
 	const size = slotWord(map, mapType, SIZE_SLOT);
@@ -190,13 +190,12 @@ function mapSet(vm: RaiserVM): void {
 		if (cur == -2 && firstOpen < 0) firstOpen = h;
 		h = (h + 1) & mask;
 	}
-	const entryType = hostClassType(vm, ENTRY_TYPE_ARG);
-	const cell = objectCellNew(vm.arrayHeap.mem, entryType, 1);
-	slotSet(cell, entryType, HCODE_SLOT, hc);
-	slotSet(cell, entryType, KEY_SLOT, bits);
-	slotSet(cell, entryType, VALUE_SLOT, hostArgBits(vm, 2));
 	const entries = seqCellOf(slotWord(map, mapType, ENTRIES_SLOT));
-	seqPush(vm.arrayHeap.mem, entries, objectCellHandle(cell));
+	const entryType = entryTypeOf(entries);
+	const entry = seqOpen(vm.arrayHeap.mem, entries, seqLen(entries));
+	slotSet(entry, entryType, HCODE_SLOT, hc);
+	slotSet(entry, entryType, KEY_SLOT, bits);
+	slotSet(entry, entryType, VALUE_SLOT, hostArgBits(vm, 2));
 	((at + ((h as int64) << 2)) as Ptr<int32>)[0] = (seqLen(entries) - 1) as int32;
 	slotSet(map, mapType, SIZE_SLOT, size + 1);
 }
@@ -229,9 +228,9 @@ function mapGet(vm: RaiserVM): void {
 		hostReturnNull(vm);
 		return;
 	}
-	const entry = seqCellOf(seqLoad(seqCellOf(slotWord(map, mapType, ENTRIES_SLOT)), index as number));
-	const entryType = classTypeAt(cellTypeIndex(entry));
-	const value = slotWord(entry, entryType, VALUE_SLOT);
+	const entries = seqCellOf(slotWord(map, mapType, ENTRIES_SLOT));
+	const entryType = entryTypeOf(entries);
+	const value = slotWord(seqElemAddr(entries, index as int64), entryType, VALUE_SLOT);
 	const cls = entryType.kinds[VALUE_SLOT];
 	hostReturn(vm, cls == RaiserRegClass.Float ? raiserFloat(msBitsFloat64(value)) : cls == RaiserRegClass.Bool ? raiserBool(value != 0) : raiserInt(value));
 }
