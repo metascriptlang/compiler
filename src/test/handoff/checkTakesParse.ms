@@ -65,3 +65,28 @@ test "reading a parse the check took fails loud" {
 	}
 	assert refused.indexOf("internal: dbParse") == 0, refused;
 }
+
+const TIDY = "export function tidy(n: int32): int32 { return n + 1; }\n";
+const HOOKED = "import { tidy } from \"./lib\";\nexport class Res { n: int32 = 0; }\nfunction onDestroy(this r: Res): void { tidy(r.n); }\nexport function release(): int32 { return 1; }\n";
+const OUTER = "import { release } from \"./mid\";\nexport class Holder { k: int32 = 0; }\nfunction onDestroy(this h: Holder): void { release(); }\nconst h = new Holder();\n";
+
+function rechecksAfterBodyEdits(session: CheckSession, edits: string[]): string {
+	const out: string[] = [];
+	for (const lib of edits) {
+		const graph = load([{ entryPath: "/h/lib.ms", entrySource: lib }, { entryPath: "/h/mid.ms", entrySource: HOOKED }, { entryPath: "/h/main.ms", entrySource: OUTER }]);
+		checkModuleGraph(graph, "", ".cms", platform, hostTargetInfo(), GcMode.Drc, null, session);
+		for (const path of graph.loadOrder) if (findModule(graph, path).errors.length > 0) return `${path}: ${findModule(graph, path).errors[0].message}`;
+		const names: string[] = [];
+		for (const path of session.rechecked) names.push(path.slice(3));
+		names.sort();
+		out.push(names.join(","));
+	}
+	return out.join(" | ");
+}
+
+test "a module checked again for a body it reads keeps the implementation its readers read, its text unchanged" {
+	resetBuildState();
+	const session = createCheckSession(true);
+	const steps = rechecksAfterBodyEdits(session, [TIDY, TIDY.replace("n + 1", "n + 2"), TIDY.replace("n + 1", "n + 3"), TIDY.replace("n + 1", "n + 4")]);
+	assert steps.slice(steps.indexOf(" | ") + 3) == "lib.ms,mid.ms | lib.ms,mid.ms | lib.ms,mid.ms", steps;
+}
