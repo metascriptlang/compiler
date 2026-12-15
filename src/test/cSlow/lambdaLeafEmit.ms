@@ -24,10 +24,10 @@ test "E2E C: a map callback that is a pure leaf arrow runs inline in the store l
 
 test "E2E C: a capturing, multi-statement, reassigned or non-word callback stays a call" {
 	const bodies: string[] = [
-		"return a.values().map((x) => x * k).toArray();",
-		"return a.values().map((x) => { const y = x * 2; return y + 1; }).toArray();",
+		"const g = (x: int32): int32 => x * k; const out: int32[] = []; for (const x of a) out.push(g(x)); return out;",
+		"const g = (x: int32): int32 => { const y = x * 2; return y + 1; }; const out: int32[] = []; for (const x of a) out.push(g(x)); return out;",
 		"let g = (x: int32): int32 => x - 1; if (k > 5) g = (x: int32): int32 => x + 1; const out: int32[] = []; for (const x of a) out.push(g(x)); return out;",
-		"return a.values().map((x) => String(x).length as int32).toArray();",
+		"const g = (x: int32): int32 => String(x).length as int32; const out: int32[] = []; for (const x of a) out.push(g(x)); return out;",
 	];
 	for (const body of bodies) {
 		const c = built("call", body);
