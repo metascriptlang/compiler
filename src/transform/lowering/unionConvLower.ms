@@ -1,5 +1,5 @@
 import { Node, NodeKind, NodeFlag, DeclKind, TypeKind, TypeFlag, Type, Symbol, SymbolKind, SourceLocation, HiddenStdConvData, BinaryExprData, ProgramData, CallExprData, ArrayLiteralData, ObjectLiteralData, BooleanLiteralData, BuiltinKind } from "../../ast/node";
-import { instantiatedUnionBehind, isTagCarriedUnion, inlineVariantStruct, storesNothing, peelToStruct, unwrapRef, peelTransparentInstance, typeDisplayName, unionMemberDisplay, jsMemberKind, jsValueKind, runtimeClassSym, classParentOf, int32Type, booleanType, stringType, createArray, unknownType, isNumeric, booleanLiteralValue, isFloatType, numberLiteralBase, isDiscriminatedUnion, getDiscriminantName } from "../../checker/types";
+import { instantiatedUnionBehind, isTagCarriedUnion, inlineVariantStruct, storesNothing, peelToStruct, unwrapRef, peelTransparentInstance, typeDisplayName, unionMemberDisplay, jsMemberKind, jsValueKind, runtimeClassSym, classParentOf, int32Type, booleanType, stringType, createArray, unknownType, isNumeric, booleanLiteralValue, isFloatType, numberLiteralBase, isDiscriminatedUnion, getDiscriminantName, findSharedUnitDiscriminant } from "../../checker/types";
 import { convertsBetweenUnions, convertedUnionBodies, unionMemberSlots, storesUnionTag, nullableUnionPayloads, isSlotUnion, wrapInConv, convertStoredUnionRead, brandArrayBase } from "../../checker/fit";
 import { hashToBase36, typeKey } from "../../codegen/c/types";
 import { sameType } from "../../checker/compat";
@@ -431,7 +431,7 @@ function testedByTypeof(kind: string): boolean {
 
 export function armOrder(source: Type, ctx: TransformContext, loc: SourceLocation): int32[] {
 	const order: int32[] = [];
-	if (testsByTag(source, ctx) || isDiscriminatedUnion(source)) {
+	if (testsByTag(source, ctx) || isDiscriminatedUnion(source) || findSharedUnitDiscriminant(source) != "") {
 		for (let vi: int32 = 0; vi < source.typeChildren.length; vi += 1) order.push(vi);
 		return order;
 	}
@@ -479,6 +479,14 @@ export function holdsMember(source: Type, valueSym: Symbol, vi: int32, ctx: Tran
 		const disc = makeMember(read(valueSym, from, loc), getDiscriminantName(source), loc);
 		disc.nodeType = source.typeExtra;
 		test = makeBinary(disc, "==", want, loc);
+	} else if (findSharedUnitDiscriminant(source) != "") {
+		const name = findSharedUnitDiscriminant(source);
+		const want = unitDiscriminantOf(member, name);
+		const operand = want != null ? unitLiteral(want, loc) : null;
+		if (want == null || operand == null) throw new Error(`internal: member ${vi} of '${typeDisplayName(source)}' has no unit value for its discriminant '${name}'`);
+		const disc = makeMember(read(valueSym, from, loc), name, loc);
+		disc.nodeType = want;
+		test = makeBinary(disc, "==", operand, loc);
 	} else if (jsValueKind(member) == "class") {
 		const cls = runtimeClassSym(member.typeReturn);
 		if (cls == null) throw new Error(`internal: the class member '${typeDisplayName(member)}' of '${typeDisplayName(source)}' has no runtime class`);
@@ -497,6 +505,16 @@ export function holdsMember(source: Type, valueSym: Symbol, vi: int32, ctx: Tran
 	}
 	test.nodeType = booleanType();
 	return test;
+}
+
+function unitDiscriminantOf(member: Type, name: string): Type | null {
+	const variant = peelToStruct(member);
+	const at = variant != null && variant.typeNames != null ? variant.typeNames.indexOf(name) : -1;
+	return at >= 0 && at < variant!.typeChildren.length ? variant!.typeChildren[at] : null;
+}
+
+function unitLiteral(literal: Type, loc: SourceLocation): Node | null {
+	return literal.kind == TypeKind.BooleanLiteral ? makeBool(booleanLiteralValue(literal), loc) : literalOperand(literal, literal, loc);
 }
 
 function memberDiscriminantValue(source: Type, vi: int32, loc: SourceLocation): Node | null {
