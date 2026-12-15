@@ -13,25 +13,26 @@ import { walkNode, mapChildren, isFuncBoundary } from "../walker";
 import { makeBool, makeBlock, makeBreak, makeVarDecl, makeIdentResolved, makeAssign, makeExprStmt, makeReturn, syntheticToken } from "../util";
 import { isGenericFn, routineKindFlag } from "../../checker/context";
 import { classifyType, RcKind } from "../../analyzer/classify";
+import { awaitedType } from "../../checker/types";
 
 export function lowerReturnThroughFinally(program: Node, ctx: TransformContext, everyValue: boolean = false): Node {
 	walkNode(program, (node: Node): Node => {
 		match (node.kind) {
 			NodeKind.FunctionDecl => {
 				const d = node.data as FunctionDeclData;
-				if (plainRoutine(d.fnFlags)) d.fnBody = processBody(node, d.fnBody, ctx, everyValue);
+				if (heldRoutine(d.fnFlags)) d.fnBody = processBody(node, d.fnBody, ctx, everyValue, routineKindFlag(d.fnFlags) == "async");
 			},
 			NodeKind.MethodDecl => {
 				const d = node.data as MethodDeclData;
-				if (plainRoutine(d.methodFlags)) d.methodBody = processBody(node, d.methodBody, ctx, everyValue);
+				if (heldRoutine(d.methodFlags)) d.methodBody = processBody(node, d.methodBody, ctx, everyValue, routineKindFlag(d.methodFlags) == "async");
 			},
 			NodeKind.ArrowFunction => {
 				const d = node.data as ArrowFunctionData;
-				if (plainRoutine(d.arrowFlags)) d.arrowBody = processBody(node, d.arrowBody, ctx, everyValue);
+				if (heldRoutine(d.arrowFlags)) d.arrowBody = processBody(node, d.arrowBody, ctx, everyValue, routineKindFlag(d.arrowFlags) == "async");
 			},
 			NodeKind.FunctionExpr => {
 				const d = node.data as FunctionExprData;
-				if (plainRoutine(d.funcExprFlags)) d.funcExprBody = processBody(node, d.funcExprBody, ctx, everyValue);
+				if (heldRoutine(d.funcExprFlags)) d.funcExprBody = processBody(node, d.funcExprBody, ctx, everyValue, routineKindFlag(d.funcExprFlags) == "async");
 			},
 			_ => {},
 		};
@@ -40,49 +41,60 @@ export function lowerReturnThroughFinally(program: Node, ctx: TransformContext, 
 	return program;
 }
 
-function plainRoutine(flags: string): boolean {
-	return !isGenericFn(flags) && routineKindFlag(flags) == "";
+function heldRoutine(flags: string): boolean {
+	if (isGenericFn(flags)) return false;
+	const kind = routineKindFlag(flags);
+	return kind == "" || kind == "async";
 }
 
-function processBody(fn: Node, body: Node, ctx: TransformContext, everyValue: boolean): Node {
+function processBody(fn: Node, body: Node, ctx: TransformContext, everyValue: boolean, settlesFuture: boolean): Node {
 	if (body == null || body.kind != NodeKind.BlockStmt) return body;
 	if (fn.nodeType == null || fn.nodeType.kind != TypeKind.Function) return body;
-	const retType = fn.nodeType.typeReturn;
-	if (retType == null || (!everyValue && classifyType(retType, ctx, false).rcKind == RcKind.None)) return body;
-	if (!returnsThroughFinally(body, false)) return body;
-
+	const retType = settlesFuture ? awaitedType(fn.nodeType.typeReturn) : fn.nodeType.typeReturn;
 	const loc = body.location;
+	if (settlesFuture && (retType == null || retType.kind == TypeKind.Void)) {
+		if (!returnsThroughFinally(body, false, true)) return body;
+		const exit = freshOwnedSym(ctx, "exit", null);
+		return makeBlock([exitBlock(rewriteReturns(body, exit, false, true), exit)], loc);
+	}
+	if (retType == null || (!everyValue && !settlesFuture && classifyType(retType, ctx, false).rcKind == RcKind.None)) return body;
+	if (!returnsThroughFinally(body, false, false)) return body;
+
 	const result = freshOwnedSym(ctx, "result", retType);
-	const wrapped = rewriteReturns(body, result, false);
+	const wrapped = rewriteReturns(body, result, false, false);
 	const decl = makeVarDecl(result.name, null as unknown as Node, DeclKind.Let, loc);
 	decl.nodeType = retType;
 	decl.resolvedSym = result;
-	const block = createNode(NodeKind.DoWhileStmt, { doBody: wrapped, doCondition: makeBool(false, loc), dwLabel: result.name, dwSwitchWrapper: false }, syntheticToken(loc));
-	return makeBlock([decl, block, makeReturn(makeIdentResolved(result, loc), loc)], loc);
+	return makeBlock([decl, exitBlock(wrapped, result), makeReturn(makeIdentResolved(result, loc), loc)], loc);
 }
 
-function returnsThroughFinally(n: Node | null, inside: boolean): boolean {
+function exitBlock(body: Node, label: Symbol): Node {
+	return createNode(NodeKind.DoWhileStmt, { doBody: body, doCondition: makeBool(false, body.location), dwLabel: label.name, dwSwitchWrapper: false }, syntheticToken(body.location));
+}
+
+function returnsThroughFinally(n: Node | null, inside: boolean, bare: boolean): boolean {
 	if (n == null || isFuncBoundary(n) || n.kind == NodeKind.MethodDecl || n.kind == NodeKind.ClassDecl) return false;
-	if (n.kind == NodeKind.ReturnStmt) return inside && (n.data as ReturnStmtData).argument != null;
+	if (n.kind == NodeKind.ReturnStmt) return inside && (bare || (n.data as ReturnStmtData).argument != null);
 	const within = inside || (n.kind == NodeKind.TryCatchStmt && (n.data as TryCatchStmtData).finallyBody != null);
 	let found = false;
 	mapChildren(n, (c: Node): Node => {
-		if (!found) found = returnsThroughFinally(c, within);
+		if (!found) found = returnsThroughFinally(c, within, bare);
 		return c;
 	});
 	return found;
 }
 
-function rewriteReturns(n: Node, result: Symbol, inside: boolean): Node {
+function rewriteReturns(n: Node, result: Symbol, inside: boolean, bare: boolean): Node {
 	if (n == null || isFuncBoundary(n) || n.kind == NodeKind.MethodDecl || n.kind == NodeKind.ClassDecl) return n;
 	if (n.kind == NodeKind.ReturnStmt) {
 		const arg = (n.data as ReturnStmtData).argument;
-		if (!inside || arg == null) return n;
+		if (!inside || (arg == null) != bare) return n;
 		const brk = makeBreak(n.location);
 		(brk.data as { breakLabel: string }).breakLabel = result.name;
+		if (arg == null) return brk;
 		return makeBlock([makeExprStmt(makeAssign(makeIdentResolved(result, n.location), arg, n.location), n.location), brk], n.location);
 	}
 	const within = inside || (n.kind == NodeKind.TryCatchStmt && (n.data as TryCatchStmtData).finallyBody != null);
-	mapChildren(n, (c: Node): Node => rewriteReturns(c, result, within));
+	mapChildren(n, (c: Node): Node => rewriteReturns(c, result, within, bare));
 	return n;
 }
