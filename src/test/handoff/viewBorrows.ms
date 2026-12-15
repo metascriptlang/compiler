@@ -421,3 +421,18 @@ test "a view argument stays legal where a later argument grows a call result tha
 	}
 	assert failures == "", failures;
 }
+
+test "a view argument stays legal beside a later argument that reads its own array through a std array method" {
+	const read = "function look(s: Readonly<Span<float64>>, n: number): number { return s[0] + n; }\nlet g: float64[] = [1, 2];\n";
+	for (const call of ["look(g, g.indexOf(2));", "look(g, g.slice(0).length);", "look(g, g.join(\",\").length);"]) {
+		const source = read + call;
+		const c = compileToCWithStd(source);
+		const js = compileProjectToJSWithStd([{ entryPath: "test/wview.ms", entrySource: source }], "test/wview.ms");
+		assert c.ok && !js.startsWith("ERROR:"), source + "\n" + (c.ok ? js : c.error);
+	}
+}
+
+test "a view argument is refused beside a later argument whose call grows its array with a std array method" {
+	const why = bothRefuse("function look(s: Readonly<Span<float64>>, n: number): number { return s[0] + n; }\nlet g: float64[] = [1, 2];\nfunction pushed(): number { g.push(3); return 1; }\nlook(g, pushed());", "as a Readonly<Span> to 'look'");
+	assert why == "", why;
+}
