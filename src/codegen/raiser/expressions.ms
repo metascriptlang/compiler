@@ -1983,7 +1983,17 @@ export function compileFieldOwner(s: RaiserCompState, object: Node): int32 {
 		const inner = (object.data as HiddenDerefData).expr;
 		if (isAddressValue(s, inner)) return compileExpr(s, inner);
 	}
+	const viewed = addressedAssertionInner(s, object);
+	if (viewed != null) return compileFieldOwner(s, viewed);
 	return compileExpr(s, object);
+}
+
+function addressedAssertionInner(s: RaiserCompState, node: Node): Node | null {
+	if (node.kind != NodeKind.TypeAssertion || node.flags.has(NodeFlag.ObjCheck) || node.flags.has(NodeFlag.ConvCheck)) return null;
+	const inner = (node.data as TypeAssertionData).asExpr;
+	const from = addressedStructOf(s, inner.nodeType);
+	const to = addressedStructOf(s, node.nodeType);
+	return from != null && to != null && typeKey(from) == typeKey(to) && holdsAddress(s, inner) ? inner : null;
 }
 
 function compileCellAddress(s: RaiserCompState, hidden: Node, value: Node): int32 {
