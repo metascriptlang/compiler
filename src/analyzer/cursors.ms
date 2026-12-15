@@ -40,7 +40,7 @@ import { calledRoutineType, judgedImmutableModuleConst, isViewCall, receiverOf, 
 import { ANY_HEAP_SLOT, APPEND_SLOT, UNOWNED_TARGET_SLOT, addressSlots, callerDefsOf, callsPlainRoutine, canAlias, canOwn, collectsHeld, createRoutineDecls, createWriteSummaries, holdsUnownedRead, LocalDefs, mayWrite, noteHeldAcrossCallbacks, reachesModuleState, readsArrayData, readsUnownedEdge, releasesAnything, retainsArg, runsCallbacks, runsHooks, stepSlot, storesUnownedEdge, valueFieldSlots, viewReturnSlots, WriteEffects } from "./writeEffects";
 import { makeCtx } from "../transform/testUtil";
 import { RcInfo, classifyType } from "./classify";
-import { isAwaitable, isReadonlyView, withoutReadonlyView, ownedEdgeOf, isSinkTypeForParam } from "../checker/types";
+import { isAwaitable, isReadonlyView, withoutReadonlyView, ownedEdgeOf, isSinkTypeForParam, isCursorSlot, isOwningRef } from "../checker/types";
 import { skipConvDfa } from "./alias";
 import { checkedScalarTarget } from "../transform/native/intCheckInject";
 import { createDefineTable } from "../compiler/defines";
@@ -59,6 +59,19 @@ const VF_NOT_A_BORROW: int32 = VF_PREVENT_CURSOR | VF_ALIASES_GLOBAL;
 let borrowedSlots: string[][] = [];
 let viewSources: int32[][] = [];
 let writeSites: Node[] = [];
+let explicitBorrows: ExplicitBorrow[] = [];
+let danglingCursors: DanglingCursor[] = [];
+
+interface ExplicitBorrow {
+	dest: Symbol;
+	src: Symbol;
+	at: int32;
+}
+
+export interface DanglingCursor {
+	message: string;
+	site: Node;
+}
 let writeTimes: int32[] = [];
 let unownedViews: boolean[] = [];
 let boundByEdgeRead: boolean[] = [];
@@ -1043,8 +1056,13 @@ function deps(w: WriteEffects, p: Partitions, dest: Symbol | null, src: Node): v
 	// Source checks: prevent cursor when borrowing from unsafe sources
 	const srcRoots: Symbol[] = [];
 	allRoots(p, src, srcRoots);
+	const named = getIdentSym(skipConvDfa(src));
 	for (const srcSym of srcRoots) {
 		if (srcSym == dest) continue; // self-assign ok (it = it.next)
+		const borrowedId = variableId(p, srcSym);
+		if (srcSym == named && borrowedId >= 0 && (p.vars[borrowedId].flags & VF_IS_PARAM) == 0 && isCursorSlot(dest!.symbolType) && isOwningRef(srcSym.symbolType)) {
+			explicitBorrows.push({ dest: dest!, src: srcSym, at: p.abstractTime });
+		}
 		const viewedId = variableId(p, srcSym);
 		if (viewsThroughEdges && viewedId >= 0 && unownedViews[viewedId]) unownedViews[destId] = true;
 		if (hasFlag(srcSym, SymbolFlag.Global)) {
@@ -1397,6 +1415,7 @@ export function inferCursors(w: WriteEffects, body: Node): LocalDefs | null {
 	if (body.kind != NodeKind.BlockStmt && body.kind != NodeKind.Program) return null;
 
 	analysis = w;
+	danglingCursors = [];
 	try {
 		const defs = callerDefsOf(w, body);
 		for (const sym of inferCursorsIn(w, body, defs)) {
@@ -1474,15 +1493,41 @@ function inferCursorsIn(w: WriteEffects, body: Node, defs: LocalDefs): Symbol[] 
 	writeTimes = [];
 	bindSites = [];
 	bindTimes = [];
+	explicitBorrows = [];
 	callerDefs = defs;
 
 	// Pass 2: build union-find graphs and track mutations
 	trav(w, p, body);
+	noteReassignedSources(p);
 
 	// Decision: which variables can safely be cursors?
 	const chosen = computeCursorDecisions(w, p, defs);
 	noteCursorsAcrossCallbacks(w, p, chosen);
 	return chosen;
+}
+
+// NIM-REF CK-191: an explicit Cursor local whose source is reassigned while it is still read would read the destroyed object.
+function noteReassignedSources(p: Partitions): void {
+	for (const b of explicitBorrows) {
+		const end = p.vars[variableId(p, b.dest)].aliveEnd;
+		for (let k = 0; k < writeSites.length; k += 1) {
+			const site = writeSites[k];
+			if (writeTimes[k] <= b.at || writeTimes[k] > end || site.kind != NodeKind.BinaryExpr) continue;
+			const d = site.data as BinaryExprData;
+			if (d.operator != "=" || getIdentSym(d.left) != b.src) continue;
+			danglingCursors.push({
+				site,
+				message: `'${b.src.name}' is reassigned while '${b.dest.name}' (a Cursor to it) is still read, so '${b.dest.name}' would read a destroyed object; read '${b.dest.name}' before reassigning '${b.src.name}', or declare '${b.dest.name}' without 'Cursor' so it keeps its own reference`,
+			});
+			break;
+		}
+	}
+}
+
+export function takeDanglingCursors(): DanglingCursor[] {
+	const out = danglingCursors;
+	danglingCursors = [];
+	return out;
 }
 
 function noteCursorsAcrossCallbacks(w: WriteEffects, p: Partitions, chosen: Symbol[]): void {
