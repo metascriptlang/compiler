@@ -1014,14 +1014,34 @@ function destructiveMoveVar(srcExpr: Node, rcInfo: RcInfo, dctx: DrcContext): No
 // the value into the sink.
 function releaseConsumedHoistedTemp(sym: Symbol | null, dctx: DrcContext): boolean {
 	if (sym == null || !hasFlag(sym, SymbolFlag.HoistedCall)) return false;
+	const feeds: Symbol[] = [];
 	let at = dctx.currentStmtIdx - 1;
-	while (at >= 0 && (dctx.currentStmtList[at].flags.has(NodeFlag.CannotRaise) || buildsFieldOf(dctx.currentStmtList[at], sym))) at -= 1;
+	while (at >= 0) {
+		const stmt = dctx.currentStmtList[at];
+		if (stmt.flags.has(NodeFlag.CannotRaise)) {
+			at -= 1;
+		} else if (buildsFieldOf(stmt, sym)) {
+			collectReadSyms(((stmt.data as ExprStmtData).expr.data as BinaryExprData).right, feeds);
+			at -= 1;
+		} else if (stmt.kind == NodeKind.VariableDecl && stmt.resolvedSym != null && stmt.resolvedSym != sym && feeds.includes(stmt.resolvedSym)) {
+			collectReadSyms((stmt.data as VariableDeclData).initializer, feeds);
+			at -= 1;
+		} else {
+			break;
+		}
+	}
 	if (at < 0) return false;
 	const before = dctx.currentStmtList[at];
 	if (before.kind != NodeKind.VariableDecl || before.resolvedSym != sym || storedOverByEachLoopTest(sym, dctx)) return false;
 	const vi = findVarInfoInContext(dctx, sym);
 	if (vi != null) vi.rcInfo = noRcInfo();
 	return true;
+}
+
+function collectReadSyms(n: Node | null, out: Symbol[]): void {
+	if (n == null) return;
+	if (n.kind == NodeKind.Identifier && n.resolvedSym != null && !out.includes(n.resolvedSym)) out.push(n.resolvedSym);
+	forEachChild(n, (child: Node): void => { collectReadSyms(child, out); });
 }
 
 function buildsFieldOf(stmt: Node, sym: Symbol): boolean {

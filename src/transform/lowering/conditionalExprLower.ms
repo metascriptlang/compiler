@@ -31,7 +31,7 @@
 // Runs AFTER optionalChain/nullishCoalesce (which produce ternaries) and
 // lowerOperators (so overloaded struct-returning operators are CallExprs here).
 
-import { Node, NodeKind, DeclKind, TypeKind, AttachedOp, Symbol, FunctionDeclData, BlockStmtData, createNode, SourceLocation, ExprStmtData, ConditionalExprData, VariableDeclData, ReturnStmtData, BinaryExprData, WhileStmtData, DoWhileStmtData, ArrayAccessData, MemberExprData, HiddenDerefData, UpdateExprData, IfStmtData, SwitchStmtData, SpreadExprData, CallExprData, NodeFlag, Type, ArrayLiteralData, ObjectLiteralData, ExportDeclData, MoveExprData, TypeAssertionData } from "../../ast/node";
+import { Node, NodeKind, DeclKind, TypeKind, AttachedOp, Symbol, FunctionDeclData, BlockStmtData, createNode, SourceLocation, ExprStmtData, ConditionalExprData, VariableDeclData, ReturnStmtData, BinaryExprData, WhileStmtData, DoWhileStmtData, ArrayAccessData, MemberExprData, HiddenDerefData, UpdateExprData, IfStmtData, SwitchStmtData, SpreadExprData, CallExprData, NodeFlag, Type, ArrayLiteralData, ObjectLiteralData, ExportDeclData, MoveExprData, TypeAssertionData, HiddenStdConvData } from "../../ast/node";
 import { TransformContext, freshTempSym, freshOwnedSym, createTransformContextWithChecker, reportTransformError } from "../context";
 import { forEachChild, anyDescendant, isFuncBoundary, Visit } from "../../ast/visitor";
 import { isAssignOp, isLogicalAssignOp } from "../../ast/operators";
@@ -203,7 +203,11 @@ function cRepresentation(t: Type): Type {
 
 function topLevelCall(expr: Node | null): Node | null {
 	let n = expr;
-	while (n != null && n.kind == NodeKind.TypeAssertion && !readsCallResultInPlace(n)) n = (n.data as TypeAssertionData).asExpr;
+	while (n != null) {
+		if (n.kind == NodeKind.TypeAssertion && !readsCallResultInPlace(n)) n = (n.data as TypeAssertionData).asExpr;
+		else if (n.kind == NodeKind.HiddenSubConv || n.kind == NodeKind.HiddenStdConv) n = (n.data as HiddenStdConvData).convExpr;
+		else break;
+	}
 	return n != null && (n.kind == NodeKind.CallExpr || n.kind == NodeKind.NewExpr) ? n : null;
 }
 
