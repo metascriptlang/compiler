@@ -1462,9 +1462,14 @@ export function addressCountedToCell(s: RaiserCompState, address: int32, type: T
 
 // A sink into an inline field copies the source's parts out and consumes the source's cell, as a sink into a cell does.
 export function releaseSunkCell(s: RaiserCompState, source: Node): void {
-	if (!heldInCell(s, source) || inlineFieldOffset(s, source) >= 0) return;
+	const reg = sunkCellRegister(s, source);
+	if (reg >= 0) emitInst(s, raiserABC(RaiserOpcode.RcDec, reg, 0, 0));
+}
+
+export function sunkCellRegister(s: RaiserCompState, source: Node): int32 {
+	if (!heldInCell(s, source) || inlineFieldOffset(s, source) >= 0) return -1;
 	const reg = compileExpr(s, source);
-	if (inRefFile(classOfReg(s, reg))) emitInst(s, raiserABC(RaiserOpcode.RcDec, reg, 0, 0));
+	return inRefFile(classOfReg(s, reg)) ? reg : -1;
 }
 
 function cellMaybeStore(s: RaiserCompState, left: Node, right: Node): RaiserFramePlace | null {

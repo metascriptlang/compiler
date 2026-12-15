@@ -10,7 +10,7 @@ import { makeCall, makeTypedIdentResolved } from "../../transform/util";
 import { raiserFlatCellUnion, raiserBareUnion, raiserStructSlotUnion, raiserPackedEligible } from "../../analyzer/classify";
 import { isUnionSlotLocation } from "../../analyzer/alias";
 import { userHookOf, maybePayloadRunsCopyHook, sinkRunsUserOnMove } from "../../transform/lowering/destructorLifting";
-import { blockElementAccess, refuseUnboundIdentifier, storedFramePlace, copyPackedExpr, movePackedExpr, compileExpr, compileIndex, isAddressIdentifier, isAddressValue, storeStructAt, pointerDerefOf, compileAddressOperand, inlineFieldOffset, compileInlineAddress, compileFieldOwner, storeInlineField, releaseSunkCell, addressedMemberOf, storeInlinePart, isCountedInline, storeInlineCounted, countedStoreMode, zeroInlineCountedField, destroyInlineCounted, holdInlineCounted, inlineCountedToCell, storeCountedAt, zeroCountedAt, holdCountedAt, addressCountedToCell } from "./expressions";
+import { blockElementAccess, refuseUnboundIdentifier, storedFramePlace, copyPackedExpr, movePackedExpr, compileExpr, compileIndex, isAddressIdentifier, isAddressValue, storeStructAt, pointerDerefOf, compileAddressOperand, inlineFieldOffset, compileInlineAddress, compileFieldOwner, storeInlineField, releaseSunkCell, sunkCellRegister, addressedMemberOf, storeInlinePart, isCountedInline, storeInlineCounted, countedStoreMode, zeroInlineCountedField, destroyInlineCounted, holdInlineCounted, inlineCountedToCell, storeCountedAt, zeroCountedAt, holdCountedAt, addressCountedToCell } from "./expressions";
 import { allocPackedValue, emitPackedCopy, isCountedBlock, emitReleaseCounted, emitPackedToAddress, emitAddressToPacked, emitPackedToLegacy } from "./packedValues";
 import { allocFor, fieldInst, aggregateAssignPlan, isUnionCell, emitValueCopy, emitZeroValue, nullIsZeroValue, emitCellSwap, isInPlaceCell, isNilBranch, emitZeroNilElements, addressedStructOf, slotUncountedOf, slotCyclicOf, isInlineSlot, regClassOf, countedStructOf } from "./valueCopy";
 import {
@@ -459,6 +459,28 @@ function isHookedSinkFromMoveTemp(call: CallExprData): boolean {
 	return source.kind == NodeKind.Identifier && source.resolvedSym != null && hasFlag(source.resolvedSym, SymbolFlag.SinkTemp);
 }
 
+// C's temp leaves the stack with no destroy, so the temp's cell and the in-place cells under it are freed without walking their slots,
+// which would run the onDestroy of a field C never destroys (the hook already copied what it keeps out of them).
+function freeMovedTempCell(s: RaiserCompState, source: Node): void {
+	const reg = sunkCellRegister(s, source);
+	if (reg < 0) return;
+	freeInPlaceFieldCells(s, reg, placeOf(source).nodeType);
+	emitInst(s, raiserABC(RaiserOpcode.WasMoved, reg, 1, 0));
+}
+
+function freeInPlaceFieldCells(s: RaiserCompState, cell: int32, type: Type | null): void {
+	const t = skipModifier(type);
+	if (t == null || !isStructType(t)) return;
+	for (let i = 0; i < t.typeNames.length; i += 1) {
+		const fieldType = skipModifier(t.typeChildren[i]);
+		if (fieldType == null || !isInPlaceCell(s, fieldType)) continue;
+		const held = allocFor(s, fieldType);
+		emitInst(s, fieldInst(s, t, t.typeNames[i], RaiserOpcode.LoadField, RaiserOpcode.LoadSlot, held, cell, addConst(s, raiserConstString(t.typeNames[i]))));
+		freeInPlaceFieldCells(s, held, fieldType);
+		emitInst(s, raiserABC(RaiserOpcode.WasMoved, held, 1, 0));
+	}
+}
+
 function sinkRunsOnMoveHook(type: Type | null): boolean {
 	return sinkRunsUserOnMove(skipModifier(type));
 }
@@ -842,7 +864,7 @@ export function compileOwnershipStmt(s: RaiserCompState, call: Node): boolean {
 		const guard = beginReleaseGuard(s, call);
 		compileExpr(s, call);
 		endReleaseGuardBody(s, guard);
-		releaseSunkCell(s, movedTempOf(d.arguments[1]));
+		freeMovedTempCell(s, movedTempOf(d.arguments[1]));
 		endReleaseGuard(s, guard);
 		return true;
 	}
