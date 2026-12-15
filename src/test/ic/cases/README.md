@@ -79,11 +79,14 @@ and the C and the diagnostics of every step must equal those of a build with no 
 `lowered-loaded` runs a second time under `--danger`.
 
 Every build of a case, the watch session, its cold builds and every `run`, starts from one store of the std unit and std
-objects that is private to the run (`out/ic/sharedStore`), so std is checked once per run instead of once per build. One
+objects that is private to the run (`out/ic/sharedStore`, `out/ic/sharedStore-<index>of<count>` under `IC_SLICE`, because the
+slices of one tree run at once), so std is checked once per run instead of once per build. One
 build per case keeps no store: the first step's cold build of the `lowered` replay (and of its `--danger` run) checks std
 from source, so each case still compares a build with the unit against one without. A case named with `IC_ONLY` and
 without `lowered` has no such build. A cold `--hcr` build of the watch replay is kept and the `segments` replay of the same step reads it instead of
-building the same sources again (C target). `IC_TIMES=<file>` appends one row per msc process: label, wall ms, graph ms,
+building the same sources again (C target). A step whose files, `env` and `define` equal an earlier step's (a `noop`
+rewrite, an edit undone) takes that step's cold builds and its `run` instead of building them again, in the watch replay and the
+`lowered` replay. `IC_TIMES=<file>` appends one row per msc process: label, wall ms, graph ms,
 std unit state, units loaded, units transformed.
 
 At every step the warm build's C must equal the cold build's byte for byte, its diagnostics (from its

@@ -50,6 +50,14 @@ function sharedStoreOff(): void {
 	env.delete("MSC_GLOBAL_CACHE_DIR");
 }
 
+function onStore(cache: string, label: string, args: string[], cwd: string): ExecFileResult {
+	env.set("MSC_CACHE_DIR", cache);
+	sharedStoreOn();
+	const r = timed(label, args, cwd);
+	sharedStoreOff();
+	return r;
+}
+
 // A cold hcr build of the watch replay, kept for the segments replay of the same step: the same command on the same sources.
 const keptColds = new HashSet<string>();
 
@@ -239,6 +247,25 @@ function defineArgs(steps: IcStep[], upTo: int32): string[] {
 	const args: string[] = [];
 	for (let k = 0; k <= upTo; k += 1) if (steps[k].attrs.has("define")) args.push(`--define=${steps[k].attrs.get("define")!}`);
 	return args;
+}
+
+function sourceStateKey(state: HashMap<string, string>, steps: IcStep[], upTo: int32): string {
+	const parts: string[] = [];
+	for (const [f, text] of state) parts.push(`${f.length}:${f}${text.length}:${text}`);
+	parts.sort();
+	for (let k = 0; k <= upTo; k += 1) if (steps[k].attrs.has("env")) parts.push(`env ${steps[k].attrs.get("env")!}`);
+	for (const d of defineArgs(steps, upTo)) parts.push(d);
+	return parts.join("\n");
+}
+
+function stepStateKeys(steps: IcStep[]): string[] {
+	const state = new HashMap<string, string>();
+	const keys: string[] = [];
+	for (let k = 0; k < steps.length; k += 1) {
+		for (const [f, text] of steps[k].writes) state.set(f, text);
+		keys.push(sourceStateKey(state, steps, k));
+	}
+	return keys;
 }
 
 function cFilesIn(dir: string): string[] {
@@ -472,19 +499,23 @@ function runCase(name: string, steps: IcStep[], verify: boolean): CaseFailure {
 
 	const debug = `${work}/out/debug`;
 	const warmDiagnostics = diagnosticsPerBuild(`${dir}/events.jsonl`);
+	const keys = stepStateKeys(steps);
+	const colds: ExecFileResult[] = [];
+	const runs = new HashMap<int32, ExecFileResult>();
 	for (let k = 0; k < steps.length; k += 1) {
 		const step = steps[k];
 		const where = `step ${k + 1} (line ${step.line})`;
 		if (k > 0) for (const [f, text] of step.writes) state.set(f, text);
 		materialize(work, state, everWritten);
 		for (const f of cFilesIn(debug)) remove(`${debug}/${f}`);
-		env.set("MSC_CACHE_DIR", `${dir}/coldCache${k}`);
 		applyStepEnv(step);
-		sharedStoreOn();
-		const cold = timed(`${name} step${k + 1} cold`, ["build", "main.ms", "--hcr", "--emit=c", ...defineArgs(steps, k)], work);
-		sharedStoreOff();
+		const first = keys.indexOf(keys[k]) as int32;
+		const same = first < k ? first : -1;
+		if (same >= 0) for (const f of cFilesIn(`${dir}/cold${same}`)) put(`${debug}/${f}`, read(`${dir}/cold${same}/${f}`));
+		const cold = same >= 0 ? colds[same] : onStore(`${dir}/coldCache${k}`, `${name} step${k + 1} cold`, ["build", "main.ms", "--hcr", "--emit=c", ...defineArgs(steps, k)], work);
+		colds.push(cold);
+		for (const f of cFilesIn(debug)) put(`${dir}/cold${k}/${f}`, read(`${debug}/${f}`));
 		if (SEGMENTS_TARGET != "js") {
-			for (const f of cFilesIn(debug)) put(`${dir}/cold${k}/${f}`, read(`${debug}/${f}`));
 			put(`${dir}/cold${k}.txt`, `${succeeded(cold) ? "1" : "0"}${both(cold)}`);
 			keptColds.add(`${name}:${k}`);
 		}
@@ -580,10 +611,8 @@ function runCase(name: string, steps: IcStep[], verify: boolean): CaseFailure {
 
 		if (step.attrs.has("expect")) {
 			const want = step.attrs.get("expect")!.replaceAll("\\n", "\n").trim();
-			env.set("MSC_CACHE_DIR", `${dir}/runCache${k}`);
-			sharedStoreOn();
-			const ran = timed(`${name} step${k + 1} run`, ["run", ...defineArgs(steps, k), "main.ms"], work);
-			sharedStoreOff();
+			const ran = same >= 0 && runs.has(same) ? runs.get(same)! : onStore(`${dir}/runCache${k}`, `${name} step${k + 1} run`, ["run", ...defineArgs(steps, k), "main.ms"], work);
+			runs.set(k, ran);
 			if (!succeeded(ran) || ran.output.trim() != want) fail.reasons.push(`${where}: expected '${want}', the program printed:\n${both(ran)}`);
 		}
 	}
@@ -1186,6 +1215,19 @@ function objectBuildReasons(work: string, dir: string, k: int32, step: IcStep, w
 	return reasons;
 }
 
+function loweredCold(dir: string, k: int32, label: string, args: string[], work: string): ExecFileResult {
+	env.set("MSC_CACHE_DIR", `${dir}/coldCache${k}`);
+	env.set("MSC_LOWER_UNITS", `${dir}/coldUnits${k}`);
+	env.set("MSC_LOWER_UNITS_MODE", "rw");
+	if (k > 0) sharedStoreOn();
+	else sharedStoreOff();
+	const cold = timed(label, args, work);
+	sharedStoreOff();
+	env.delete("MSC_LOWER_UNITS");
+	env.delete("MSC_LOWER_UNITS_MODE");
+	return cold;
+}
+
 // Every step builds in a new process against one units directory that the steps share, and must emit what a units-mode build with no unit present emits.
 function runLoweredCase(name: string, steps: IcStep[], danger: boolean, totals: LoweredTotals): string[] {
 	const reasons: string[] = [];
@@ -1206,6 +1248,8 @@ function runLoweredCase(name: string, steps: IcStep[], danger: boolean, totals: 
 	let buildsObjects = false;
 	for (const s of steps) if (s.attrs.has("emitted-objects")) buildsObjects = true;
 	env.set("MSC_NO_GLOBAL_CACHE", "1");
+	const keys = stepStateKeys(steps);
+	const colds: ExecFileResult[] = [];
 	for (let k = 0; k < steps.length; k += 1) {
 		const step = steps[k];
 		const where = `step ${k + 1} (line ${step.line})`;
@@ -1250,15 +1294,19 @@ function runLoweredCase(name: string, steps: IcStep[], danger: boolean, totals: 
 		env.delete("MSC_LOWER_A_REUSE");
 		env.delete("MSC_LOWER_A_PROBE_VERIFY");
 		removeAll(`${work}/out`);
-		env.set("MSC_CACHE_DIR", `${dir}/coldCache${k}`);
-		env.set("MSC_LOWER_UNITS", `${dir}/coldUnits${k}`);
-		env.set("MSC_LOWER_UNITS_MODE", "rw");
-		if (k > 0) sharedStoreOn();
-		else sharedStoreOff();
-		const cold = timed(`${name}${danger ? " danger" : ""} lowered step${k + 1} cold`, [...build, ...defineArgs(steps, k)], work);
-		sharedStoreOff();
-		env.delete("MSC_LOWER_UNITS");
-		env.delete("MSC_LOWER_UNITS_MODE");
+		const same = keys.indexOf(keys[k]);
+		if (same < k) {
+			const kept: string[] = [];
+			cFilesUnder(`${dir}/cold${same}`, "", kept);
+			for (const f of kept) put(`${emitted}/${f}`, read(`${dir}/cold${same}/${f}`));
+		}
+		const cold = same < k ? colds[same] : loweredCold(dir, k, `${name}${danger ? " danger" : ""} lowered step${k + 1} cold`, [...build, ...defineArgs(steps, k)], work);
+		colds.push(cold);
+		if (same == k && keys.lastIndexOf(keys[k]) > k) {
+			const made: string[] = [];
+			cFilesUnder(emitted, "", made);
+			for (const f of made) put(`${dir}/cold${k}/${f}`, read(`${emitted}/${f}`));
+		}
 		totals.steps += 1;
 		const loaded = loweredCount(both(warm), "loaded");
 		totals.loaded += loaded;
