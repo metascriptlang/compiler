@@ -147,9 +147,15 @@ export class RaiserUnitMemo {
 	built: int32 = 0;
 	readOutputs: string[] = [];          // per read module, the `output` it had when this memo was kept
 	readAnalyzed: string[] = [];         // per read module, the `analyzedOutput` it had when this memo was kept
+	readDecls: boolean[] = [];           // per read module, whether only what its routine declarations settle was read, so its `settled` and `analyzedSettled` stand in for its outputs
 	entries: string[] = [];              // the entries whose last build kept this reading
 	arena: CompileArena | null = null;   // the generation that holds the Symbols and Types its lowering, analysis and chunk made
 	output: string = "";                 // its lowered tree, lifted ops and offered bodies, as its readers' lowering reads them
+	source: string = "";                 // the text it was checked from
+	facts: string = "";                  // what its lowered routines settle to for a caller, "" until its source first changes
+	analyzedFacts: string = "";          // the same of its analyzed routines
+	settled: string = "";                // the first output of its path that settled to these facts, as the readers that took only facts read it
+	analyzedSettled: string = "";        // the same of its analyzed output
 	analyzedOutput: string = "";         // its analyzed tree and callback contracts, as its readers' analysis reads them
 	constructor(ctx: CheckerContext, shape: string, unanalyzed: Node, analyzed: Node) {
 		this.ctx = ctx;
