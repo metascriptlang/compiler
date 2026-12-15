@@ -46,7 +46,7 @@ function deeper(): string {
 function stringField(): string {
 	calls = 0;
 	let sum = 0;
-	for (const ch of mk().name) sum = sum + (ch as int32);
+	for (const ch of mk().name) sum = sum + ch.charCodeAt(0);
 	return `string ${sum} calls ${calls}`;
 }
 
