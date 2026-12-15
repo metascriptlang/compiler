@@ -1,5 +1,6 @@
 // git: dependency boundary test: msc add, msc install and an import of a dependency served by a local
-// git repository, with the compiler under test run as a child whose HOME is a temp dir.
+// git repository, and the refusal of two roots for one dependency name, with the compiler under test run as a
+// child whose HOME is a temp dir.
 // Run: msc run --target=raiser src/test/packageGitDeps.ms <msc>
 import { argv, cwd, env, execFileCapture, exit, platform } from "std/process";
 import { ensureDir, exists, readFile, removeAll, rename, writeFile } from "std/fs";
@@ -294,9 +295,50 @@ if (cCommit != "" && exists(cTree)) put(`${cTree}/index.ms`, "export function c(
 const tamperedChain = msc(homeG, chain, ["install"]);
 record("a tampered transitive package fails install naming it", "false|true|true", `${tamperedChain.ok}|${tamperedChain.text.includes("c@git:")}|${tamperedChain.text.includes("hash mismatch")}`);
 
+const WINGS_USE = "import { WHICH } from \"wings/index\";\nexport function which(): string { return WHICH; }\n";
+for (const which of ["A", "B"]) {
+	ensureDir(`${root}/wings${which}`);
+	put(`${root}/wings${which}/index.ms`, `export const WHICH = "${which}";\n`);
+}
+const urlWings = makeRepo("wingsG", "", "export const WHICH = \"G\";\n");
+const lib = `${root}/lib`;
+ensureDir(lib);
+put(`${lib}/build.ms`, "const config = { deps: { wings: \"file:../wingsA\" } };\nexport default config;\n");
+put(`${lib}/runtime.ms`, WINGS_USE);
+const ROOTS_MAIN = "import { WHICH } from \"wings/index\";\nimport { which } from \"lib/runtime\";\nconsole.log(`${which()} ${WHICH}`);\n";
+
+function rootsApp(name: string, deps: string): string {
+	const dir = appWith(name, ROOTS_MAIN);
+	put(`${dir}/build.ms`, `const config = { deps: { ${deps} } };\nexport default config;\n`);
+	return dir;
+}
+
+function namesBothRoots(ran: Ran, projectSpec: string, projectRoot: string): string {
+	return `${ran.ok}|${ran.text.includes("wings has two roots in the graph")}|${ran.text.includes("file:../wingsA (") && ran.text.includes("/wingsA) wanted by lib")}|${ran.text.includes(projectSpec) && ran.text.includes(`${projectRoot} wanted by the project`)}`;
+}
+
+const homeK = `${root}/homeK`;
+ensureDir(homeK);
+const projectFirst = msc(homeK, rootsApp("rootsProjectFirst", "wings: \"file:../wingsB\", lib: \"file:../lib\""), ["run", "--target=raiser", "main.ms"]);
+record("a library's file: root and the project's other file: root of one name are refused naming both and who declared each", "false|true|true|true", namesBothRoots(projectFirst, "file:../wingsB (", "/wingsB)"));
+const libraryFirst = msc(homeK, rootsApp("rootsLibraryFirst", "lib: \"file:../lib\", wings: \"file:../wingsB\""), ["run", "--target=raiser", "main.ms"]);
+record("the same two roots declared in the other key order are refused the same way", "false|true|true|true", namesBothRoots(libraryFirst, "file:../wingsB (", "/wingsB)"));
+const pinned = rootsApp("rootsPinned", "lib: \"file:../lib\"");
+const pinAdd = msc(homeK, pinned, ["add", `wings@git:${urlWings}@v1`]);
+const pinCommit = field(lockOf(pinned), "commit");
+const pinRun = msc(homeK, pinned, ["run", "--target=raiser", "main.ms"]);
+record("a library's file: root does not override the project's locked git pin of one name", "true|false|true|true|true", `${pinAdd.ok}|${namesBothRoots(pinRun, `git:${urlWings}@${pinCommit}`, `git:${urlWings}@${pinCommit}`)}`);
+record("one root a library and the project both declare builds", "A A", msc(homeK, rootsApp("rootsShared", "wings: \"file:../wingsA\", lib: \"file:../lib\""), ["run", "--target=raiser", "main.ms"]).text.split("\n").pop());
+record("one root spelled by an absolute path and by a relative one builds", "A A", msc(homeK, rootsApp("rootsSpelled", `lib: "file:../lib", wings: "file:${root}/wingsA/"`), ["run", "--target=raiser", "main.ms"]).text.split("\n").pop());
+const switched = rootsApp("rootsSwitched", "");
+msc(homeK, switched, ["add", `wings@git:${urlWings}@v1`]);
+msc(homeK, switched, ["add", "wings@file:../wingsB"]);
+put(`${switched}/main.ms`, "import { WHICH } from \"wings/index\";\nconsole.log(WHICH);\n");
+record("a lock entry left after the project names the name by file: yields to that root", "B", msc(homeK, switched, ["run", "--target=raiser", "main.ms"]).text.split("\n").pop());
+
 let failures = 0;
 console.log(`root ${root}`);
-for (const [label, text] of [["chain add", chainAdd.text], ["two versions", twoAdd.text], ["cycle", cycleAdd.text], ["lock mismatch install", mixedInstall.text], ["tampered install", tamperedChain.text]]) {
+for (const [label, text] of [["two roots", projectFirst.text], ["pinned root", pinRun.text], ["chain add", chainAdd.text], ["two versions", twoAdd.text], ["cycle", cycleAdd.text], ["lock mismatch install", mixedInstall.text], ["tampered install", tamperedChain.text]]) {
 	console.log(`note  ${label}: ${text.split("\n").filter((l: string): boolean => !l.includes("fetching")).join(" | ")}`);
 }
 for (const r of results) {
