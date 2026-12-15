@@ -9,16 +9,17 @@ extern struct Closure from "msClosure" {
 }
 
 extern type AtomicBool: uint8 from "_Atomic bool";
+import { CancelFlag, SpawnCtx, AwaitGroup, atomic_store_cancel } from "./worker";
 extern function atomic_load_bool(ref location: AtomicBool, order: int32): uint8 from "atomic_load_explicit";
 extern function atomic_store_bool(ref location: AtomicBool, value: uint8, order: int32): void from "atomic_store_explicit";
 extern const memory_order_acquire: int32;
 extern const memory_order_release: int32;
 
-extern struct FutureBase from "msFutureBase" { finished: AtomicBool; }
+extern struct FutureBase from "msFutureBase" { finished: AtomicBool; spawned: boolean; }
 
 extern struct AwaitSlot from "msAwaitSlot" {
 	failed: AtomicBool;
-	cancelled: AtomicBool;
+	cancelled: CancelFlag;
 	error: Ptr<void> | null;
 }
 
@@ -26,7 +27,7 @@ struct SpawnHeld {
 	futs: Ptr<Ptr<void>> | null;
 	len: int64;
 	cap: int64;
-	cancelled: AtomicBool;
+	cancelled: CancelFlag;
 }
 
 @threadLocal extern let msErr: boolean;
@@ -43,12 +44,113 @@ extern function msWaitForReady(fut: Ptr<void>): void;
 extern function msNoteOrphanError(error: Ptr<void> | null): void;
 extern function msAwaitSlotWait(sp: Ptr<void>): void;
 extern function msAwaitSlotRelease(sp: Ptr<void>): void;
-extern function msSpawnCancellable(fn: Closure, ref cancelFlag: AtomicBool): Ptr<void>;
-extern function msSpawnIntoCancellable(fut: Ptr<void>, fn: Closure, copySize: uint32, valueOffset: uint32, ref cancelFlag: AtomicBool): Ptr<void>;
+extern function msFutureCreate(): Ptr<void>;
+extern function msLoopCompletionQueue(): Ptr<void> | null;
+extern function msPoolSubmit(ref ctx: SpawnCtx): void;
+extern function __builtin_expect(value: boolean, expected: int64): boolean;
 
 when (!wasm && !emcc) {
 	extern function msActorCurrentForJobs(): Ptr<void> | null;
 	extern function msActorLendNote(fut: Ptr<void>): void;
+	extern function msActorStampEnvRelease(env: Ptr<void>): Ptr<void>;
+	extern function msFuturePublishCrossThread(fut: Ptr<void>): void;
+}
+when (windows) {
+	import { ensureLoopChannel } from "./loopIocp";
+}
+
+// The task holds its env until the owner releases it (ULTRALOCK T4): a count here, and in an actor's visit the job
+// that releases it on the actor (M1, A4).
+@inline @checks(false)
+function holdEnv(ref ctx: SpawnCtx): void {
+	const env = ctx.env;
+	if (env == null) return;
+	msIncRef(env);
+	when (!wasm && !emcc) {
+		if (__builtin_expect(msActorCurrentForJobs() != null, 0)) ctx.envJob = msActorStampEnvRelease(env);
+	}
+}
+
+// The queue's completion count is taken on the owner before a worker can publish (ULTRALOCK M7).
+@inline @checks(false)
+function submitFuture(ref ctx: SpawnCtx, fut: Ptr<void>): void {
+	holdEnv(ctx);
+	when (!wasm && !emcc) {
+		msIncRef(fut);
+		msFuturePublishCrossThread(fut);
+	}
+	when (windows) {
+		ensureLoopChannel();
+	}
+	msPoolSubmit(ctx);
+}
+
+@inline @checks(false)
+function spawnCancellable(fn: Closure, cancelFlag: Ptr<CancelFlag> | null): Ptr<void> {
+	const fut = msFutureCreate();
+	(fut as Ptr<FutureBase>).spawned = true;
+	let ctx: SpawnCtx = {};
+	ctx.fn = fn.fn;
+	ctx.env = fn.env;
+	ctx.fut = fut;
+	ctx.cancelFlag = cancelFlag;
+	ctx.ownerQueue = msLoopCompletionQueue();
+	submitFuture(ctx, fut);
+	return fut;
+}
+
+@inline @checks(false)
+function spawnIntoCancellable(fut: Ptr<void>, fn: Closure, copySize: uint32, valueOffset: uint32, cancelFlag: Ptr<CancelFlag> | null): Ptr<void> {
+	let ctx: SpawnCtx = {};
+	ctx.fn = fn.fn;
+	ctx.env = fn.env;
+	ctx.fut = fut;
+	ctx.cancelFlag = cancelFlag;
+	ctx.ownerQueue = msLoopCompletionQueue();
+	ctx.inlineCopySize = copySize;
+	ctx.inlineValueOffset = valueOffset;
+	(fut as Ptr<FutureBase>).spawned = true;
+	submitFuture(ctx, fut);
+	return fut;
+}
+
+@exportName("msSpawn")
+@checks(false)
+function spawnTask(fn: Closure): Ptr<void> {
+	return spawnCancellable(fn, null);
+}
+
+@exportName("msSpawnInto")
+@checks(false)
+function spawnInto(fut: Ptr<void>, fn: Closure, copySize: uint32, valueOffset: uint32): Ptr<void> {
+	return spawnIntoCancellable(fut, fn, copySize, valueOffset, null);
+}
+
+@exportName("msSpawnTaskSubmit")
+@checks(false)
+function spawnTaskSubmit(group: Ptr<AwaitGroup>, slot: int32, fn: Closure): void {
+	let ctx: SpawnCtx = {};
+	ctx.fn = fn.fn;
+	ctx.env = fn.env;
+	ctx.group = group;
+	ctx.slot = slot;
+	ctx.cancelFlag = group.cancelled as Ptr<CancelFlag>;
+	ctx.ownerQueue = msLoopCompletionQueue();
+	holdEnv(ctx);
+	msPoolSubmit(ctx);
+}
+
+// The fused slot passes its env uncounted: the waiter keeps it alive through the wait, and the settle releases nothing.
+@exportName("msSpawnSlotSubmit")
+@checks(false)
+function spawnSlotSubmit(s: Ptr<void>, slot: int32, fn: Closure): void {
+	let ctx: SpawnCtx = {};
+	ctx.fn = fn.fn;
+	ctx.env = fn.env;
+	ctx.slotGroup = s;
+	ctx.slot = slot;
+	ctx.cancelFlag = (s as Ptr<AwaitSlot>).cancelled as Ptr<CancelFlag>;
+	msPoolSubmit(ctx);
 }
 
 @exportName("msAwaitSlotSettle")
@@ -59,7 +161,7 @@ function awaitSlotSettle(sp: Ptr<void>): void {
 	msErr = false;
 	msCurrException = null;
 	const s = sp as Ptr<AwaitSlot>;
-	atomic_store_bool(s.cancelled, 1, memory_order_release);
+	atomic_store_cancel(s.cancelled, true, memory_order_release);
 	msAwaitSlotWait(sp);
 	if (atomic_load_bool(s.failed, memory_order_acquire) != 0) msNoteOrphanError(s.error);
 	msAwaitSlotRelease(sp);
@@ -103,7 +205,7 @@ function spawnHeldKeep(hp: Ptr<void>, fut: Ptr<void>): void {
 @checks(false)
 function spawnHeldSubmit(hp: Ptr<void>, fn: Closure): Ptr<void> {
 	const h = hp as Ptr<SpawnHeld>;
-	const fut = msSpawnCancellable(fn, h.cancelled);
+	const fut = spawnCancellable(fn, h.cancelled as Ptr<CancelFlag>);
 	spawnHeldKeep(hp, fut);
 	when (!wasm && !emcc) {
 		if (msActorCurrentForJobs() != null) msActorLendNote(fut);
@@ -115,7 +217,7 @@ function spawnHeldSubmit(hp: Ptr<void>, fn: Closure): Ptr<void> {
 @checks(false)
 function spawnIntoHeldSubmit(fut: Ptr<void>, fn: Closure, hp: Ptr<void>, copySize: uint32, valueOffset: uint32): Ptr<void> {
 	const h = hp as Ptr<SpawnHeld>;
-	msSpawnIntoCancellable(fut, fn, copySize, valueOffset, h.cancelled);
+	spawnIntoCancellable(fut, fn, copySize, valueOffset, h.cancelled as Ptr<CancelFlag>);
 	spawnHeldKeep(hp, fut);
 	when (!wasm && !emcc) {
 		if (msActorCurrentForJobs() != null) msActorLendNote(fut);
@@ -131,7 +233,7 @@ function spawnHeldSettle(hp: Ptr<void>): void {
 	msErr = false;
 	msCurrException = null;
 	const h = hp as Ptr<SpawnHeld>;
-	atomic_store_bool(h.cancelled, 1, memory_order_release);
+	atomic_store_cancel(h.cancelled, true, memory_order_release);
 	for (let i: int64 = 0; i < h.len; i += 1) {
 		msWaitForReady(h.futs![i]);
 		msDecrefAny(h.futs![i]);

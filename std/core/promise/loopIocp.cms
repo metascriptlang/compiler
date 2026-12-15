@@ -198,7 +198,7 @@ when (windows) {
 
 	@exportName("msEnsureLoopChannel")
 	@checks(false)
-	function ensureLoopChannel(): void {
+	export function ensureLoopChannel(): void {
 		if (!msIsPoolWorker) getDispatcher();
 	}
 

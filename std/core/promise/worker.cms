@@ -7,20 +7,21 @@
 
 export extern type AtomicPtr: uint64 from "void* _Atomic";
 extern type AtomicBool: uint8 from "_Atomic bool";
+export extern struct CancelFlag from "_Atomic bool" { }
 extern const memory_order_acquire: int32;
 extern const memory_order_release: int32;
 
 extern struct FutureBase from "msFutureBase" { finished: AtomicBool; failed: boolean; error: Ptr<void> | null; }
 extern struct FuturePtr from "msFuture_ptr" { value: Ptr<void> | null; }
 export extern struct TaskFrame from "msTaskFrame" { target: Ptr<void> | null; parent: Readonly<Ptr<TaskFrame>> | null; }
-export extern struct AwaitGroup from "msAwaitGroup" { doneFut: AtomicPtr; }
+export extern struct AwaitGroup from "msAwaitGroup" { doneFut: AtomicPtr; cancelled: CancelFlag; }
 export extern struct SpawnCtx from "msSpawnCtx" {
 	fn: Ptr<void>;
 	env: Ptr<void> | null;
 	fut: Ptr<void> | null;
 	group: Ptr<AwaitGroup> | null;
 	slot: int32;
-	cancelFlag: Ptr<AtomicBool> | null;
+	cancelFlag: Ptr<CancelFlag> | null;
 	slotGroup: Ptr<void> | null;
 	inlineCopySize: uint32;
 	inlineValueOffset: uint32;
@@ -37,6 +38,8 @@ extern struct ActorShell from "msActor" { }
 
 extern function atomic_load_bool(ref location: AtomicBool, order: int32): boolean from "atomic_load_explicit";
 extern function atomic_store_bool(ref location: AtomicBool, value: boolean, order: int32): void from "atomic_store_explicit";
+export extern function atomic_load_cancel(ref location: CancelFlag, order: int32): boolean from "atomic_load_explicit";
+export extern function atomic_store_cancel(ref location: CancelFlag, value: boolean, order: int32): void from "atomic_store_explicit";
 extern function memcpy(dst: Ptr<void>, src: Ptr<void>, n: uint64): Ptr<void>;
 extern function msMemFree(p: Ptr<void> | null): void;
 extern function msDecrefAny(p: Ptr<void>): void;
@@ -128,7 +131,7 @@ export function msSpawnWorkerSettle(ctx: Ptr<SpawnCtx>, result: Ptr<void> | null
 export function msSpawnWorkerRun(ctx: Ptr<SpawnCtx>): void {
 	let result: Ptr<void> | null = null;
 	const flag = ctx.cancelFlag;
-	const cancelledBeforeStart = flag != null && atomic_load_bool(flag[0], memory_order_acquire);
+	const cancelledBeforeStart = flag != null && atomic_load_cancel(flag[0], memory_order_acquire);
 	if (!cancelledBeforeStart) {
 		msSpawnClockFresh();
 		const env = ctx.env;
