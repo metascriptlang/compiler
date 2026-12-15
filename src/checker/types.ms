@@ -6081,10 +6081,22 @@ export function carriesAsgn(child: Type | null): boolean {
 
 export function propagateToOwner(parent: Type, child: Type): void {
 	noteOwnerOfAwaiting(parent, child);
-	if (carriesAsgn(child)) {
+	if (carriesAsgn(child) || composesAsgn(child)) {
 		parent.typeFlags = parent.typeFlags.incl(TypeFlag.HasAsgn);
 	}
 	if (isDeclaredStruct(parent)) propagateGenericParam(parent, child);
+}
+
+function composesAsgn(t: Type): boolean {
+	if (t.kind != TypeKind.Tuple && t.kind != TypeKind.SizedArray) return false;
+	const parts = t.kind == TypeKind.Tuple ? t.typeChildren : (t.typeReturn != null ? [t.typeReturn] : []);
+	for (const part of parts) {
+		if (carriesAsgn(part) || composesAsgn(part)) {
+			t.typeFlags = t.typeFlags.incl(TypeFlag.HasAsgn);
+			return true;
+		}
+	}
+	return false;
 }
 
 export function isDeclaredStruct(t: Readonly<Type>): boolean {
