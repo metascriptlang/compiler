@@ -373,3 +373,4 @@ import "./objectLiteralMethodShorthand";
 import "./emccSidecar";
 import "./generatorNext";
 import "./throwawayPassInstanceHooks";
+import "./cursorStore";
