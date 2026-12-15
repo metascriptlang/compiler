@@ -160,6 +160,7 @@ when (windows) {
 		extern function _NSGetExecutablePath(at: Ptr<uint8> | null, ref size: uint32): int32;
 		extern function cMalloc(size: uint64): Ptr<uint8> | null from "malloc";
 		extern function cFree(at: Ptr<uint8>): void from "free";
+		extern function cRealpath(path: cstring, resolved: Ptr<uint8> | null): Ptr<uint8> | null from "realpath";
 
 		export function argvList(): string[] {
 			const result: string[] = [];
@@ -174,8 +175,11 @@ when (windows) {
 			_NSGetExecutablePath(null, size);
 			const buf = cMalloc((size + 1) as uint64);
 			if (buf == null) return "";
-			const text = _NSGetExecutablePath(buf, size) == 0 ? (buf as cstring) as string : "";
+			const real = _NSGetExecutablePath(buf, size) == 0 ? cRealpath(buf as cstring, null) : null;
 			cFree(buf);
+			if (real == null) return "";
+			const text = (real as cstring) as string;
+			cFree(real);
 			return text;
 		}
 	} else when (linux || android) {
