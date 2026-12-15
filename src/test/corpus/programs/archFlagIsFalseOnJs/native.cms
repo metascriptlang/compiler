@@ -1,0 +1,7 @@
+@include("stdlib.h");
+
+extern function abs(n: int32): int32;
+
+export function lanes(): int32 {
+	return abs(-4);
+}
