@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
-import { chmodSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { chmodSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -26,7 +26,7 @@ test('candidate is explicit, existing, executable and never a PATH fallback', t 
   writeFileSync(candidate, 'fixture');
   assert.throws(() => checkCandidate(candidate), /EACCES/);
   chmodSync(candidate, 0o755);
-  assert.equal(checkCandidate(candidate), candidate);
+  assert.equal(checkCandidate(candidate), realpathSync(candidate));
 });
 
 test('framework preflight rejects absent modules and wrong exact versions', async t => {
