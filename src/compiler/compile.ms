@@ -9078,8 +9078,8 @@ function keepRaiserUnits(units: RaiserUnits, built: RaiserBuiltChunks): void {
 		const next: RaiserUnitMemo[] = [kept!];
 		for (const memo of held) {
 			if (memo === kept || memo.ctx !== kept!.ctx || next.length >= RAISER_READINGS_KEPT) continue;
-			if (memo.output == kept!.output && memo.analyzedOutput == kept!.analyzedOutput && sameReadings(memo, kept!)) continue;
 			memo.entries = memo.entries.filter((e: string): boolean => e != reuse.entry);
+			if (memo.output == kept!.output && memo.analyzedOutput == kept!.analyzedOutput && (memo.entries.length == 0 || sameReadings(memo, kept!))) continue;
 			next.push(memo);
 		}
 		if (!kept!.entries.includes(reuse.entry)) kept!.entries.push(reuse.entry);
