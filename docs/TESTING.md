@@ -319,7 +319,8 @@ Convention, applied by `corpus/run.ms` and `guard/run.ms` alike:
   v0.2.55), so no `rm -rf out` is needed after a runtime edit.
 - A type error in a file you did not touch that names a `std/` type, or an
   undeclared runtime symbol at link, means the binary reads a different tree
-  than you edited: `diff -rq std ~/.metascript/std` first. An unresolved builtin
+  than you edited: `diff -rq std "$(dirname "$(realpath "$(command -v msc)")")/../std"`
+  first. An unresolved builtin
   reported inside `std/**` means the builder is older than the commit that
   introduced it (`git log -S'<Name>' -- src/checker`); rebuild `./msc` with the
   installed `msc`.

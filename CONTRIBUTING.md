@@ -40,10 +40,10 @@ A lifecycle guard is proven red on a binary that has the bug before it is truste
 ```bash
 ./msc run --target=raiser tools/syncLocalBinary.ms              # binary + std + runtime + vendor
 ./msc run --target=raiser tools/syncLocalBinary.ms check      # dry run
-./msc run --target=raiser tools/syncLocalBinary.ms no-binary  # support trees only
+./msc run --target=raiser tools/syncLocalBinary.ms no-binary  # this tree's std and runtime with the installed binary
 ```
 
-Run it from a tree whose `vendor/` submodules are checked out: the sync mirrors `vendor/` with `--delete`.
+Each sync installs one directory, `~/.metascript/versions/<commit>/`, and then points `~/.metascript/bin/msc` at it, so a build that is running keeps the version it started with. Versions no `msc` runs from are removed, except the current one and the one before it. Run it from a tree whose `vendor/` submodules are checked out, because the version carries them.
 
 ## Pipeline
 

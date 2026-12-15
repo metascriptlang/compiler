@@ -721,7 +721,7 @@ case of a library appearing earlier in the search.
 The prelude pack key keeps the absolute std path: a pack holds the absolute paths of the modules
 it was checked from, so a pack shared across std paths would name another tree's files. The
 builds that could share it gain little, because builds of the installed `msc` already share
-`~/.metascript/std` and every candidate build has its own compiler stamp.
+the std of its version directory and every candidate build has its own compiler stamp.
 
 ## Measuring reuse
 

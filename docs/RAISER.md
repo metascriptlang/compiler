@@ -268,7 +268,7 @@ A grep over `src/raiser`, `src/codegen/raiser`, `src/compiler/meta` finds no `Ca
 
 ## Probing Raiser
 
-- `msc` loads std and runtime from beside its own binary: editing `std/` in a checkout changes nothing for the installed `msc` (warnings name `~/.metascript/std/…`). Probe a std edit with a binary whose root holds the edited std.
+- `msc` loads std and runtime from beside its own binary: editing `std/` in a checkout changes nothing for the installed `msc` (warnings name `~/.metascript/versions/<commit>/std/…`). Probe a std edit with a binary whose root holds the edited std.
 - `cmdRunRaiser` prints the program's output only after the VM stops, so a hang shows nothing at all. Run under `timeout`.
 - Run the same probe on `--target=c` before blaming Raiser: the prelude is target-agnostic, so a hole in a `.rms` surface breaks unrelated programs with errors that point into `std/`.
 
