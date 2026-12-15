@@ -3850,6 +3850,7 @@ C, `--danger`, JS, ESM and the Raiser with identical output.
 | Backend | `c`, `js`, `raiser`, plus `backend=c` |
 | Target OS | `macos`, `ios`, `android`, `linux`, `windows`, plus `os=macos` |
 | Target CPU | the CPU's name (`arm64`, `amd64`), plus `cpu=arm64`; `aarch64` and `arm64`, `x86_64` and `amd64` answer for each other. A JS build names no machine CPU: `cpu=js` and every arch flag is false, whichever machine compiles it |
+| Pointer width (computed) | `cpu32` or `cpu64`, from the target CPU's pointer size; `js` is a 32-bit CPU, so a JS build answers `cpu32` and `sizeof` folds a pointer to 4 bytes |
 | OS family (computed) | `posix`, `unix`, `bsd` |
 | Memory mode | `drc`, `none`, `manual`, plus `mm=drc` |
 | Build mode | `debug`, `release`, `danger`, plus `mode=release` |
@@ -3865,6 +3866,8 @@ error** — the namespace is open, so a typo cannot be distinguished from a flag
 user has not set. `msc --help-defines` lists everything currently defined.
 
 The CPU of a JS build follows Nim, whose JS backend sets its target CPU to `js`. Measured 2026-12-15 on candidates of arc fix-js-arch-when (rtx x86_64 and an arm64 Mac) with corpus `archFlagIsFalseOnJs`, which imports a C-only module under `when (arm64 || amd64 || x86_64)`: C, danger, JS, ESM and the Raiser print `lanes 4`; before, the JS and ESM builds took the arch branch and stopped at `Cannot resolve module './native'`. A C header imported by a JS build is now refused (`C header '…': no C target model for --os=linux --cpu=js`) where it was read with the compiling machine's C ABI.
+
+The width of a JS build follows Nim too, whose `js` CPU is 32-bit, so `cpu32` and the pointer size come from that one CPU. Measured 2026-12-15 on a d87 candidate of arc fix-js-pointer-width with `when (cpu32)`/`when (cpu64)` and `sizeof` of `Ptr<uint8>`, of `struct { a: uint8; p: Ptr<uint8> }`, of a class and of `struct { a: uint8; r: Box }`: `msc run` prints `flag cpu64`, `8`, `16`, `8`, `16`, and `msc run --target=js` prints `flag cpu32`, `4`, `8`, `4`, `8`; `string` stays 16 and `int64` 8 on both, and an int64 sum past 2^53 prints the same. Before, a JS build folded the 64-bit sizes and answered neither flag. Corpus `jsCpuIs32Bit` prints the same lines on C, danger, JS, ESM and the Raiser; the parity programs that print a size held by reference print it in pointers (`2p`).
 
 `nodejs` follows Nim, which defines it when `-r` runs a JS build (`commands.nim` `run`, `backend`): std takes node's own APIs under it and stays portable (browser, WebCrypto) without it. Measured 2026-11-10 on an rtx candidate with `when (nodejs) { console.log("node build"); } else { console.log("portable build"); }`: `msc run --target=js` prints `node build`, `msc build --target=js` then `node` prints `portable build`, the same with `-d:nodejs` prints `node build`, and `msc run` on C prints `portable build`.
 
