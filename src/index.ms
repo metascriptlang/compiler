@@ -133,6 +133,10 @@ export function main(): int32 {
 		console.log(`${error("error")}: --declaration-source-root requires build --target=js --declaration --split`);
 		process.exit(1);
 	}
+	if (opts.checkFull && (cmd != "check" || opts.target == Target.Raiser)) {
+		console.log(`${error("error")}: --full requires check --target=c or --target=js`);
+		process.exit(1);
+	}
 	if (opts.declaration && (cmd != "build" || opts.target != Target.JS)) {
 		console.log(`${error("error")}: --declaration requires build --target=js (ES modules)`);
 		process.exit(1);

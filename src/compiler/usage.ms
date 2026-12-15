@@ -19,6 +19,7 @@ export function printUsage(): void {
 	console.log("  " + cyan("run") + " <node>            Build and run an executable or command node build.ms exports");
 	console.log("  " + cyan("test") + " <file>           Run tests");
 	console.log("  " + cyan("check") + " <file>          Type check only (no codegen)");
+	console.log("  " + cyan("check --full") + " <file>   Also run the build's transform and analysis for the target, so its later refusals show " + dim("(no codegen; costs most of a build)"));
 	console.log("  " + cyan("fmt") + " <path>…          Format files, and the source files under directories " + dim("(--check lists the unformatted and fails; --exclude <path>)"));
 	console.log("  " + cyan("init") + " [name]            Create new project");
 	console.log("  " + cyan("clean") + "                 Remove build artifacts");

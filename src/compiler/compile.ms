@@ -2817,6 +2817,7 @@ function placeWasmModules(
 		for (const e of errors) printBoundaryRefusal(opts, graph, e);
 		stopBuild(opts);
 	}
+	if (opts.checkFull) return { prelude: "", modules: [] };
 	const callsModule = jsCallsModulePath(outStem);
 	const entry = wasmEntrySource(functions, (path: string): string => path.replaceAll("\\", "/"), jsCalls.calls.map((c) => c.callback), callsModule, jsCalls.calls.map((c) => wasmPlaceOf(c.modulePath).path), objectViews(jsObjects), errorClasses);
 	const plan = encodeThunks(thunks) + encodeCreates(jsCallCreates(jsCalls.calls, jsObjects.found, jsCalls.stubs)) + encodeAppends(jsCallAppends(jsCalls.calls, callsModule, jsObjects.found, jsCalls.stubs));
@@ -2871,7 +2872,7 @@ export function cmdBuildJS(entryPath: string, outputDir: string, opts: CliOption
 	setGraphLoadTiming(opts.showTime);
 	// Split mode is what a bundler plugin consumes: one ES module per source
 	// module, imports already relative inside the tree, nothing executed.
-	if (opts.splitModules) {
+	if (opts.splitModules && !opts.checkFull) {
 		const splitRoot = opts.outputPath != "" ? opts.outputPath : (outputDir != "" ? outputDir : "out/esm");
 		const t0 = performance.now();
 		const entryCanon = canonicalModulePath(opts.system, entryPath);
@@ -3039,6 +3040,7 @@ export function cmdBuildJS(entryPath: string, outputDir: string, opts: CliOption
 		const modPath = unitPaths[loweredAt[li]];
 		const transformed = transformProgramFinish(lowered[li].program, lowered[li].ctx);
 		exitOnCheckerErrors(opts, unitCtxs[loweredAt[li]], modPath, findModule(graph, modPath)!.rawSource);
+		if (opts.checkFull) continue;
 		let bound = "";
 		for (const m of wasmBindings.modules) {
 			if (m.modulePath == modPath) bound = m.code;
@@ -3058,6 +3060,10 @@ export function cmdBuildJS(entryPath: string, outputDir: string, opts: CliOption
 
 	setJsProgramScope(false);
 	resetProgramActorsJs();
+	if (opts.checkFull) {
+		printCheckedFull(graph);
+		return;
+	}
 
 	const alwaysRead: string[] = [bundleModuleEvaluator(dynamicPlan), wasmBindings.prelude, entryExports];
 	for (const part of bundled) alwaysRead.push(part.bound);
@@ -3233,6 +3239,11 @@ function compilePlatformRuntime(includePaths: HashSet<string>, allFlags: string,
 // exits on any module or type error.
 
 export function cmdCheckC(entryPath: string, opts: CliOptions): void {
+	if (opts.checkFull) {
+		if (opts.target == Target.JS) cmdBuildJS(entryPath, "", opts);
+		else cmdBuildC(entryPath, opts);
+		return;
+	}
 	entryPath = canonicalModulePath(opts.system, entryPath);
 	registerCoreParsers();
 	_renderErrorMax = opts.errorMax;
@@ -3242,6 +3253,10 @@ export function cmdCheckC(entryPath: string, opts: CliOptions): void {
 	setGraphLoadTiming(opts.showTime);
 	const graph = loadAndCheckGraph(entryPath, config, opts, opts.targetInfo, gcModeOf(opts.gcMode));
 	console.log(`${success("OK")} ${dim(`no type errors in ${graph.loadOrder.length} module(s)`)}`);
+}
+
+function printCheckedFull(graph: ModuleGraph): void {
+	console.log(`${success("OK")} ${dim(`no errors in ${graph.loadOrder.length} module(s) up to codegen`)}`);
 }
 
 interface HcrBuildAbi {
@@ -5181,7 +5196,7 @@ function buildCPhases(entryPath: string, opts: CliOptions, session: BuildSession
 	const allFlags0 = cliCompileFlags(opts);
 	const unitBuild = unitBuildMode(session.keep, opts.isHcr);
 	const buildIdentityFlags = cliLinkFlags(allFlags0, opts) + defineIdentity(opts.defines) + modulePassIdentity() + frontendIdentity(entryPath, opts, config) + namedSourceIdentity(opts) + (unitBuild ? " unitBuild=1" : "");
-	const recordDecides = !session.keep && !opts.emitC && !opts.isHcr && !opts.hcrHost && !opts.genDeps;
+	const recordDecides = !session.keep && !opts.emitC && !opts.checkFull && !opts.isHcr && !opts.hcrHost && !opts.genDeps;
 	if (recordDecides && projectRecordCurrent(outBinary, opts.ccCompiler, opts.ccBinary, opts.mode, buildIdentityFlags)) {
 		printDiag(success("Up to date") + " " + bold(outBinary));
 		if (opts.depFile != "") writeProjectDepFile(opts.depFile, outBinary, opts.ccCompiler, opts.ccBinary, opts.mode, buildIdentityFlags);
@@ -5259,7 +5274,7 @@ resetLiftedOps();
 	const hcrBundleCurrent = hcrBuildAbi == null
 		|| (hcrBuildAbi.hadCurrent && hcrBundlesMatch(hcrBuildAbi.current, hcrBuildAbi.candidate));
 	// The project cache vouches for the binary only; a request for the C asks for outputs it never recorded.
-	const upToDate = !opts.emitC && (session.keep ? lastBuilt && session.check.rechecked.size == 0 && hcrBundleCurrent : !projectChanged && hcrBundleCurrent);
+	const upToDate = !opts.emitC && !opts.checkFull && (session.keep ? lastBuilt && session.check.rechecked.size == 0 && hcrBundleCurrent : !projectChanged && hcrBundleCurrent);
 	if (upToDate) {
 		printDiag(success("Up to date") + " " + bold(outBinary));
 		if (opts.depFile != "") writeProjectDepFile(opts.depFile, outBinary, opts.ccCompiler, opts.ccBinary, opts.mode, buildIdentityFlags);
@@ -6577,6 +6592,10 @@ resetLiftedOps();
 
 	if (opts.showTime) printTiming("phase B (DCE)", tB);
 	flowStop("phase.B", fB);
+	if (opts.checkFull) {
+		printCheckedFull(graph);
+		return BuildStatus.Built;
+	}
 	const tC = performance.now();
 	const fC = flowStart();
 	const fRuntime = flowStart();

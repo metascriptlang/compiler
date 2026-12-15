@@ -89,6 +89,7 @@ export interface CliOptions {
 	link: string[];
 	compileEntries: string[];
 	emitC: boolean;
+	checkFull: boolean;        // check --full: also run the build's transform, analysis and DCE for the target, emitting nothing
 	emitJobs: int32;
 	splitModules: boolean;     // --split: js target emits one ES module per source module instead of a bundle
 	declaration: boolean;
@@ -238,6 +239,7 @@ export function newCliOptions(): CliOptions {
 		link: [],
 		compileEntries: [],
 		emitC: false,
+		checkFull: false,
 		emitJobs: 0,
 		splitModules: false,
 		declaration: false,
@@ -791,6 +793,8 @@ export function applyArgs(opts: CliOptions, args: string[], argStart: int32): Re
 			opts.autoYes = true;
 		} else if (arg == "--emit=c") {
 			opts.emitC = true;
+		} else if (arg == "--full") {
+			opts.checkFull = true;
 		} else if (arg.startsWith("--emit-jobs=")) {
 			opts.emitJobs = (try wholeNumberFlag(arg, "--emit-jobs=", " of emission workers", 1, INT32_HIGH)) as int32;
 		} else if (arg == "--split") {
