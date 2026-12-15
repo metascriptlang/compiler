@@ -11,6 +11,8 @@ import { returnsView } from "../../checker/effects";
 import { GcMode } from "../../checker/context";
 import { TransformContext, freshOwnedSym, newLoweredSym } from "../context";
 import { walkNode } from "../walker";
+import { holdResultPastBody } from "./returnThroughFinallyLower";
+import { bodyAwaits } from "../../ast/visitor";
 import { custodyReaches } from "../cycles";
 import { makeCall, makeNull, makeObjectLiteral, syntheticToken, runtimeRef, isRuntimeProcSym, boxedInFuture, makeBlock, makeExprStmt, makeIdentResolved, makeReturn, makeVarDecl, makeMoveExpr } from "../util";
 
@@ -246,7 +248,9 @@ function disownReturnsIn(node: Node | null, retType: Type, beforeDisown: (() => 
 // A routine whose result moves to another executor (an actor CALL reply) disowns it at each return.
 export function disownReturns(body: Node, retType: Type | null, beforeDisown: (() => Node[]) | null, ctx: TransformContext): Node {
 	const t = retType != null && isAwaitable(retType) ? awaitedType(retType) : retType;
-	if (t != null && mayHoldCycleRoot(t, ctx)) disownReturnsIn(body, t, beforeDisown, ctx);
+	if (t == null || !mayHoldCycleRoot(t, ctx)) return body;
+	if (body.kind == NodeKind.BlockStmt && !isAwaitable(retType) && !bodyAwaits(body)) return disownAfterBody(body, t, beforeDisown, ctx);
+	disownReturnsIn(body, t, beforeDisown, ctx);
 	return body;
 }
 
@@ -256,11 +260,24 @@ export function disownResult(thunk: Node, retType: Type | null, ctx: TransformCo
 	if (thunk.kind == NodeKind.ArrowFunction) {
 		const ad = thunk.data as ArrowFunctionData;
 		if (ad.arrowBody == null) return;
-		if (ad.arrowBody.kind == NodeKind.BlockStmt) disownReturnsIn(ad.arrowBody, retType, null, ctx);
-		else ad.arrowBody = disownedReturn(ad.arrowBody, retType, null, ctx, ad.arrowBody.location);
+		ad.arrowBody = ad.arrowBody.kind == NodeKind.BlockStmt ? disownAfterBody(ad.arrowBody, retType, null, ctx) : disownedReturn(ad.arrowBody, retType, null, ctx, ad.arrowBody.location);
 	} else if (thunk.kind == NodeKind.FunctionExpr) {
-		disownReturnsIn((thunk.data as FunctionExprData).funcExprBody, retType, null, ctx);
+		const fd = thunk.data as FunctionExprData;
+		fd.funcExprBody = disownAfterBody(fd.funcExprBody, retType, null, ctx);
 	}
+}
+
+function disownAfterBody(body: Node, retType: Type, beforeDisown: (() => Node[]) | null, ctx: TransformContext): Node {
+	const loc = body.location;
+	const result = freshOwnedSym(ctx, "result", retType);
+	const decl = makeVarDecl(result.name, null as unknown as Node, DeclKind.Let, loc);
+	decl.nodeType = retType;
+	decl.resolvedSym = result;
+	const stmts = [decl, holdResultPastBody(body, result, ctx)];
+	if (beforeDisown != null) for (const s of beforeDisown()) stmts.push(s);
+	stmts.push(disownStmt(makeIdentResolved(result, loc), retType, loc));
+	stmts.push(makeReturn(makeIdentResolved(result, loc), loc));
+	return makeBlock(stmts, loc);
 }
 
 // The awaiting side owns a task's result, so a thunk returning a view returns it counted, through
