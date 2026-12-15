@@ -12,7 +12,8 @@ import { pauseForStepLock, unlockStep } from "./stepLock";
 import { atomicCopyFile, atomicWriteFile } from "../io";
 import { exists, isDir, readDir, readFile, writeFile, ensureDir, removeAll } from "std/fs";
 import { join, dirname, basename, isAbsolute } from "std/fs/path";
-import { execPath, platform, arch, findOnPath, env, envPairs, execFileCapture } from "std/process";
+import { platform, arch, findOnPath, env, envPairs, execFileCapture } from "std/process";
+import { compilerExe } from "../../utils/path";
 import { sha256, toHex } from "std/crypto/sha256";
 when (windows) {
 	import { childEnvironmentEntryKeys } from "std/process/windows";
@@ -605,7 +606,7 @@ function runCompile(x: Execution, n: GraphNode, staticLib: boolean): Job | null 
 		for (const flag of systemLibraryFlags(x, n, a)) args.push(flag);
 	}
 	for (const flag of systemRootFlags(x, n)) args.push(flag);
-	const compiler = n.compiler >= 0 ? x.outputs.get(n.compiler)! : execPath;
+	const compiler = n.compiler >= 0 ? x.outputs.get(n.compiler)! : compilerExe;
 	const store = storeDir(x);
 	if (x.dryRun) {
 		const planned = join(`${store}/tmp/dry-run`, file);
@@ -616,7 +617,7 @@ function runCompile(x: Execution, n: GraphNode, staticLib: boolean): Job | null 
 		x.digests.set(n.id, `dry:${n.id}`);
 		return null;
 	}
-	let key = `${STORE_FORMAT}\ncompile2\n${platform}\n${n.argv.some(isTrimpath) ? "" : x.projectRoot}\n${n.compiler >= 0 ? x.digests.get(n.compiler)! : hashFile(execPath)}\n${keyPath(x, entry)}\n${n.name}\n`;
+	let key = `${STORE_FORMAT}\ncompile2\n${platform}\n${n.argv.some(isTrimpath) ? "" : x.projectRoot}\n${n.compiler >= 0 ? x.digests.get(n.compiler)! : hashFile(compilerExe)}\n${keyPath(x, entry)}\n${n.name}\n`;
 	for (const flag of args.slice(3, args.length)) key = `${key}${linked.includes(flag) ? "" : flag}\n`;
 	for (const libId of n.link) key = `${key}link:${x.digests.get(libId)!}\n`;
 	const lock = claimStepKey(store, key);

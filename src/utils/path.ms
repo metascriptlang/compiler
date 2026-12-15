@@ -140,6 +140,15 @@ export function setHostRuntimeDir(root: string): void {
 	_hostRuntimeDir = root == "" ? "" : canonicalRootDir(root);
 }
 
+function runningExecutable(): string {
+	const started = execPath != "" ? execPath : resolveArgv0(argv[0]);
+	const physical = realpath(started);
+	return physical != "" ? physical : started;
+}
+
+// Resolved once, because an install moves the link msc was started through while this process still runs.
+export const compilerExe: string = runningExecutable();
+
 export const LIB_DIR_ENV = "MSC_LIB_DIR";
 
 export function namedLibDirProblem(): string {
@@ -149,19 +158,13 @@ export function namedLibDirProblem(): string {
 }
 
 // Find the compiler root directory (the one containing std/).
-// Walks up from the running executable, then from argv[0] (resolved via $PATH if bare),
-// then falls back to cwd(). A bare argv[0] looked up on PATH can name another install
-// than the one running, which then compiles against that install's std.
+// Walks up from the running executable, then falls back to cwd().
 export function resolveRuntimeDir(): string {
 	if (_hostRuntimeDir != "") return _hostRuntimeDir;
 	const named = env.get(LIB_DIR_ENV);
 	if (named != "") return canonicalRootDir(named);
-	if (execPath != "") {
-		const fromExe = runtimeDirFrom(execPath);
-		if (fromExe != "") return fromExe;
-	}
-	const fromArgv0 = runtimeDirFrom(resolveArgv0(argv[0]));
-	if (fromArgv0 != "") return fromArgv0;
+	const fromExe = runtimeDirFrom(compilerExe);
+	if (fromExe != "") return fromExe;
 	return rootFromWorkingDir(cwd());
 }
 

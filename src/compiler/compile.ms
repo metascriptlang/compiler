@@ -1,6 +1,6 @@
 // MetaScript Compiler CLI — compile command
 
-import { exit, exec, execFile, execFileCapture, execFileResult, execPath, findOnPath, argv, platform, cwd, env, ProcessError } from "std/process";
+import { exit, exec, execFile, execFileCapture, execFileResult, findOnPath, argv, platform, cwd, env, ProcessError } from "std/process";
 import { InstantiationState } from "../checker/instantiationState";
 import { watch, nextChanges, msIoRunOnce, writeSettled, writerCloseObservable, FsWatch, FsChanges } from "std/fs/watch";
 import { exists, isDir, readDir, readFile, readFileBytes, writeFile, writeFileBytes, appendFile, remove, removeAll, rename } from "std/fs";
@@ -145,7 +145,7 @@ import { hashContent } from "../utils/contentHash";
 import { lineText } from "../utils/sourceLines";
 import { splitCcFlags, quoteCcArg } from "../utils/commandLine";
 import { error, success, bold, dim, green, red, yellow, cyan, blue } from "../utils/color";
-import { resolveRuntimeDir, resolveArgv0, findProjectRoot } from "../utils/path";
+import { resolveRuntimeDir, compilerExe, findProjectRoot } from "../utils/path";
 import { System, exitCodeBits } from "../utils/system";
 import { join, isAbsolute, dirname, basename, relative, normalize, extname } from "std/fs/path";
 import { HcrAbiExport, HcrModuleAbi, HcrReloadDecision, HcrReloadKind, HcrReloadReason, buildHcrModuleAbi, classifyHcrReload, createHcrAbiExport, hcrAbiFingerprint, hcrLayoutKey, hcrReloadDiagnostic, hcrSignatureKey, parseHcrAbiBundle, serializeHcrAbiBundle } from "./hcrAbi";
@@ -4661,9 +4661,9 @@ function rebuildWithoutAnalysedReuse(unstood: string[], kept: boolean): void {
 }
 
 function runAgainAndExit(what: string): void {
-	const again = execFileResult(execPath, argv.slice(1), cwd());
+	const again = execFileResult(compilerExe, argv.slice(1), cwd());
 	if (!again.started || !again.pipeOk || again.signal != 0) {
-		printError(`the ${what} did not run to an exit (${execPath} ${argv.slice(1).join(" ")}):\n${again.output}${again.errorOutput}`);
+		printError(`the ${what} did not run to an exit (${compilerExe} ${argv.slice(1).join(" ")}):\n${again.output}${again.errorOutput}`);
 		exit(1);
 	}
 	writeStdout(again.output);
@@ -4698,7 +4698,7 @@ function verifyAgainstCold(warmDir: string, warmDiagnostics: string[], warmFaile
 	const prevCache = withEnv("MSC_CACHE_DIR", cacheDir);
 	const prevGlobal = withEnv("MSC_NO_GLOBAL_CACHE", "1");
 	const prevDiagnostics = withEnv("MSC_IC_VERIFY_DIAGNOSTICS", coldDiagnosticsFile);
-	const cold = execFileResult(execPath, args, cwd());
+	const cold = execFileResult(compilerExe, args, cwd());
 	restoreEnv("MSC_IC_VERIFY_DIAGNOSTICS", prevDiagnostics);
 	restoreEnv("MSC_IC_VERIFY", prevVerify);
 	restoreEnv("MSC_FLOWS", prevFlows);
@@ -4706,12 +4706,12 @@ function verifyAgainstCold(warmDir: string, warmDiagnostics: string[], warmFaile
 	restoreEnv("MSC_CACHE_DIR", prevCache);
 	restoreEnv("MSC_NO_GLOBAL_CACHE", prevGlobal);
 	if (!cold.started || !cold.pipeOk || cold.signal != 0) {
-		return [`a cold build of the same sources did not run to an exit (${execPath} ${args.join(" ")}):\n${cold.output}${cold.errorOutput}`];
+		return [`a cold build of the same sources did not run to an exit (${compilerExe} ${args.join(" ")}):\n${cold.output}${cold.errorOutput}`];
 	}
 	if (!warmFailed && cold.exitCode != 0) {
-		return [`the warm build succeeded and a cold build of the same sources failed (${execPath} ${args.join(" ")}):\n${cold.output}${cold.errorOutput}`];
+		return [`the warm build succeeded and a cold build of the same sources failed (${compilerExe} ${args.join(" ")}):\n${cold.output}${cold.errorOutput}`];
 	}
-	if (warmFailed && cold.exitCode == 0) return [`the warm build failed and a cold build of the same sources succeeded (${execPath} ${args.join(" ")})`];
+	if (warmFailed && cold.exitCode == 0) return [`the warm build failed and a cold build of the same sources succeeded (${compilerExe} ${args.join(" ")})`];
 	const coldText = try readFile(coldDiagnosticsFile) catch "";
 	const coldDiagnostics = coldText == "" ? [] as string[] : coldText.slice(0, coldText.length - 1).split("\n");
 	const problems: string[] = [];
@@ -4989,7 +4989,7 @@ function runHost(host: string, dir: string, stem: string, ctl: Locked<HostCtl>, 
 function buildHcrHost(dir: string): string {
 	const source = `${resolveRuntimeDir()}/std/hcr/host.cms`;
 	const host = `${dir}/host${exeSuffix()}`;
-	const built = execFileCapture(resolveArgv0(argv[0]), ["build", source, `--output=${host}`]);
+	const built = execFileCapture(compilerExe, ["build", source, `--output=${host}`]);
 	if (!built.ok) {
 		printError(`cannot build the HCR host from ${source}`);
 		printDiag(built.error.errorOutput != "" ? built.error.errorOutput : built.error.message);
@@ -9561,8 +9561,8 @@ function raiserSelfCommand(opts: CliOptions, filePath: string, commandSpec: stri
 	for (const name of opts.defines.names) {
 		if (!isOptionDefine(opts.defines, name)) flags.push(`-d:${name}=${definedValue(opts.defines, name)}`);
 	}
-	if (commandSpec != "") return [execPath, ...flags, "x", commandSpec];
-	return [execPath, "run", "--target=raiser", ...flags, isAbsolute(filePath) ? normalize(filePath) : normalize(join(cwd(), filePath))];
+	if (commandSpec != "") return [compilerExe, ...flags, "x", commandSpec];
+	return [compilerExe, "run", "--target=raiser", ...flags, isAbsolute(filePath) ? normalize(filePath) : normalize(join(cwd(), filePath))];
 }
 
 export function cmdRunRaiser(filePath: string, opts: CliOptions, argv0: string = "", commandSpec: string = ""): void {

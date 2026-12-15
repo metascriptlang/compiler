@@ -1,4 +1,5 @@
-import { execPath, execFileResult, cwd } from "std/process";
+import { execFileResult, cwd } from "std/process";
+import { compilerExe } from "../../utils/path";
 import { ensureDir, writeFile, rename, exists, remove } from "std/fs";
 import { basename, isAbsolute, join, normalize } from "std/fs/path";
 import { JS_CALLS_MODULE, LEDGER_EXPORT, ledgerEntryLines } from "./wasmSide";
@@ -214,10 +215,10 @@ export function buildWasmHalf(
 		`--passL=${linkFlags}`,
 	];
 	for (const arg of optionArgs.value) args.push(arg);
-	const run = execFileResult(execPath, args, stage);
+	const run = execFileResult(compilerExe, args, stage);
 	if (!run.started) {
 		return Result.err(
-			`cannot start ${execPath} for the wasm half (errno ${run.startErrno})`,
+			`cannot start ${compilerExe} for the wasm half (errno ${run.startErrno})`,
 		);
 	}
 	if (run.exitCode != 0 || run.signal != 0) {

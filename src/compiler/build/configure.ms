@@ -16,7 +16,8 @@ import { MODE_RELEASE, MODE_DANGER } from "../options";
 import { resolve, join, dirname, basename, isAbsolute } from "std/fs/path";
 import { exists, readFile, readFileBytes, readDir, realpath, rename, writeFileBytes } from "std/fs";
 import { compileGlob, globMatch, globReachesInto, Glob } from "std/fs/glob";
-import { execPath, env, pid, platform } from "std/process";
+import { env, pid, platform } from "std/process";
+import { compilerExe } from "../../utils/path";
 import { raiseFromHost } from "../../raiser/hostRegistry";
 import { HostCall } from "../../raiser/vm";
 import { parseJson, jsonStringify, jsonValueOf, jsonValueToStruct } from "std/serialize/json";
@@ -210,7 +211,7 @@ function hostBuildGlob(call: HostCall, args: RaiserValue[]): RaiserValue {
 
 function hostBuildMscExe(call: HostCall, args: RaiserValue[]): RaiserValue {
 	exeRead = true;
-	return boxString(call, execPath);
+	return boxString(call, compilerExe);
 }
 
 function hostBuildOption(call: HostCall, args: RaiserValue[]): RaiserValue {
@@ -702,7 +703,7 @@ function cachedGraph(buildFile: string, key: string): BuildGraph | null {
 	for (let i = 0; i < c.sources.length; i += 1) {
 		if (hashFile(c.sources[i]) != c.hashes[i]) return null;
 	}
-	if (c.exe != "" && c.exe != execPath) return null;
+	if (c.exe != "" && c.exe != compilerExe) return null;
 	for (const g of c.globs) {
 		const now = listGlob(g.base, g.pattern);
 		if (!now.ok || now.value != g.listing) return null;
@@ -712,7 +713,7 @@ function cachedGraph(buildFile: string, key: string): BuildGraph | null {
 
 function saveGraph(g: BuildGraph, key: string, loaded: string[]): void {
 	const c: CachedGraph = {
-		format: CONFIGURE_FORMAT, key, sources: loaded, hashes: loaded.map((p: string): string => hashFile(p)), globs: globsListed, exe: exeRead ? execPath : "",
+		format: CONFIGURE_FORMAT, key, sources: loaded, hashes: loaded.map((p: string): string => hashFile(p)), globs: globsListed, exe: exeRead ? compilerExe : "",
 		nodes: g.nodes, exportNames: g.exportNames, exportIds: g.exportIds, defaultId: g.defaultId, options: g.options, systemLibraries: g.systemLibraries,
 	};
 	ensureDir(dirname(cacheFile(g.buildFile, key)));

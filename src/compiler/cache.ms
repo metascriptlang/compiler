@@ -13,10 +13,10 @@
 //   writeJsonBuildInstructions   → writeProjectCache
 //   BuildCache                   → project cache file (key=value format)
 
-import { env, exit, platform, argv, cwd, execFileCapture, execFileResult, findOnPath } from "std/process";
+import { env, exit, platform, cwd, execFileCapture, execFileResult, findOnPath } from "std/process";
 import { exists, isDir, readFile, readFileBytes, writeFile, writeFileBytes, fileSize, modifiedTime, changedTime, changeStamp, remove, removeAll, readDir, realpath } from "std/fs";
 import { join, dirname, basename, normalize, isAbsolute } from "std/fs/path";
-import { resolveRuntimeDir, resolveArgv0 } from "../utils/path";
+import { resolveRuntimeDir, compilerExe } from "../utils/path";
 import { localCacheDir, globalCacheRoot, stampMemoRoot } from "../utils/cachePaths";
 import { collectStaleEntries, collectStaleFlatEntries, markUsed, nowSeconds, copyTmp, publishRows, checkedRowPayload } from "../utils/stampDirs";
 import { ensureDir, atomicWriteFile, atomicCopyFile, renameReplace, stopBuild } from "./io";
@@ -171,7 +171,7 @@ export function saveFileHashes(subject: string, files: string[], writesAtLoad: n
 // workers only ever read the settled value.
 export function compilerStamp(): string {
 	if (_compilerStamp != "") return _compilerStamp;
-	const exe = resolveArgv0(argv[0]);
+	const exe = compilerExe;
 	const memo = hashMemoPath(exe, "exe");
 	loadHashMemo(memo);
 	const writes = _hashMemoWrites;

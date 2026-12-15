@@ -54,12 +54,12 @@ import {
 	linkTypesAndSymbols,
 	linkNodes,
 } from "./rowCodec";
-import { resolveArgv0 } from "../utils/path";
+import { compilerExe } from "../utils/path";
 import { globalCacheRoot } from "../utils/cachePaths";
 import { DefineTable, defineIdentity, createDefineTable, defineSymbol } from "../compiler/defines";
 import { defaultGlobalImports, setExtraGlobalImports } from "./prelude";
 import { readFile, readFileBytes, writeFile, exists, remove, removeAll, ensureDir } from "std/fs";
-import { env, argv } from "std/process";
+import { env } from "std/process";
 import { collectStaleEntries, markUsed, nowSeconds, publishRows, checkedRowPayload } from "../utils/stampDirs";
 import { hashContent, hashBytesContent, collectFilesSorted } from "../utils/contentHash";
 
@@ -102,7 +102,7 @@ function toolStamp(): string {
 		_toolStamp = _toolStampFn();
 		return _toolStamp;
 	}
-	_toolStamp = hashFile(resolveArgv0(argv[0]));
+	_toolStamp = hashFile(compilerExe);
 	return _toolStamp;
 }
 
