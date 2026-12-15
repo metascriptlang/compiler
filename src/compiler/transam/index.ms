@@ -1698,7 +1698,8 @@ function typeCheckQuery(db: TransAmDb, filePath: string): CheckerContext | null 
 	const unchecked: string[] = [];
 	const globals = checkGlobalImports(db, filePath, unchecked);
 
-	const parsed = untakenParse(db, filePath);
+	const held = dbParsed(db, filePath);
+	const parsed = db.handedToCheck == null && held != null && held.consumedBy == "dbTypeCheck" ? preCheckParse(db, filePath, "dbTypeCheck") : untakenParse(db, filePath);
 	if (parsed == null) return null;
 	const implText = db.handedToCheck == null ? implDigest(parsed.program) : "";
 
