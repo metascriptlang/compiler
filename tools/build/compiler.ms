@@ -22,6 +22,7 @@ function builtBy(compiler: Executable | null): Executable {
 	const options: ExecutableOptions = {
 		entry: repoPath("src/index.ms"),
 		optimize,
+		trimpath: true,
 	};
 	if (candidateLto == 0) options.lto = LtoMode.None;
 	if (compiler != null) options.compiler = compiler;
@@ -33,6 +34,7 @@ export const stage2 = builtBy(msc);
 export const stage3 = builtBy(stage2);
 const bootstrapChecker = executable({
 	entry: repoPath("tools/build/bootstrapCheck.ms"),
+	trimpath: true,
 });
 
 export function compareCompilers(left: Arg, right: Arg): Command {
@@ -45,7 +47,7 @@ export function compareCompilers(left: Arg, right: Arg): Command {
 export const fixpoint = compareCompilers(stage2, stage3);
 
 export function nextGeneration(compiler: Executable): Arg[] {
-	const command: Arg[] = [compiler, "build", repoPath("src/index.ms"), "--danger"];
+	const command: Arg[] = [compiler, "build", repoPath("src/index.ms"), "--danger", "--trimpath"];
 	if (candidateLto == 0) command.push("--lto=off");
 	return command;
 }
