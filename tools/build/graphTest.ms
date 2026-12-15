@@ -108,13 +108,13 @@ import { bootstrapCommand, compareCompilers } from "../../tools/build/compiler";
 
 const slow = option("slow", "run past the timeout", false);
 const generations: Arg[] = [path("gen1"), path("gen2")];
-const next: Arg[] = [executable({ entry: path("next.ms") })];
+const next: Arg[] = [executable({ entry: path("next.ms"), trimpath: true })];
 const check = slow ? bootstrapCommand(
 	generations,
 	next,
 	200,
 	"",
-	executable({ entry: path("slow.ms") }),
+	executable({ entry: path("slow.ms"), trimpath: true }),
 ) : bootstrapCommand(generations, next, 5000, "");
 export const strict = compareCompilers(generations[1], path("gen3"));
 export const lanes = writeFiles();
@@ -295,7 +295,7 @@ import { readAtRunTime } from "../../tools/build/paths";
 import { tierNode, tierStep, TierNode } from "../../tools/build/tests";
 
 const tiers = ["src/test/a/index.ms", "src/test/b/index.ms"];
-const compiler = executable({ entry: path("fake.ms") });
+const compiler = executable({ entry: path("fake.ms"), trimpath: true });
 const here = path(".").resolved();
 const readByA = readAtRunTime(tiers, tiers[0], here);
 const readByB = readAtRunTime(tiers, tiers[1], here);
@@ -537,7 +537,7 @@ import { readAtRunTime, runsAtRoot } from "../../tools/build/paths";
 import { tierNode } from "../../tools/build/tests";
 
 const tiers = ["src/test/a/index.ms", "src/test/b/index.ms"];
-const compiler = executable({ entry: path("fake.ms") });
+const compiler = executable({ entry: path("fake.ms"), trimpath: true });
 const here = path(".").resolved();
 export const spawning = tierNode(compiler, path("src/test/a/index.ms"), [], readAtRunTime(tiers, tiers[0], here));
 export const inProcess = tierNode(runsAtRoot(mscExe(), "${root}") ? null : compiler, path("src/test/b/index.ms"), [], readAtRunTime(tiers, tiers[1], here));
