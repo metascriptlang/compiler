@@ -501,9 +501,11 @@ test "msc check refuses a writable view argument whose source the call may move,
 		"let v: Vec<int32> = [1];\nlet rows: Vec<int32>[] = [[1]];\nfunction f(s: Span<int32>): void { v = [2]; rows[0] = [3]; s[0] = 9; }\nf(v);",
 		"let g: int32[] = [1];\nclass A { grow(): void {} }\nclass B extends A { grow(): void { g.push(1); } }\nfunction f(s: Span<int32>, a: A): void { a.grow(); s[0] = 9; }\nf(g, new B());",
 		"let g: int32[] = [1, 2];\nfunction f(xs: Span<int32>): int32 { g.splice(0, 1); xs[0] = 9; return g.length; }\nf(g);",
+		"let g: int32[] = [1];\nclass Box { items: int32[] = []; constructor(s: Span<int32>) { this.items.push(s[0]); s[0] = 9; } }\nnew Box(g);",
 	];
 	let failures = "";
 	for (const source of refused) failures = failures + checkRefusesOnBoth(source, "as a writable Span to ");
+	failures = failures + checkRefusesOnBoth("let g: int32[] = [1];\nclass Grow { constructor(s: Span<int32>) { g.push(2); s[0] = 9; } }\nnew Grow(g);", "cannot pass 'g' as a writable Span to 'new Grow': 'new Grow' may resize");
 	assert failures == "", failures;
 }
 
@@ -529,6 +531,8 @@ test "msc check and the build accept a writable view argument whose source the c
 		"let other: string[] = [];\nclass A { grow(): void {} }\nclass B extends A { grow(): void { other.push(\"b\"); } }\nlet g: int32[] = [1];\nfunction f(s: Span<int32>, a: A): void { a.grow(); s[0] = 9; }\nf(g, new B());",
 		"function f(xs: Span<int32>): int32 { const c: int32[] = [3, 1]; c.splice(0, 1); xs[0] = 9; return c.length; }" + call,
 		"function f(xs: Span<int32>): int32 { const c = [...xs]; c.splice(0, 1); xs[0] = 7; return c.length; }" + call,
+		"let g: int32[] = [1];\nlet other: string[] = [];\nclass Keep { n: int32 = 0; constructor(s: Span<int32>) { other.push(\"x\"); s[0] = 9; } }\nnew Keep(g);",
+		"let g: int32[] = [1];\nclass Pair { n: int32 = 0; constructor(s: Span<int32>, t: Span<int32>) { s[0] = 9; this.n = t.length as int32; } }\nconst p = new Pair(g, [5, 6]);",
 	];
 	let failures = "";
 	for (const source of accepted) {

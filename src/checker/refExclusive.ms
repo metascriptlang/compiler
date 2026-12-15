@@ -1,6 +1,6 @@
 import {
 	Node, NodeKind, NodeFlag, Symbol, Type, TypeKind,
-	MemberExprData, CallExprData, MoveExprData, BinaryExprData,
+	MemberExprData, CallExprData, NewExprData, MoveExprData, BinaryExprData,
 } from "../ast/node";
 import { forEachChild } from "../ast/visitor";
 import { isAssignOp } from "../ast/operators";
@@ -38,15 +38,26 @@ function isBorrowFormal(t: Type | null): boolean {
 }
 
 export function needsExclusivityCheck(call: Node): boolean {
-	const fnType = calledRoutineType(call);
+	const fnType = call.kind == NodeKind.NewExpr ? constructorType(call) : calledRoutineType(call);
 	if (fnType == null) return false;
 	for (const formal of fnType.typeChildren) {
-		if (isRefFormal(formal) || isViewFormal(formal) || isBorrowFormal(formal)) return true;
+		if (call.kind == NodeKind.NewExpr ? isViewFormal(formal) : isRefFormal(formal) || isViewFormal(formal) || isBorrowFormal(formal)) return true;
 	}
 	return false;
 }
 
+function constructorType(made: Node): Type | null {
+	const init = made.resolvedSym;
+	return init != null && init.declNode != null && init.declNode.kind == NodeKind.ConstructorDecl && init.symbolType != null && init.symbolType.kind == TypeKind.Function ? init.symbolType : null;
+}
+
 export function passedOf(call: Node): Passed[] {
+	if (call.kind == NodeKind.NewExpr) {
+		const made: Passed[] = [];
+		const args = (call.data as NewExprData).newArguments;
+		for (let i = 0; i < args.length; i += 1) made.push({ node: args[i], formal: formalAt(constructorType(call), (i as int32) + 1) });
+		return made;
+	}
 	const fnType = calledRoutineType(call);
 	const recv = receiverOf(call);
 	const out: Passed[] = [];
@@ -64,6 +75,10 @@ export function passedOf(call: Node): Passed[] {
 }
 
 function calleeName(call: Node): string {
+	if (call.kind == NodeKind.NewExpr) {
+		const made = (call.data as NewExprData).newCallee;
+		return made != null && made.kind == NodeKind.Identifier ? `'new ${(made.data as { name: string }).name}'` : "the constructor";
+	}
 	const callee = (call.data as CallExprData).callee;
 	if (callee == null) return "the callee";
 	if (callee.kind == NodeKind.Identifier) return `'${(callee.data as { name: string }).name}'`;
@@ -272,6 +287,10 @@ function checkBorrow(ctx: CheckerContext, scope: PlaceScope, call: Node, passed:
 export function checkCallExclusivity(ctx: CheckerContext, scope: PlaceScope, call: Node): void {
 	const passed = passedOf(call);
 	for (let i = 0; i < passed.length; i += 1) {
+		if (call.kind == NodeKind.NewExpr) {
+			if (isViewFormal(passed[i].formal)) checkView(ctx, scope, call, passed, i);
+			continue;
+		}
 		if (isRefFormal(passed[i].formal)) checkRef(ctx, scope, call, passed, i);
 		else if (isViewFormal(passed[i].formal)) checkView(ctx, scope, call, passed, i);
 		else if (isBorrowFormal(passed[i].formal)) checkBorrow(ctx, scope, call, passed, i);

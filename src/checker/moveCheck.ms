@@ -116,7 +116,7 @@ function collectMoves(node: Node | null, scan: MoveScan, routines: Node[]): void
 				take(scan, arg);
 			}
 		},
-		NodeKind.CallExpr => {
+		NodeKind.CallExpr | NodeKind.NewExpr => {
 			if (needsExclusivityCheck(node)) {
 				scan.byAddress.push(node);
 				scan.byAddressIn.push(routines.length > 0 ? routines[routines.length - 1] : null);

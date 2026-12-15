@@ -795,7 +795,8 @@ function runMovesLent(run: ResizeSummary, elem: Type | null, shared: boolean, pl
 // place; for a value array, by resizing or replacing the value array at its place.
 export function calleeMayMoveLent(dispatchRegistry: DispatchRegistry, call: Node, elem: Type | null, shared: boolean, place: string): boolean {
 	const local = calledLocalRoutine(call);
-	const s = local != null ? routineValueSummary(dispatchRegistry, local, true) : calleeSummary(dispatchRegistry, call);
+	const s = call.kind == NodeKind.NewExpr ? constructorSummary(dispatchRegistry, call)
+		: local != null ? routineValueSummary(dispatchRegistry, local, true) : calleeSummary(dispatchRegistry, call);
 	if (s == null || s.opaque) return true;
 	if (s.outside.some((k: HandleKey): boolean => lendMeets(k, elem, shared, place))) return true;
 	if (s.lendOnly.some((k: HandleKey): boolean => lendMeets(k, elem, shared, place))) return true;
@@ -813,6 +814,11 @@ export function calleeMayMoveLent(dispatchRegistry: DispatchRegistry, call: Node
 	return false;
 }
 
+function constructorSummary(dispatchRegistry: DispatchRegistry, made: Node): ResizeSummary | null {
+	const init = made.resolvedSym;
+	return init != null && init.declNode != null && init.declNode.kind == NodeKind.ConstructorDecl && routineBody(init.declNode) != null ? summaryOf(dispatchRegistry, init) : null;
+}
+
 export function lendPlace(root: Symbol | null, field: string): string {
 	if (field != "") return "F:" + field;
 	return root != null && hasFlag(root, SymbolFlag.Global) ? globalPlace(root) : "";
@@ -826,6 +832,7 @@ function passedTo(call: Node): Node[] {
 }
 
 function actualFor(call: Node, r: ParamResize): Node | null {
+	if (call.kind == NodeKind.NewExpr) return constructorActual(call, r);
 	if (call.kind != NodeKind.CallExpr) return null;
 	if (r.param == null) {
 		const passed = passedTo(call);
@@ -843,6 +850,14 @@ function actualFor(call: Node, r: ParamResize): Node | null {
 	if (receiverFirst && at == 0) return receiverOf(call);
 	const i = receiverFirst ? at - 1 : at;
 	return i < args.length ? args[i] : null;
+}
+
+function constructorActual(made: Node, r: ParamResize): Node | null {
+	const params = made.resolvedSym != null && made.resolvedSym.declNode != null && made.resolvedSym.declNode.kind == NodeKind.ConstructorDecl ? made.resolvedSym.declNode.paramSyms : null;
+	const at = params != null && r.param != null ? params.indexOf(r.param) : -1;
+	if (at == 0) return made;
+	const args = (made.data as NewExprData).newArguments;
+	return at > 0 && at - 1 < args.length ? args[at - 1] : null;
 }
 
 function madeByTheCall(actual: Node, fresh: Symbol[]): boolean {
@@ -1432,6 +1447,7 @@ function calledParam(call: Node, stable: Symbol[]): Symbol | null {
 }
 
 function calledLocalRoutine(call: Node): Node | null {
+	if (call.kind != NodeKind.CallExpr) return null;
 	const callee = peelConv((call.data as CallExprData).callee);
 	const sym = callee != null && callee.kind == NodeKind.Identifier ? callee.resolvedSym : null;
 	return sym != null && sym.symbolKind == SymbolKind.Variable && boundRoutine(sym) != null ? callee : null;
