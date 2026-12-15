@@ -505,6 +505,7 @@ export function unwrapGenericInstance(gi: Type): { mangledName: string, body: Ty
 		spelled(body);
 	} else {
 		body = spelled(createStruct(mangledName, src.typeNames, src.typeChildren, isStructType(src)));
+		body.typeInst = src.typeInst;
 	}
 	return { mangledName, body };
 }
