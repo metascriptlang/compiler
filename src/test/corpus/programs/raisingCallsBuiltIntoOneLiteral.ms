@@ -1,5 +1,4 @@
 // @skip-js: user lifecycle hooks run where the DRC runs; JS has no destructors
-// @xfail(raiser): the Raiser still binds each raising call of a literal to its own temporary (inbox 2026-12-07-a-raising-call-temporary-held-across-a-second-raise-runs-the-hook-on-zeros)
 // @stdout: twoCalls: R1 R2;
 // @stdout: intoSink: R3 sunk4;
 // @stdout: raiseMid: R0 R6 caught;

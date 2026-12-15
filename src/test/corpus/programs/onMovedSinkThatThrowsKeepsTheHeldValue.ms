@@ -1,5 +1,4 @@
 // @skip-js: C-only by design: user lifecycle hooks run where the DRC runs; JS has no destructors
-// @xfail(raiser): the Raiser still binds a raising call of a literal to its own temporary, moved from and destroyed on zeros (built: moved=1 dies=1; inbox 2026-12-07-a-raising-call-temporary-held-across-a-second-raise-runs-the-hook-on-zeros)
 // @stdout: built: copy=0 moved=0 dies=0
 // @stdout: sink throws: copy=1 moved=0 dies=1
 // @stdout: hhhhh caught

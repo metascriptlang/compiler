@@ -7,10 +7,12 @@
 // @stdout: field move: copy=0 moved=1 dies=0
 // @stdout: push copy: copy=1 moved=0 dies=0
 // @stdout: return copy: copy=1 moved=0 dies=0
+// @stdout: held built: copy=0 moved=0 dies=0
 // @stdout: held bind copy: copy=1 moved=0 dies=0
 // @stdout: held bind move: copy=0 moved=1 dies=0
 // @stdout: held sink copy: copy=1 moved=0 dies=1
 // @stdout: held field copy: copy=1 moved=0 dies=0
+// @stdout: thrower built: copy=0 moved=0 dies=0
 // @stdout: sink throws: copy=1 moved=0 dies=1
 // @stdout: hhhhh caught
 struct R { id: int32; }
