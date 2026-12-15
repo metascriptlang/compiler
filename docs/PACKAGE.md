@@ -1249,7 +1249,7 @@ still gates every land; these nodes run beside it. What the code cannot say, mea
   driver when the log says gen2 differs (there are two drivers, `tools/gate.sh` and
   `tools/gate/drive.ms`, which `tools/gateTest.ms` holds to each other). Not run: the nested
   build on Windows, and a real lane that ends `gen2 = gen1` after the change (a fixture pins that
-  no third build runs, `tools/build/graphTest.ms`).
+  no third build runs, `tools/build/graphTest/bootstrap.ms`).
 
   Under `--release` the crypto node takes `-DcryptoSlow=1`, the suite's `--slow`: with it and
   `-DlaneLimit=20` the log opens `suite: … 11 cells` (6 without). Run to their end on rtx,
