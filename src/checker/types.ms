@@ -3101,6 +3101,16 @@ export function createCursor(inner: Type | null): Type {
 	return sharedWrapper(Wrapper.Cursor, inner, 0 as BitSet<TypeFlag>);
 }
 
+export function isCursorSlot(t: Readonly<Type | null>): boolean {
+	const bare = t != null && t.kind == TypeKind.Union ? unwrapRefNullUnion(t) : t;
+	return bare != null && bare.kind == TypeKind.Cursor;
+}
+
+export function isOwningRef(t: Readonly<Type | null>): boolean {
+	const bare = t != null && t.kind == TypeKind.Union ? unwrapRefNullUnion(t) : t;
+	return bare != null && bare.kind == TypeKind.Ref;
+}
+
 export function unwrapCursor(t: Type | null): Type | null {
 	if (t != null && t.kind == TypeKind.Cursor) return t.typeReturn;
 	return t;

@@ -2,7 +2,7 @@ import {
 	Node, NodeKind, Symbol, SymbolKind, FlowNode, FlowFlag, FlowList,
 	IdentifierData, BinaryExprData, MoveExprData, OutExprData, CallExprData, NewExprData,
 	HiddenDerefData, HiddenStdConvData, ArrayLiteralData, ObjectLiteralData, SpreadExprData,
-	UpdateExprData, TypeKind, BlockStmtData, ProgramData,
+	UpdateExprData, TypeKind, BlockStmtData, ProgramData, ReturnStmtData, Type,
 	FunctionDeclData, MethodDeclData, ConstructorDeclData, ArrowFunctionData, FunctionExprData, MemberExprData, ArrayAccessData, TestDeclData,
 } from "../ast/node";
 import { forEachChild } from "../ast/visitor";
@@ -11,7 +11,7 @@ import { CheckerContext, LockedMove, addOnce } from "./context";
 import { Overlap, Place, PlaceScope, StepKind, overlap, placeOf, readPlacesOf, placeScope, readsMovedValueThroughOwnCount, pathBase, pathText } from "./places";
 import { routineBody } from "./effects";
 import { hasFlag, SymbolFlag } from "./symbol";
-import { isSinkTypeForParam } from "./types";
+import { isSinkTypeForParam, typeDisplayName, isCursorSlot, isOwningRef } from "./types";
 import { needsExclusivityCheck, checkCallExclusivity } from "./refExclusive";
 
 export interface MoveEvent {
@@ -32,6 +32,8 @@ interface RootFault {
 export class MoveScan {
 	moves: MoveEvent[] = [];
 	faults: RootFault[] = [];
+	danglers: RootFault[] = [];
+	locals: HashSet<Symbol>[] = [];
 	deferScopes = new HashMap<Node, Node>();
 	firstOrder = new HashMap<Node, int32>();
 	moved = new HashSet<Symbol>();
@@ -104,6 +106,81 @@ function rootFault(sym: Symbol, routines: Node[]): string {
 	return "it is a parameter, so the caller still owns it — declare it 'sink', or bind a fresh value locally and move that";
 }
 
+function routineName(routine: Node): string {
+	return match (routine.kind) {
+		NodeKind.FunctionDecl => (routine.data as FunctionDeclData).fnName,
+		NodeKind.MethodDecl => (routine.data as MethodDeclData).methodName,
+		NodeKind.ConstructorDecl => "constructor",
+		_ => "this function",
+	};
+}
+
+function routineReturn(routines: Node[]): Type | null {
+	if (routines.length == 0) return null;
+	const routine = routines[routines.length - 1];
+	const t = routine.resolvedSym != null ? routine.resolvedSym.symbolType : routine.nodeType;
+	return t != null && t.kind == TypeKind.Function ? t.typeReturn : null;
+}
+
+function calleeName(call: Node): string {
+	const callee = stripHidden((call.data as CallExprData).callee);
+	if (callee != null && callee.kind == NodeKind.Identifier) return (callee.data as IdentifierData).name;
+	if (callee != null && callee.kind == NodeKind.MemberExpr) return (callee.data as MemberExprData).property;
+	return "the call";
+}
+
+// NIM-REF CK-191: why the value stored into a Cursor dies with the routine, or "" when it may outlive it.
+function scopedLifetime(scan: MoveScan, value: Node | null, routines: Node[]): string {
+	const v = stripHidden(value);
+	if (v == null || routines.length == 0 || !isOwningRef(v.nodeType)) return "";
+	const where = routineName(routines[routines.length - 1]);
+	if (v.kind == NodeKind.NewExpr) return `the new '${typeDisplayName(v.nodeType)}' is a temporary of '${where}'`;
+	if (v.kind == NodeKind.CallExpr) return `the result of '${calleeName(v)}()' is a temporary of '${where}'`;
+	const sym = v.kind == NodeKind.Identifier ? v.resolvedSym : null;
+	if (sym == null || hasFlag(sym, SymbolFlag.Global)) return "";
+	if (scan.locals[scan.locals.length - 1].has(sym)) return `'${sym.name}' is local to '${where}'`;
+	if (sym.symbolKind == SymbolKind.Parameter && isSinkTypeForParam(sym.symbolType) && routineOwning(sym, routines) == routines[routines.length - 1]) {
+		return `'${sym.name}' is a sink parameter of '${where}'`;
+	}
+	return "";
+}
+
+function escapingRoot(slot: Node | null): Symbol | null {
+	let walk = stripHidden(slot);
+	while (walk != null && (walk.kind == NodeKind.MemberExpr || walk.kind == NodeKind.ArrayAccess)) {
+		walk = stripHidden(walk.kind == NodeKind.MemberExpr ? (walk.data as MemberExprData).object : (walk.data as ArrayAccessData).array);
+	}
+	const sym = walk != null && walk.kind == NodeKind.Identifier ? walk.resolvedSym : null;
+	if (sym == null) return null;
+	return sym.symbolKind == SymbolKind.Parameter || hasFlag(sym, SymbolFlag.Global) ? sym : null;
+}
+
+function slotText(slot: Node | null): string {
+	const s = stripHidden(slot);
+	if (s == null) return "?";
+	return match (s.kind) {
+		NodeKind.Identifier => (s.data as IdentifierData).name,
+		NodeKind.MemberExpr => slotText((s.data as MemberExprData).object) + "." + (s.data as MemberExprData).property,
+		NodeKind.ArrayAccess => slotText((s.data as ArrayAccessData).array) + "[]",
+		_ => "…",
+	};
+}
+
+function danglingStore(scan: MoveScan, slot: Node, value: Node | null, routines: Node[]): void {
+	const root = escapingRoot(slot);
+	if (root == null) return;
+	const why = scopedLifetime(scan, value, routines);
+	if (why == "") return;
+	const from = root.symbolKind == SymbolKind.Parameter ? "parameter" : "module variable";
+	scan.danglers.push({ at: stripHidden(value)!, why: `${why}, so storing it in '${slotText(slot)}' (a Cursor reached from ${from} '${root.name}') leaves a Cursor to a destroyed object; store an owning reference, or keep the object alive in an owner that outlives '${root.name}'` });
+}
+
+function danglingReturn(scan: MoveScan, value: Node | null, ret: Type, routines: Node[]): void {
+	const why = scopedLifetime(scan, value, routines);
+	if (why == "") return;
+	scan.danglers.push({ at: stripHidden(value)!, why: `${why}, so returning it as '${typeDisplayName(ret)}' leaves a Cursor to a destroyed object; return an owning reference, or keep the object alive in an owner that outlives the call` });
+}
+
 function collectMoves(node: Node | null, scan: MoveScan, routines: Node[]): void {
 	if (node == null) return;
 	match (node.kind) {
@@ -122,12 +199,29 @@ function collectMoves(node: Node | null, scan: MoveScan, routines: Node[]): void
 				scan.byAddressIn.push(routines.length > 0 ? routines[routines.length - 1] : null);
 			}
 		},
+		NodeKind.VariableDecl => {
+			if (node.resolvedSym != null && scan.locals.length > 0) scan.locals[scan.locals.length - 1].add(node.resolvedSym!);
+		},
+		NodeKind.ReturnStmt => {
+			const ret = routineReturn(routines);
+			if (isCursorSlot(ret)) danglingReturn(scan, (node.data as ReturnStmtData).argument, ret!, routines);
+		},
+		NodeKind.BinaryExpr => {
+			const d = node.data as BinaryExprData;
+			if (d.operator == "=" && d.left != null && isCursorSlot(d.left.nodeType)) danglingStore(scan, d.left, d.right, routines);
+		},
 		_ => {},
 	};
 	const routine = routineParams(node) != null;
-	if (routine) routines.push(node);
+	if (routine) {
+		routines.push(node);
+		scan.locals.push(new HashSet<Symbol>());
+	}
 	forEachChild(node, (child: Node): void => { collectMoves(child, scan, routines); });
-	if (routine) routines.pop();
+	if (routine) {
+		routines.pop();
+		scan.locals.pop();
+	}
 }
 
 function markPatternWrites(target: Node | null, scan: MoveScan): void {
@@ -316,6 +410,7 @@ export function checkMovesIn(ctx: CheckerContext, root: Node | null): void {
 	for (const f of scan.faults) {
 		addOnce(ctx, `cannot move '${(f.at.data as IdentifierData).name}': ${f.why}`, f.at);
 	}
+	for (const f of scan.danglers) addOnce(ctx, f.why, f.at);
 	checkByAddressCalls(ctx, root, scan);
 	const locked = ctx.lockedMoves;
 	ctx.lockedMoves = [];
