@@ -328,7 +328,7 @@ test "a document reaches no lane and a compiler file gets the floor and its rule
 	assert routeOf("LICENSE-MIT").length == 0;
 	assert routeOf("src/checker/flow.ms").join(",") == "build,suite,lsp,tests,corpus,wasmmix,solana,fmt";
 	assert routeOf("build.ms").join(",") == "build,suite,tools";
-	assert routeOf("tools/gate.sh").join(",") == "tools";
+	assert routeOf("tools/wt.sh").join(",") == "tools";
 	assert routeOf("tools/gate/select.ms").join(",") == "tools,build";
 	assert routeOf("runtime/drc.h").join(",") == "build,suite,hcr,tests,corpus,wasmmix,san,guard,boundary";
 	assert routeOf("src/compiler/wasmBoundary/jsSide.ms").join(",") == "build,suite,wasmmix,fmt";

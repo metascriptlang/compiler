@@ -16,7 +16,6 @@ const inScratch = '"$@" "$(mktemp -u "${TMPDIR:-/tmp}/msc-tools.XXXXXX")"';
 
 export function addToolChecks(gateTool: Executable): void {
 	for (const script of glob("tools/**/*.sh")) tool(`${script.sub}: bash -n`, ["bash", "-n", script], [script]);
-	tool("tools/gate.sh: self-test", ["bash", "tools/gate.sh", "--self-test"], [path("tools/gate.sh")]);
 	tool("tools/landQueueTest.sh: self-test", ["bash", "tools/landQueueTest.sh", executable({ entry: path("tools/landWait.ms") })], [path("tools/wt.sh"), path("tools/landQueue.sh"), path("tools/landQueueTest.sh")]);
 	tool("tools/releaseToolchainTest.sh: self-test", ["bash", "tools/releaseToolchainTest.sh"], [path("tools/release.sh"), path("tools/releaseToolchainTest.sh")]);
 
@@ -67,6 +66,6 @@ function addBundlerChecks(): void {
 	const pinnedBundlers = systemCommand(["bash", "-c", installPinned, "bundlers"], { inputs: pins, description: "the pinned bundlers" }).addPrefixedOutputDirectoryArg("", "bundlers");
 	const adapters = glob("tools/bundler-plugin/*.js").concat(glob("tools/bundler-plugin/*.mjs")).concat(glob("tools/bundler-plugin/*.ts")).concat([path("tools/bundler-plugin/package.json"), path("src/test/js/declarationBundlers"), path("src/test/compat/typescript/run.mjs")]);
 	const adapterCheck: Arg[] = ["bash", "-c", withPinned, "adapters", pinnedBundlers, candidate];
-	const afterTheSelfTestRelinkedNodeModules = tool("tools/bundler-plugin/test.test.mjs: self-test", ["node", "--test", "--test-concurrency=1", "tools/bundler-plugin/test.test.mjs"], adapters.concat([path("tools/gate.sh")]));
+	const afterTheSelfTestRelinkedNodeModules = tool("tools/bundler-plugin/test.test.mjs: self-test", ["node", "--test", "--test-concurrency=1", "tools/bundler-plugin/test.test.mjs"], adapters);
 	tool("tools/bundler-plugin/test.mjs: check", adapterCheck, sources.concat(adapters).concat(afterTheSelfTestRelinkedNodeModules));
 }

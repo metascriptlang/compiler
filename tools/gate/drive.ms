@@ -401,7 +401,7 @@ function driven(top: string, asked: Asked, choice: Choice): number {
 	if (asked.local && !asked.record) die("--local only modifies --record");
 	if (asked.record && !asked.local && platform != "darwin") die("--record rewrites the tracked set, which runs on macOS on a clean main; a red only one platform or host shows is not recorded: it gets a compiler inbox card (~/metascript/.inbox/compiler/)");
 	if (asked.record && asked.offMain.length > 0) die(`--record: this checkout differs from main on paths the lanes test:\n${asked.offMain.slice(0, 5).map((path: string): string => `  ${path}`).join("\n")}`);
-	if (windows) for (const lane of lanes) if (!GRAPH_LANES_WINDOWS.includes(lane)) die(`lane '${lane}' has no run through the build graph on Windows (${GRAPH_LANES_WINDOWS.join(" ")}); tools/gate.sh runs it directly`);
+	if (windows) for (const lane of lanes) if (!GRAPH_LANES_WINDOWS.includes(lane)) die(`lane '${lane}' has no run through the build graph on Windows (${GRAPH_LANES_WINDOWS.join(" ")})`);
 	ensureDir(out);
 	put(`${out}/explained`, choice.lines.slice(choice.saidWhileChoosing).map((line: string): string => `${line}\n`).join(""));
 	promoteBuilder(top, asked.base);
@@ -719,7 +719,7 @@ function driven(top: string, asked: Asked, choice: Choice): number {
 			held.done = true;
 		};
 		// a test waits while another test on the host runs and the RAM cannot hold its peak beside what running tests still owe;
-		// with nothing of this gate running there is no output to pump, so it waits here, as tools/gate.sh test_ticket does
+		// with nothing of this gate running there is no output to pump, so it waits here
 		const room = (next: Job, startedAt: number[]): boolean => {
 			const part = partOf(next.name);
 			if (part == null) return true;
