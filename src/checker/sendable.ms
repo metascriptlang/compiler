@@ -8,6 +8,7 @@ import { isAssignOp, storesRightOperand } from "../ast/operators";
 import { isScopeBoundary } from "../ast/shape";
 import { exportedFunctionOf, decoratorNamed } from "./decoratorHelpers";
 import { CheckerContext, addError, isGenericFn, isOutsideResolvedStd } from "./context";
+import type { ModuleGraph } from "../module/graph";
 import { isAsyncFunctionNode } from "./freestanding";
 import { Effect, EffectCause, EffectWalk, FreshScope, effectWalk, cellOperationReceiver, isImmortalModuleConst, moduleSourceOf, aliasTarget, boundRoutine, callEffect, constructionParent, constructionUnits, deferEffectCheck, unpackDecl, isFreshValue, newEffect, overridersOf, peelView, receiverOf, receiverLentUse, routineEffect, walkEffect, walkWithViews } from "./effects";
 import { constBindingInitializer } from "./constFold";
@@ -976,36 +977,20 @@ function throughOf(w: WasmReach, use: StateUse): string {
 	return use.routine == use.root ? "" : ` through '${routineName(w, use.routine)}'`;
 }
 
-let wasmGlueModule = "";
-
-export function setWasmGlueModule(path: string): void {
-	wasmGlueModule = path;
+export function isWasmGlueModule(graph: ModuleGraph | null, path: string): boolean {
+	return graph != null && graph.wasmGlueModule != "" && path == graph.wasmGlueModule;
 }
 
-export function isWasmGlueModule(path: string): boolean {
-	return wasmGlueModule != "" && path == wasmGlueModule;
-}
-
-let wasmHalfEntry = "";
-let wasmHalfUninitialized = new HashSet<Symbol>();
-
-export function setWasmHalfEntry(path: string): void {
-	wasmHalfEntry = path;
-	wasmHalfUninitialized = new HashSet<Symbol>();
-}
-
-export function noteWasmHalfUninitialized(sym: Symbol): void {
-	wasmHalfUninitialized.add(sym);
-}
-
-export function isWasmHalfUninitialized(sym: Symbol): boolean {
-	return wasmHalfUninitialized.has(sym);
+export function isWasmHalfUninitialized(graph: ModuleGraph | null, sym: Symbol): boolean {
+	return graph != null && graph.wasmHalfUninitialized.has(sym);
 }
 
 export function dropsJsSideCode(ctx: CheckerContext): boolean {
-	return wasmHalfEntry != ""
-		&& ctx.modulePath != wasmHalfEntry
-		&& !isWasmGlueModule(ctx.modulePath)
+	const graph = ctx.moduleGraph;
+	return graph != null
+		&& graph.wasmHalfEntry != ""
+		&& ctx.modulePath != graph.wasmHalfEntry
+		&& !isWasmGlueModule(graph, ctx.modulePath)
 		&& isOutsideResolvedStd(ctx, ctx.modulePath);
 }
 
@@ -1370,7 +1355,7 @@ function refuseSharedModuleState(
 		let touches = false;
 		for (const site of sites) {
 			const holder = staticOwnerOf(site) ?? site.resolvedSym!;
-			if (isWasmGlueModule(holder.modulePath)) continue;
+			if (isWasmGlueModule(ctx.moduleGraph, holder.modulePath)) continue;
 			touches = true;
 			uses.push({
 				sym: site.resolvedSym!,

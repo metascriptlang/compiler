@@ -123,7 +123,7 @@ import { BoundaryKind } from "./wasmBoundary/boundaryKinds";
 import { JS_CALLS_MODULE, wasmEntrySource } from "./wasmBoundary/wasmSide";
 import { jsBindings, JsBindings } from "./wasmBoundary/jsSide";
 import { placedModuleErrors, placedImportErrors, placedHeldUses, placedMemberUses, placedObjectUses, publicMemberUses } from "./wasmBoundary/refusals";
-import { isWasmGlueModule, noteWasmHalfUninitialized, setWasmGlueModule, setWasmHalfEntry, wasmReachedRoutines } from "../checker/sendable";
+import { isWasmGlueModule, wasmReachedRoutines } from "../checker/sendable";
 import { flowStart, flowStop, flowAddMs, flowTally, flowsEnabled, flowsWrite } from "./flows";
 import {
 	ListedTest, keepsFilteredTest, listedTestsReport, parseListedTests,
@@ -628,8 +628,6 @@ function loadAndCheckGraph(entryPath: string, config: ResolverConfig, opts: CliO
 	installModuleNameRoots(config.stdPath, moduleNameProjectRoot(opts.system, entryPath, opts.projectRoot));
 	const provider = createFileSystemProvider(opts.system);
 	if (opts.wasmHalf) appendWasmPlan(provider, opts);
-	setWasmGlueModule(opts.wasmHalf ? canonicalModulePath(opts.system, join(dirname(opts.wasmInits), `${JS_CALLS_MODULE}.ms`)) : "");
-	setWasmHalfEntry(opts.wasmHalf ? canonicalModulePath(opts.system, entryPath) : "");
 
 	// Load preludes FIRST so they end up at the start of graph.loadOrder.
 	// loadOrder is the init order (see genProjectDispatcher in codegen/c/index.ms);
@@ -638,6 +636,8 @@ function loadAndCheckGraph(entryPath: string, config: ResolverConfig, opts: CliO
 	// before any user-module __Init000 touches them.
 	const graph = createModuleGraph();
 	graph.system = opts.system;
+	graph.wasmGlueModule = opts.wasmHalf ? canonicalModulePath(opts.system, join(dirname(opts.wasmInits), `${JS_CALLS_MODULE}.ms`)) : "";
+	graph.wasmHalfEntry = opts.wasmHalf ? canonicalModulePath(opts.system, entryPath) : "";
 	// Split the "graph load+check" phase: this block is the LOADER half
 	// (parse of every module in the closure — prelude tree included), the
 	// orchestrator PROFILE line covers the check half. Build-perf §1.
@@ -5248,7 +5248,7 @@ resetLiftedOps();
 	if (opts.wasmHalf) {
 		const lines = readInitThunks(opts);
 		for (const cm of checkedMods) {
-			if (cm.modPath == entryPath || isWasmGlueModule(cm.modPath) || !isOutsideResolvedStd(cm.ctx, cm.modPath)) continue;
+			if (cm.modPath == entryPath || isWasmGlueModule(graph, cm.modPath) || !isOutsideResolvedStd(cm.ctx, cm.modPath)) continue;
 			const applied = applyInitThunks(cm.program, cm.modPath, lines);
 			if (!applied.ok) {
 				printError(applied.error);
@@ -5256,7 +5256,7 @@ resetLiftedOps();
 			}
 			for (const sym of applied.value) {
 				uninitialized.push(sym);
-				noteWasmHalfUninitialized(sym);
+				graph.wasmHalfUninitialized.add(sym);
 			}
 		}
 	}

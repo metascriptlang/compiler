@@ -3579,7 +3579,7 @@ function tearDownGlobals(dctx: DrcContext, baked: Symbol[], staticData: Symbol[]
 			for (const s of destroyBakedCell(vi.sym, loc, dctx)) result.push(s);
 			continue;
 		}
-		if (vi.isCursor || vi.rcInfo.destroyFn == null || isWasmHalfUninitialized(vi.sym)) continue;
+		if (vi.isCursor || vi.rcInfo.destroyFn == null || isWasmHalfUninitialized(dctx.ctx.checkerCtx != null ? dctx.ctx.checkerCtx.moduleGraph : null, vi.sym)) continue;
 		result.push(makeDestroyCall(vi.sym, vi.rcInfo, loc));
 		if (releaseLeavesSlotNamingIt(vi.rcInfo)) result.push(makeWasMovedCall(vi.sym, vi.rcInfo, loc));
 	}
