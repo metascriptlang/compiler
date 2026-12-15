@@ -1,0 +1,127 @@
+A caller that lends a local to a routine of another module reads that routine's judged reach fact, not its body.
+When a body edit makes the function, then instead the method, start a spawn whose task holds the value in a
+suspending frame, the caller is checked again and refused; when the edit is taken back it is accepted again, and a
+body edit that leaves the fact as it was checks only the edited module.
+#!VERIFY
+#!FILE lend.ms
+export type Fn = Sendable<(x: int32) => int32>;
+export async function hold(f: Fn, i: int32): Promise<int32> {
+	await Promise.resolve(0);
+	return f(i) - i;
+}
+export function work(f: Fn): int32 {
+	let s: int32 = 0;
+	for (let i: int32 = 0; i < 3; i += 1) s += await hold(f, i);
+	return s;
+}
+export function serveAll(h: Fn): int32 {
+	return work(h);
+}
+export class Pool {
+	n: int32 = 0;
+	serve(h: Fn): int32 {
+		return work(h) + this.n;
+	}
+}
+#!FILE main.ms
+import { Fn, Pool, serveAll } from "./lend";
+function makeFn(tag: string): Fn {
+	return (x: int32): int32 => x + (tag.length as int32);
+}
+function viaFunction(): int32 {
+	const handler = makeFn("abc");
+	return serveAll(handler);
+}
+function viaMethod(): int32 {
+	const handler = makeFn("ab");
+	return new Pool().serve(handler);
+}
+console.log(`${viaFunction()} ${viaMethod()}`);
+#!STEP expect: 9 6
+#!FILE lend.ms
+export type Fn = Sendable<(x: int32) => int32>;
+export async function hold(f: Fn, i: int32): Promise<int32> {
+	await Promise.resolve(0);
+	return f(i) - i;
+}
+export function work(f: Fn): int32 {
+	let s: int32 = 0;
+	for (let i: int32 = 0; i < 3; i += 1) s += await hold(f, i);
+	return s;
+}
+export function serveAll(h: Fn): int32 {
+	const t = spawn(() => work(h));
+	return work(h) + await t;
+}
+export class Pool {
+	n: int32 = 0;
+	serve(h: Fn): int32 {
+		return work(h) + this.n;
+	}
+}
+#!STEP fails: 'handler' cannot be lent to 'serveAll'
+#!FILE lend.ms
+export type Fn = Sendable<(x: int32) => int32>;
+export async function hold(f: Fn, i: int32): Promise<int32> {
+	await Promise.resolve(0);
+	return f(i) - i;
+}
+export function work(f: Fn): int32 {
+	let s: int32 = 0;
+	for (let i: int32 = 0; i < 3; i += 1) s += await hold(f, i);
+	return s;
+}
+export function serveAll(h: Fn): int32 {
+	return work(h);
+}
+export class Pool {
+	n: int32 = 0;
+	serve(h: Fn): int32 {
+		const t = spawn(() => work(h));
+		return work(h) + await t;
+	}
+}
+#!STEP fails: 'handler' cannot be lent to 'serve'
+#!FILE lend.ms
+export type Fn = Sendable<(x: int32) => int32>;
+export async function hold(f: Fn, i: int32): Promise<int32> {
+	await Promise.resolve(0);
+	return f(i) - i;
+}
+export function work(f: Fn): int32 {
+	let s: int32 = 0;
+	for (let i: int32 = 0; i < 3; i += 1) s += await hold(f, i);
+	return s;
+}
+export function serveAll(h: Fn): int32 {
+	return work(h);
+}
+export class Pool {
+	n: int32 = 0;
+	serve(h: Fn): int32 {
+		return work(h) + this.n;
+	}
+}
+#!STEP expect: 9 6; rechecked: lend.ms main.ms
+#!FILE lend.ms
+export type Fn = Sendable<(x: int32) => int32>;
+export async function hold(f: Fn, i: int32): Promise<int32> {
+	await Promise.resolve(0);
+	return f(i) - i;
+}
+export function work(f: Fn): int32 {
+	let s: int32 = 0;
+	for (let i: int32 = 0; i < 3; i += 1) s += await hold(f, i);
+	return s;
+}
+export function serveAll(h: Fn): int32 {
+	return work(h);
+}
+export class Pool {
+	n: int32 = 0;
+	serve(h: Fn): int32 {
+		const m = this.n + 0;
+		return work(h) + m;
+	}
+}
+#!STEP expect: 9 6; rechecked: lend.ms
