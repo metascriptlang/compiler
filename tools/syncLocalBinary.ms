@@ -166,6 +166,42 @@ if (held != null) {
 	}
 }
 
+// A build running on the installed msc reads std and runtime as it goes: replacing them under it compiled its C against
+// headers of another commit (alloium-ur's iOS build, 2026-12-16, `conflicting types for 'msActorJobEnvIdle'`). So the sync
+// waits for every such build to end, as for a hold; a session that runs builds for longer takes a hold instead.
+const RUNNING_ON_DEST = `dest=$(realpath "$1/bin/msc" 2>/dev/null) || exit 0
+for p in $(pgrep -x msc); do
+  if [ -r /proc/$p/exe ]; then e=$(readlink /proc/$p/exe); else e=$(lsof -a -p $p -d txt -Fn 2>/dev/null | sed -n 's/^n//p' | head -1); fi
+  [ "$e" = "$dest" ] || continue
+  c=$(ps -o command= -p $p) || continue
+  case " $c " in *syncLocalBinary.ms*) continue ;; *" lsp "*|*" --watch"*|*" --hcr"*) echo "long $p $c" ;; *) echo "build $p $c" ;; esac
+done`;
+
+function runningOnDest(kind: string): string[] {
+	const r = execFileResult("bash", ["-c", RUNNING_ON_DEST, "_", DEST]);
+	if (!r.started || r.exitCode != 0) die(`cannot list the processes running ${DEST}/bin/msc: ${r.errorOutput}`);
+	return r.output.split("\n").filter((line: string): boolean => line.startsWith(`${kind} `)).map((line: string): string => line.slice(kind.length + 1));
+}
+
+if (windows) {
+	console.log(`note: builds running on ${DEST}/bin/msc are not checked on Windows`);
+} else {
+	for (const line of runningOnDest("long")) console.log(`note: ${line} keeps running on the old std and runtime until it restarts`);
+	let building = runningOnDest("build");
+	if (building.length > 0 && check) console.log(`note: a sync now would wait for these builds on ${DEST}/bin/msc:\n${building.join("\n")}`);
+	if (building.length > 0 && !check) {
+		console.log(`waiting for these builds on ${DEST}/bin/msc to end before replacing std and runtime under them:\n${building.join("\n")}`);
+		let waited: number = 0;
+		while (building.length > 0) {
+			if (waited >= 3600) die(`builds still run on ${DEST}/bin/msc after 60 min:\n${building.join("\n")}\nask their sessions, or let them take a hold`);
+			execFileResult("sleep", ["10"]);
+			waited = waited + 10;
+			building = runningOnDest("build");
+		}
+		console.log(`the builds ended after ${waited} s`);
+	}
+}
+
 function gitIn(dir: string, args: string[]): string {
 	const r = execFileResult("git", args, dir);
 	if (!r.started || r.exitCode != 0) die(`git ${args.join(" ")} failed in ${dir}: ${r.errorOutput}`);
