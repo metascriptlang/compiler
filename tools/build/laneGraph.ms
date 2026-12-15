@@ -59,16 +59,17 @@ function laneGroup(name: string): string {
 	return name.split(".")[0];
 }
 
+function selects(request: string, lane: string): boolean {
+	return lane == request || lane.startsWith(`${request}.`);
+}
+
 export function wanted(name: string): boolean {
-	return requested.length == 0 || requested.includes(name) ||
-		requested.includes(laneGroup(name));
+	return requested.length == 0 || requested.some((request: string): boolean => selects(request, name));
 }
 
 export function validateLaneSelection(): void {
 	for (const name of requested) {
-		if (!scheduled.some((lane: string): boolean =>
-			lane == name || laneGroup(lane) == name,
-		)) {
+		if (!scheduled.some((lane: string): boolean => selects(name, lane))) {
 			throw new Error(`-Dlanes: '${name}' selects no enabled gate node`);
 		}
 	}
