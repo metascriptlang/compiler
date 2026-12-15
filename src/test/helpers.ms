@@ -616,7 +616,7 @@ function isEntryPath(entries: MapEntry[], modPath: string): boolean {
 // checking/macros but are not emitted, mirroring compileToCWithStd. expandMacros
 // runs after validate in BOTH loops so macro-emitted callees (e.g. bindSym targets)
 // reach the alive set.
-export function checkProjectDiagnostics(entries: MapEntry[], entryPath: string): string[] {
+export function checkProjectDiagnostics(entries: MapEntry[], entryPath: string, backend: Backend = Backend.C): string[] {
 	resetBuildState();
 	const canonEntries: MapEntry[] = [];
 	for (const e of entries) {
@@ -627,7 +627,7 @@ export function checkProjectDiagnostics(entries: MapEntry[], entryPath: string):
 	provider.useFileSystem = true;
 	const root = resolveRuntimeDir();
 	const stdPath = root != "" ? join(root, "std") : "std";
-	const graph = loadModuleGraphWithConfig(entryPath, provider, createDefaultConfig(Backend.C, stdPath));
+	const graph = loadModuleGraphWithConfig(entryPath, provider, createDefaultConfig(backend, stdPath));
 	const messages: string[] = [];
 	for (const e of graph.errors) messages.push(`${e}`);
 	if (messages.length > 0) return messages;
@@ -639,7 +639,7 @@ export function checkProjectDiagnostics(entries: MapEntry[], entryPath: string):
 		messages.push(pr.ok ? loadErr : `${pr.error}`);
 		return messages;
 	}
-	checkModuleGraph(graph, stdPath);
+	checkModuleGraph(graph, stdPath, backend == Backend.JS ? ".jms" : ".cms");
 	const unit = checkedUnit(entryPath);
 	if (unit == null) {
 		const pr = parseSource(mod.source, createDefineTable());
