@@ -6,7 +6,8 @@
 //
 // Self-contained: this index file only re-exports from RELATIVE paths. The
 // transport (./client.cms) carries its own @compile chain (std/crypto +
-// std/net) and becomes alive only when its exports are reachable.
+// std/net) and becomes alive only when its exports are reachable. On
+// --os=emcc the transport is the browser's WebSocket (./clientBrowser.cms).
 
 when (!bare && !solana) {
 	export {
@@ -42,12 +43,23 @@ when (!bare && !solana) {
 		decisionContinue, decisionDeliver, decisionDeliveredClose, decisionError,
 	} from "./state";
 
-	export {
-		WsClient, ConnectOptions,
-		stringToBytes, bytesToString,
-		connect, connectSync,
-		sendText, sendBinary, sendTextSync, sendBinarySync,
-		recv, recvSync,
-		close, closeSync,
-	} from "./client";
+	when (emcc) {
+		export {
+			WsClient, ConnectOptions,
+			stringToBytes, bytesToString,
+			connect, connectSync,
+			sendText, sendBinary, sendTextSync, sendBinarySync,
+			recv, recvSync,
+			close, closeSync,
+		} from "./clientBrowser";
+	} else {
+		export {
+			WsClient, ConnectOptions,
+			stringToBytes, bytesToString,
+			connect, connectSync,
+			sendText, sendBinary, sendTextSync, sendBinarySync,
+			recv, recvSync,
+			close, closeSync,
+		} from "./client";
+	}
 }

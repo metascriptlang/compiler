@@ -1,0 +1,306 @@
+// WebSocket Client — emcc tier of client.cms, with its API, over the browser's
+// WebSocket through Emscripten's websocket.h. The browser runs the upgrade
+// handshake, the framing and the close handshake. Each browser event reaches a
+// callback here while the loop sleeps; it settles the operation waiting on it,
+// and the loop keeps waiting while an operation is owed (msIoOpsAdd).
+//
+// What a browser WebSocket cannot do is refused by name: an extra upgrade
+// request header, a receive/send timeout, a close code other than 1000 or
+// 3000-4999, a close reason over 123 bytes, a text message holding a NUL byte.
+
+import { MAX_PAYLOAD_BYTES } from "./frame";
+import { parseWsUrl } from "./handshake";
+import {
+	WsError, wsConnectionFailed, wsHandshakeFailed, wsPayloadTooLarge, wsClosed, wsSocketError, wsProtocolError,
+} from "./errors";
+import { WsState, WsMessage, WsMessageKind } from "./state";
+
+@include("emscripten/websocket.h");
+@passL("-lwebsocket.js");
+
+extern struct CreateAttributes from "EmscriptenWebSocketCreateAttributes" {
+	url: cstring;
+	protocols: cstring | null;
+	createOnMainThread: boolean;
+}
+extern struct OpenEvent from "EmscriptenWebSocketOpenEvent" { socket: int32; }
+extern struct MessageEvent from "EmscriptenWebSocketMessageEvent" {
+	socket: int32;
+	data: Ptr<uint8>;
+	numBytes: uint32;
+	isText: boolean;
+}
+extern struct ErrorEvent from "EmscriptenWebSocketErrorEvent" { socket: int32; }
+extern struct CloseEvent from "EmscriptenWebSocketCloseEvent" {
+	socket: int32;
+	wasClean: boolean;
+	code: uint16;
+	reason: cstring;
+}
+
+type OpenHandler = CFunction<(eventType: int32, event: Ptr<OpenEvent>, userData: Ptr<void> | null) => boolean>;
+type MessageHandler = CFunction<(eventType: int32, event: Ptr<MessageEvent>, userData: Ptr<void> | null) => boolean>;
+type ErrorHandler = CFunction<(eventType: int32, event: Ptr<ErrorEvent>, userData: Ptr<void> | null) => boolean>;
+type CloseHandler = CFunction<(eventType: int32, event: Ptr<CloseEvent>, userData: Ptr<void> | null) => boolean>;
+
+extern function emscripten_websocket_new(ref attributes: CreateAttributes): int32;
+extern function setOnOpen(socket: int32, userData: Ptr<void> | null, handler: Ptr<void>): int32
+	from "emscripten_websocket_set_onopen_callback";
+extern function setOnMessage(socket: int32, userData: Ptr<void> | null, handler: Ptr<void>): int32
+	from "emscripten_websocket_set_onmessage_callback";
+extern function setOnError(socket: int32, userData: Ptr<void> | null, handler: Ptr<void>): int32
+	from "emscripten_websocket_set_onerror_callback";
+extern function setOnClose(socket: int32, userData: Ptr<void> | null, handler: Ptr<void>): int32
+	from "emscripten_websocket_set_onclose_callback";
+extern function emscripten_websocket_get_protocol(socket: int32, protocol: Ptr<uint8>, length: int32): int32;
+extern function emscripten_websocket_send_utf8_text(socket: int32, text: cstring): int32;
+extern function emscripten_websocket_send_binary(socket: int32, data: Readonly<Ptr<void>> | null, length: uint32): int32;
+extern function emscripten_websocket_close(socket: int32, code: uint16, reason: cstring): int32;
+extern function emscripten_websocket_delete(socket: int32): int32;
+extern function msIoOpsAdd(delta: int32): void;
+extern function msStringNew(data: cstring, length: int64): string;
+extern function msStringFromCStr(s: cstring): string;
+
+export interface WsClient {
+	fd: int32;               // the browser socket's id
+	state: WsState;
+	subprotocol: string;     // server-negotiated subprotocol; "" if none
+	_url: string;
+	_inbox: WsMessage[];     // messages the browser delivered before a recv asked for them
+	_opened: ((r: Result<void, WsError>) => void) | null;
+	_received: ((r: Result<WsMessage, WsError>) => void) | null;
+}
+
+export interface ConnectOptions {
+	subprotocols: string[];
+	extraHeaders: string[];
+	recvSendTimeoutMs: int32;
+}
+
+// ===== Bytes ↔ string boundary =====
+
+export function stringToBytes(s: string): uint8[] {
+	const n = s.byteLength;
+	let out: uint8[] = [];
+	for (let i: int64 = 0; i < n; i = i + 1) {
+		out.push(s.byteAt(i as int32) as uint8);
+	}
+	return out;
+}
+
+export function bytesToString(arr: uint8[]): string {
+	if (arr.length == 0) return "";
+	return msStringNew(((arr as Span<uint8>) as Ptr<uint8>) as cstring, arr.length as int64);
+}
+
+// ===== Browser events =====
+
+// The browser names a socket by its id in every event, so the open clients are kept by id until closed.
+const sockets = new Map<int32, WsClient>();
+
+function stateName(s: WsState): string {
+	return match (s) {
+		WsState.Connecting => "Connecting",
+		WsState.Open => "Open",
+		WsState.Closing => "Closing",
+		WsState.Closed => "Closed",
+	};
+}
+
+function negotiatedProtocol(socket: int32): string {
+	let buf: uint8[256] = [];
+	if (emscripten_websocket_get_protocol(socket, (buf as Span<uint8>) as Ptr<uint8>, 256) < 0) return "";
+	return msStringFromCStr(((buf as Span<uint8>) as Ptr<uint8>) as cstring);
+}
+
+function settleOpen(ws: WsClient, r: Result<void, WsError>): void {
+	const settle = ws._opened;
+	if (settle == null) return;
+	ws._opened = null;
+	msIoOpsAdd(-1);
+	settle(r);
+}
+
+function deliver(ws: WsClient, message: WsMessage): void {
+	const settle = ws._received;
+	if (settle == null) {
+		ws._inbox.push(message);
+		return;
+	}
+	ws._received = null;
+	msIoOpsAdd(-1);
+	settle(Result.ok(message));
+}
+
+function onOpen(eventType: int32, event: Ptr<OpenEvent>, userData: Ptr<void> | null): boolean {
+	const ws = sockets.get(event.socket);
+	if (ws == undefined) return true;
+	ws.state = WsState.Open;
+	ws.subprotocol = negotiatedProtocol(event.socket);
+	settleOpen(ws, Result.ok(null));
+	return true;
+}
+
+// Emscripten hands text over as NUL-terminated UTF-8 whose count includes the NUL, and binary as is.
+function onMessage(eventType: int32, event: Ptr<MessageEvent>, userData: Ptr<void> | null): boolean {
+	const ws = sockets.get(event.socket);
+	if (ws == undefined || ws.state != WsState.Open) return true;
+	const n = event.isText && event.numBytes > 0 ? event.numBytes - 1 : event.numBytes;
+	const data: uint8[] = [];
+	for (let i: uint32 = 0; i < n; i += 1) data.push(event.data[i]);
+	deliver(ws, { kind: event.isText ? WsMessageKind.Text : WsMessageKind.Binary, data: data, closeCode: 0 });
+	return true;
+}
+
+// The browser follows every error with a close, which settles what waits.
+function onError(eventType: int32, event: Ptr<ErrorEvent>, userData: Ptr<void> | null): boolean {
+	return true;
+}
+
+function onClose(eventType: int32, event: Ptr<CloseEvent>, userData: Ptr<void> | null): boolean {
+	const ws = sockets.get(event.socket);
+	if (ws == undefined) return true;
+	const code = event.code as int32;
+	const reason = msStringFromCStr(event.reason);
+	sockets.delete(event.socket);
+	if (ws.state == WsState.Connecting) {
+		ws.state = WsState.Closed;
+		const why = reason != "" ? `: ${reason}` : "";
+		settleOpen(ws, Result.err(wsConnectionFailed(`connect to ${ws._url} failed (close code ${code}${why})`)));
+	} else {
+		ws.state = WsState.Closed;
+		const empty: uint8[] = [];
+		deliver(ws, { kind: WsMessageKind.Close, data: empty, closeCode: code });
+	}
+	emscripten_websocket_delete(event.socket);
+	return true;
+}
+
+// ===== Public API =====
+
+function defaultConnectOptions(): ConnectOptions {
+	const subs: string[] = [];
+	const extras: string[] = [];
+	return { subprotocols: subs, extraHeaders: extras, recvSendTimeoutMs: 0 };
+}
+
+function refusedOption(opts: ConnectOptions): WsError | null {
+	if (opts.extraHeaders.length > 0) {
+		return wsHandshakeFailed(`a browser WebSocket cannot send the upgrade header "${opts.extraHeaders[0]}" on --os=emcc; carry a token in a subprotocol or the URL query`);
+	}
+	if (opts.recvSendTimeoutMs > 0) {
+		return wsConnectionFailed("a browser WebSocket has no receive or send timeout on --os=emcc; recvSendTimeoutMs must be 0");
+	}
+	for (const p of opts.subprotocols) {
+		if (p == "" || p.indexOf(",") >= 0) return wsHandshakeFailed(`subprotocol "${p}" is not a token`);
+	}
+	return null;
+}
+
+export async function connect(url: string, options: ConnectOptions | null = null): Promise<Result<WsClient, WsError>> {
+	const opts = options == null ? defaultConnectOptions() : options;
+	const u = parseWsUrl(url);
+	if (!u.ok) return Result.err(u.error);
+	const refused = refusedOption(opts);
+	if (refused != null) return Result.err(refused);
+
+	const protocols = opts.subprotocols.join(",");
+	let attributes: CreateAttributes = {};
+	attributes.url = url as cstring;
+	attributes.protocols = protocols != "" ? protocols as cstring : null;
+	attributes.createOnMainThread = true;
+	const socket = emscripten_websocket_new(attributes);
+	if (socket <= 0) return Result.err(wsConnectionFailed(`connect to ${url} failed: the browser has no WebSocket (${socket})`));
+
+	const inbox: WsMessage[] = [];
+	const ws: WsClient = {
+		fd: socket, state: WsState.Connecting, subprotocol: "", _url: url, _inbox: inbox, _opened: null, _received: null,
+	};
+	sockets.set(socket, ws);
+	const opened: OpenHandler = onOpen;
+	const message: MessageHandler = onMessage;
+	const failed: ErrorHandler = onError;
+	const closed: CloseHandler = onClose;
+	setOnOpen(socket, null, opened as Ptr<void>);
+	setOnMessage(socket, null, message as Ptr<void>);
+	setOnError(socket, null, failed as Ptr<void>);
+	setOnClose(socket, null, closed as Ptr<void>);
+	msIoOpsAdd(1);
+	const r = await new Promise<Result<void, WsError>>((resolve: (r: Result<void, WsError>) => void): void => {
+		ws._opened = resolve;
+	});
+	if (!r.ok) return Result.err(r.error);
+	return Result.ok(ws);
+}
+
+export function connectSync(url: string, options: ConnectOptions | null = null): Result<WsClient, WsError> {
+	return await connect(url, options);
+}
+
+function sendTextNow(ws: WsClient, payload: string): Result<void, WsError> {
+	if (ws.state != WsState.Open) return Result.err(wsClosed("send on " + stateName(ws.state) + " connection"));
+	if (payload.byteLength > MAX_PAYLOAD_BYTES) return Result.err(wsPayloadTooLarge(payload.byteLength as int32, MAX_PAYLOAD_BYTES));
+	if (payload.indexOf("\0") >= 0) {
+		return Result.err(wsSocketError("a text message holding a NUL byte cannot reach the browser WebSocket on --os=emcc"));
+	}
+	if (emscripten_websocket_send_utf8_text(ws.fd, payload) < 0) return Result.err(wsSocketError("send failed"));
+	return Result.ok(null);
+}
+
+function sendBinaryNow(ws: WsClient, payload: Readonly<Span<uint8>>): Result<void, WsError> {
+	if (ws.state != WsState.Open) return Result.err(wsClosed("send on " + stateName(ws.state) + " connection"));
+	if (payload.length > MAX_PAYLOAD_BYTES) return Result.err(wsPayloadTooLarge(payload.length, MAX_PAYLOAD_BYTES));
+	if (emscripten_websocket_send_binary(ws.fd, (payload as Readonly<Ptr<uint8>>) as Readonly<Ptr<void>>, payload.length as uint32) < 0) {
+		return Result.err(wsSocketError("send failed"));
+	}
+	return Result.ok(null);
+}
+
+export async function sendText(this ws: WsClient, payload: string): Promise<Result<void, WsError>> {
+	return sendTextNow(ws, payload);
+}
+
+export async function sendBinary(this ws: WsClient, payload: uint8[]): Promise<Result<void, WsError>> {
+	return sendBinaryNow(ws, payload);
+}
+
+export function sendTextSync(this ws: WsClient, payload: string): Result<void, WsError> {
+	return sendTextNow(ws, payload);
+}
+
+export function sendBinarySync(this ws: WsClient, payload: Readonly<Span<uint8>>): Result<void, WsError> {
+	return sendBinaryNow(ws, payload);
+}
+
+export async function recv(this ws: WsClient): Promise<Result<WsMessage, WsError>> {
+	if (ws._inbox.length > 0) return Result.ok(ws._inbox.shift()!);
+	if (ws.state == WsState.Closed) return Result.err(wsClosed("recv on Closed connection"));
+	if (ws._received != null) return Result.err(wsSocketError("a recv already waits on this connection"));
+	msIoOpsAdd(1);
+	return await new Promise<Result<WsMessage, WsError>>((resolve: (r: Result<WsMessage, WsError>) => void): void => {
+		ws._received = resolve;
+	});
+}
+
+export function recvSync(this ws: WsClient): Result<WsMessage, WsError> {
+	return await ws.recv();
+}
+
+function closeNow(ws: WsClient, code: int32, reason: string): Result<void, WsError> {
+	if (ws.state == WsState.Closed || ws.state == WsState.Closing) return Result.ok(null);
+	if (code != 1000 && (code < 3000 || code > 4999)) {
+		return Result.err(wsProtocolError(`close code ${code}: a browser WebSocket closes only with 1000 or 3000-4999`));
+	}
+	if (reason.byteLength > 123) return Result.err(wsProtocolError("a close reason is at most 123 bytes"));
+	ws.state = WsState.Closing;
+	if (emscripten_websocket_close(ws.fd, code as uint16, reason) < 0) return Result.err(wsSocketError("close failed"));
+	return Result.ok(null);
+}
+
+export async function close(this ws: WsClient, code: int32, reason: string): Promise<Result<void, WsError>> {
+	return closeNow(ws, code, reason);
+}
+
+export function closeSync(this ws: WsClient, code: int32, reason: string): Result<void, WsError> {
+	return closeNow(ws, code, reason);
+}
