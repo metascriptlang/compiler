@@ -1871,6 +1871,16 @@ function physicalSupportHomes(system: Readonly<System> | null, compilerRoot: str
 	return homes;
 }
 
+// The support tree's own C sources take the library's flags whichever module or header reached
+// them, so a source reached twice compiles to one object; every other source keeps the foreign flags.
+function supportTreeSource(system: Readonly<System> | null, path: string, compilerRoot: string): boolean {
+	if (compilerRoot == "") return false;
+	for (const tree of ["std", "runtime", "vendor"]) {
+		if (isUnder(path, canonicalModulePath(system, join(compilerRoot, tree)))) return true;
+	}
+	return false;
+}
+
 function ownedBySupportRoot(dir: string, compilerRoot: string): boolean {
 	return compilerRoot != "" && (dir == compilerRoot || isUnder(dir, `${compilerRoot}/std`));
 }
@@ -2036,7 +2046,7 @@ function processCompileDirectives(opts: CliOptions, directives: string, moduleDi
 				// so the flag is set regardless of cache-hit / dedup / fresh-compile.
 				// See cc.ms `markCppCompile` for the why.
 				markCppCompile(fullPath);
-				let probeFlags = allFlags;
+				let probeFlags = supportTreeSource(opts.system, fullPath, compilerRoot) ? allFlags : foreignSourceFlags(allFlags);
 				const upFlag = userProjectFlag(opts.system, fullPath, projectRoot, compilerRoot);
 				if (upFlag != "") probeFlags = appendFlag(probeFlags, upFlag);
 				if (customFlags != "") probeFlags = appendFlag(probeFlags, customFlags);
@@ -3522,7 +3532,7 @@ function namedSourceIdentity(opts: CliOptions): string {
 
 function compileNamedSources(opts: CliOptions, ownerDir: string, includePaths: HashSet<string>, flags: string): string[] {
 	if (opts.compileEntries.length == 0) return [];
-	return processCompileDirectives(opts, opts.compileEntries.join("\n"), ownerDir, includePaths, foreignSourceFlags(flags), opts.mode, opts.ccCompiler, opts.ccBinary, opts.verbose, opts.targetOs, opts.projectRoot, resolveRuntimeDir());
+	return processCompileDirectives(opts, opts.compileEntries.join("\n"), ownerDir, includePaths, flags, opts.mode, opts.ccCompiler, opts.ccBinary, opts.verbose, opts.targetOs, opts.projectRoot, resolveRuntimeDir());
 }
 
 function linkInputs(opts: CliOptions): string[] {
@@ -7089,9 +7099,8 @@ resetLiftedOps();
 			|| (sourceModule != null && sourceModule.stdPrelude));
 		const nativeFlags = nativeCore ? coreFlags
 			: nativeStd ? appendFlag(allFlags, "-DMS_HCR_CORE") : sideFlags;
-		const sourceFlags = ownedBySupportRoot(dirname(p.modPath), resolveRuntimeDir()) ? nativeFlags : foreignSourceFlags(nativeFlags);
 		const fDirectives = flowStart();
-		const compileObjs = processCompileDirectives(opts, p.ctx.compileDirectives, dirname(p.modPath), includePaths, sourceFlags, opts.mode, opts.ccCompiler, opts.ccBinary, opts.verbose, opts.targetOs, opts.projectRoot, resolveRuntimeDir());
+		const compileObjs = processCompileDirectives(opts, p.ctx.compileDirectives, dirname(p.modPath), includePaths, nativeFlags, opts.mode, opts.ccCompiler, opts.ccBinary, opts.verbose, opts.targetOs, opts.projectRoot, resolveRuntimeDir());
 		flowStop("c.directives", fDirectives);
 		moduleSlots.push(oSlots.length);
 		if (nativeCore) {
