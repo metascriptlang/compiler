@@ -10,6 +10,7 @@ import { isAssignOp } from "../ast/operators";
 import { CheckerContext, LockedMove, addOnce } from "./context";
 import { Overlap, Place, PlaceScope, StepKind, overlap, placeOf, readPlacesOf, placeScope, readsMovedValueThroughOwnCount, pathBase, pathText } from "./places";
 import { routineBody } from "./effects";
+import { recordBodyRead } from "./bodyReads";
 import { hasFlag, SymbolFlag } from "./symbol";
 import { isSinkTypeForParam, typeDisplayName, isCursorSlot, isOwningRef } from "./types";
 import { needsExclusivityCheck, checkCallExclusivity } from "./refExclusive";
@@ -150,6 +151,7 @@ function returnsOnlyConstructions(call: Node): boolean {
 	const callee = call.resolvedSym;
 	const body = callee != null ? routineBody(callee.declNode) : null;
 	if (body == null) return false;
+	recordBodyRead(callee!.modulePath);
 	const returned: Node[] = [];
 	collectReturned(body, returned);
 	return returned.length > 0 && returned.every((r: Node): boolean => constructs(stripHidden(r)));
