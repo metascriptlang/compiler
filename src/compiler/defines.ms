@@ -77,7 +77,7 @@ export function cpuPointerBytes(cpu: string): int32 {
 	if (cpu == "i386" || cpu == "386" || cpu == "arm" || cpu == "wasm32"
 			|| cpu == "riscv32" || cpu == "mips" || cpu == "mipsel"
 			|| cpu == "powerpc" || cpu == "sparc" || cpu == "hppa"
-			|| cpu == "m68k" || cpu == "esp") return 4;
+			|| cpu == "m68k" || cpu == "esp" || cpu == JS_CPU) return 4;
 	if (cpu == "avr" || cpu == "msp430") return 2;
 	return 0;
 }
@@ -407,6 +407,12 @@ test "cpu32 and cpu64 follow the target cpu's pointer width" {
 	const v = createDefineTable();
 	applyDefineSwitch(v, "-d:cpu=arm");
 	assert isDefined(v, "cpu32");
+	for (const machine of ["arm64", "amd64"]) {
+		const js = createDefineTable();
+		initDefines(js, "js", "linux", machine, "drc", 0);
+		assert isDefined(js, "cpu32") && !isDefined(js, "cpu64"), machine;
+		assert isDefined(retargetBackend(js, "raiser"), "cpu32") && isDefined(retargetBackend(js, "c"), "cpu64"), machine;
+	}
 }
 
 test "memoryModeOnTarget: manual memory keeps the trap-only runtime on bare and solana only" {
