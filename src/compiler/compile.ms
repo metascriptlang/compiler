@@ -622,7 +622,7 @@ export function installModuleNameRoots(stdPath: string, project: string): void {
 	});
 }
 
-function loadAndCheckGraph(entryPath: string, config: ResolverConfig, opts: CliOptions, targetInfo: TargetInfo = hostTargetInfo(), gcMode: GcMode = GcMode.Drc, session: CheckSession | null = null, testBuild: boolean = false): ModuleGraph {
+function loadAndCheckGraph(entryPath: string, config: ResolverConfig, opts: CliOptions, targetInfo: TargetInfo, gcMode: GcMode = GcMode.Drc, session: CheckSession | null = null, testBuild: boolean = false): ModuleGraph {
 	if (opts.verbose) verboseLog(`loading module graph from ${entryPath}`);
 	setOwnedCycleCheck(opts.mode == MODE_DEBUG);
 	installModuleNameRoots(config.stdPath, moduleNameProjectRoot(opts.system, entryPath, opts.projectRoot));
@@ -8049,7 +8049,7 @@ function emitJSModuleTree(filePath: string, opts: CliOptions, isTestBuild: boole
 	const config = buildResolverConfig(Target.JS, opts);
 	const entries = jsExplicitEntries(filePath, opts);
 	const sourceRoot = checkedDeclarationSourceRoot(entries, opts);
-	const graph = loadAndCheckGraph(filePath, config, opts);
+	const graph = loadAndCheckGraph(filePath, config, opts, opts.targetInfo);
 
 	// Self-contained out tree rooted at the PROJECT, not the CWD: user modules
 	// mirror the source tree, std/runtime modules land under _std/, anything
