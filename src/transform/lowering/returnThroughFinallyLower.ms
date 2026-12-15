@@ -6,7 +6,7 @@
 import {
 	Node, NodeKind, DeclKind, Symbol, TypeKind,
 	FunctionDeclData, MethodDeclData, ArrowFunctionData, FunctionExprData,
-	TryCatchStmtData, ReturnStmtData, createNode,
+	TryCatchStmtData, ReturnStmtData, createNode, isEmptyBlock,
 } from "../../ast/node";
 import { TransformContext, freshOwnedSym } from "../context";
 import { walkNode, mapChildren, isFuncBoundary } from "../walker";
@@ -55,17 +55,21 @@ function processBody(fn: Node, body: Node, ctx: TransformContext, everyValue: bo
 	if (settlesFuture && (retType == null || retType.kind == TypeKind.Void)) {
 		if (!returnsThroughFinally(body, false, true)) return body;
 		const exit = freshOwnedSym(ctx, "exit", null);
-		return makeBlock([exitBlock(rewriteReturns(body, exit, false, true), exit)], loc);
+		return makeBlock([exitBlock(rewriteReturns(body, exit, false, true, ctx), exit)], loc);
 	}
 	if (retType == null || (!everyValue && !settlesFuture && classifyType(retType, ctx, false).rcKind == RcKind.None)) return body;
 	if (!returnsThroughFinally(body, false, false)) return body;
 
 	const result = freshOwnedSym(ctx, "result", retType);
-	const wrapped = rewriteReturns(body, result, false, false);
+	const wrapped = rewriteReturns(body, result, false, false, ctx);
 	const decl = makeVarDecl(result.name, null as unknown as Node, DeclKind.Let, loc);
 	decl.nodeType = retType;
 	decl.resolvedSym = result;
 	return makeBlock([decl, exitBlock(wrapped, result), makeReturn(makeIdentResolved(result, loc), loc)], loc);
+}
+
+export function holdResultPastBody(body: Node, result: Symbol, ctx: TransformContext): Node {
+	return exitBlock(rewriteReturns(body, result, true, false, ctx), result);
 }
 
 function exitBlock(body: Node, label: Symbol): Node {
@@ -75,7 +79,7 @@ function exitBlock(body: Node, label: Symbol): Node {
 function returnsThroughFinally(n: Node | null, inside: boolean, bare: boolean): boolean {
 	if (n == null || isFuncBoundary(n) || n.kind == NodeKind.MethodDecl || n.kind == NodeKind.ClassDecl) return false;
 	if (n.kind == NodeKind.ReturnStmt) return inside && (bare || (n.data as ReturnStmtData).argument != null);
-	const within = inside || (n.kind == NodeKind.TryCatchStmt && (n.data as TryCatchStmtData).finallyBody != null);
+	const within = inside || runsAFinally(n);
 	let found = false;
 	mapChildren(n, (c: Node): Node => {
 		if (!found) found = returnsThroughFinally(c, within, bare);
@@ -84,7 +88,7 @@ function returnsThroughFinally(n: Node | null, inside: boolean, bare: boolean): 
 	return found;
 }
 
-function rewriteReturns(n: Node, result: Symbol, inside: boolean, bare: boolean): Node {
+function rewriteReturns(n: Node, result: Symbol, inside: boolean, bare: boolean, ctx: TransformContext): Node {
 	if (n == null || isFuncBoundary(n) || n.kind == NodeKind.MethodDecl || n.kind == NodeKind.ClassDecl) return n;
 	if (n.kind == NodeKind.ReturnStmt) {
 		const arg = (n.data as ReturnStmtData).argument;
@@ -92,9 +96,18 @@ function rewriteReturns(n: Node, result: Symbol, inside: boolean, bare: boolean)
 		const brk = makeBreak(n.location);
 		(brk.data as { breakLabel: string }).breakLabel = result.name;
 		if (arg == null) return brk;
-		return makeBlock([makeExprStmt(makeAssign(makeIdentResolved(result, n.location), arg, n.location), n.location), brk], n.location);
+		if (arg.kind != NodeKind.AwaitExpr) return makeBlock([makeExprStmt(makeAssign(makeIdentResolved(result, n.location), arg, n.location), n.location), brk], n.location);
+		const awaited = freshOwnedSym(ctx, "awaited", result.symbolType);
+		const decl = makeVarDecl(awaited.name, arg, DeclKind.Const, n.location);
+		decl.nodeType = result.symbolType;
+		decl.resolvedSym = awaited;
+		return makeBlock([decl, makeExprStmt(makeAssign(makeIdentResolved(result, n.location), makeIdentResolved(awaited, n.location), n.location), n.location), brk], n.location);
 	}
-	const within = inside || (n.kind == NodeKind.TryCatchStmt && (n.data as TryCatchStmtData).finallyBody != null);
-	mapChildren(n, (c: Node): Node => rewriteReturns(c, result, within, bare));
+	const within = inside || runsAFinally(n);
+	mapChildren(n, (c: Node): Node => rewriteReturns(c, result, within, bare, ctx));
 	return n;
+}
+
+function runsAFinally(n: Node): boolean {
+	return n.kind == NodeKind.TryCatchStmt && (n.data as TryCatchStmtData).finallyBody != null && !isEmptyBlock((n.data as TryCatchStmtData).finallyBody);
 }
