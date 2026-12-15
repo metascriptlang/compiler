@@ -6,10 +6,15 @@
 // @stdout: held by a struct: z
 // @stdout: array element: q
 // @stdout: written form: viaTs viaAlias
-// @stdout: sizes: 16 16 16 24
-// note: `type X = match (...)` declares the union of objects a TypeScript author writes by hand: each arm is an object held by reference, so a store aliases (`let b = a` then a write through `b` shows through `a`), a write through a parameter reaches the caller, and a narrowed arm passed where `{ ok: true; v: string }` is expected is the same object. The written form `{ ok: true; v } | { ok: false; e }` is the same type, so the two pass for each other. Covered: boolean disc, enum disc, the generic form, a parameter, a narrowed argument, a struct field one level down, an array element, the written form and the sizes against `Result`, which keeps its by-value layout.
+// @stdout: sizes: 2p 2p 2p 24
+// note: `type X = match (...)` declares the union of objects a TypeScript author writes by hand: each arm is an object held by reference, so a store aliases (`let b = a` then a write through `b` shows through `a`), a write through a parameter reaches the caller, and a narrowed arm passed where `{ ok: true; v: string }` is expected is the same object. The written form `{ ok: true; v } | { ok: false; e }` is the same type, so the two pass for each other. Covered: boolean disc, enum disc, the generic form, a parameter, a narrowed argument, a struct field one level down, an array element, the written form and the sizes against `Result`, which keeps its by-value layout. A size held by reference prints in pointers (`2p`): a pointer is 8 bytes on 64-bit C and 4 on JS.
 
 enum K { A, B }
+
+function inPointers(bytes: int32): string {
+	const pointer = sizeof(Ptr<uint8>);
+	return bytes % pointer == 0 ? `${bytes / pointer}p` : `${bytes} bytes`;
+}
 
 type Pair = match (ok: boolean) { true => { v: string }, false => { e: string } };
 type PairWritten = { ok: true; v: string } | { ok: false; e: string };
@@ -90,4 +95,4 @@ console.log("narrowed argument: " + narrowedArgument());
 console.log("held by a struct: " + heldByStruct());
 console.log("array element: " + arrayElement());
 console.log("written form: " + writtenForm());
-console.log(`sizes: ${sizeof(Pair)} ${sizeof(PairWritten)} ${sizeof(Shape)} ${sizeof(Result<int32, string>)}`);
+console.log(`sizes: ${inPointers(sizeof(Pair))} ${inPointers(sizeof(PairWritten))} ${inPointers(sizeof(Shape))} ${sizeof(Result<int32, string>)}`);
