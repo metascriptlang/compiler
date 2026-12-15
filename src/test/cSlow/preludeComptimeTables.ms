@@ -3,7 +3,7 @@
 // The runtime root is a copy of the real std with a @comptime const appended to prelude modules.
 import { env, cwd } from "std/process";
 import { join } from "std/fs/path";
-import { readFile, writeFile, ensureDir, removeAll, readDir, isDir, copyFile } from "std/fs";
+import { readFile, writeFile, ensureDir, removeAll, readDir, isDir, isFile, copyFile } from "std/fs";
 import { resolveRuntimeDir, setHostRuntimeDir } from "../../utils/path";
 import { resetBuildState } from "../../compiler/buildSession";
 import { buildPreludeContext, preludeContextFor } from "../../checker/checkPass";
@@ -42,7 +42,8 @@ function fixtureStd(name: string, appends: Map<string, string>): string {
 	removeAll(root);
 	copyTree(join(realRoot, "std"), `${root}/std`);
 	for (const [module, extra] of appends) {
-		const target = `${root}/std/core/${module}/index.cms`;
+		const native = `${root}/std/core/${module}/index.cms`;
+		const target = isFile(native) ? native : `${root}/std/core/${module}/index.ms`;
 		const original = readFile(target);
 		if (!original.ok) throw new Error(`cannot read ${target}`);
 		writeFile(target, original.value + extra);
