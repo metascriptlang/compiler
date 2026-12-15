@@ -3849,6 +3849,7 @@ C, `--danger`, JS, ESM and the Raiser with identical output.
 |--------|---------|
 | Backend | `c`, `js`, `raiser`, plus `backend=c` |
 | Target OS | `macos`, `ios`, `android`, `linux`, `windows`, plus `os=macos` |
+| Target CPU | the CPU's name (`arm64`, `amd64`), plus `cpu=arm64`; `aarch64` and `arm64`, `x86_64` and `amd64` answer for each other. A JS build names no machine CPU: `cpu=js` and every arch flag is false, whichever machine compiles it |
 | OS family (computed) | `posix`, `unix`, `bsd` |
 | Memory mode | `drc`, `none`, `manual`, plus `mm=drc` |
 | Build mode | `debug`, `release`, `danger`, plus `mode=release` |
@@ -3862,6 +3863,8 @@ C, `--danger`, JS, ESM and the Raiser with identical output.
 A flag with no value is `"true"`. The `defines` of the `build.ms` the entry file sits under (the first one found walking up from it) go in before the source is parsed, and a `-d:` of the same name wins, as Nim reads its project config before the command line; a string, a number or a boolean is stored as its text, any other value is an error, and so is a name msc sets itself (`os`, `backend`, `solana`, `projectDir`, …). Measured 2026-10-06 on C, JS and the Raiser: corpus `buildDefines` reads a string, a number, `true` and `false` through `define()` and `when`, and `-d:tier=9` overrides the file's `tier: 2`. `build.ms` is read in the `const config = { … }; export default config;` form; `export default { … }` is not recognised. A name that is not defined is **false, never an
 error** — the namespace is open, so a typo cannot be distinguished from a flag the
 user has not set. `msc --help-defines` lists everything currently defined.
+
+The CPU of a JS build follows Nim, whose JS backend sets its target CPU to `js`. Measured 2026-12-15 on candidates of arc fix-js-arch-when (rtx x86_64 and an arm64 Mac) with corpus `archFlagIsFalseOnJs`, which imports a C-only module under `when (arm64 || amd64 || x86_64)`: C, danger, JS, ESM and the Raiser print `lanes 4`; before, the JS and ESM builds took the arch branch and stopped at `Cannot resolve module './native'`. A C header imported by a JS build is now refused (`C header '…': no C target model for --os=linux --cpu=js`) where it was read with the compiling machine's C ABI.
 
 `nodejs` follows Nim, which defines it when `-r` runs a JS build (`commands.nim` `run`, `backend`): std takes node's own APIs under it and stays portable (browser, WebCrypto) without it. Measured 2026-11-10 on an rtx candidate with `when (nodejs) { console.log("node build"); } else { console.log("portable build"); }`: `msc run --target=js` prints `node build`, `msc build --target=js` then `node` prints `portable build`, the same with `-d:nodejs` prints `node build`, and `msc run` on C prints `portable build`.
 
