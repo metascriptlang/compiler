@@ -29,9 +29,9 @@ resolved), `src/compiler/options.ms` (`applyCacheConfig`), `src/compiler/cache.m
 `publishToStore`, `collectGlobalCache`), `src/utils/stampDirs.ms` (`collectStaleEntries`,
 `markUsed`), `src/checker/preludePack.ms` (`packBase`, `packRoot`).
 Package downloads in `$HOME/.metascript/cache/extracted` belong to the package manager
-(`src/compiler/package/cache.ms`), and `$HOME/.metascript/cache/gate-results` to `tools/gate.sh`
-(`RESULTS`, corpus passes a gate records; only `--select` reads them:
-[TESTING.md](TESTING.md) “Emit-diff A/B”);
+(`src/compiler/package/cache.ms`), and `$HOME/.metascript/cache/gate-results` belonged to the
+deleted `tools/gate.sh` (`RESULTS`, corpus passes a gate recorded for its `--select`); no tool of the
+tree reads it now;
 neither is part of the compiler cache, and neither moves with a chosen global root. `objects/` is
 written by older compilers only, and `gate-ctl` by gates before the records.
 
@@ -641,8 +641,9 @@ rounds: `149ed6202` median 16.8 and 17.4 ms, `776ea3b32` 18.9 and 19.8 ms, about
 The extra time is mostly kernel reads of those files; user CPU differed by about 0.4 ms in an
 earlier profile of the same change. A larger project or the macOS cost is not measured.
 
-`src/test/cache/run.ms` is the cache lane (`tools/gate.sh` lane `cache`, chosen when
-`cache`/`cc`/`compile`/`toolchain` or the lane changes, and in the release ladder): 22
+`src/test/cache/run.ms` is the cache lane (`tools/gate.ms` lane `cache`: a change to
+`cache`/`cc`/`compile`/`toolchain` or the lane routes to it, and the full gate, the release ladder or
+`--with=cache` runs it, as `tools/gate/select.ms`'s tests state): 22
 input changes on the project record, the local objects and the store, each warm build compared
 with a build from an empty cache, 132 checks. On macOS arm64, 2026-10-27, the compiler before
 this arc (`6b7294f60`) failed 38 of them and the arc before the search-list fix (`98474fe84`)

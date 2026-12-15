@@ -624,7 +624,7 @@ bug shape first (20-line C diff on the minimal repro). That historical selector 
 control for emitted C, not a universal proof about diagnostics, JS output, lifetime or every
 runtime environment. Do not carry that selector's inference forward as a safety certificate.
 
-**`tools/gate.sh` emits no program to select what the corpus lanes run.** The land gate runs
+**The land gate (`tools/gate.ms`) emits no program to select what the corpus lanes run.** The land gate runs
 corpus and SAN on the programs the slice adds or edits and those its owner names with
 `gate-queue submit --programs`; `--full`, `--release` and a corpus lane named in `--with` run every
 program. The pass-record selector it replaced emitted every program once with the candidate (plain C,

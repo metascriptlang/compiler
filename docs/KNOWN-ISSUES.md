@@ -1015,7 +1015,7 @@ as Token` stays legal.
 
 ## L57. `src/test/index.ms` does not type-check and runs in no gate lane (LIVE, measured 2026-09-19)
 
-`src/index.ms` does not import the test tree, so `tools/gate.sh` never runs `lang/`, `fixedbugs/`,
+`src/index.ms` does not import the test tree, so the gate never ran `lang/`, `fixedbugs/`,
 `handoff/` or `c/*.ms` through their aggregate. `./msc check src/test/index.ms` stops at 20 type
 errors in 10 files: `lang/result.ms` 6, `fixedbugs/bug129_classMethodOverload.ms` 3 (`'new Box()'
 requires explicit type arguments`), `lang/trycatch.ms`, `lang/closuresAdv.ms` and

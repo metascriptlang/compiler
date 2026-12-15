@@ -340,7 +340,8 @@ found no program whose own output, exit status or error identity changed. `WASMM
 danger"` runs the columns in one `check.sh`, one mode after another because `msc run --release` and
 `--danger` of one program write the same `out/release/_run_<entry>_js` directory, and a red outside
 dev reads `<program> [<mode>]`. A land gate's lane runs the dev pass; the release ladder
-(`tools/gate.sh --release`) runs all three, directly and through the build graph. Measured on rtx,
+(`tools/gate.ms run --release`) asks the build graph for all three (`-DwasmmixModes=dev release danger`,
+`laneOptions` in `tools/gate/lanes.ms`; a unit test, not yet a release ladder run). Measured on rtx,
 2026-12-12, installed msc f1cab77310de: devChecks, scalars and spanLendResize in the three modes
 9/9 (devChecks skipped in danger) in 40 s without the units. Not run yet: the whole tier in three
 modes, expected about three dev passes (one is 13-22 min in a loaded gate).

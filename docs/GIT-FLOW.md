@@ -74,7 +74,9 @@ msc run --target=raiser src/test/guard/run.ms
 ```
 
 Then check the self-host fixpoint on emitted C through the same remote admission, keeping
-both generations and their comparison in one call. `tools/gate.sh --release` does not run it. Binaries are not reproducible, so compare the `.c` files:
+both generations and their comparison in one call. The gate's build lane checks a fixed point of
+binaries instead (`tools/build/bootstrapCheck.ms`: gen2 against gen1, then gen3, `--danger --trimpath`;
+read from the lane's `--dry-run`, 2026-12-16), not of the emitted C. Binaries are not reproducible, so compare the `.c` files:
 
 ```bash
 ./msc build src/index.ms --danger --cc=clang --output=/tmp/fx/gen1

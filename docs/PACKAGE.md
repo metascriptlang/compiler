@@ -1044,9 +1044,10 @@ builders at once, and a pair with one builder killed midway.
 
 Recompiler's root `build.ms` declares one log-producing node per land-gate lane (`lanes`, selected
 by `-Dlanes=`, tested compiler `-Dsubject=`, time limit `-DlaneLimit=`), the reruns of a new red
-(`reruns`, `-Drerun=`, `-DrerunBase=`) and the verdict (`gate`, `tools/gate.ms`). `tools/gate.sh`
-still gates every land; these nodes run beside it. What the code cannot say, measured on rtx,
-2026-11-13, builder `fca3f0a80cc6`:
+(`reruns`, `-Drerun=`, `-DrerunBase=`) and the verdict (`gate`, `tools/gate.ms`). `tools/gate.ms run`
+gates every land through them; `tools/gate.sh`, which drove them while both existed, was deleted on
+2026-12-16, so each comparison with it below records the migration, not today's tree. What the code
+cannot say, measured on rtx, 2026-11-13, builder `fca3f0a80cc6`:
 
 - **A lane node never fails; its log ends `SECS= RC= END`.** A node that fails stores no output, so
   a red lane would leave the verdict nothing to read. The time limit therefore lives in the lane's
@@ -1401,8 +1402,7 @@ still gates every land; these nodes run beside it. What the code cannot say, mea
   `tools/gate.sh`** (`--base`, `--lanes`, `--with`, `--programs`, `--full`, `--release`, `--reuse`,
   `--dry-run`): the phases and their width, the host's admission and the BUSY record, tier
   selection, the reruns through `-DrerunBase`, the verdict, the ledgers, the pruned known reds and
-  the builder a green gate leaves. It is not what `tools/wt.sh land` or the queue runs: `gate.sh`
-  still is. Each row is the two tools on two clones of one tree
+  the builder a green gate leaves. Each row is the two tools on two clones of one tree
   on rtx, 2026-11-19, `GATE_QUEUE=0 GATE_PAR=4`; "the same" is every `gate:` line after times and
   clone paths are taken out:
 
