@@ -58,7 +58,7 @@ when (!bare && !solana) {
 	import { HttpResponse, RequestOptions, FetchOptions } from "./types";
 	import { HttpError, invalidRequest, tooManyRedirects } from "./errors";
 	import { parseUrl } from "./parser";
-	import { resolveFetchOptions, urlPath, requestWithRedirectsOver, firstHop, nextHop } from "./client";
+	import { resolveFetchOptions, urlPath, requestWithRedirectsOver } from "./client";
 	import { request as plainRequest, requestAsync as plainRequestAsync } from "./client";
 	import { request as tlsRequest, requestAsync as tlsRequestAsync } from "./tls";
 
@@ -117,29 +117,43 @@ when (!bare && !solana) {
 	// binary contains the TLS client. For a plain-HTTP-only binary, import
 	// `{ request }` from "std/http" directly and skip fetch().
 
-	export async function fetch(url: string, options: FetchOptions | null = null): Promise<Result<HttpResponse, HttpError>> {
-		const planned = planFetch(url, options);
-		if (!planned.ok) return Result.err(planned.error);
-		const plan = planned.value;
-		if (plan.maxRedirects == 0) return await fetchHop(plan.request);
-		let hop = firstHop(plan.request);
-		for (let remaining = plan.maxRedirects; remaining >= 0; remaining--) {
-			const resp = await fetchHop(hop);
-			if (!resp.ok) return resp;
-			const next = nextHop(plan.request, hop, resp.value);
-			if (!next.ok) return Result.err(next.error);
-			const target = next.value;
-			if (target == null) return resp;
-			hop = target;
-		}
-		return Result.err(tooManyRedirects(plan.maxRedirects));
-	}
+	when (emcc) {
+		import { fetchInBrowser } from "./browser";
 
-	// `fetch` that blocks its thread until the response is whole and runs nothing else meanwhile, for a
-	// caller that must not yield to its loop (as the WebSocket client's `connectSync`).
-	export function fetchSync(url: string, options: FetchOptions | null = null): Result<HttpResponse, HttpError> {
-		const plan = try planFetch(url, options);
-		if (plan.maxRedirects == 0) return fetchDispatch(plan.request);
-		return requestWithRedirectsOver(plan.request, plan.maxRedirects, fetchDispatch);
+		export async function fetch(url: string, options: FetchOptions | null = null): Promise<Result<HttpResponse, HttpError>> {
+			return await fetchInBrowser(url, options);
+		}
+
+		export function fetchSync(url: string, options: FetchOptions | null = null): Result<HttpResponse, HttpError> {
+			return await fetchInBrowser(url, options);
+		}
+	} else {
+		import { firstHop, nextHop } from "./client";
+
+		export async function fetch(url: string, options: FetchOptions | null = null): Promise<Result<HttpResponse, HttpError>> {
+			const planned = planFetch(url, options);
+			if (!planned.ok) return Result.err(planned.error);
+			const plan = planned.value;
+			if (plan.maxRedirects == 0) return await fetchHop(plan.request);
+			let hop = firstHop(plan.request);
+			for (let remaining = plan.maxRedirects; remaining >= 0; remaining--) {
+				const resp = await fetchHop(hop);
+				if (!resp.ok) return resp;
+				const next = nextHop(plan.request, hop, resp.value);
+				if (!next.ok) return Result.err(next.error);
+				const target = next.value;
+				if (target == null) return resp;
+				hop = target;
+			}
+			return Result.err(tooManyRedirects(plan.maxRedirects));
+		}
+
+		// `fetch` that blocks its thread until the response is whole and runs nothing else meanwhile, for a
+		// caller that must not yield to its loop (as the WebSocket client's `connectSync`).
+		export function fetchSync(url: string, options: FetchOptions | null = null): Result<HttpResponse, HttpError> {
+			const plan = try planFetch(url, options);
+			if (plan.maxRedirects == 0) return fetchDispatch(plan.request);
+			return requestWithRedirectsOver(plan.request, plan.maxRedirects, fetchDispatch);
+		}
 	}
 }

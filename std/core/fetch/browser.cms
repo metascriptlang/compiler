@@ -1,0 +1,196 @@
+// fetch — emcc tier, over the browser's XMLHttpRequest through Emscripten's
+// fetch.h. The browser opens the connection, speaks HTTP and TLS and follows
+// redirects itself; the response reaches a callback here while the loop sleeps,
+// which settles the fetch waiting on it, and the loop keeps waiting while a
+// fetch is owed (msIoOpsAdd).
+//
+// What a page cannot do is refused by name: a header the browser forbids a page
+// to set, and a 3xx response under maxRedirects 0, which a page never sees.
+
+import { HttpHeaders, HttpResponse, FetchOptions, ParsedUrl, methodToString } from "./types";
+import { HttpError, HttpErrorKind, httpError, connectionFailed, timeout, invalidHeader, invalidRequest } from "./errors";
+import { createHeaders, addHeader } from "./headers";
+import { parseUrl } from "./parser";
+import { resolveFetchOptions } from "./client";
+import { rawBuffer } from "../buffer/bytes";
+
+@include("emscripten/fetch.h");
+@include("string.h");
+@passL("-sFETCH=1");
+
+extern struct FetchAttr from "emscripten_fetch_attr_t" {
+	requestMethod: Ptr<uint8>;
+	onsuccess: Ptr<void> | null;
+	onerror: Ptr<void> | null;
+	attributes: uint32;
+	timeoutMSecs: uint32;
+	requestHeaders: Ptr<cstring> | null;
+	requestData: cstring | null;
+	requestDataSize: uint64;
+}
+
+extern struct BrowserFetch from "emscripten_fetch_t" {
+	id: uint32;
+	data: Ptr<uint8> | null;
+	numBytes: uint64;
+	status: uint16;
+	statusText: cstring;
+	responseUrl: cstring | null;
+}
+
+type Finished = CFunction<(fetch: Ptr<BrowserFetch>) => void>;
+
+extern const EMSCRIPTEN_FETCH_LOAD_TO_MEMORY: uint32;
+extern const EMSCRIPTEN_FETCH_REPLACE: uint32;
+extern function emscripten_fetch_attr_init(ref attr: FetchAttr): void;
+extern function emscripten_fetch(ref attr: FetchAttr, url: cstring): Ptr<BrowserFetch> | null;
+extern function emscripten_fetch_close(fetch: Ptr<BrowserFetch>): int32;
+extern function emscripten_fetch_get_response_headers_length(fetch: Ptr<BrowserFetch>): uint64;
+extern function emscripten_fetch_get_response_headers(fetch: Ptr<BrowserFetch>, dst: Ptr<uint8>, size: uint64): uint64;
+extern function strncpy(dst: Ptr<uint8>, src: cstring, n: uint64): Ptr<uint8>;
+extern function msIoOpsAdd(delta: int32): void;
+extern function msMemAllocN0(count: uint64, size: uint64): Ptr<void>;
+extern function msMemFree(p: Ptr<void>): void;
+extern function msMonoTimeMs(): int64;
+extern function msStringNew(data: cstring, length: int64): string;
+extern function msStringFromCStr(s: cstring): string;
+
+interface Pending {
+	url: string;
+	startedMs: int64;
+	timeoutMs: int32;
+	maxRedirects: int32;
+	body: string;
+	settle: ((r: Result<HttpResponse, HttpError>) => void) | null;
+}
+
+// The browser names a fetch by its id in each callback, so the waiting fetches are kept by id.
+const pending = new Map<uint32, Pending>();
+
+// The request headers a page may not set (Fetch Standard §2.2.2, forbidden request-header); the browser drops them.
+const FORBIDDEN_HEADERS: string[] = [
+	"accept-charset", "accept-encoding", "access-control-request-headers", "access-control-request-method",
+	"connection", "content-length", "cookie", "cookie2", "date", "dnt", "expect", "host", "keep-alive",
+	"origin", "referer", "set-cookie", "te", "trailer", "transfer-encoding", "upgrade", "via",
+];
+
+function forbiddenHeader(name: string): boolean {
+	const lower = name.toLowerCase();
+	return FORBIDDEN_HEADERS.includes(lower) || lower.startsWith("proxy-") || lower.startsWith("sec-");
+}
+
+function samePlace(a: ParsedUrl, b: ParsedUrl): boolean {
+	const pathA = a.path == "" ? "/" : a.path;
+	const pathB = b.path == "" ? "/" : b.path;
+	return a.protocol == b.protocol && a.hostname.toLowerCase() == b.hostname.toLowerCase()
+		&& a.port == b.port && pathA == pathB && a.query == b.query;
+}
+
+function redirected(asked: string, answered: cstring | null): string | null {
+	if (answered == null) return null;
+	const final = msStringFromCStr(answered);
+	if (final == "") return null;
+	const from = parseUrl(asked);
+	const to = parseUrl(final);
+	if (!from.ok || !to.ok) return final == asked ? null : final;
+	return samePlace(from.value, to.value) ? null : final;
+}
+
+// XMLHttpRequest's getAllResponseHeaders: one "name: value" per CRLF-ended line, names lowercased.
+function responseHeaders(fetch: Ptr<BrowserFetch>): HttpHeaders {
+	const headers = createHeaders();
+	const length = emscripten_fetch_get_response_headers_length(fetch);
+	if (length == 0) return headers;
+	const raw: uint8[] = [];
+	for (let i: uint64 = 0; i <= length; i += 1) raw.push(0);
+	emscripten_fetch_get_response_headers(fetch, (raw as Span<uint8>) as Ptr<uint8>, length + 1);
+	const text = msStringFromCStr(((raw as Span<uint8>) as Ptr<uint8>) as cstring);
+	for (const line of text.split("\r\n")) {
+		const colon = line.indexOf(":");
+		if (colon <= 0) continue;
+		addHeader(headers, line.slice(0, colon), line.slice(colon + 1, line.length).trim());
+	}
+	return headers;
+}
+
+function answer(fetch: Ptr<BrowserFetch>, p: Pending): Result<HttpResponse, HttpError> {
+	if (fetch.status == 0) {
+		if (msMonoTimeMs() - p.startedMs >= (p.timeoutMs as int64)) {
+			return Result.err(timeout(`fetch ${p.url} timed out after ${p.timeoutMs} ms`));
+		}
+		return Result.err(connectionFailed(`fetch ${p.url} failed: the browser gave no response (network error, refused by CORS, or unreachable)`));
+	}
+	if (p.maxRedirects == 0) {
+		const target = redirected(p.url, fetch.responseUrl);
+		if (target != null) {
+			return Result.err(httpError(HttpErrorKind.TooManyRedirects, `fetch ${p.url}: the browser followed a redirect to ${target}, and a page never sees the 3xx response maxRedirects 0 asks for`));
+		}
+	}
+	const data = fetch.data;
+	const body = data != null && fetch.numBytes > 0 ? msStringNew(data as cstring, fetch.numBytes as int64) : "";
+	return Result.ok({
+		status: fetch.status as int32,
+		statusText: msStringFromCStr(fetch.statusText),
+		headers: responseHeaders(fetch),
+		bytes: rawBuffer(body),
+	});
+}
+
+// Emscripten calls onsuccess for a 2xx and onerror for every other status and for no response at all.
+function finished(fetch: Ptr<BrowserFetch>): void {
+	const p = pending.get(fetch.id);
+	if (p == undefined) {
+		emscripten_fetch_close(fetch);
+		return;
+	}
+	pending.delete(fetch.id);
+	const r = answer(fetch, p);
+	emscripten_fetch_close(fetch);
+	const settle = p.settle;
+	msIoOpsAdd(-1);
+	if (settle != null) settle(r);
+}
+
+export async function fetchInBrowser(url: string, options: FetchOptions | null): Promise<Result<HttpResponse, HttpError>> {
+	const u = parseUrl(url);
+	if (!u.ok) return Result.err(u.error);
+	if (u.value.protocol != "http" && u.value.protocol != "https") {
+		return Result.err(invalidRequest("unsupported URL protocol: " + u.value.protocol));
+	}
+	const r = resolveFetchOptions(options, 30000, 5);
+	const count = r.headers._names.length;
+	for (const name of r.headers._names) {
+		if (forbiddenHeader(name)) {
+			return Result.err(invalidHeader(`a page cannot set the request header "${name}"; the browser sets it on --os=emcc`));
+		}
+	}
+	// emscripten_fetch copies the NULL-ended name/value list before it returns.
+	const headerList = msMemAllocN0((count * 2 + 1) as uint64, sizeof cstring as uint64) as Ptr<cstring>;
+	for (let i = 0; i < count; i++) {
+		headerList[i * 2] = r.headers._names[i] as cstring;
+		headerList[i * 2 + 1] = r.headers._values[i] as cstring;
+	}
+
+	const method = methodToString(r.method);
+	let attr: FetchAttr = {};
+	emscripten_fetch_attr_init(attr);
+	strncpy(attr.requestMethod, method, 31);
+	attr.attributes = EMSCRIPTEN_FETCH_LOAD_TO_MEMORY | EMSCRIPTEN_FETCH_REPLACE;
+	attr.timeoutMSecs = r.timeout as uint32;
+	attr.requestHeaders = headerList;
+	attr.requestData = r.body != "" ? r.body as cstring : null;
+	attr.requestDataSize = r.body.byteLength as uint64;
+	const done: Finished = finished;
+	attr.onsuccess = done as Ptr<void>;
+	attr.onerror = done as Ptr<void>;
+
+	const p: Pending = { url: url, startedMs: msMonoTimeMs(), timeoutMs: r.timeout, maxRedirects: r.maxRedirects, body: r.body, settle: null };
+	const fetch = emscripten_fetch(attr, url);
+	msMemFree(headerList as Ptr<void>);
+	if (fetch == null) return Result.err(connectionFailed(`fetch ${url} failed: the browser did not start the request`));
+	pending.set(fetch.id, p);
+	msIoOpsAdd(1);
+	return await new Promise<Result<HttpResponse, HttpError>>((resolve: (r: Result<HttpResponse, HttpError>) => void): void => {
+		p.settle = resolve;
+	});
+}
