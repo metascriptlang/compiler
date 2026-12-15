@@ -2845,8 +2845,9 @@ function rootedAtOwner(n: Node, w: OwnerWalk): boolean {
 	return cur != null && refersToOwner(cur, w);
 }
 
-function readsOwnFields(n: Node, w: OwnerWalk): boolean {
-	let cur = peelView(n);
+function rebindsOwnerToItsPart(assign: BinaryExprData, w: OwnerWalk): boolean {
+	if (!refersToOwner(assign.left, w)) return false;
+	let cur = peelView(assign.right);
 	while (cur.kind == NodeKind.MemberExpr || cur.kind == NodeKind.ArrayAccess) {
 		if (cur.kind == NodeKind.MemberExpr && !isStoredField(cur)) return false;
 		cur = peelView(cur.kind == NodeKind.MemberExpr ? (cur.data as MemberExprData).object : (cur.data as ArrayAccessData).array);
@@ -3036,7 +3037,7 @@ function walkOwner(node: Node | null, w: OwnerWalk): void {
 			const d = node.data as BinaryExprData;
 			if (d.operator == "=") {
 				if (rootedAtOwner(d.left, w)) {
-					if (!readsOwnFields(d.right, w)) requireFresh(d.right, "the value assigned into '" + describeExpr(d.left) + "'", w);
+					if (!rebindsOwnerToItsPart(d, w)) requireFresh(d.right, "the value assigned into '" + describeExpr(d.left) + "'", w);
 				}
 				else if (!isMovedName(rootName(d.left), w) && escapesOwner(d.right, w)) reportEscape(node, "it is assigned to '" + describeExpr(d.left) + "'", w);
 			}
