@@ -18,6 +18,7 @@ import {
 	ImportDeclData,
 	SourceLocation,
 } from "../../ast/node";
+import { InstantiationState } from "../../checker/instantiationState";
 import { ExportedSymInfo, isNativePattern } from "../../checker/context";
 import { RoutineFlag, routineFlagSet, parentClassSymOf } from "../../checker/symbol";
 import { createFunction } from "../../checker/types";
@@ -249,7 +250,7 @@ function heldShapeType(use: HeldUse): Type | null {
 	return createFunction([owner!, ...t.typeChildren], ["this", ...t.typeNames], t.typeReturn);
 }
 
-function planHeldCalls(plan: JsCallPlan, uses: HeldUse[], finder: JsObjectFinder, entryPath: string): void {
+function planHeldCalls(instantiation: InstantiationState, plan: JsCallPlan, uses: HeldUse[], finder: JsObjectFinder, entryPath: string): void {
 	const done: string[] = [];
 	for (const use of uses) {
 		const held = finder.heldOf(use.cls);
@@ -275,7 +276,7 @@ function planHeldCalls(plan: JsCallPlan, uses: HeldUse[], finder: JsObjectFinder
 			continue;
 		}
 		const overloaded = use.method != null && use.method!.overloads.length > 0;
-		const shape = jsCallShapeOf(held!.modulePath, entryPath, shown, type, overloaded, use.at, finder.classOf, [], use.access != HeldAccess.Set);
+		const shape = jsCallShapeOf(instantiation, held!.modulePath, entryPath, shown, type, overloaded, use.at, finder.classOf, [], use.access != HeldAccess.Set);
 		for (const e of shape.errors) plan.errors.push(e);
 		if (shape.callback == null) continue;
 		shape.callback!.held = { cls: use.cls.name, access: use.access, name: use.property };
@@ -345,6 +346,7 @@ export interface JsCallPlan {
 }
 
 export function planJsCalls(
+	instantiation: InstantiationState,
 	reached: JsOnlyDecl[],
 	entryPath: string,
 	wasmNamesOf: (modulePath: string) => Result<string[], string>,
@@ -383,7 +385,7 @@ export function planJsCalls(
 			);
 			continue;
 		}
-		const shape = jsCallShape(r.modulePath, entryPath, sym!, at, jsObjectOf, isJsOnlyFile(r.modulePath) ? [] : exportsOf(r.modulePath));
+		const shape = jsCallShape(instantiation, r.modulePath, entryPath, sym!, at, jsObjectOf, isJsOnlyFile(r.modulePath) ? [] : exportsOf(r.modulePath));
 		for (const e of shape.errors) plan.errors.push(e);
 		if (shape.callback == null) continue;
 		plan.calls.push({
@@ -400,7 +402,7 @@ export function planJsCalls(
 			const at = o.sym.declNode!.location;
 			plan.errors.push({ file: o.modulePath, code: "js-object-name", message: `'${o.name}' is a JS class wasm-placed code holds, and the wasm half names the class it makes for it '${o.name}' beside its own helpers: rename the declaration`, line: at.line, column: at.column, endLine: at.endLine, endColumn: at.endColumn });
 		}
-		planHeldCalls(plan, uses, finder!, entryPath);
+		planHeldCalls(instantiation, plan, uses, finder!, entryPath);
 		const views = objectViews(finder!);
 		if (finder!.found.length > 0) planKindCall(plan, views, finder!.found[0].modulePath);
 	}
@@ -455,6 +457,7 @@ function stubSource(d: JsOnlyDecl): string | null {
 }
 
 export function planNamedJsCalls(
+	instantiation: InstantiationState,
 	plan: JsCallPlan,
 	named: JsOnlyDecl[],
 	entryPath: string,
@@ -477,7 +480,7 @@ export function planNamedJsCalls(
 		const inWasm = wasmNamesOf(d.modulePath);
 		if (!inWasm.ok || inWasm.value.includes(name)) continue;
 		if (!twice) {
-			const shape = jsCallShape(d.modulePath, entryPath, sym!, d.decl.location, null, isJsOnlyFile(d.modulePath) ? [] : exportsOf(d.modulePath));
+			const shape = jsCallShape(instantiation, d.modulePath, entryPath, sym!, d.decl.location, null, isJsOnlyFile(d.modulePath) ? [] : exportsOf(d.modulePath));
 			if (shape.callback != null && shape.errors.length == 0 && copiesOnly(shape.callback!)) {
 				plan.calls.push({
 					modulePath: d.modulePath,
@@ -755,8 +758,8 @@ function reachOf(main: string, others: MapEntry[] = []): (name: string) => boole
 	const stdPath = root != "" ? join(root, "std") : "std";
 	const graph = loadModuleGraphWithConfig(entryPath, provider, createDefaultConfig(Backend.C, stdPath));
 	checkModuleGraph(graph, stdPath);
-	const program = lookupModuleProgram(entryPath)!;
-	const ctx: CheckerContext = lookupModuleCtx(entryPath)!;
+	const program = lookupModuleProgram(graph.dispatchRegistry.instantiation, entryPath)!;
+	const ctx: CheckerContext = lookupModuleCtx(graph.dispatchRegistry.instantiation, entryPath)!;
 	if (ctx.errors.length > 0) throw new Error(ctx.errors.map((e) => e.message).join("; "));
 	const now = declNamed(program, "now");
 	installJsOnly(ctx.dispatchRegistry, (decl: Node): boolean => decl == now);
@@ -838,15 +841,15 @@ function jmsPlan(domSource: string, reachedNames: string[], wasmNames: string[],
 	const stdPath = root != "" ? join(root, "std") : "std";
 	const graph = loadModuleGraphWithConfig(entryPath, provider, createDefaultConfig(Backend.JS, stdPath));
 	checkModuleGraph(graph, stdPath);
-	const program = lookupModuleProgram(domPath)!;
+	const program = lookupModuleProgram(graph.dispatchRegistry.instantiation, domPath)!;
 	const noted = new HashMap<Node, JsOnlyDecl>();
 	noteJsOnlyDecls(program, domPath, noted);
 	const reached = reachedNames.map((n: string): JsOnlyDecl => noted.get(declNamed(program, n))!);
 	const wasmNamesOf = (modulePath: string): Result<string[], string> => Result.ok(wasmNames);
-	const plan = planJsCalls(reached, entryPath, wasmNamesOf);
+	const plan = planJsCalls(graph.dispatchRegistry.instantiation, reached, entryPath, wasmNamesOf);
 	const named = noted.values();
 	if (reversed) named.reverse();
-	if (bindNamed) planNamedJsCalls(plan, named, entryPath, wasmNamesOf, (modulePath: string): ExportedSymInfo[] => [], null, isNamed);
+	if (bindNamed) planNamedJsCalls(graph.dispatchRegistry.instantiation, plan, named, entryPath, wasmNamesOf, (modulePath: string): ExportedSymInfo[] => [], null, isNamed);
 	return plan;
 }
 

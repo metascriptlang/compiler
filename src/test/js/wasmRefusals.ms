@@ -3,11 +3,12 @@ import {
 	buildExportInfo,
 	ExportedSymInfo,
 	CheckerContext,
+	instantiationOf,
 } from "../../checker/context";
 import { lookupSymbol } from "../../checker/symbol";
 import { ImportEntry } from "../../module/graph";
 import { checkSource } from "../handoff/helpers";
-import { manifestFor } from "../../compiler/wasmBoundary/manifest";
+import { manifestFor, Manifest } from "../../compiler/wasmBoundary/manifest";
 import {
 	placedModuleErrors,
 	placedImportErrors,
@@ -20,9 +21,7 @@ export function label(n: int32): string { return "x"; }
 export function add(a: int32, b: int32): int32 { return a + b; }
 `;
 
-function exportsFrom(source: string, names: string[]): ExportedSymInfo[] {
-	const ctx = checkSource(source);
-	if (ctx == null) throw new Error("internal: test source did not check");
+function exportsIn(ctx: CheckerContext, names: string[]): ExportedSymInfo[] {
 	const exps: ExportedSymInfo[] = [];
 	for (const n of names) {
 		const sym = lookupSymbol(ctx.table, n);
@@ -39,8 +38,16 @@ function exportsFrom(source: string, names: string[]): ExportedSymInfo[] {
 	return exps;
 }
 
-function exportsOf(names: string[]): ExportedSymInfo[] {
-	return exportsFrom(SOURCE, names);
+function manifestFrom(source: string, names: string[]): Manifest {
+	const ctx = checkSource(source);
+	if (ctx == null) throw new Error("internal: test source did not check");
+	return manifestFor(
+		instantiationOf(ctx),
+		"/p/calc.ms",
+		"/p/app.ms",
+		exportsIn(ctx, names),
+		names,
+	);
 }
 
 function importOf(names: string[]): ImportEntry {
@@ -55,12 +62,7 @@ function importOf(names: string[]): ImportEntry {
 }
 
 test "a string parameter and a string result cross without a manifest error" {
-	const m = manifestFor(
-		"/p/calc.ms",
-		"/p/app.ms",
-		exportsOf(["greet", "label", "add"]),
-		["greet", "label", "add"],
-	);
+	const m = manifestFrom(SOURCE, ["greet", "label", "add"]);
 	assert m.errors.length == 0, m.errors.map((e) => e.message).join("; ");
 	assert m.functions.length == 3;
 }
@@ -104,12 +106,7 @@ export function view(xs: Span<int32>): Span<int32> { return xs; }
 
 test "a refusal carries its file, a code and the position of the annotation it refuses" {
 	const names = ["takesBox", "wide", "cbRows", "pair", "takesArray", "view"];
-	const m = manifestFor(
-		"/p/calc.ms",
-		"/p/app.ms",
-		exportsFrom(REFUSED, names),
-		names,
-	);
+	const m = manifestFrom(REFUSED, names);
 	assert m.functions.length == 0;
 	assert m.errors.length == 6, m.errors.map((e) => e.message).join("; ");
 	for (const e of m.errors) assert e.file == "/p/calc.ms" &&
@@ -151,7 +148,7 @@ export function keeps(f: JsFunction<(n: int32) => void>): void {}
 `;
 
 test "an exported function taking a JsFunction is refused at its annotation with the fix" {
-	const m = manifestFor("/p/calc.ms", "/p/app.ms", exportsFrom(KEPT_SOURCE, ["keeps"]), ["keeps"]);
+	const m = manifestFrom(KEPT_SOURCE, ["keeps"]);
 	assert m.functions.length == 0 && m.errors.length == 1, m.errors.map((e) => e.message).join("; ");
 	const e = m.errors[0];
 	assert e.code == "jsfunction-export" && e.file == "/p/calc.ms";

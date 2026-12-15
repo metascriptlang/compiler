@@ -5,11 +5,12 @@
 // cursor inference which statements end a borrow.
 
 import { Node, NodeKind, NodeFlag, ObjectLiteralData, ArrayLiteralData, Symbol, SymbolKind, SourceLocation, Type, TypeFlag, TypeKind, makeLoc, BinaryExprData, BlockStmtData, CallExprData, ClassDeclData, ConditionalExprData, ConstructorDeclData, IfStmtData, DecoratedDeclData, HiddenDerefData, MemberExprData, MoveExprData, NewExprData, OutExprData, PropertyDeclData, ArrayAccessData, IdentifierData, ProgramData, StringLiteralData, ExportDeclData, FunctionDeclData, ReturnStmtData, UpdateExprData, VariableDeclData } from "../ast/node";
+import { InstantiationState } from "../checker/instantiationState";
 import { forEachChild } from "../ast/visitor";
 import { isAssignOp } from "../ast/operators";
 import { isScopeBoundary } from "../ast/shape";
 import { RoutineFlag, SymbolFlag, findOverloadImpl, hasFlag, hasSymbolKey, makeSymbol, parentClassSymOf, routineFlagSet, setFlag } from "../checker/symbol";
-import { CheckerContext, DispatchRegistry, addOnce, createDispatchRegistry, LIFECYCLE_HOOK_NAMES, dispatchEntryFor, routineSuspends, dispatchOverridesFor, extReceiverSym, findAllExtensionsByName, lifecycleHookOp, nominalTypeSym } from "../checker/context";
+import { CheckerContext, DispatchRegistry, addOnce, createDispatchRegistry, LIFECYCLE_HOOK_NAMES, dispatchEntryFor, routineSuspends, dispatchOverridesFor, extReceiverSym, findAllExtensionsByName, lifecycleHookOp, nominalTypeSym, instantiationOf } from "../checker/context";
 import { calledRoutine, calledRoutineType, isViewCall, returnsView, routineBody as declaredBody, receiverOf, viewCallSources } from "../checker/effects";
 import { lookupInstanceHook, pickBodyCtx } from "../checker/instantiate";
 import { isMutatingArrayMethod } from "../checker/paramMutationAnalysis";
@@ -1194,6 +1195,10 @@ function addHook(out: Symbol[], hook: Symbol): void {
 	if (!out.includes(hook)) out.push(hook);
 }
 
+export function writesInstantiation(w: WriteEffects): InstantiationState {
+	return w.checker != null ? instantiationOf(w.checker!) : w.tables.dispatchRegistry.instantiation;
+}
+
 function hookRoutines(w: WriteEffects, t: Type, seen: HashSet<Type>, out: Symbol[], byType: HashMap<Type, WriteSummary>, none: HashSet<Type>): void {
 	if (seen.has(t) || none.has(t)) return;
 	seen.add(t);
@@ -1209,7 +1214,7 @@ function hookRoutines(w: WriteEffects, t: Type, seen: HashSet<Type>, out: Symbol
 	};
 	if (destroysNothingThrough(t)) return;
 	for (const name of LIFECYCLE_HOOK_NAMES) {
-		const hook = lookupInstanceHook(t, lifecycleHookOp(name));
+		const hook = lookupInstanceHook(writesInstantiation(w), t, lifecycleHookOp(name));
 		if (hook != null) addHook(out, hook);
 	}
 	let owner = t.kind == TypeKind.Struct ? nominalTypeSym(t) : null;

@@ -108,7 +108,7 @@ function bindRegistryFacts(facts: CEmissionFacts, dispatchRegistry: DispatchRegi
 	facts.emitEverywhere = emitEverywhere();
 	if (facts.hookHomes == null) facts.hookHomes = emitEverywhere() ? hookHomes() : new HashMap<string, string>();
 	if (facts.opRanks == null) facts.opRanks = emitEverywhere() ? opRanks() : new HashMap<string, int32>();
-	if (facts.placedInstances == null) facts.placedInstances = placedInstances();
+	if (facts.placedInstances == null) facts.placedInstances = placedInstances(dispatchRegistry.instantiation);
 	if (facts.headerIncludes == null) facts.headerIncludes = headerIncludeTable();
 }
 

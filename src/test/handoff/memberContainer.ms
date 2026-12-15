@@ -16,7 +16,7 @@ function memberModuleOf(boxModule: string): string {
 	];
 	const graph = loadModuleGraph(entries[0].entryPath, createMapProvider(entries));
 	checkModuleGraph(graph, "");
-	const program = lookupModuleProgram(entries[0].entryPath);
+	const program = lookupModuleProgram(graph.dispatchRegistry.instantiation, entries[0].entryPath);
 	if (program == null) return "no program";
 	const found = memberAccesses(program, []);
 	if (found.length != 1 || found[0].resolvedSym == null) return "no member symbol";
@@ -34,7 +34,7 @@ function entryErrors(entrySource: string, libSource: string): string[] {
 	];
 	const graph = loadModuleGraph(entries[0].entryPath, createMapProvider(entries));
 	checkModuleGraph(graph, "");
-	const ctx = lookupModuleCtx(entries[0].entryPath);
+	const ctx = lookupModuleCtx(graph.dispatchRegistry.instantiation, entries[0].entryPath);
 	const messages: string[] = [];
 	if (ctx == null) { messages.push("no module context"); return messages; }
 	for (const e of ctx.errors) messages.push(e.message);

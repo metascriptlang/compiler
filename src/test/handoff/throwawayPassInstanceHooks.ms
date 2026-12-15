@@ -1,4 +1,4 @@
-import { instanceHookRows, resetInstantiationState } from "../../checker/instantiate";
+import { instanceHookRows, resetDeclarationTables } from "../../checker/instantiate";
 import { createTransAmDb, dbSetFileText, dbSetStdPath, dbTypeCheck } from "../../compiler/transam/index";
 import { resolveRuntimeDir } from "../../utils/path";
 import { readFile } from "std/fs";
@@ -8,7 +8,7 @@ const heldInField = pinBox + 'struct PinHolder { box: PinBox<int32>; }\n';
 const takenAsParameter = pinBox + 'function pinTake(box: PinBox<int32>): void { }\n';
 
 function pinBoxHooksAfterCheck(preludeAddition: string, importer: string): string[] {
-	resetInstantiationState();
+	resetDeclarationTables();
 	const db = createTransAmDb();
 	const std = resolveRuntimeDir() + "/std";
 	dbSetStdPath(db, std);
@@ -22,7 +22,7 @@ function pinBoxHooksAfterCheck(preludeAddition: string, importer: string): strin
 	} catch (e) {
 		return ["threw: " + (e as Error).message];
 	}
-	const rows = instanceHookRows();
+	const rows = instanceHookRows(db.dispatchRegistry.instantiation);
 	const found: string[] = [];
 	for (let i = 0; i < rows.owners.length; i += 1) {
 		if (rows.owners[i].name == "PinBox") found.push(`${rows.syms[i].name} of ${rows.syms[i].modulePath}`);

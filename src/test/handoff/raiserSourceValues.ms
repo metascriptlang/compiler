@@ -263,7 +263,7 @@ test "packed source: fixed-array calls and constant element copies keep value se
 function compileInlineSnapshot(type: Type): RaiserCompState {
 	const s = createCompState();
 	const sym = makeSymbol("p", SymbolKind.Variable, type, false);
-	const shape = packedSlotShapeOf(s.layouts, type)!;
+	const shape = packedSlotShapeOf(s.funcMap.instantiation, s.layouts, type)!;
 	declareLocal(s, sym, allocPackedBlock(s, shape), false, shape);
 	const node = makeIdentResolved(sym, makeLoc(12, 2));
 	node.inlineFrame = new InlineFrame("packedOrigin",

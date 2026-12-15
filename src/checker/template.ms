@@ -20,7 +20,8 @@ import {
 	MatchCaseData, SpliceManyData,
 	Type, Symbol, createNodeAt, NodeFlag,
 } from "../ast/node";
-import { CheckerContext, addError, extractGenericNames } from "./context";
+import { CheckerContext, addError, extractGenericNames, instantiationOf } from "./context";
+import type { InstantiationState } from "./instantiationState";
 import { RoutineFlag, routineFlagSet } from "./symbol";
 import { inferredType, errorType, voidType, typeDisplayName, hasGenericParams, isUnknownType, isUnresolvedType, boundSlot, bindParam, declaredTypeParams } from "./types";
 import { isAssignable, unmetConstraint, foldTypeParamCandidates } from "./compat";
@@ -38,39 +39,42 @@ export function isTemplateSym(sym: Symbol): boolean {
 	return routineFlagSet(flags).has(RoutineFlag.Template);
 }
 
-let _templateDepth: int32 = 0;
 const TEMPLATE_DEPTH_LIMIT: int32 = 100;
 
-let _templateGensymCounter: int32 = 0;
-export function templateGensymMark(): int32 {
-	return _templateGensymCounter;
+export function templateGensymMark(st: InstantiationState): int32 {
+	return st.gensymCounter;
 }
 
-export function rewindTemplateGensym(mark: int32): void {
-	_templateGensymCounter = mark;
+export function rewindTemplateGensym(st: InstantiationState, mark: int32): void {
+	st.gensymCounter = mark;
 }
 
-export function nextQuoteGensymSuffix(): string {
-	_templateGensymCounter = _templateGensymCounter + 1;
-	return "$q" + String(_templateGensymCounter);
+function nextGensym(st: InstantiationState): string {
+	st.gensymCounter += 1;
+	return String(st.gensymCounter);
 }
 
-export function beginGensymUnit(): int32 {
-	const outer = _templateGensymCounter;
-	_templateGensymCounter = 0;
+export function nextQuoteGensymSuffix(ctx: CheckerContext): string {
+	return "$q" + nextGensym(instantiationOf(ctx));
+}
+
+export function beginGensymUnit(st: InstantiationState): int32 {
+	const outer = st.gensymCounter;
+	st.gensymCounter = 0;
 	return outer;
 }
 
 export function expandTemplate(ctx: CheckerContext, sym: Symbol, callNode: Node, callData: CallExprData, expectedType: Type | null): Type {
-	if (_templateDepth >= TEMPLATE_DEPTH_LIMIT) {
+	const st = instantiationOf(ctx);
+	if (st.templateDepth >= TEMPLATE_DEPTH_LIMIT) {
 		addError(ctx, `Template '${sym.name}' instantiation too deep (limit ${TEMPLATE_DEPTH_LIMIT})`,
 			callNode.location.line, callNode.location.column);
 		return errorType();
 	}
 	recordBodyRead(sym.modulePath);
-	_templateDepth = _templateDepth + 1;
+	st.templateDepth += 1;
 	const result = expandTemplateInner(ctx, sym, callNode, callData, expectedType);
-	_templateDepth = _templateDepth - 1;
+	st.templateDepth -= 1;
 	return result;
 }
 
@@ -112,7 +116,7 @@ function expandTemplateInner(ctx: CheckerContext, sym: Symbol, callNode: Node, c
 	const cloned = cloneNodeForCheck(fd.fnBody);
 	const bd = cloned.data as BlockStmtData;
 
-	_templateGensymCounter = _templateGensymCounter + 1;
+	const gensym = nextGensym(instantiationOf(ctx));
 	const used: boolean[] = [];
 	for (const p of paramNames) used.push(false);
 	const localNames = collectBodyLocals(cloned);
@@ -125,7 +129,7 @@ function expandTemplateInner(ctx: CheckerContext, sym: Symbol, callNode: Node, c
 	}
 	const st: SubstState = {
 		ctx, symName: sym.name, paramNames, args, used,
-		gsuffix: "$t" + String(_templateGensymCounter), localNames,
+		gsuffix: "$t" + gensym, localNames,
 		rejectDestructuring: true,
 	};
 	const rootMask: string[] = [];
@@ -181,10 +185,9 @@ export function gensymSplicePrefix(ctx: CheckerContext, splice: Node): void {
 		if (stmt.kind == NodeKind.VariableDecl) localNames.push((stmt.data as VariableDeclData).declName);
 	}
 	if (localNames.length == 0) return;
-	_templateGensymCounter = _templateGensymCounter + 1;
 	const st: SubstState = {
 		ctx, symName: "", paramNames: [], args: [], used: [],
-		gsuffix: "$h" + String(_templateGensymCounter), localNames,
+		gsuffix: "$h" + nextGensym(instantiationOf(ctx)), localNames,
 		rejectDestructuring: false,
 	};
 	const rootMask: string[] = [];

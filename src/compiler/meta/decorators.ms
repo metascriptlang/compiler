@@ -817,7 +817,7 @@ function runDecorator(ctx: CheckerContext, dec: Node, md: MacroInvocationData, t
 		return target;
 	}
 	const h = res.intVal;
-	const gensym = nextQuoteGensymSuffix();
+	const gensym = nextQuoteGensymSuffix(ctx);
 	plan.metaKeys = readStrings(arrHeap, heapObjectGetField(arrHeap, objHeap, h, "metaKeys"));
 	plan.metaValues = readNodes(objHeap, arrHeap, heapObjectGetField(arrHeap, objHeap, h, "metaValues"), loc, gensym);
 	const inits = readNodes(objHeap, arrHeap, heapObjectGetField(arrHeap, objHeap, h, "initializers"), loc, gensym);

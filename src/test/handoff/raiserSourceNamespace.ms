@@ -24,8 +24,8 @@ test "packed source: a namespace producer supplies its actual body result to pac
 	checkModuleGraph(graph, "");
 	const modules: RaiserModuleInput[] = [];
 	for (const path of graph.loadOrder) {
-		const ctx = lookupModuleCtx(path);
-		const program = lookupModuleProgram(path);
+		const ctx = lookupModuleCtx(graph.dispatchRegistry.instantiation, path);
+		const program = lookupModuleProgram(graph.dispatchRegistry.instantiation, path);
 		assert ctx != null && program != null;
 		assert !hasErrors(ctx);
 		modules.push({ modulePath: path, program: lowerForRaiser(program, ctx) });

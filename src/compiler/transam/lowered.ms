@@ -1,6 +1,6 @@
 import { env } from "std/process";
 import { Node, NodeKind, Symbol, Type, TypeFlag, TypeKind, InlineFrame } from "../../ast/node";
-import { CheckerContext, moduleItemId, mapMintRowPaths } from "../../checker/context";
+import { CheckerContext, moduleItemId, mapMintRowPaths, instantiationOf } from "../../checker/context";
 import { identName, getIdentId } from "../../checker/idents";
 import { wellKnownTypes, isNominalKind, isReadonlyView, isPlainWrapper } from "../../checker/types";
 import { RowWriter, RowReader, rowLinksAre, escapeP, unescapeP, startRow, closeOver, emitObjectRows, readObjectRow, linkTypesAndSymbols, linkNodes, materializeNodes, materializeNodesFrom, settleOwnTypes, HomeTable, DefinedNames, ownedSymCount, definedNames, homeDefined, homeSymbols, isCtorVariantMintedAtUse, isKeyedAtHome, copyLinkedSym, copyLinkedType } from "../../checker/rowCodec";
@@ -1906,7 +1906,7 @@ function parseUnit(text: string, headerEnd: int32, modPath: string, ctx: Checker
 			syms[i] = live;
 			continue;
 		}
-		if (checkedHooks == null) checkedHooks = checkedInstanceHooks();
+		if (checkedHooks == null) checkedHooks = checkedInstanceHooks(instantiationOf(ctx));
 		const hook = checkedHooks.get(instanceHookKey(syms[i].modulePath, syms[i].name));
 		if (hook != null && hook != syms[i]) {
 			const moved = sameIdentity(syms[i], hook);
@@ -2337,7 +2337,7 @@ const CENSUS_TABLES = ["held notes", "hook scans", "maybe types", "du variants",
 
 export function loweredCensus(registry: DispatchRegistry): int32[] {
 	const defaults = defaultsMark();
-	return [heldNoteMark(), hookScanMark(), maybeMark(), duVariantMark(), defaults.checked, defaults.stored, routineFlagMark(), routineFlagTextMark(), dispatchRegistryVersion(registry), hookChangeMark(), ctorVariantRoutines().length as int32, localGenericCount(), forwardTablesPending(), (linkFlags().size + linkObjects().size) as int32];
+	return [heldNoteMark(), hookScanMark(registry.instantiation), maybeMark(), duVariantMark(), defaults.checked, defaults.stored, routineFlagMark(), routineFlagTextMark(), dispatchRegistryVersion(registry), hookChangeMark(registry.instantiation), ctorVariantRoutines().length as int32, localGenericCount(registry.instantiation), forwardTablesPending(), (linkFlags().size + linkObjects().size) as int32];
 }
 
 export function loweredCensusMoved(before: int32[], after: int32[]): string[] {

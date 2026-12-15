@@ -58,7 +58,7 @@ export function compileStmt(s: RaiserCompState, node: Node): void {
 				emitReturnNothing(s);
 			} else if (d.argument != null) {
 				if (s.resultShape != null && s.resultShape.block) {
-					const base = (d.argument.kind == NodeKind.Identifier && isCountedBlock(s.resultType!) ? movedCountedBlock(s, d.argument, s.resultType!) : d.argument.kind == NodeKind.Identifier ? movedCellBlock(s, d.argument, s.resultType!) : compilePackedExpr(s, d.argument, s.resultType!)).base;
+					const base = (d.argument.kind == NodeKind.Identifier && isCountedBlock(s.funcMap.instantiation, s.resultType!) ? movedCountedBlock(s, d.argument, s.resultType!) : d.argument.kind == NodeKind.Identifier ? movedCellBlock(s, d.argument, s.resultType!) : compilePackedExpr(s, d.argument, s.resultType!)).base;
 					leaveTries(s, 0);
 					emitRet(s, base, s.resultShape);
 				} else {
@@ -202,10 +202,10 @@ function takesGlobalCell(s: RaiserCompState, init: Node | null): boolean {
 
 function compileVariableDeclValue(s: RaiserCompState, node: Node, d: VariableDeclData): void {
 	const framed = resolveGlobal(s, node.resolvedSym) < 0 && node.resolvedSym != null && !s.legacyRoots.has(node.resolvedSym) && !takesGlobalCell(s, d.initializer);
-	const shape = framed ? packedSlotShapeOf(s.layouts, node.nodeType) ?? (s.countedLocals.has(node.resolvedSym!) ? countedSlotShapeOf(s.layouts, node.nodeType) : null) : null;
+	const shape = framed ? packedSlotShapeOf(s.funcMap.instantiation, s.layouts, node.nodeType) ?? (s.countedLocals.has(node.resolvedSym!) ? countedSlotShapeOf(s.funcMap.instantiation, s.layouts, node.nodeType) : null) : null;
 	if (shape != null) {
 		const value = d.initializer == null ? allocPackedValue(s, s.layouts, node.nodeType!)
-			: d.initializer.kind == NodeKind.Identifier && isCountedBlock(node.nodeType!) ? movedCountedBlock(s, d.initializer, node.nodeType!)
+			: d.initializer.kind == NodeKind.Identifier && isCountedBlock(s.funcMap.instantiation, node.nodeType!) ? movedCountedBlock(s, d.initializer, node.nodeType!)
 			: compilePackedExpr(s, d.initializer, node.nodeType!);
 		declareLocal(s, declaredSymbol(node, d.declName), value.base, false, shape);
 		if (d.initializer != null) notePackedMove(s, node.nodeType!, d.initializer);
@@ -243,7 +243,7 @@ function compileVariableDeclValue(s: RaiserCompState, node: Node, d: VariableDec
 			emitInst(s, raiserABC(RaiserOpcode.Move, local, reg, 0));
 		}
 		declareLocal(s, declaredSymbol(node, d.declName), local, isStr);
-		if (isMoveTempFromPlace(node, d.initializer) || movesFromHookedLocal(node, d.initializer)) {
+		if (isMoveTempFromPlace(node, d.initializer) || movesFromHookedLocal(s.funcMap.instantiation, node, d.initializer)) {
 			s.moveTempAt = codeLen(s);
 			s.moveTempReg = local;
 			s.moveTempSource = d.initializer;

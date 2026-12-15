@@ -3,6 +3,7 @@ import { EffectsState, createEffectsState } from "./effectsState";
 import { RaisesState, createRaisesState } from "./raisesState";
 import { FlowMemos } from "./flowMemos";
 import { PartitionsState } from "./partitionsState";
+import { InstantiationState } from "./instantiationState";
 
 export interface DispMethodEntry {
 	classSym: Symbol;
@@ -35,6 +36,7 @@ export class DispatchRegistry {
 	raises: RaisesState;
 	flow: FlowMemos;
 	partitions: PartitionsState;
+	instantiation: InstantiationState;
 }
 
 export function createDispatchRegistry(): DispatchRegistry {
@@ -53,6 +55,7 @@ export function createDispatchRegistry(): DispatchRegistry {
 		raises: createRaisesState(),
 		flow: new FlowMemos(),
 		partitions: new PartitionsState(),
+		instantiation: new InstantiationState(),
 	};
 }
 

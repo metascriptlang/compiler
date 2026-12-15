@@ -2,6 +2,7 @@
 // checked yet where its caller is: queue a check with deferEffectCheck.
 
 import { stdModuleName } from "../module/tiers";
+import { InstantiationState } from "./instantiationState";
 import { stmtsOf, membersOf } from "./unitsInCheck";
 import { recordImportShapeRead, recordVerdictRead } from "./bodyReads";
 import { ActorDeclData, ArrayAccessData, CallingConvention, ArrayLiteralData, ArrayPatternData, ArrowFunctionData, AwaitExprData, BinaryExprData, CallExprData, ConditionalExprData, HiddenDerefData, HiddenStdConvData, ConstructorDeclData, DecoratedDeclData, DestructuringDeclData, ExportDeclData, ForOfStmtData, FunctionDeclData, FunctionExprData, IdentifierData, MatchCaseData, MatchExprData, MemberExprData, MethodDeclData, MoveExprData, NewExprData, Node, NodeFlag, NodeKind, NumberLiteralData, ObjectLiteralData, ObjectPatternData, ObjectPatternPropData, PropertyDeclData, ReturnStmtData, SpreadExprData, Symbol, SymbolKind, Type, TryCatchStmtData, TryExprData, TypeAssertionData, TypeKind, UpdateExprData, VariableDeclData, BuiltinKind } from "../ast/node";
@@ -58,17 +59,18 @@ function borrowText(b: BorrowSource): string {
 export interface EffectWalk {
 	registry: DispatchRegistry;
 	state: EffectsState;
+	instantiation: InstantiationState;
 }
 
 // The state lives with the compile that instantiates: an instance body checked in its declaring module's context
 // still judges, defers and caches for the module whose check asked for it.
 export function effectWalk(ctx: CheckerContext): EffectWalk {
 	const host = ctx.instantiatingCtx != null ? ctx.instantiatingCtx : ctx;
-	return { registry: ctx.dispatchRegistry, state: host.dispatchRegistry.effects };
+	return { registry: ctx.dispatchRegistry, state: host.dispatchRegistry.effects, instantiation: host.instantiation };
 }
 
 export function graphEffectWalk(graph: ModuleGraph): EffectWalk {
-	return { registry: graph.dispatchRegistry, state: graph.dispatchRegistry.effects };
+	return { registry: graph.dispatchRegistry, state: graph.dispatchRegistry.effects, instantiation: graph.dispatchRegistry.instantiation };
 }
 
 export function installResultReach(ctx: CheckerContext, reach: ((value: Node) => EffectCause | null) | null): void {
@@ -444,7 +446,7 @@ function checkHookEffects(fx: EffectWalk, ctx: CheckerContext): void {
 			checkHook(fx, ctx, m.sym!, hook, owner != null ? owner.name : "", at.line, at.column);
 		}
 	}
-	for (const inst of takeInstanceHookChecks()) {
+	for (const inst of takeInstanceHookChecks(fx.instantiation)) {
 		if (isUncheckedGeneric(inst.generic) || hookFault(fx, inst.generic, inst.hook) == null) checkHook(fx, ctx, inst.sym, inst.hook, inst.ownerName, inst.at.line, inst.at.column);
 	}
 }
@@ -1179,19 +1181,19 @@ function builtFresh(fx: EffectWalk, sym: Symbol): boolean {
 	if (known != null) return known;
 	if (!fx.state.checkedModules.has(sym.modulePath)) return false;
 	const init = constBindingInitializer(sym);
-	const values = init != null ? [init] : staticReadonlyValues(sym);
+	const values = init != null ? [init] : staticReadonlyValues(fx, sym);
 	const fresh = values != null && values.length > 0 && allFresh(values, constInitScope(fx)) && noTaskStartsBefore(fx, sym, Effect.StartsTask);
 	fx.state.freshConsts.set(sym, fresh);
 	return fresh;
 }
 
-function staticReadonlyValues(sym: Symbol): Node[] | null {
+function staticReadonlyValues(fx: EffectWalk, sym: Symbol): Node[] | null {
 	const decl = unpackDecl(sym.declNode);
 	if (!isReadonlyStatic(sym) || decl == null) return null;
 	const values: Node[] = [];
 	const init = (decl.data as PropertyDeclData).propInitializer;
 	if (init != null) values.push(init);
-	const cls = declaringClass(sym, decl);
+	const cls = declaringClass(fx, sym, decl);
 	if (cls == null) return null;
 	const writes: StaticWrites = { values, other: false };
 	for (const m of membersOf(cls)) {
@@ -1212,14 +1214,14 @@ function collectStaticWrites(node: Node, sym: Symbol, w: StaticWrites): void {
 	forEachChild(node, (child: Node): void => { collectStaticWrites(child, sym, w); });
 }
 
-function moduleStatements(modulePath: string): Node[] | null {
+function moduleStatements(fx: EffectWalk, modulePath: string): Node[] | null {
 	recordBodyRead(modulePath);
-	const program = lookupModuleProgram(modulePath);
+	const program = lookupModuleProgram(fx.instantiation, modulePath);
 	return program != null ? stmtsOf(program) : null;
 }
 
-function declaringClass(sym: Symbol, decl: Node): Node | null {
-	const stmts = moduleStatements(sym.modulePath);
+function declaringClass(fx: EffectWalk, sym: Symbol, decl: Node): Node | null {
+	const stmts = moduleStatements(fx, sym.modulePath);
 	if (stmts == null) return null;
 	for (const stmt of stmts) {
 		const c = unpackDecl(stmt.kind == NodeKind.ExportDecl ? (stmt.data as ExportDeclData).exportedDecl : stmt);
@@ -1229,7 +1231,7 @@ function declaringClass(sym: Symbol, decl: Node): Node | null {
 }
 
 function noTaskStartsBefore(fx: EffectWalk, sym: Symbol, starts: Effect): boolean {
-	const stmts = moduleStatements(sym.modulePath);
+	const stmts = moduleStatements(fx, sym.modulePath);
 	const decl = sym.declNode;
 	if (stmts == null || decl == null || !fx.state.checkedModules.has(sym.modulePath)) return false;
 	for (const stmt of stmts) {
@@ -1239,9 +1241,9 @@ function noTaskStartsBefore(fx: EffectWalk, sym: Symbol, starts: Effect): boolea
 	return false;
 }
 
-export function declaredAtModuleLevel(sym: Symbol): boolean {
+export function declaredAtModuleLevel(fx: EffectWalk, sym: Symbol): boolean {
 	const decl = sym.declNode;
-	const stmts = decl != null ? moduleStatements(sym.modulePath) : null;
+	const stmts = decl != null ? moduleStatements(fx, sym.modulePath) : null;
 	return stmts != null && stmts.some((stmt: Node): boolean => declares(stmt, decl!));
 }
 
@@ -1286,7 +1288,7 @@ function cycleStartsNoTask(fx: EffectWalk, path: string): boolean {
 			continue;
 		}
 		recordBodyRead(member);
-		const program = lookupModuleProgram(member);
+		const program = lookupModuleProgram(fx.instantiation, member);
 		if (program == null || !fx.state.checkedModules.has(member)) return false;
 		let starts = false;
 		for (const stmt of stmtsOf(program)) {

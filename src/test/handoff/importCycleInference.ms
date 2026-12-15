@@ -1,9 +1,10 @@
-import { checkProjectDiagnostics, MapEntry } from "../helpers";
+import { checkProject, MapEntry } from "../helpers";
+import { ModuleGraph } from "../../module/graph";
 import { lookupModuleCtx } from "../../checker/instantiate";
 import { canonicalModulePath } from "../../module/loader";
 
-function errorsIn(path: string): string[] {
-	const ctx = lookupModuleCtx(canonicalModulePath(null, path));
+function errorsIn(graph: ModuleGraph, path: string): string[] {
+	const ctx = lookupModuleCtx(graph.dispatchRegistry.instantiation, canonicalModulePath(null, path));
 	const messages: string[] = [];
 	if (ctx == null) {
 		messages.push(`internal: ${path} was not checked`);
@@ -37,10 +38,10 @@ test "importCycleInference: the module checked first reads a return type the oth
 		{ entryPath: "src/main.ms", entrySource: twiceModule },
 		{ entryPath: "src/lib/half.ms", entrySource: halfModule("string") },
 	];
-	checkProjectDiagnostics(entries, "src/main.ms");
-	const messages = errorsIn("src/lib/half.ms");
+	const graph = checkProject(entries, "src/main.ms").graph;
+	const messages = errorsIn(graph, "src/lib/half.ms");
 	assert hasMessage(messages, "Type 'int32' is not assignable to type 'string'"), messages.join("\n");
-	assert errorsIn("src/main.ms").length == 0, errorsIn("src/main.ms").join("\n");
+	assert errorsIn(graph, "src/main.ms").length == 0, errorsIn(graph, "src/main.ms").join("\n");
 }
 
 test "importCycleInference: the same program with a slot that fits checks clean in both modules" {
@@ -48,9 +49,9 @@ test "importCycleInference: the same program with a slot that fits checks clean 
 		{ entryPath: "src/main.ms", entrySource: twiceModule },
 		{ entryPath: "src/lib/half.ms", entrySource: halfModule("number") },
 	];
-	checkProjectDiagnostics(entries, "src/main.ms");
-	assert errorsIn("src/lib/half.ms").length == 0, errorsIn("src/lib/half.ms").join("\n");
-	assert errorsIn("src/main.ms").length == 0, errorsIn("src/main.ms").join("\n");
+	const graph = checkProject(entries, "src/main.ms").graph;
+	assert errorsIn(graph, "src/lib/half.ms").length == 0, errorsIn(graph, "src/lib/half.ms").join("\n");
+	assert errorsIn(graph, "src/main.ms").length == 0, errorsIn(graph, "src/main.ms").join("\n");
 }
 
 test "importCycleInference: the module checked second reads a return type inferred while the first was checked" {
@@ -64,8 +65,8 @@ console.log(s);
 export function half() { return twice() / 2; }
 ` },
 	];
-	checkProjectDiagnostics(entries, "src/main.ms");
-	const messages = errorsIn("src/main.ms");
+	const graph = checkProject(entries, "src/main.ms").graph;
+	const messages = errorsIn(graph, "src/main.ms");
 	assert hasMessage(messages, "Type 'int32' is not assignable to type 'string'"), messages.join("\n");
 }
 
@@ -91,8 +92,8 @@ export function readB(): string {
 }
 ` },
 	];
-	checkProjectDiagnostics(entries, "src/main.ms");
-	const messages = errorsIn("src/b.ms");
+	const graph = checkProject(entries, "src/main.ms").graph;
+	const messages = errorsIn(graph, "src/b.ms");
 	assert messages.length == 2, messages.join("\n");
 	assert hasMessage(messages, "is not assignable to type 'string'"), messages.join("\n");
 }
@@ -109,8 +110,8 @@ export function f(n: number) { return n <= 0 ? 0 : g(n - 1); }
 export function g(n: number) { return n <= 0 ? 1 : f(n - 1); }
 ` },
 	];
-	checkProjectDiagnostics(entries, "src/main.ms");
-	const messages = errorsIn("src/a.ms");
+	const graph = checkProject(entries, "src/main.ms").graph;
+	const messages = errorsIn(graph, "src/a.ms");
 	assert hasMessage(messages, "cannot infer the return type of 'g': 'f' reads it while 'g' is still being checked (g -> f -> g)"), messages.join("\n");
 }
 
@@ -143,17 +144,17 @@ console.log(firstName(new Roster()));
 }
 
 test "importCycleInference: a field typed by a prelude class is read with its declared type by the module checked first" {
-	checkProjectDiagnostics(rosterProject(readerModule("Roster", `r.names.get("first")`)), "src/main.ms");
-	const messages = errorsIn("src/reader.ms");
+	const graph = checkProject(rosterProject(readerModule("Roster", `r.names.get("first")`)), "src/main.ms").graph;
+	const messages = errorsIn(graph, "src/reader.ms");
 	assert hasMessage(messages, "is not assignable to type 'boolean'"), messages.join("\n");
-	assert errorsIn("src/roster.ms").length == 0, errorsIn("src/roster.ms").join("\n");
+	assert errorsIn(graph, "src/roster.ms").length == 0, errorsIn(graph, "src/roster.ms").join("\n");
 }
 
 test "importCycleInference: a function return typed by a prelude class is read with its declared type by the module checked first" {
-	checkProjectDiagnostics(rosterProject(readerModule("Roster, tally", `tally().get("n")`)), "src/main.ms");
-	const messages = errorsIn("src/reader.ms");
+	const graph = checkProject(rosterProject(readerModule("Roster, tally", `tally().get("n")`)), "src/main.ms").graph;
+	const messages = errorsIn(graph, "src/reader.ms");
 	assert hasMessage(messages, "is not assignable to type 'boolean'"), messages.join("\n");
-	assert errorsIn("src/roster.ms").length == 0, errorsIn("src/roster.ms").join("\n");
+	assert errorsIn(graph, "src/roster.ms").length == 0, errorsIn(graph, "src/roster.ms").join("\n");
 }
 
 const cycleHost = `import { Plan } from "./ir";
@@ -199,9 +200,9 @@ import { textElement } from "./codec";
 const f: Sendable<(k: string) => Vec<uint8>> = (k: string): Vec<uint8> => textElement(k);
 console.log(\`\${planned({ n: f("ab").length as int32, v: { n: 0 } })}\`);
 `);
-	checkProjectDiagnostics(entries, "src/main.ms");
-	assert errorsIn("src/main.ms").length == 0, errorsIn("src/main.ms").join("\n");
-	assert errorsIn("src/codec.ms").length == 0, errorsIn("src/codec.ms").join("\n");
+	const graph = checkProject(entries, "src/main.ms").graph;
+	assert errorsIn(graph, "src/main.ms").length == 0, errorsIn(graph, "src/main.ms").join("\n");
+	assert errorsIn(graph, "src/codec.ms").length == 0, errorsIn(graph, "src/codec.ms").join("\n");
 }
 
 test "importCycleInference: a constructor of a cycle member bound before its exports settle keeps the body its check walks" {
@@ -215,7 +216,7 @@ import { Box } from "./codec";
 const f: Sendable<() => int32> = (): int32 => new Box().n;
 console.log(\`\${planned({ n: f(), v: { n: 0 } })}\`);
 `);
-	checkProjectDiagnostics(entries, "src/main.ms");
-	assert errorsIn("src/main.ms").length == 0, errorsIn("src/main.ms").join("\n");
-	assert errorsIn("src/codec.ms").length == 0, errorsIn("src/codec.ms").join("\n");
+	const graph = checkProject(entries, "src/main.ms").graph;
+	assert errorsIn(graph, "src/main.ms").length == 0, errorsIn(graph, "src/main.ms").join("\n");
+	assert errorsIn(graph, "src/codec.ms").length == 0, errorsIn(graph, "src/codec.ms").join("\n");
 }

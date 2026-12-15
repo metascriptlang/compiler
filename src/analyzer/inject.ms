@@ -10,6 +10,7 @@
 // Follows the injectdestructors pattern (direct AST rewrite, scope-based).
 
 import { bakesIntoStaticCell, isReadonlyBinding } from "../checker/reachability";
+import { InstantiationState } from "../checker/instantiationState";
 import { staticDataConstBinding } from "../checker/constFold";
 import { isWasmHalfUninitialized } from "../checker/sendable";
 import { flowStart, flowStop } from "../compiler/flows";
@@ -23,7 +24,7 @@ import { holdsNonNullRef } from "../checker/visibility";
 import { declaredTypeOfLocation } from "../checker/fit";
 import { getOpByKey } from "../codegen/c/types";
 import { lookupSymbol, hasFlag, setFlag, isCursorSym, SymbolFlag, makeSymbol, RoutineFlag, routineFlagSet } from "../checker/symbol";
-import { freshTempSym, reportTransformError, keepOutOfTree } from "../transform/context";
+import { freshTempSym, reportTransformError, keepOutOfTree, transformInstantiation } from "../transform/context";
 import {
 	makeIdentResolved, makeTypedIdentResolved, makeBlock, makeExprStmt, makeCall, makeVarDecl,
 	makeReturn, makeAssign, makeTryFinally, makeNull, makeMember, makeConditional, makeHiddenAddr, makeHiddenDeref, makeIf, makeFnDecl, runtimeRef, makeCallResolved, makeBool, isRuntimeProcCall, isRuntimeProcSym,
@@ -499,7 +500,7 @@ function processCall(node: Node, dctx: DrcContext, mode: DrcMode): Node {
 	// Recurse on callee
 	cd.callee = processNode(cd.callee, dctx, DrcMode.Normal);
 	if (calleeToCopy(dctx.writes, node, dctx.callerDefs)) cd.callee = keepArgumentAlive(cd.callee, dctx, node);
-	const cellFieldReceiver = dctx.ctx.raiserBackend && node.flags.has(NodeFlag.ExtCall) && !node.flags.has(NodeFlag.ExtStatic) && cd.callee.kind == NodeKind.MemberExpr && raiserCellFieldCounted(skipConvDfa((cd.callee.data as MemberExprData).object));
+	const cellFieldReceiver = dctx.ctx.raiserBackend && node.flags.has(NodeFlag.ExtCall) && !node.flags.has(NodeFlag.ExtStatic) && cd.callee.kind == NodeKind.MemberExpr && raiserCellFieldCounted(transformInstantiation(dctx.ctx), skipConvDfa((cd.callee.data as MemberExprData).object));
 	if ((dctx.ctx.raiserBackend && borrowedReceiverToCopy(dctx.writes, node, dctx.callerDefs)) || cellFieldReceiver || unownedReceiverToCopy(dctx.writes, node, dctx.callerDefs)) {
 		const md = cd.callee.data as MemberExprData;
 		md.object = keepArgumentAlive(md.object, dctx, node);
@@ -556,7 +557,7 @@ function processCall(node: Node, dctx: DrcContext, mode: DrcMode): Node {
 		dctx.handOverInto = argMode != DrcMode.SinkArg ? null : ctorCallee != null && dctx.ctorReceiver != null ? ctorArgHolder(cd.arguments[i], dctx.ctorReceiver.symbolType, dctx) : intoReceiver;
 		cd.arguments[i] = processNode(cd.arguments[i], dctx, argMode);
 		dctx.handOverInto = outerHandOver;
-		const cellField = dctx.ctx.raiserBackend && !byAddress[i] && raiserCellFieldCounted(skipConvDfa(cd.arguments[i]));
+		const cellField = dctx.ctx.raiserBackend && !byAddress[i] && raiserCellFieldCounted(transformInstantiation(dctx.ctx), skipConvDfa(cd.arguments[i]));
 		if (argMode == DrcMode.Normal && cellField && cd.arguments[i].kind == NodeKind.HiddenDeref) {
 			const copied = passCopyToSink(cd.arguments[i], dctx, false);
 			if (copied !== cd.arguments[i] && copied.resolvedSym != null) {
@@ -887,8 +888,8 @@ function unavailableCopyRoot(t: Type, depth: int32): Type {
 	return t;
 }
 
-function declaredCopyError(root: Type): string {
-	const hook = userHookOf(root, AttachedOp.AttachedAsgn);
+function declaredCopyError(st: InstantiationState, root: Type): string {
+	const hook = userHookOf(st, root, AttachedOp.AttachedAsgn);
 	return hook != null ? hook.errorReason : "";
 }
 
@@ -897,7 +898,7 @@ function reportUnavailableCopy(srcExpr: Node, rcInfo: RcInfo, viaDup: boolean, d
 	if (op == null || !hasFlag(op, SymbolFlag.UnavailableOp) || dctx.ctx.checkerCtx == null || srcExpr.nodeType == null) return;
 	const root = unavailableCopyRoot(srcExpr.nodeType, 0);
 	const held = root == srcExpr.nodeType ? "" : `'${typeDisplayName(srcExpr.nodeType)}' holds a value of '${typeDisplayName(root)}', and `;
-	const declared = declaredCopyError(root);
+	const declared = declaredCopyError(transformInstantiation(dctx.ctx), root);
 	const message = declared != ""
 		? `cannot copy '${moveSourceText(srcExpr)}': ${held}'${typeDisplayName(root)}' cannot be copied — ${declared}`
 		: `cannot copy '${moveSourceText(srcExpr)}': ${held}'${typeDisplayName(root)}' declares onDestroy and no onCopy, so each copy would run onDestroy — make this its last use, pass it with 'move', or declare onCopy`;
@@ -1268,7 +1269,7 @@ function reportUnsharableMove(srcExpr: Node, dctx: DrcContext): boolean {
 	const op = sinkClassify(srcExpr.nodeType, dctx).copyFn;
 	if (op == null || !hasFlag(op, SymbolFlag.UnavailableOp) || dctx.ctx.checkerCtx == null || srcExpr.nodeType == null) return false;
 	const root = unavailableCopyRoot(srcExpr.nodeType, 0);
-	const declared = declaredCopyError(root);
+	const declared = declaredCopyError(transformInstantiation(dctx.ctx), root);
 	const cannotCopy = declared != "" ? `'${typeDisplayName(root)}' cannot be copied (${declared})` : `'${typeDisplayName(root)}' declares onDestroy and no onCopy`;
 	const message = `cannot move '${moveSourceText(srcExpr)}' out of its slot: '${typeDisplayName(srcExpr.nodeType)}' holds a non-null reference, so the slot cannot be left empty, and ${cannotCopy}, so the slot cannot keep a copy — make the slot nullable${declared != "" ? "" : ", or declare onCopy"}`;
 	dctx.ctx.checkerCtx.errors.push({
@@ -1698,7 +1699,7 @@ function markSinkOverZero(sink: Node, store: Node): Node {
 
 function replacesRaiserZeroCell(dest: Node, rcInfo: RcInfo, flags: int32, dctx: DrcContext): boolean {
 	return (flags & MOC_IS_DECL) != 0 && (flags & MOC_IS_FIELD) != 0 && dctx.ctx.raiserBackend
-		&& rcInfo.rcKind == RcKind.Named && sinkRunsUserOnMove(dest.nodeType);
+		&& rcInfo.rcKind == RcKind.Named && sinkRunsUserOnMove(transformInstantiation(dctx.ctx), dest.nodeType);
 }
 
 // genSink: ownership transfer — fresh/last-read values moved without copy.
@@ -1713,7 +1714,7 @@ function genSink(stmt: Node, dest: Node, destSym: Symbol | null, rhs: Node, rcIn
 	// IsField (MemberExpr/ArrayAccess LHS): save old → assign → destroy old
 	if ((flags & MOC_IS_FIELD) != 0) {
 		evalSourceFirst(stmt, dest, rhs, dctx);
-		const sinkOpOwnsTheStore = !replacesZeroCell && (dctx.ctx.raiserBackend ? rcInfo.rcKind == RcKind.Named || rcInfo.rcKind == RcKind.Array : rcInfo.rcKind == RcKind.Named && sinkRunsUserOnMove(dest.nodeType));
+		const sinkOpOwnsTheStore = !replacesZeroCell && (dctx.ctx.raiserBackend ? rcInfo.rcKind == RcKind.Named || rcInfo.rcKind == RcKind.Array : rcInfo.rcKind == RcKind.Named && sinkRunsUserOnMove(transformInstantiation(dctx.ctx), dest.nodeType));
 		if (sinkOpOwnsTheStore && rcInfo.sinkFn != null) return markSinkOverZero(makeSinkCallTo(dest, assignedSource(stmt, rhs), rcInfo, loc), stmt);
 		return emitSaveAssignDestroySimple(stmt, cloneNodeKeepSem(dest), rcInfo, "oldField", dctx, loc);
 	}
@@ -1929,7 +1930,7 @@ function moveOrCopy(stmt: Node, dest: Node, rhs: Node, rcInfo: RcInfo,
 		},
 		// Field/element access → analysable + last-read = move, else = copy
 		NodeKind.MemberExpr | NodeKind.ArrayAccess | NodeKind.HiddenDeref => {
-			if (dctx.ctx.raiserBackend && raiserCellFieldCounted(rhs)) {
+			if (dctx.ctx.raiserBackend && raiserCellFieldCounted(transformInstantiation(dctx.ctx), rhs)) {
 				if ((flags & MOC_IS_DECL) != 0) (stmt.data as VariableDeclData).initializer = makeNull(loc);
 				return genCopy(stmt, dest, destSym, rhs, rcInfo, flags, dctx, loc);
 			}
@@ -2682,7 +2683,7 @@ function processVarDecl(stmt: Node, idx: number, stmts: Node[], dctx: DrcContext
 	// (e.g., `const d = node.data as Variant`). If not registered as cursor, field
 	// accesses through it (d.field) won't be recognized as borrows, allowing
 	// field-level moves that corrupt the aliased parent object.
-	const isCursor = isCursorSym(stmt.resolvedSym) && !(dctx.ctx.raiserBackend && d.initializer != null && raiserCellFieldCounted(skipConvDfa(d.initializer)));
+	const isCursor = isCursorSym(stmt.resolvedSym) && !(dctx.ctx.raiserBackend && d.initializer != null && raiserCellFieldCounted(transformInstantiation(dctx.ctx), skipConvDfa(d.initializer)));
 
 	// Pass resolvedSym so generateCleanup emits destroy/wasMoved with the correct symbol.
 	// This lets the C codegen resolve same-named variables in different scopes to unique C names.
@@ -2887,7 +2888,7 @@ function storeInto(stmt: Node, bd: BinaryExprData, rcInfo: RcInfo, flags: int32,
 function fieldStoreFlags(firstWrite: boolean, dest: Node, rcInfo: RcInfo, dctx: DrcContext): int32 {
 	if (!firstWrite) return MOC_IS_FIELD;
 	const sinkOwnsTheStore = dctx.ctx.raiserBackend && (rcInfo.rcKind == RcKind.Named || rcInfo.rcKind == RcKind.Array);
-	return sinkOwnsTheStore && !sinkRunsUserOnMove(dest.nodeType) ? MOC_IS_FIELD : MOC_IS_FIELD | MOC_IS_DECL;
+	return sinkOwnsTheStore && !sinkRunsUserOnMove(transformInstantiation(dctx.ctx), dest.nodeType) ? MOC_IS_FIELD : MOC_IS_FIELD | MOC_IS_DECL;
 }
 
 function processAssignment(stmt: Node, idx: number, stmts: Node[], dctx: DrcContext, loc: SourceLocation): Node {

@@ -2,7 +2,9 @@ import { Node, Type, TypeFlag, TypeKind, Symbol, SymbolKind } from "../ast/node"
 import { CModuleOutput } from "../codegen/c/index";
 import { forEachChild } from "../ast/visitor";
 import { CheckSession, createCheckSession } from "../checker/orchestrator";
-import { swapInstantiationState, InstantiationState, instanceArgsOf } from "../checker/instantiate";
+import { instanceArgsOf } from "../checker/instantiate";
+import { swapCtorRoutines, CtorRoutinesState } from "../checker/ctorRoutine";
+import { swapDefaultsCheckedAtDeclaration, DefaultsCheckedState } from "../checker/context";
 import { KeptRaiseWalk } from "../checker/raisesState";
 import { swapDuVariantRegistry, DuVariantRegistry, swapHeldTypes, TypeHold, swapWellKnownTypes, clearHeldNoteLog } from "../checker/types";
 import { swapDuHashes, DuHashesState } from "../analyzer/classify";
@@ -283,7 +285,8 @@ export function createBuildSession(keep: boolean, routines: HostRoutines = creat
 }
 
 export class BuildState {
-	instantiation: InstantiationState;
+	ctorRoutines: CtorRoutinesState;
+	defaultsChecked: DefaultsCheckedState;
 	duVariants: DuVariantRegistry;
 	duHashes: DuHashesState;
 	link: LinkState;
@@ -302,7 +305,8 @@ export class BuildState {
 
 export function swapBuildState(next: BuildState | null): BuildState {
 	return {
-		instantiation: swapInstantiationState(next != null ? next.instantiation : null),
+		ctorRoutines: swapCtorRoutines(next != null ? next.ctorRoutines : null),
+		defaultsChecked: swapDefaultsCheckedAtDeclaration(next != null ? next.defaultsChecked : null),
 		duVariants: swapDuVariantRegistry(next != null ? next.duVariants : null),
 		duHashes: swapDuHashes(next != null ? next.duHashes : null),
 		link: swapLinkState(next != null ? next.link : null),

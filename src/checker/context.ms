@@ -1,6 +1,7 @@
 import { platform } from "std/process";
 import { DispatchRegistry, DispatchRecords, DispatchReadSink, DispMethodEntry, createDispatchRegistry } from "./dispatchRegistry";
 import type { FlowMemos } from "./flowMemos";
+import { InstantiationState } from "./instantiationState";
 import { DefineTable, createDefineTable } from "../compiler/defines";
 export { DispatchRegistry, DispatchRecords, DispatchReadSink, DispMethodEntry, createDispatchRegistry } from "./dispatchRegistry";
 import { sameDeclaredSym, isNumeric, peelThrough, PEEL_ALIAS, TargetInfo, hostTargetInfo, unknownRefusal, UnknownRefusal, noneType, inferredType, isUnresolvedType, hasGenericParams, unifyType, createUnifyBindings, typeNameOf, typeDisplayName, createFunction, getMinArity, setMinArity, withoutReadonlyView, createReadonlyView, classParentOf, declaredBasesOf, classDeclaredParentOf, distinctWidenBody, isArrayShaped, sameGenericBaseKey } from "./types";
@@ -1926,6 +1927,7 @@ export class CheckerContext {
 	preludeBodyViews: HashMap<string, CheckerContext>; // prelude module path → the view this module context checks that module's bodies in
 	globalImportsCtx: CheckerContext | null;
 	instantiatingCtx: CheckerContext;
+	instantiation: InstantiationState;        // its registry's, or that of the compile a view of a process prelude is made for
 	interf: Symbol[];
 	interfSet: HashSet<Symbol>;
 	interfNames: HashMap<Symbol, string[]>;
@@ -2047,6 +2049,7 @@ export function createContext(dispatchRegistry: DispatchRegistry = createDispatc
 		preludeBodyViews: new HashMap<string, CheckerContext>(),
 		globalImportsCtx: null,
 		instantiatingCtx: null as unknown as CheckerContext,
+		instantiation: dispatchRegistry.instantiation,
 		interf: [],
 		interfSet: new HashSet<Symbol>(),
 		interfNames: new HashMap<Symbol, string[]>(),
@@ -2176,6 +2179,10 @@ export function mintingCtx(ctx: CheckerContext): CheckerContext {
 export function flowMemosOf(ctx: CheckerContext): FlowMemos {
 	const host = ctx.instantiatingCtx != null ? ctx.instantiatingCtx : ctx;
 	return host.dispatchRegistry.flow;
+}
+
+export function instantiationOf(ctx: CheckerContext): InstantiationState {
+	return mintingCtx(ctx).instantiation;
 }
 
 export function newSym(ctx: CheckerContext, kind: SymbolKind, name: string, symType: Type | null): Symbol {

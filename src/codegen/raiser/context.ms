@@ -6,6 +6,7 @@ import {
 	raiserABC, raiserABx, raiserAx, getBx, getSignedAx, fitsImm, immField, isBranchI64, branchField, branchOffset,
 	RaiserSlotShape, RaiserCallShape, slotPlace
 } from "../../raiser/bytecode";
+import { InstantiationState } from "../../checker/instantiationState";
 import { MemKind } from "../../raiser/layout";
 import { RaiserValue, RaiserValueKind, RaiserClassType, createClassType, CLOSURE_LAYOUT, raiserInt, raiserFloat, raiserBool, raiserConstString, raiserNil } from "../../raiser/value";
 import { Node, Symbol, SymbolKind, SymbolFlag, Type, TypeKind, InlineFrame } from "../../ast/node";
@@ -128,6 +129,7 @@ export interface RaiserPackedRoutine {
 
 export interface RaiserFuncMap {
 	dispatchRegistry: DispatchRegistry;
+	instantiation: InstantiationState;
 	symbolIndices: HashMap<Symbol, int32>;
 	ctorIndices: HashMap<Symbol, int32>;
 	initIndices: HashMap<Symbol, int32>;
@@ -136,7 +138,7 @@ export interface RaiserFuncMap {
 }
 
 export function createFuncMap(dispatchRegistry: DispatchRegistry, routines: HostRoutines | null): RaiserFuncMap {
-	return { dispatchRegistry, symbolIndices: new HashMap<Symbol, int32>(), ctorIndices: new HashMap<Symbol, int32>(), initIndices: new HashMap<Symbol, int32>(), packed: new HashMap<int32, RaiserPackedRoutine>(), routines };
+	return { dispatchRegistry, instantiation: dispatchRegistry.instantiation, symbolIndices: new HashMap<Symbol, int32>(), ctorIndices: new HashMap<Symbol, int32>(), initIndices: new HashMap<Symbol, int32>(), packed: new HashMap<int32, RaiserPackedRoutine>(), routines };
 }
 
 export interface RaiserGlobalEntry {
@@ -203,7 +205,7 @@ export interface RaiserTryInfo {
 	returnTop: int32;
 }
 
-export function createCompState(): RaiserCompState {
+export function createCompState(funcMap: RaiserFuncMap = createFuncMap(createDispatchRegistry(), null)): RaiserCompState {
 	const code: RaiserInstruction[] = [];
 	const constants: RaiserValue[] = [];
 	const localItems: RaiserLocal[] = [];
@@ -211,7 +213,7 @@ export function createCompState(): RaiserCompState {
 	const loopItems: RaiserLoopInfo[] = [];
 	const loopStack: RaiserLoopStack = { items: loopItems };
 	return { code, constants, nextReg: 0, regClasses: [], layouts: createVmLayouts(), legacyRoots: new HashSet<Symbol>(), countedLocals: new HashSet<Symbol>(), resultType: null, resultShape: null, lentParam: null, locals, loopStack,
-		funcMap: createFuncMap(createDispatchRegistry(), null), copyTypes: [], copyPlans: [], classTypes: [], globals: { items: [] }, receiverReg: -1, hookMovedAt: -1, hookMovedReg: -1, moveTempAt: -1, moveTempReg: -1, moveTempSource: null, packedMoveAt: -1, packedMoveSource: null, tries: [], cellNodes: [], cellRegs: [], loopReadNodes: [], loopReadRegs: [], argSlices: [], argViews: [], site: 0, inlineSites: [], siteIds: new HashMap<InlineFrame, int32>(), defaultResult: -1, routineRefs: [], hostSignatures: [], refusalMark: _refusalsQueued, nilDyn: -1, nilRef: -1, effectAssign: null };
+		funcMap, copyTypes: [], copyPlans: [], classTypes: [], globals: { items: [] }, receiverReg: -1, hookMovedAt: -1, hookMovedReg: -1, moveTempAt: -1, moveTempReg: -1, moveTempSource: null, packedMoveAt: -1, packedMoveSource: null, tries: [], cellNodes: [], cellRegs: [], loopReadNodes: [], loopReadRegs: [], argSlices: [], argViews: [], site: 0, inlineSites: [], siteIds: new HashMap<InlineFrame, int32>(), defaultResult: -1, routineRefs: [], hostSignatures: [], refusalMark: _refusalsQueued, nilDyn: -1, nilRef: -1, effectAssign: null };
 }
 
 export function enterSite(s: RaiserCompState, node: Node): void {
@@ -840,13 +842,14 @@ function demandStd(sym: Symbol, demand: () => int32): int32 {
 	return idx;
 }
 
-function emitted(sym: Symbol): Symbol {
-	return placedCtorBody(placedInstanceOf(placedInstances(), sym));
+function emitted(s: RaiserCompState, sym: Symbol): Symbol {
+	const st = s.funcMap.instantiation;
+	return placedCtorBody(st, placedInstanceOf(placedInstances(st), sym));
 }
 
 export function knownRoutineIndex(s: RaiserCompState, sym: Symbol | null): int32 {
 	if (sym == null || !isRoutineSym(sym)) return -1;
-	const at = s.funcMap.symbolIndices.get(emitted(sym));
+	const at = s.funcMap.symbolIndices.get(emitted(s, sym));
 	return at == null ? -1 : at;
 }
 
@@ -854,8 +857,8 @@ export function resolveRoutine(s: RaiserCompState, sym: Symbol | null): int32 {
 	if (sym == null || !isRoutineSym(sym)) return -1;
 	const routine: Symbol = sym;
 	const links = _chunkLinks;
-	if (links != null) return links.routine(RaiserRoutineKind.Routine, emitted(routine));
-	return demandStd(routine, (): int32 => demandIndex(s.funcMap.symbolIndices.get(emitted(routine))));
+	if (links != null) return links.routine(RaiserRoutineKind.Routine, emitted(s, routine));
+	return demandStd(routine, (): int32 => demandIndex(s.funcMap.symbolIndices.get(emitted(s, routine))));
 }
 
 export function legacyRoutineIndex(s: RaiserCompState, bodyIdx: int32): int32 {
@@ -869,14 +872,14 @@ export function constructorKey(classSym: Symbol, body: Symbol | null): Symbol {
 
 export function resolveConstructor(s: RaiserCompState, key: Symbol): int32 {
 	const links = _chunkLinks;
-	if (links != null) return links.routine(RaiserRoutineKind.Constructor, emitted(key));
-	return demandStd(key.ctorOwner ?? key, (): int32 => demandIndex(s.funcMap.ctorIndices.get(emitted(key))));
+	if (links != null) return links.routine(RaiserRoutineKind.Constructor, emitted(s, key));
+	return demandStd(key.ctorOwner ?? key, (): int32 => demandIndex(s.funcMap.ctorIndices.get(emitted(s, key))));
 }
 
 export function resolveClassInit(s: RaiserCompState, classSym: Symbol): int32 {
 	const links = _chunkLinks;
-	if (links != null) return links.routine(RaiserRoutineKind.ClassInit, placedInstanceOf(placedInstances(), classSym));
-	return demandStd(classSym, (): int32 => demandIndex(s.funcMap.initIndices.get(placedInstanceOf(placedInstances(), classSym))));
+	if (links != null) return links.routine(RaiserRoutineKind.ClassInit, placedInstanceOf(placedInstances(s.funcMap.instantiation), classSym));
+	return demandStd(classSym, (): int32 => demandIndex(s.funcMap.initIndices.get(placedInstanceOf(placedInstances(s.funcMap.instantiation), classSym))));
 }
 
 // --- Builtin helpers ---

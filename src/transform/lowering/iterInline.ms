@@ -8,7 +8,8 @@ import {
 	NumberLiteralData, ObjectLiteralData, StringLiteralData, BooleanLiteralData, createNode,
 	DecoratedDeclData, ConstructorDeclData,
 } from "../../ast/node";
-import { TransformContext, freshTempSym, freshOwnedSym, newLoweredSym } from "../context";
+import { InstantiationState } from "../../checker/instantiationState";
+import { TransformContext, freshTempSym, freshOwnedSym, newLoweredSym, transformInstantiation } from "../context";
 import { walkNode, mapChildren, hasEffect } from "../walker";
 import { forEachChild } from "../../ast/visitor";
 import { cloneNodeKeepSem } from "../../monomorphize/clone";
@@ -669,7 +670,7 @@ function consumerOperand(e: Node, st: InlineState): InlineCall | null {
 	const call = underProjections(e);
 	if (call.kind == NodeKind.NewExpr) return matchConstructor(call, st);
 	if (call.kind != NodeKind.CallExpr || call.nodeType == null || call.nodeType.kind == TypeKind.Void) return null;
-	const target = callTarget(call);
+	const target = callTarget(transformInstantiation(st.ctx), call);
 	if (target == null || (!st.ownConsumers.has(target.sym) && !st.leafTakers.has(target.sym) && !_offerNames.has(target.sym.name))) return null;
 	return matchConsumer(call, st);
 }
@@ -860,7 +861,7 @@ function matchIterable(iterable: Node, st: InlineState): InlineCall | null {
 	if (iterable.kind != NodeKind.CallExpr) return null;
 	const iterType = iterable.nodeType != null ? peelTransparentInstance(iterable.nodeType) : null;
 	if (iterType == null || !isSteppedIterator(iterType)) return null;
-	const target = callTarget(iterable);
+	const target = callTarget(transformInstantiation(st.ctx), iterable);
 	if (target == null) return null;
 	const sym = target.sym;
 	let decl: Node | null = null;
@@ -902,7 +903,7 @@ function holdsReturn(node: Node): boolean {
 function matchConsumer(call: Node, st: InlineState): InlineCall | null {
 	if (call.kind == NodeKind.NewExpr) return matchConstructor(call, st);
 	if (call.kind != NodeKind.CallExpr) return null;
-	const target = callTarget(call);
+	const target = callTarget(transformInstantiation(st.ctx), call);
 	if (target == null) return null;
 	const sym = target.sym;
 	const taker = st.leafTakers.get(sym);
@@ -983,7 +984,7 @@ function passesLeafArrow(args: Node[]): boolean {
 	return false;
 }
 
-function callTarget(call: Node): CallTarget | null {
+function callTarget(st: InstantiationState, call: Node): CallTarget | null {
 	const c = call.data as CallExprData;
 	let sym: Symbol | null = null;
 	const args: Node[] = [];
@@ -999,7 +1000,7 @@ function callTarget(call: Node): CallTarget | null {
 	}
 	if (sym == null) return null;
 	for (const a of c.arguments) { args.push(a); }
-	return { sym: placedInstanceOf(placedInstances(), overloadRoutine(sym, c.resolvedOverloadIdx)), args, isStatic };
+	return { sym: placedInstanceOf(placedInstances(st), overloadRoutine(sym, c.resolvedOverloadIdx)), args, isStatic };
 }
 
 function passesReceiver(call: Node): boolean {
@@ -1183,7 +1184,7 @@ interface Quiet {
 
 function zipFor(node: Node, d: ForOfStmtData, st: InlineState): Node | null {
 	if (patternHasDefaults(d.forOfPattern) || d.forOfIterable.kind != NodeKind.CallExpr) return null;
-	const target = callTarget(d.forOfIterable);
+	const target = callTarget(transformInstantiation(st.ctx), d.forOfIterable);
 	if (target == null || hostRoutineKey(target.sym) != ZIP_KEY) return null;
 	const args = target.args;
 	if (args.length == 0 || args.length > 2 || args[0].kind != NodeKind.ArrayLiteral) return null;
@@ -2569,6 +2570,7 @@ const LEAF_NODE_LIMIT: int32 = 30;
 const UNROLL_NODE_LIMIT: int32 = 120;
 
 interface LeafState {
+	instantiation: InstantiationState;
 	inlining: CallInlining;
 	own: HashMap<Symbol, Node>;
 	checked: HashSet<Symbol>;
@@ -2576,8 +2578,8 @@ interface LeafState {
 	carried: boolean;
 }
 
-export function lowerCallInline(program: Node, inlining: CallInlining): Node {
-	const st: LeafState = { inlining, own: new HashMap<Symbol, Node>(), checked: new HashSet<Symbol>(), leafDecls: new HashMap<Symbol, Node>(), carried: false };
+export function lowerCallInline(program: Node, inlining: CallInlining, instantiation: InstantiationState): Node {
+	const st: LeafState = { instantiation, inlining, own: new HashMap<Symbol, Node>(), checked: new HashSet<Symbol>(), leafDecls: new HashMap<Symbol, Node>(), carried: false };
 	collectRoutines(program, st.own);
 	for (const sym of st.own.keys()) ownLeaf(sym, st);
 	const result = inlineLeafCalls(program, st);
@@ -2697,7 +2699,7 @@ function inlineLeafCalls(node: Node, st: LeafState): Node {
 }
 
 function inlinedCall(call: Node, st: LeafState): Node | null {
-	const target = callTarget(call);
+	const target = callTarget(st.instantiation, call);
 	if (target == null || target.sym.symbolKind != SymbolKind.Function) return null;
 	if (st.carried && st.inlining.reloadable.includes(target.sym.modulePath)) return null;
 	const decl = st.own.has(target.sym) ? ownLeaf(target.sym, st) : foreignLeaf(target.sym, st);
@@ -2707,7 +2709,7 @@ function inlinedCall(call: Node, st: LeafState): Node | null {
 	const value = leafValue(decl, st.inlining.routines);
 	if (value == null || params.length != target.args.length || !sameType(value.nodeType, call.nodeType)) return null;
 	for (let i = 0; i < params.length; i += 1) {
-		if (!passesAsIs(target.args[i], params[i]) || takesHookedSink(params[i])) return null;
+		if (!passesAsIs(target.args[i], params[i]) || takesHookedSink(st.instantiation, params[i])) return null;
 	}
 	const copy = cloneNodeKeepSem(value);
 	frameCopy(copy, new InlineFrame(fd.fnName, null, call.location.line), new HashMap<InlineFrame, InlineFrame>());
@@ -2715,11 +2717,11 @@ function inlinedCall(call: Node, st: LeafState): Node | null {
 }
 
 // A sink parameter takes ownership, so its call copies or moves the argument and the callee destroys it: with a user hook on that type, an inlined call would drop those hooks.
-function takesHookedSink(param: Symbol): boolean {
+function takesHookedSink(st: InstantiationState, param: Symbol): boolean {
 	const t = param.symbolType;
 	if (t == null) return false;
-	if (t.kind == TypeKind.Sink) return t.typeReturn != null && declaresUserHook(t.typeReturn);
-	return hasFlag(param, SymbolFlag.Sink) && declaresUserHook(t);
+	if (t.kind == TypeKind.Sink) return t.typeReturn != null && declaresUserHook(st, t.typeReturn);
+	return hasFlag(param, SymbolFlag.Sink) && declaresUserHook(st, t);
 }
 
 function leafValue(decl: Node, routines: HostRoutines | null): Node | null {

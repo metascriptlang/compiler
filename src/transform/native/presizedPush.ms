@@ -4,13 +4,14 @@
 // when the source grew, and left holding no more capacity than the push loop would.
 
 import { Node, NodeKind, DeclKind, Symbol, SourceLocation, Type, SymbolKind, TypeKind, ProgramData, BlockStmtData, IfStmtData, VariableDeclData, ArrayLiteralData, WhileStmtData, DoWhileStmtData, BinaryExprData, UpdateExprData, ExprStmtData, CallExprData, MemberExprData, HiddenDerefData, HiddenStdConvData, TypeAssertionData, BooleanLiteralData, NumberLiteralData } from "../../ast/node";
+import { InstantiationState } from "../../checker/instantiationState";
 import { isRoutineNode } from "../../ast/shape";
 import { isAssignOp } from "../../ast/operators";
 import { forEachChild } from "../../ast/visitor";
 import { peelTransparentInstance, isPlainDataType, booleanType } from "../../checker/types";
 import { declaresUserHook } from "../../checker/instantiate";
 import { cloneNodeKeepSem } from "../../monomorphize/clone";
-import { TransformContext, freshTemp, newLoweredSym } from "../context";
+import { TransformContext, freshTemp, newLoweredSym, transformInstantiation } from "../context";
 import { makeVarDecl, makeIdentResolved, makeBinary, makeAssign, makeArrayAccess, makeMember, makeExprStmt, makeIf, makeWhile, makeBlock, makeHiddenDeref, makeNumber, isRuntimeProcCall, makeCall, makeHiddenAddr, runtimeRef } from "../util";
 import { cloneFresh } from "../lowering/iterInline";
 import { lowerLengthAssign } from "./builtinLower";
@@ -43,39 +44,39 @@ function visit(n: Node, ctx: TransformContext): void {
 
 function rewriteList(stmts: Node[], ctx: TransformContext): void {
 	for (let k: int32 = 0; k < stmts.length; k++) {
-		const out = freshEmptyArray(stmts[k]);
+		const out = freshEmptyArray(transformInstantiation(ctx), stmts[k]);
 		if (out == null) continue;
 		const b = findBuild(out, stmts, k + 1);
 		if (b != null) presize(b, ctx);
 	}
 }
 
-function freshEmptyArray(s: Node): Symbol | null {
+function freshEmptyArray(st: InstantiationState, s: Node): Symbol | null {
 	if (s.kind != NodeKind.VariableDecl || s.resolvedSym == null || s.resolvedSym.symbolType == null) return null;
 	const d = s.data as VariableDeclData;
 	if (d.declKind == DeclKind.Var || d.initializer == null || d.initializer.kind != NodeKind.ArrayLiteral) return null;
 	if ((d.initializer.data as ArrayLiteralData).elements.length != 0) return null;
 	const t = arrayType(s.resolvedSym.symbolType);
-	return t != null && zeroSlotRunsNoUserHook(t.typeReturn, 0) ? s.resolvedSym : null;
+	return t != null && zeroSlotRunsNoUserHook(st, t.typeReturn, 0) ? s.resolvedSym : null;
 }
 
-function zeroSlotRunsNoUserHook(t: Type | null, depth: int32): boolean {
+function zeroSlotRunsNoUserHook(st: InstantiationState, t: Type | null, depth: int32): boolean {
 	if (t == null) return true;
 	if (depth > 64) return false;
 	const p = peelTransparentInstance(t);
 	return match (p.kind) {
-		TypeKind.Struct | TypeKind.Union | TypeKind.GenericInstance => !declaresUserHook(p) && allRunNoUserHook(p.typeChildren, depth)
-			&& (p.kind != TypeKind.GenericInstance || zeroSlotRunsNoUserHook(p.typeReturn, depth + 1)),
-		TypeKind.Tuple => allRunNoUserHook(p.typeChildren, depth),
-		TypeKind.SizedArray | TypeKind.Distinct | TypeKind.Alias => zeroSlotRunsNoUserHook(p.typeReturn, depth + 1),
+		TypeKind.Struct | TypeKind.Union | TypeKind.GenericInstance => !declaresUserHook(st, p) && allRunNoUserHook(st, p.typeChildren, depth)
+			&& (p.kind != TypeKind.GenericInstance || zeroSlotRunsNoUserHook(st, p.typeReturn, depth + 1)),
+		TypeKind.Tuple => allRunNoUserHook(st, p.typeChildren, depth),
+		TypeKind.SizedArray | TypeKind.Distinct | TypeKind.Alias => zeroSlotRunsNoUserHook(st, p.typeReturn, depth + 1),
 		_ => true,
 	};
 }
 
-function allRunNoUserHook(ts: readonly Unowned<Type>[] | null, depth: int32): boolean {
+function allRunNoUserHook(st: InstantiationState, ts: readonly Unowned<Type>[] | null, depth: int32): boolean {
 	if (ts == null) return true;
 	for (const c of ts) {
-		if (!zeroSlotRunsNoUserHook(c, depth + 1)) return false;
+		if (!zeroSlotRunsNoUserHook(st, c, depth + 1)) return false;
 	}
 	return true;
 }
@@ -453,7 +454,7 @@ function counterRead(b: Build, at: Node): Node {
 }
 
 function growForOverwrite(b: Build, len: Node, ctx: TransformContext, loc: SourceLocation): Node {
-	if (!isPlainDataType(arrayType(b.out.symbolType)!.typeReturn, declaresUserHook)) return setLength(b, len, ctx, loc);
+	if (!isPlainDataType(arrayType(b.out.symbolType)!.typeReturn, (owner: Type): boolean => declaresUserHook(transformInstantiation(ctx), owner))) return setLength(b, len, ctx, loc);
 	const call = makeCall(runtimeRef("msGenericArraySetLenUninit", loc), [makeHiddenAddr(arrayRead(b, loc), loc), len], loc);
 	call.nodeType = len.nodeType;
 	return makeExprStmt(call, loc);

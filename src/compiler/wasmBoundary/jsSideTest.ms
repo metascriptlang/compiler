@@ -1,4 +1,4 @@
-import { ExtensionRegistry, buildExportInfo, ExportedSymInfo, CheckerContext } from "../../checker/context";
+import { ExtensionRegistry, buildExportInfo, ExportedSymInfo, CheckerContext, instantiationOf } from "../../checker/context";
 import { lookupSymbol } from "../../checker/symbol";
 import { checkSource } from "../../test/handoff/helpers";
 import { BoundaryKind } from "./boundaryKinds";
@@ -96,7 +96,7 @@ function manifestFrom(source: string, names: string[], also: string[] = []): Man
 		if (sym == null) throw new Error("internal: test source lacks " + n);
 		exps.push(buildExportInfo(sym!, null as unknown as ExtensionRegistry, "/p/calc.ms", null as unknown as CheckerContext));
 	}
-	const m = manifestFor("/p/calc.ms", "/p/app.ms", exps, names);
+	const m = manifestFor(instantiationOf(ctx), "/p/calc.ms", "/p/app.ms", exps, names);
 	if (m.errors.length > 0) throw new Error("internal: " + m.errors.map((e) => e.message).join("; "));
 	return m;
 }
@@ -1241,7 +1241,7 @@ function heldManifest(names: string[]): Manifest {
 	for (const n of names) {
 		exps.push(buildExportInfo(lookupSymbol(ctx.table, n)!, null as unknown as ExtensionRegistry, "/p/calc.ms", null as unknown as CheckerContext));
 	}
-	const m = manifestFor("/p/calc.ms", "/p/app.ms", exps, names, (t) => t.sym != null && t.sym!.name == "Bag" ? "Bag" : null);
+	const m = manifestFor(instantiationOf(ctx), "/p/calc.ms", "/p/app.ms", exps, names, (t) => t.sym != null && t.sym!.name == "Bag" ? "Bag" : null);
 	if (m.errors.length > 0) throw new Error("internal: " + m.errors.map((e) => e.message).join("; "));
 	return m;
 }

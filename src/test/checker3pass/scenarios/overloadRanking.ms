@@ -44,8 +44,9 @@ function extensionErrors(entrySource: string): string {
 		{ entryPath: canonicalModulePath(null, "/overloadRanking/a.ms"), entrySource },
 		{ entryPath: canonicalModulePath(null, "/overloadRanking/b.ms"), entrySource: "export class Box { size(): int32 { return 1; } grow(n: int32): int32 { return n; } }\nexport class Animal { speak(): string { return \"a\"; } }\nexport class Dog extends Animal { }\n" },
 	];
-	checkModuleGraph(loadModuleGraph(entries[0].entryPath, createMapProvider(entries)), "");
-	const ctx = lookupModuleCtx(entries[0].entryPath);
+	const graph = loadModuleGraph(entries[0].entryPath, createMapProvider(entries));
+	checkModuleGraph(graph, "");
+	const ctx = lookupModuleCtx(graph.dispatchRegistry.instantiation, entries[0].entryPath);
 	if (ctx == null) return "no module context";
 	return ctx.errors.map((e) => e.message + " @" + e.line.toString()).join("\n");
 }

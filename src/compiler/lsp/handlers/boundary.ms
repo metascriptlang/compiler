@@ -64,6 +64,7 @@ function manifestOf(db: TransAmDb, ctx: CheckerContext, sym: Symbol): Manifest {
 		sym, ctx.extensionRegistry, sym.modulePath, ctx,
 	);
 	return manifestFor(
+		db.dispatchRegistry.instantiation,
 		sym.modulePath, ctx.modulePath, [exported], [sym.name], jsObjectsOf(db, ctx),
 	);
 }

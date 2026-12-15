@@ -9,7 +9,7 @@ import {
 } from "../../checker/context";
 import {
 	lookupInstanceHook,
-	resetInstantiationState,
+	resetDeclarationTables,
 } from "../../checker/instantiate";
 import { symbolKey } from "../../checker/symbol";
 import { unwrapRef } from "../../checker/types";
@@ -50,7 +50,7 @@ function exported(db: TransAmDb, path: string, name: string): Symbol {
 }
 
 function newDb(project: Project): TransAmDb {
-	resetInstantiationState();
+	resetDeclarationTables();
 	const db = createTransAmDb();
 	dbSetStdPath(db, resolveRuntimeDir() + "/std");
 	for (const path of project.order) {
@@ -110,7 +110,7 @@ function snapshot(db: TransAmDb, project: Project): string {
 		const type = exported(db, inst[0], inst[1]).symbolType;
 		const hooks: string[] = [];
 		for (const name of HOOK_OPS) {
-			const hook = lookupInstanceHook(type, lifecycleHookOp(name));
+			const hook = lookupInstanceHook(db.dispatchRegistry.instantiation, type, lifecycleHookOp(name));
 			hooks.push(
 				`${name}=${hook == null ? "-" : `${symbolKey(hook)}@${hook.location.line}`}`,
 			);

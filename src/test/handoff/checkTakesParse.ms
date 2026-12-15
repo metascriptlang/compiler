@@ -24,7 +24,7 @@ function checksLoaderTrees(entries: MapEntry[], session: CheckSession | null): s
 	for (let i = 0; i < entries.length; i += 1) {
 		const mod = findModule(graph, entries[i].entryPath);
 		if (mod.errors.length > 0) return `${mod.path}: ${mod.errors[0].message}`;
-		if (lookupModuleProgram(mod.path) != trees[i]) return `${mod.path} was checked on a copy of its parse`;
+		if (lookupModuleProgram(graph.dispatchRegistry.instantiation, mod.path) != trees[i]) return `${mod.path} was checked on a copy of its parse`;
 	}
 	return "";
 }

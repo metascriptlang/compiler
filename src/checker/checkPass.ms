@@ -2,6 +2,7 @@
 // Expression checking extracted to checkExprPass.ms. Uses checkerCallbacks for mutual recursion.
 
 import { iterateThroughProxy } from "./proxy";
+import { createModuleCtxRegistry } from "./instantiationState";
 import { enterOwner, leaveOwner, recordConsumed, recordsConsumed } from "./bodyReads";
 import { isSuperReceiver, requiresInit, noDefaultReason, hiddenHolder, refusePrivateField, refuseActorAsObject, hiddenPrivateField, declaringSymOf, befriend, unfriend, expansionFriendsOf, expansionOf, markExpansion, methodOwnerClass } from "./visibility";
 import { Node, NodeKind, NodeFlag, DeclKind, SourceLocation, createNodeAt, ExprStmtData, ThrowStmtData, DeferStmtData, DecoratedDeclData, IdentifierData, BinaryExprData, MemberExprData, UnaryExprData, ArrayAccessData, VariableDeclData, TypeAssertionData, SizeofExprData, TypeAnnotationData, FunctionDeclData, FunctionExprData, ArrowFunctionData, ClassDeclData, ActorDeclData, MethodDeclData, ConstructorDeclData, PropertyDeclData, ExportDeclData, ImportDeclData, IfStmtData, WhileStmtData, ForStmtData, ForOfStmtData, ForInStmtData, DoWhileStmtData, BlockStmtData, ReturnStmtData, TryCatchStmtData, SwitchStmtData, SwitchCaseData, MatchStmtData, MatchCaseData, DestructuringDeclData, ArrayPatternData, ObjectPatternData, ObjectPatternPropData, ObjectLiteralData, ProgramData, MacroInvocationData, MacroDeclData, SpliceManyData, StringLiteralData, CallExprData, AwaitExprData, TestDeclData, AssertStmtData, HiddenStdConvData, TypeAliasDeclData, Type, TypeKind, Symbol, SymbolKind, SymbolState, SpreadExprData, BooleanLiteralData, BuiltinKind, BreakStmtData, ContinueStmtData } from "../ast/node";
@@ -10,7 +11,7 @@ import { linkFlags, linkObjects } from "../utils/linkState";
 import { iterableElemType, asyncIteratorYield, errorType, stringType, booleanType, inferredType, noneType, isUnresolvedType, propagateReadonlyView, isReadonlyView, float64Type, voidType, nullType, createClosureType, closureStorageType, withoutUnowned, withoutOwned, createPromise, typeDisplayName, isAwaitable, isAffineAwaitable, awaitedType, asyncBodyType, isResult, detectUnionDiscriminant, collectStringDiscriminantValues, destrPositionalElemType, destrIterates, destrNamedFieldType, destrRestElemType, destrObjectRestType, destrDefaultedType, PEEL_MAX_DEPTH, isMaybeType, peelToStructOrUnion, hasGenericParams, createArray, substituteParams, unwrapRef, numberType, findViewType, viewShown, ownedAlternativeOf, getProperty, declGenericParams, duVariantMark, duVariantsFrom, peelTransparentInstance, withoutReadonlyView, symGenericParams, classParentOf, classDeclaredParentOf, isOutParam, typedArrayElement, createSpan, isPlainDataType, heldForProcess } from "./types";
 import { AffineTracker, saveConsumeState, restoreConsumeState, collectNewConsumes, mergeConsumeBranches, isConsumedName, removeConsumedName, symbolConsumeKey, leaveConsumeScope, markConsumedName, isMovedKey, MOVED_PREFIX } from "./spawnAffinity";
 import { Scope, ScopeKind, classDeclNodeOf, defineSymbol, lookupSymbol, lookupLocal, isFrameValue, makeSymbol, openScope, closeScope, addSymbolToScope, setFlag, hasFlag, noInitFlag, markConsumed, SymbolFlag, globalScope, moduleScopeSymbols, RoutineFlag, routineFlagSet, NamedSymbol, parentClassSymOf, isDeclaredCompileTime } from "./symbol";
-import { findAllExtensionsByName, getExtFnType, getExtTypeName, isStaticExtensionFlag, markUsedIn, CheckerContext, CheckerError, startDispatchCapture, endDispatchCapture, isExportedBy, isPreludeExport, CancelCtx, addRuntimeConverter, JsImportEntry, createContext, createContextWithCache, createModuleContextWithCache, addError, addFatalError, addWarning, addWarningRange, addHintRange, hasErrors, errorCount, createExtensionRegistry, registerExtension, reexportExt, ExtensionMethod, ExportRegistry, ExportedSymInfo, registerModuleExports, findModuleExports, buildExportInfo, collectExports, isCancelled, stopForInput, isGenericFn, sgRecordSym, isEngineCheckMode, dispatchOverriddenEntry, dispatchDeclaredEntry, DispMethodEntry, isLifecycleHookName, getExtReceiverType, stampOwner, nextDisamb, stdSymbol, createExportRegistry, createLayeredExtensionRegistry, exportedExtensionLayer, extensionsOf, ExtensionRegistry, filterExtsByReceiverType, hasAccessor, extDeclaresReceiver, dispatchMethodOf } from "./context";
+import { findAllExtensionsByName, getExtFnType, getExtTypeName, isStaticExtensionFlag, markUsedIn, CheckerContext, CheckerError, startDispatchCapture, endDispatchCapture, isExportedBy, isPreludeExport, CancelCtx, addRuntimeConverter, JsImportEntry, createContext, createContextWithCache, createModuleContextWithCache, addError, addFatalError, addWarning, addWarningRange, addHintRange, hasErrors, errorCount, createExtensionRegistry, registerExtension, reexportExt, ExtensionMethod, ExportRegistry, ExportedSymInfo, registerModuleExports, findModuleExports, buildExportInfo, collectExports, isCancelled, stopForInput, isGenericFn, sgRecordSym, isEngineCheckMode, dispatchOverriddenEntry, dispatchDeclaredEntry, DispMethodEntry, isLifecycleHookName, getExtReceiverType, stampOwner, nextDisamb, stdSymbol, createExportRegistry, createLayeredExtensionRegistry, exportedExtensionLayer, extensionsOf, ExtensionRegistry, filterExtsByReceiverType, hasAccessor, extDeclaresReceiver, dispatchMethodOf, instantiationOf } from "./context";
 import { collectFunction, collectClass, collectActor, collectInterface, collectStruct, collectEnumDecl, collectTypeAlias, collectExtern, collectMacro, collectExport, collectDecorated, collectVariable, mintClass, fillClass, mintActor, fillActor, collectTopLevel, collectTopLevelStmt, isComptimeNodeAliasDecl, defineOrError, declSymbol, registerConverter, getDeclName, classMemberDecl, declOfStatement } from "./collectPass";
 import { IdentCache, createIdentCache, getIdentId } from "./idents";
 import { Module, ModuleGraph, createModuleGraph, createModule } from "../module/graph";
@@ -27,7 +28,7 @@ import { isAssignable, nonNullMemberOfNullable, sameType, sinkModeDiffers, field
 import { fillForwardSymbol, resolveDeclarations, resolveAnnotation, resolveTypeAlias, resolveInterface, resolveClass, resolveActor, resolveExtern, resolveFunction, refuseHookInferredReturn, resolveTypeExpr, ensureShaped, defineTypeParams, refuseNestedView, refuseUnownedPosition, refuseUsedSuspendingViewParams, annotatedType, operandAt, predicateReturnOf, declAnnotationLocation, returnedSpan } from "./resolvePass";
 import { monoBaseName } from "../monomorphize/registry";
 import { takeUnits, putUnits, membersOf } from "./unitsInCheck";
-import { lookupModuleCtx, registerModuleCtx, enterModuleCheck, leaveModuleCheck, forgetInstances, swapModuleCtxRegistry, createModuleCtxRegistry, preludeBodyCtx, instantiateParentClass, pickBodyCtx, lookupModuleProgram, declareLocalGeneric, takeLocalInstances, declaresUserHook, mintCtorVariants } from "./instantiate";
+import { lookupModuleCtx, registerModuleCtx, enterModuleCheck, leaveModuleCheck, forgetInstances, preludeBodyCtx, instantiateParentClass, pickBodyCtx, lookupModuleProgram, declareLocalGeneric, takeLocalInstances, declaresUserHook, mintCtorVariants } from "./instantiate";
 import { startCtorCapture, endCtorCapture, isCtorSignature, isRefusedActorBody } from "./ctorRoutine";
 import { noteCtorSunkParams, settleCtorSunkParams } from "./ctorSunkParams";
 import { decoratorNamed, isWasmPlacementStmt } from "./decoratorHelpers";
@@ -484,7 +485,7 @@ function acceptNoInit(ctx: CheckerContext, dec: Node, wrapper: Node, inner: Node
 	}
 	const sym = inner.resolvedSym;
 	if (sym == null || sym.symbolType == null) return;
-	if (!isPlainDataType(sym.symbolType, declaresUserHook)) {
+	if (!isPlainDataType(sym.symbolType, (owner: Type): boolean => declaresUserHook(instantiationOf(ctx), owner))) {
 		addError(ctx, `'${d.declName}' is @noInit and cannot hold ${typeDisplayName(sym.symbolType)}: a value that owns memory or runs a hook must be initialised, so it holds numbers, booleans, enums, Ptr<T> or a struct or array of those`, at.line, at.column);
 		return;
 	}
@@ -708,7 +709,7 @@ function checkStmtKind(ctx: CheckerContext, node: Node): void {
 			} else if (fdLocal && isGenericFn(fdFlags)) {
 				collectFunction(ctx, node);
 				resolveFunction(ctx, node);
-				declareLocalGeneric(node.resolvedSym!, ctx.table.current);
+				declareLocalGeneric(instantiationOf(ctx), node.resolvedSym!, ctx.table.current);
 			} else if (fdLocal && declaresLifecycleHook(node)) {
 				checkLocalHookDecl(ctx, node);
 			} else if (fdLocal) {
@@ -1045,7 +1046,7 @@ function declaredTypeOfEnumInit(d: VariableDeclData, varType: Type | null): Type
 
 function refuseThreadLocalShape(ctx: CheckerContext, sym: Symbol, held: Type | null, at: SourceLocation): void {
 	if (held == null || !hasFlag(sym, SymbolFlag.ThreadLocal)) return;
-	if (isPlainDataType(held, declaresUserHook)) return;
+	if (isPlainDataType(held, (owner: Type): boolean => declaresUserHook(instantiationOf(ctx), owner))) return;
 	addError(ctx, `'${sym.name}' is @threadLocal and cannot hold ${typeDisplayName(held)}: nothing destroys a thread-local value when its thread ends, so it holds numbers, booleans, enums, Ptr<T> or a struct of those`,
 		at.line, at.column);
 }
@@ -1466,12 +1467,12 @@ function returnInferredFromBody(sym: Symbol): boolean {
 }
 
 function enterOwnerModule(ctx: CheckerContext, sym: Symbol): CheckerContext | null {
-	if (!isForeign(ctx, sym) || lookupModuleCtx(sym.modulePath) == ctx) return ctx;
+	if (!isForeign(ctx, sym) || lookupModuleCtx(instantiationOf(ctx), sym.modulePath) == ctx) return ctx;
 	const owner = pickBodyCtx(sym.modulePath, ctx, sym);
 	if (owner.modulePath == sym.modulePath) return owner;
 	const bound = boundModuleCtx(sym.modulePath);
 	if (bound == null) return null;
-	const program = lookupModuleProgram(bound.modulePath);
+	const program = lookupModuleProgram(instantiationOf(ctx), bound.modulePath);
 	if (program != null) enterComptimeOuter(bound, program);
 	return bound;
 }
@@ -3171,17 +3172,17 @@ function checkBlock(ctx: CheckerContext, node: Node): void {
 		}
 		i = i + drainHoisted(ctx, d.statements, i, hoistMark) + 1;
 	}
-	placeLocalInstances(d.statements);
+	placeLocalInstances(ctx, d.statements);
 	// PARALOCK Phase 1: verify every affine Promise declared in this block was consumed
 	checkAffineConsumption(ctx, ctx.table.current, ctx.affineTracker);
 	closeScope(ctx.table);
 }
 
-function placeLocalInstances(stmts: Node[]): void {
+function placeLocalInstances(ctx: CheckerContext, stmts: Node[]): void {
 	for (let i = stmts.length - 1; i >= 0; i -= 1) {
 		const s = stmts[i];
 		if (s.kind != NodeKind.FunctionDecl || s.resolvedSym == null) continue;
-		const instances = takeLocalInstances(s.resolvedSym);
+		const instances = takeLocalInstances(instantiationOf(ctx), s.resolvedSym);
 		if (instances != null) spliceStatementsAt(stmts, i, instances);
 	}
 }
@@ -4102,7 +4103,7 @@ function importedStmtMacro(ctx: CheckerContext, call: Node): Symbol | null {
 	}
 	if (macroDeclOf(sym) == null) return null;
 	const declModule = sym!.modulePath;
-	if (declModule == "" || declModule == ctx.modulePath || lookupModuleCtx(declModule) == null) return null;
+	if (declModule == "" || declModule == ctx.modulePath || lookupModuleCtx(instantiationOf(ctx), declModule) == null) return null;
 	return sym;
 }
 
@@ -4534,7 +4535,7 @@ function loadPreludeOne(ctx: CheckerContext, stdSpecifier: string, stdPath: stri
 				}
 			}
 			ctx.preludeModuleScopes.set(resolvedPath, moduleScopeSymbols(ctx.table));
-			registerModuleCtx(resolvedPath, preludeBodyCtx(ctx, resolvedPath));
+			registerModuleCtx(instantiationOf(ctx), resolvedPath, preludeBodyCtx(ctx, resolvedPath));
 			closeScope(ctx.table);
 			publishPreludeModuleExports(ctx, scope);
 		}
@@ -4693,7 +4694,7 @@ function loadPreludeSubModules(ctx: CheckerContext, program: Node, indexPath: st
 		subCtx.modulePath = subResolved;
 		checkPreludeModule(subCtx, subPr.value);
 		ctx.preludeModuleScopes.set(subResolved, moduleScopeSymbols(subCtx.table));
-		registerModuleCtx(subResolved, preludeBodyCtx(ctx, subResolved));
+		registerModuleCtx(instantiationOf(ctx), subResolved, preludeBodyCtx(ctx, subResolved));
 
 		const subScope = subCtx.table.current;
 
@@ -4820,14 +4821,16 @@ function checkPreludeSource(stdPath: string, backendExt: string, defines: Define
 // prelude module declaring the generic, never in a build module of the same path, and quote names
 // count from zero.
 function asPreludeUnit(ctx: CheckerContext, load: () => void): void {
-	const outerGensym = beginGensymUnit();
-	const buildModules = swapModuleCtxRegistry(createModuleCtxRegistry());
-	for (const path of ctx.preludeModuleScopes.keys()) registerModuleCtx(path, preludeBodyCtx(ctx, path));
+	const st = instantiationOf(ctx);
+	const outerGensym = beginGensymUnit(st);
+	const buildModules = st.modules;
+	st.modules = createModuleCtxRegistry();
+	for (const path of ctx.preludeModuleScopes.keys()) registerModuleCtx(st, path, preludeBodyCtx(ctx, path));
 	try {
 		load();
 	} finally {
-		swapModuleCtxRegistry(buildModules);
-		rewindTemplateGensym(outerGensym);
+		st.modules = buildModules;
+		rewindTemplateGensym(st, outerGensym);
 	}
 }
 
@@ -5074,28 +5077,30 @@ export function bindModuleForCheck(
 	ctx.adoptStmt = adoptStmt;
 	openModuleScope(ctx, preludeCtx, globalImports);
 	drainSeedSymbols(ctx);
-	const outerGensym = beginGensymUnit();
+	const st = instantiationOf(ctx);
+	const outerGensym = beginGensymUnit(st);
 	if (applyModulePasses) callApplyModulePasses(ctx, program);
 	const moduleNames = bindProgram(ctx, program);
-	const gensymMark = templateGensymMark();
-	rewindTemplateGensym(outerGensym);
+	const gensymMark = templateGensymMark(st);
+	rewindTemplateGensym(st, outerGensym);
 	return { ctx, program, moduleNames, gensymMark };
 }
 
 export function finishModuleCheck(bound: BoundModule): CheckerContext {
 	const ctx = bound.ctx;
 	const program = bound.program;
-	const outerGensym = beginGensymUnit();
-	rewindTemplateGensym(bound.gensymMark);
+	const st = instantiationOf(ctx);
+	const outerGensym = beginGensymUnit(st);
+	rewindTemplateGensym(st, bound.gensymMark);
 	const visibleInCheck = !isEngineCheckMode();
-	if (visibleInCheck) enterModuleCheck(ctx.modulePath, ctx);
+	if (visibleInCheck) enterModuleCheck(st, ctx.modulePath, ctx);
 	try {
 		checkBoundProgram(ctx, program, bound.moduleNames);
 	} finally {
-		if (visibleInCheck) leaveModuleCheck(ctx.modulePath);
+		if (visibleInCheck) leaveModuleCheck(st, ctx.modulePath);
 	}
 	settleCtorSunkParams();
-	rewindTemplateGensym(outerGensym);
+	rewindTemplateGensym(st, outerGensym);
 	collectDirectives(ctx, program);
 	if (!isEngineCheckMode()) stampHeaderPaths(ctx);
 	stampJsModulePaths(ctx);
@@ -5110,7 +5115,7 @@ export function finishModuleCheck(bound: BoundModule): CheckerContext {
 	// Register this module's ctx so later cross-module generic instantiation can
 	// re-check cloned bodies in THIS module's scope (resolving private consts,
 	// helper functions, etc.).
-	if (!isEngineCheckMode() && !sharedPreludeOwns(ctx.preludeCtx, ctx.modulePath) && !isCancelled(ctx.cancelCtx, ctx.cancelVersion)) registerModuleCtx(ctx.modulePath, ctx);
+	if (!isEngineCheckMode() && !sharedPreludeOwns(ctx.preludeCtx, ctx.modulePath) && !isCancelled(ctx.cancelCtx, ctx.cancelVersion)) registerModuleCtx(st, ctx.modulePath, ctx);
 	return ctx;
 }
 
@@ -7342,15 +7347,14 @@ function freshPreludeOf(stdPath: string, ext: string): FreshPrelude {
 	const known = freshPreludes.get(key);
 	if (known != null) return known;
 	env.set("MSC_NO_PRELUDE_PACK", "1");
-	const outer = templateGensymMark();
+	const registry = createDispatchRegistry();
 	try {
-		rewindTemplateGensym(41);
-		const ctx = buildPreludeContext(stdPath, createDefineTable(), ext);
-		const fresh: FreshPrelude = { ctx, gensymLeft: templateGensymMark() };
+		rewindTemplateGensym(registry.instantiation, 41);
+		const ctx = buildPreludeContext(stdPath, createDefineTable(), ext, registry);
+		const fresh: FreshPrelude = { ctx, gensymLeft: templateGensymMark(registry.instantiation) };
 		freshPreludes.set(key, fresh);
 		return fresh;
 	} finally {
-		rewindTemplateGensym(outer);
 		env.delete("MSC_NO_PRELUDE_PACK");
 	}
 }
@@ -7398,11 +7402,10 @@ test "a prelude checked from source registers its module views in a registry of 
 	assert structPath != "";
 	const decoy = createContext();
 	decoy.modulePath = structPath;
-	const outer = swapModuleCtxRegistry(createModuleCtxRegistry());
-	registerModuleCtx(structPath, decoy);
-	const prelude = checkPreludeFromSource(std, ".rms", createDefineTable());
-	const after = lookupModuleCtx(structPath);
-	swapModuleCtxRegistry(outer);
+	const registry = createDispatchRegistry();
+	registerModuleCtx(registry.instantiation, structPath, decoy);
+	const prelude = asPreludeBuild(".rms", createDefineTable(), (parseTable: DefineTable) => checkPreludeSource(std, ".rms", parseTable, registry));
+	const after = lookupModuleCtx(registry.instantiation, structPath);
 	assert after == decoy;
 	assert !hasErrors(prelude);
 }

@@ -1,4 +1,6 @@
 import { Type, TypeKind } from "../../ast/node";
+import { InstantiationState } from "../../checker/instantiationState";
+import { createDispatchRegistry } from "../../checker/dispatchRegistry";
 import {
 	createPrimitive, createStruct, createMaybeType, createVar, createBorrow,
 	createPtr, stringType,
@@ -19,6 +21,7 @@ import { RaiserVM, createVM, vmCallFunction, execLoop } from "../../raiser/vm";
 import { createContext, load, execute } from "../../raiser/context";
 import {
 	createCompState, allocReg, allocRef, emitInst, emitLoadConst, addConst,
+	RaiserFuncMap, createFuncMap,
 } from "../../codegen/raiser/context";
 import { createVmLayouts } from "../../codegen/raiser/layout";
 import {
@@ -28,6 +31,7 @@ import {
 	allocShapedCall, shapedArgumentBase, emitShapedCall, createLegacyEntry,
 } from "../../codegen/raiser/packedCalls";
 
+function fixtureFuncs(): RaiserFuncMap { return createFuncMap(createDispatchRegistry(), null); }
 function wordType(): Type { return createPrimitive(TypeKind.Int64); }
 function pairType(): Type {
 	return createStruct("",  ["x", "y"], [wordType(), wordType()], true);
@@ -35,7 +39,7 @@ function pairType(): Type {
 function scalar(): RaiserSlotShape { return { words: 1, block: false }; }
 function block(words: number): RaiserSlotShape { return { words, block: true }; }
 function shapeOf(t: Type): RaiserSlotShape {
-	return packedSlotShapeOf(createVmLayouts(), t)!;
+	return packedSlotShapeOf(new InstantiationState(), createVmLayouts(), t)!;
 }
 function halt(): RaiserFunction {
 	return createRaiserFunction("halt", [
@@ -53,7 +57,7 @@ function identity(t: Type): RaiserFunction {
 	});
 }
 function adapted(body: RaiserFunction, params: Type[], result: Type): RaiserVM {
-	const entry = createLegacyEntry(2, body, params, result);
+	const entry = createLegacyEntry(fixtureFuncs(), 2, body, params, result);
 	return createVM(createRaiserModule("packedCalls", [halt(), entry, body], 0), null);
 }
 function object(vm: RaiserVM, names: string[], values: RaiserValue[]): RaiserValue {
@@ -166,7 +170,7 @@ test "raiserPackedCalls: Pair result owns rebuilt cells and input remains borrow
 test "raiserPackedCalls: legacy bytecode caller releases returned aggregate" {
 	const pair = pairType();
 	const body = identity(pair);
-	const entry = createLegacyEntry(2, body, [pair], pair);
+	const entry = createLegacyEntry(fixtureFuncs(), 2, body, [pair], pair);
 	const s = createCompState();
 	const input = allocRef(s);
 	const x = allocReg(s, RaiserRegClass.Word);
@@ -308,7 +312,7 @@ test "raiserPackedCalls: caller rooted by-ref argument stays legacy beside a blo
 	], [], 2, 0, 4, [w, w, d, w], [], {
 		params: [block(2), scalar()], result: scalar(),
 	});
-	const entry = createLegacyEntry(2, body, [pair, borrowed], wordType());
+	const entry = createLegacyEntry(fixtureFuncs(), 2, body, [pair, borrowed], wordType());
 	const caller = createRaiserFunction("rootedCaller", [
 		raiserABC(RaiserOpcode.AddrReg, 3, 0, 0),
 		raiserABC(RaiserOpcode.Call, 1, 1, 2),
@@ -336,7 +340,7 @@ test "raiserPackedCalls: adapting a block refuses location bearing results" {
 			params: [block(2)], result: scalar(),
 		});
 		let message = "";
-		try { createLegacyEntry(2, body, [pair], result); }
+		try { createLegacyEntry(fixtureFuncs(), 2, body, [pair], result); }
 		catch (error) { message = error.message; }
 		assert message.includes("packed legacy entry cannot return a location"), message;
 	}
@@ -349,7 +353,7 @@ test "raiserPackedCalls: adapter rejects a body class inconsistent with scalar s
 		params: [scalar()], result: scalar(),
 	});
 	let message = "";
-	try { createLegacyEntry(2, body, [wordType()], wordType()); }
+	try { createLegacyEntry(fixtureFuncs(), 2, body, [wordType()], wordType()); }
 	catch (error) { message = error.message; }
 	assert message.includes("parameter class mismatch"), message;
 }
@@ -364,7 +368,7 @@ test "raiserPackedCalls: context entry executes legacy adapter and refuses shape
 	const ctx = createContext(null);
 	load(ctx, createRaiserModule("directEntry", [body], 0));
 	assert !execute(ctx) && ctx.lastError.includes("entry/strand RaiserValue return"), ctx.lastError;
-	const entry = createLegacyEntry(1, body, [], pair);
+	const entry = createLegacyEntry(fixtureFuncs(), 1, body, [], pair);
 	load(ctx, createRaiserModule("adaptedEntry", [entry, body], 0));
 	assert execute(ctx), ctx.lastError;
 	assert ctx.lastResult.kind == RaiserValueKind.Object;
@@ -375,7 +379,7 @@ test "raiserPackedCalls: context entry executes legacy adapter and refuses shape
 test "raiserPackedCalls: ordinary closure calls the adapter not the shaped body" {
 	const t = createMaybeType(createPrimitive(TypeKind.Boolean));
 	const body = identity(t);
-	const entry = createLegacyEntry(2, body, [t], t);
+	const entry = createLegacyEntry(fixtureFuncs(), 2, body, [t], t);
 	const s = createCompState();
 	const closure = allocRef(s);
 	const result = allocReg(s, RaiserRegClass.Dyn);

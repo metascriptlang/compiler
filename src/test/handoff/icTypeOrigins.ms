@@ -1,5 +1,5 @@
 import { CheckerContext, Severity } from "../../checker/context";
-import { resetInstantiationState } from "../../checker/instantiate";
+import { resetDeclarationTables } from "../../checker/instantiate";
 import {
 	TransAmDb, createTransAmDb, dbSetFileText, dbTypeCheck,
 } from "../../compiler/transam/index";
@@ -23,7 +23,7 @@ interface OriginObservation {
 }
 
 function originDb(origin: string, client: string): TransAmDb {
-	resetInstantiationState();
+	resetDeclarationTables();
 	const db = createTransAmDb();
 	dbSetFileText(db, ORIGIN, origin);
 	dbSetFileText(db, MIDDLE, EXPORTS);

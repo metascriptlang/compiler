@@ -32,7 +32,8 @@
 // lowerOperators (so overloaded struct-returning operators are CallExprs here).
 
 import { Node, NodeKind, DeclKind, TypeKind, AttachedOp, Symbol, FunctionDeclData, BlockStmtData, createNode, SourceLocation, ExprStmtData, ConditionalExprData, VariableDeclData, ReturnStmtData, BinaryExprData, WhileStmtData, DoWhileStmtData, ArrayAccessData, MemberExprData, HiddenDerefData, UpdateExprData, IfStmtData, SwitchStmtData, SpreadExprData, CallExprData, NodeFlag, Type, ArrayLiteralData, ObjectLiteralData, ExportDeclData, MoveExprData, TypeAssertionData, HiddenStdConvData } from "../../ast/node";
-import { TransformContext, freshTempSym, freshOwnedSym, createTransformContextWithChecker, reportTransformError } from "../context";
+import { InstantiationState } from "../../checker/instantiationState";
+import { TransformContext, freshTempSym, freshOwnedSym, createTransformContextWithChecker, reportTransformError, transformInstantiation } from "../context";
 import { forEachChild, anyDescendant, isFuncBoundary, Visit } from "../../ast/visitor";
 import { isAssignOp, isLogicalAssignOp } from "../../ast/operators";
 import { collectWrites, readsAnyOf } from "../../analyzer/alias";
@@ -258,42 +259,42 @@ function holdsRaisingCall(registry: DispatchRegistry, n: Node): boolean {
 	return anyDescendant(n, (c: Node): Visit => raisingCallVerdict(registry, c));
 }
 
-function runsUserDestroy(type: Type | null, open: Type[]): boolean {
+function runsUserDestroy(st: InstantiationState, type: Type | null, open: Type[]): boolean {
 	let t = skipModifier(type);
 	if (t == null || open.includes(t)) return false;
 	open.push(t);
 	for (let layer: Type | null = t; layer != null; layer = distinctBody(layer) != null ? skipModifier(distinctBody(layer)) : null) {
-		if (userHookOf(layer, AttachedOp.AttachedDestructor) != null) return true;
+		if (userHookOf(st, layer, AttachedOp.AttachedDestructor) != null) return true;
 		t = layer;
 	}
 	const shape = valueCopyRepr(t);
-	if (shape != null && shape != t) return runsUserDestroy(shape, open);
-	if (t.kind == TypeKind.SizedArray) return runsUserDestroy(t.typeReturn, open);
+	if (shape != null && shape != t) return runsUserDestroy(st, shape, open);
+	if (t.kind == TypeKind.SizedArray) return runsUserDestroy(st, t.typeReturn, open);
 	if (!isStructType(t) && t.kind != TypeKind.Tuple && t.kind != TypeKind.Union) return false;
 	for (const child of t.typeChildren) {
-		if (runsUserDestroy(child, open)) return true;
+		if (runsUserDestroy(st, child, open)) return true;
 	}
 	return false;
 }
 
-function raiserBuildsInPlace(lit: Node): boolean {
-	return !isMaybeType(skipModifier(lit.nodeType)) && runsUserDestroy(lit.nodeType, []);
+function raiserBuildsInPlace(st: InstantiationState, lit: Node): boolean {
+	return !isMaybeType(skipModifier(lit.nodeType)) && runsUserDestroy(st, lit.nodeType, []);
 }
 
-function isDynamicArrayOfHookedValues(lit: Node): boolean {
+function isDynamicArrayOfHookedValues(st: InstantiationState, lit: Node): boolean {
 	if (lit.kind != NodeKind.ArrayLiteral || lit.nodeType == null) return false;
 	let t = lit.nodeType;
 	if (t.kind == TypeKind.Ref && t.typeReturn != null) t = t.typeReturn;
-	return t.kind == TypeKind.Array && runsUserDestroy(t.typeReturn, []);
+	return t.kind == TypeKind.Array && runsUserDestroy(st, t.typeReturn, []);
 }
 
 // A dynamic array literal of values whose destroy runs a user hook, holding a raising call, is built one
 // element at a time: each call result is pushed as soon as it exists, so no call temporary is moved from
 // and destroyed on zeros. Numbers and counted refs destroy as a no-op there and keep the sized-once literal.
 function hoistLiteral(lit: Node, hoisted: Node[], ctx: TransformContext): Node {
-	if (functionDepth > 0 && !ctx.jsBackend && aggregateInitType(lit) != null && holdsRaisingCall(ctx.checkerCtx.dispatchRegistry, lit) && (!ctx.raiserBackend || raiserBuildsInPlace(lit))) return buildLiteralInPlace(lit, hoisted, ctx);
+	if (functionDepth > 0 && !ctx.jsBackend && aggregateInitType(lit) != null && holdsRaisingCall(ctx.checkerCtx.dispatchRegistry, lit) && (!ctx.raiserBackend || raiserBuildsInPlace(transformInstantiation(ctx), lit))) return buildLiteralInPlace(lit, hoisted, ctx);
 	callsToStatements += 1;
-	if (isLowerableSpreadLiteral(lit) || (isDynamicArrayOfHookedValues(lit) && holdsRaisingCall(ctx.checkerCtx.dispatchRegistry, lit))) {
+	if (isLowerableSpreadLiteral(lit) || (isDynamicArrayOfHookedValues(transformInstantiation(ctx), lit) && holdsRaisingCall(ctx.checkerCtx.dispatchRegistry, lit))) {
 		hoistSpreadLiteralInOrder(lit, hoisted, ctx);
 		callsToStatements -= 1;
 		return lit;
@@ -918,7 +919,7 @@ function expandConditionalStmt(stmt: Node, ctx: TransformContext): Node[] {
 			if (d.initializer != null && d.initializer.kind == NodeKind.ConditionalExpr) {
 				return lowerTernaryInVar(stmt, ctx);
 			}
-			if (functionDepth > 0 && d.initializer != null && (!ctx.raiserBackend || holdsRaisingCall(ctx.checkerCtx.dispatchRegistry, d.initializer) && raiserBuildsInPlace(d.initializer)) && stmt.resolvedSym != null
+			if (functionDepth > 0 && d.initializer != null && (!ctx.raiserBackend || holdsRaisingCall(ctx.checkerCtx.dispatchRegistry, d.initializer) && raiserBuildsInPlace(transformInstantiation(ctx), d.initializer)) && stmt.resolvedSym != null
 				&& !stmt.flags.has(NodeFlag.StaticStorage) && aggregateInitType(d.initializer) != null
 				&& !(d.declKind == DeclKind.Const && readonlyDataConstBinding(stmt))) {
 				return expandAggregateDecl(stmt, ctx);

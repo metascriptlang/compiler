@@ -1,9 +1,10 @@
-import { ExtensionRegistry, buildExportInfo, ExportedSymInfo } from "../../checker/context";
+import { ExtensionRegistry, buildExportInfo, ExportedSymInfo, instantiationOf } from "../../checker/context";
+import { InstantiationState } from "../../checker/instantiationState";
 import { CheckerContext, stdSymbol } from "../../checker/context";
 import { lookupSymbol } from "../../checker/symbol";
 import { checkSource } from "../../test/handoff/helpers";
 import { BoundaryKind } from "./boundaryKinds";
-import { BoundaryCallback, BoundaryMode, Manifest, BoundaryRefusal, HeldAccess, InitCopy, JsCallShape, closureFunctionOf, closureKept, closureKeyOf, initFunctions, jsCallShape, jsCallShapeOf, keptSymbolOf, manifestFor, moduleKeyOf } from "./manifest";
+import { BoundaryCallback, BoundaryMode, Manifest, BoundaryRefusal, HeldAccess, InitCopy, JsCallShape, closureFunctionOf, closureKept, closureKeyOf, initFunctions, jsCallShape, jsCallShapeOf, keptSymbolOf, manifestFor, moduleKeyOf, JsObjectOf } from "./manifest";
 import { jsBindings } from "./jsSide";
 import { HeldUse, JsCallPlan, JsObjectClass, JsObjectFinder, planJsCalls } from "./jsCalls";
 import { wasmEntrySource } from "./wasmSide";
@@ -17,6 +18,12 @@ function exportsOf(source: string, names: string[]): ExportedSymInfo[] {
 	const ctx = checkSource(source);
 	if (ctx == null) throw new Error("internal: test source did not check");
 	return exportsIn(ctx, names);
+}
+
+function manifestOf(source: string, names: string[], placed: string[], jsObjectOf: JsObjectOf | null = null): Manifest {
+	const ctx = checkSource(source);
+	if (ctx == null) throw new Error("internal: test source did not check");
+	return manifestFor(instantiationOf(ctx), MODULE, ENTRY, exportsIn(ctx, names), placed, jsObjectOf);
 }
 
 function exportsIn(ctx: CheckerContext, names: string[]): ExportedSymInfo[] {
@@ -39,7 +46,7 @@ export function name(s: string): string { return s; }
 `;
 
 test "manifest: scalar, callback and string exports map to boundary kinds" {
-	const m = manifestFor(MODULE, ENTRY, exportsOf(CALC, ["add64", "evaluate", "half", "isEven", "ping", "name"]), ["add64", "evaluate", "half", "isEven", "ping", "name"]);
+	const m = manifestOf(CALC, ["add64", "evaluate", "half", "isEven", "ping", "name"], ["add64", "evaluate", "half", "isEven", "ping", "name"]);
 	assert m.errors.length == 0, m.errors.map((e) => e.message).join("; ");
 	assert m.functions.length == 6;
 	const add = m.functions[0];
@@ -65,7 +72,7 @@ export function maybe(cb: ((x: int32) => int32) | null): int32 { return 0; }
 export function wide(): Box { return new Box(); }
 export function cbBox(cb: (n: int32) => Box): int32 { return 0; }
 `;
-	const m = manifestFor(MODULE, ENTRY, exportsOf(src, ["takesArray", "takesBox", "maybe", "wide", "cbBox"]), ["takesArray", "takesBox", "maybe", "wide", "cbBox"]);
+	const m = manifestOf(src, ["takesArray", "takesBox", "maybe", "wide", "cbBox"], ["takesArray", "takesBox", "maybe", "wide", "cbBox"]);
 	assert m.functions.length == 0;
 	assert m.errors.length == 5, m.errors.map((e) => e.message).join("; ");
 	assert m.errors[0].message.includes("'takesArray'") && m.errors[0].message.includes("parameter 'xs'");
@@ -80,7 +87,7 @@ test "manifest: a callback returning a Promise is awaited on the wasm side" {
 export async function cbLater(cb: (n: int32) => Promise<int32>): Promise<int32> { return await cb(1); }
 export async function cbText(cb: () => Promise<string | null>): Promise<int32> { await cb(); return 0; }
 `;
-	const m = manifestFor(MODULE, ENTRY, exportsOf(src, ["cbLater", "cbText"]), ["cbLater", "cbText"]);
+	const m = manifestOf(src, ["cbLater", "cbText"], ["cbLater", "cbText"]);
 	assert m.errors.length == 0, m.errors.map((e) => e.message).join("; ");
 	const later = m.functions[0].params[0].callback!;
 	assert later.resultAwaited == true && later.result == BoundaryKind.I32 && later.resultNullable != true;
@@ -122,7 +129,7 @@ export function resultFn(n: int32): (x: int32) => int32 { return (x: int32): int
 export function fieldFn(o: Op): int32 { return 0; }
 `;
 	const names = ["paramEnum", "resultEnum", "fieldEnum", "literalEnum", "paramUnion", "resultUnion", "fieldUnion", "resultFn", "fieldFn"];
-	const m = manifestFor(MODULE, ENTRY, exportsOf(src, names), names);
+	const m = manifestOf(src, names, names);
 	assert m.functions.length == 0;
 	assert m.errors.length == names.length, m.errors.map((e) => e.message).join("; ");
 	const unexported = "Color must be exported by this module to cross: export it, or re-export it with export { Color }";
@@ -153,7 +160,7 @@ export function fieldClass(h: Holder): int32 { return 0; }
 export function paramNullable(b: Box | null): int32 { return 0; }
 `;
 	const names = ["paramMap", "resultSet", "fieldMap", "paramArray", "resultArray", "fieldArray", "paramClass", "resultClass", "fieldClass", "paramNullable"];
-	const m = manifestFor(MODULE, ENTRY, exportsOf(src, names), names);
+	const m = manifestOf(src, names, names);
 	assert m.functions.length == 0;
 	assert m.errors.length == names.length, m.errors.map((e) => e.message).join("; ");
 	const table = "and a Map or Set is a hash table that lives on one heap and ";
@@ -178,7 +185,7 @@ export function takes(x: bigint): int32 { return 0; }
 export function gives(): bigint { return 0n; }
 export function waits(p: Promise<int32>): int32 { return 0; }
 `;
-	const m = manifestFor(MODULE, ENTRY, exportsOf(src, ["takes", "gives", "waits"]), ["takes", "gives", "waits"]);
+	const m = manifestOf(src, ["takes", "gives", "waits"], ["takes", "gives", "waits"]);
 	assert m.errors.length == 3, m.errors.map((e) => e.message).join("; ");
 	assert errorFor(m.errors, "takes").includes("which has no JS/wasm boundary form: use bool");
 	assert errorFor(m.errors, "gives").includes("which has no JS/wasm boundary form: return void");
@@ -200,7 +207,7 @@ struct Label { at: Point; text: string; count: int32; }
 export function tag(l: Label): Label { return l; }
 export function sum(xs: Vec<float32>): Vec<int32> { const out: Vec<int32> = []; return out; }
 `;
-	const m = manifestFor(MODULE, ENTRY, exportsOf(src, ["tag", "sum"]), ["tag", "sum"]);
+	const m = manifestOf(src, ["tag", "sum"], ["tag", "sum"]);
 	assert m.errors.length == 0, m.errors.map((e) => e.message).join("; ");
 	const tag = m.functions[0];
 	assert tag.params[0].kind == BoundaryKind.Struct && tag.params[0].mode == BoundaryMode.Copied;
@@ -223,7 +230,7 @@ struct Loose { n: Inner | null; }
 export function own(o: Owned): int32 { return 0; }
 export function loose(l: Loose): int32 { return 0; }
 `;
-	const m = manifestFor(MODULE, ENTRY, exportsOf(src, ["own", "loose"]), ["own", "loose"]);
+	const m = manifestOf(src, ["own", "loose"], ["own", "loose"]);
 	assert m.functions.length == 0;
 	assert m.errors.length == 2, m.errors.map((e) => e.message).join("; ");
 	assert m.errors[0].message.includes("'own'") && m.errors[0].message.includes("lifecycle hook");
@@ -242,7 +249,7 @@ export function eat(sink ts: Vec<Tag>): int32 { return 0; }
 
 test "manifest: a Vec of strings and a Vec of exported structs are Vec rows, one leaf per string or field, parameter and result" {
 	const names = ["words", "maybeWords", "tags", "eat"];
-	const m = manifestFor(MODULE, ENTRY, exportsOf(ROWS, ["Tone", "Pos", "Tag", ...names]), names);
+	const m = manifestOf(ROWS, ["Tone", "Pos", "Tag", ...names], names);
 	assert m.errors.length == 0, m.errors.map((e) => e.message).join("; ");
 	assert m.functions.length == 4;
 	const words = m.functions[0];
@@ -277,7 +284,7 @@ export async function later(xs: Vec<string>): Promise<Vec<string>> { return xs; 
 export function visit(cb: (xs: Vec<string>) => void): void {}
 `;
 	const names = ["nested", "hidden", "held", "owned", "bare", "maybeWords", "refWords", "later", "visit"];
-	const m = manifestFor(MODULE, ENTRY, exportsOf(src, ["Held", "Owned", "Bare", ...names]), names);
+	const m = manifestOf(src, ["Held", "Owned", "Bare", ...names], names);
 	assert m.functions.length == 0;
 	assert m.errors.length == 9, m.errors.map((e) => e.message).join("; ");
 	const say = (i: int32): string => m.errors[i].message;
@@ -299,7 +306,7 @@ export function fill(xs: Span<int32>): void {}
 export function names(xs: Span<string>): void {}
 export function view(xs: Readonly<Span<int32>>): Readonly<Span<int32>> { return xs; }
 `;
-	const m = manifestFor(MODULE, ENTRY, exportsOf(src, ["total", "fill", "names", "view"]), ["total", "fill", "names", "view"]);
+	const m = manifestOf(src, ["total", "fill", "names", "view"], ["total", "fill", "names", "view"]);
 	assert m.functions.length == 2;
 	assert m.functions[0].params[0].kind == BoundaryKind.Span && m.functions[0].params[0].mode == BoundaryMode.Borrowed && m.functions[0].params[0].element == BoundaryKind.F32;
 	assert m.functions[1].params[0].mode == BoundaryMode.Shared && m.functions[1].params[0].element == BoundaryKind.I32;
@@ -319,7 +326,7 @@ export function solo(x: int32): int32 { return x; }
 
 test "manifest: each overload is its own boundary function named by its index, a lone function keeps its plain symbol" {
 	const names = ["twice", "twice", "twice", "total", "total", "solo"];
-	const m = manifestFor(MODULE, ENTRY, exportsOf(OVERLOADED, ["twice", "total", "solo"]), names);
+	const m = manifestOf(OVERLOADED, ["twice", "total", "solo"], names);
 	assert m.errors.length == 0, m.errors.map((e) => e.message).join("; ");
 	const symbols: string[] = [];
 	for (const f of m.functions) symbols.push(f.exportSymbol);
@@ -338,7 +345,7 @@ export function same(q: Q): int32 { return 1; }
 export function spans(xs: Span<int32>): void {}
 export function spans(xs: Readonly<Span<int32>>): void {}
 `;
-	const m = manifestFor(MODULE, ENTRY, exportsOf(src, ["same", "spans"]), ["same", "same", "spans", "spans"]);
+	const m = manifestOf(src, ["same", "spans"], ["same", "same", "spans", "spans"]);
 	assert m.errors.length == 2, m.errors.map((e) => e.message).join("; ");
 	assert m.errors[0].message.includes("'same'") && m.errors[0].message.includes("overloads 0 and 1") && m.errors[0].message.includes("same boundary types");
 	assert m.errors[1].message.includes("'spans'") && m.errors[1].message.includes("overloads 0 and 1");
@@ -350,7 +357,7 @@ export function pair(a: int32): int32 { return a; }
 export function pair(a: float64): float64 { return a; }
 export function pair_u1(a: int32): int32 { return a; }
 `;
-	const m = manifestFor(MODULE, ENTRY, exportsOf(src, ["pair", "pair_u1"]), ["pair", "pair", "pair_u1"]);
+	const m = manifestOf(src, ["pair", "pair_u1"], ["pair", "pair", "pair_u1"]);
 	assert m.errors.length == 1, m.errors.map((e) => e.message).join("; ");
 	assert m.errors[0].message.includes("msb_calc_score_pair_u1") && m.errors[0].message.includes("rename");
 }
@@ -361,7 +368,7 @@ export function sig(x: int32): int32;
 export function sig(x: string): string;
 export function sig(x: int32 | string): int32 | string { return x; }
 `;
-	const m = manifestFor(MODULE, ENTRY, exportsOf(src, ["sig"]), ["sig"]);
+	const m = manifestOf(src, ["sig"], ["sig"]);
 	assert m.functions.length == 0;
 	assert m.errors.length == 1, m.errors.map((e) => e.message).join("; ");
 	assert m.errors[0].message.includes("'sig'") && m.errors[0].message.includes("has overload signatures");
@@ -374,7 +381,7 @@ export function mark(x: int32): int32 { return x; }
 @wasm
 export function mark(x: float64): float64 { return x; }
 `;
-	const ok = manifestFor(MODULE, ENTRY, exportsOf(all, ["mark"]), ["mark", "mark"]);
+	const ok = manifestOf(all, ["mark"], ["mark", "mark"]);
 	assert ok.errors.length == 0, ok.errors.map((e) => e.message).join("; ");
 	assert ok.functions.length == 2;
 	const some = `
@@ -382,7 +389,7 @@ export function mark(x: float64): float64 { return x; }
 export function mark(x: int32): int32 { return x; }
 export function mark(x: float64): float64 { return x; }
 `;
-	const bad = manifestFor(MODULE, ENTRY, exportsOf(some, ["mark"]), ["mark"]);
+	const bad = manifestOf(some, ["mark"], ["mark"]);
 	assert bad.errors.length == 1, bad.errors.map((e) => e.message).join("; ");
 	assert bad.errors[0].message.includes("@wasm is on 1 of its 2 overloads");
 }
@@ -399,7 +406,7 @@ export function bump(i: Item | null): Item | null { return i; }
 export function replay(cb: (n: int32 | null, s: string | null, k: float64) => void): void {}
 `;
 	const names = ["orMinus", "echoU32", "greet", "head", "bump", "replay"];
-	const m = manifestFor(MODULE, ENTRY, exportsOf(src, names), names);
+	const m = manifestOf(src, names, names);
 	assert m.errors.length == 0, m.errors.map((e) => e.message).join("; ");
 	const o = m.functions[0];
 	assert o.params[0].kind == BoundaryKind.I32 && o.params[0].nullable;
@@ -429,7 +436,7 @@ export function replay(cb: (n: int32 | null, s: string | null, k: float64) => vo
 }
 
 test "manifest: a plain value is not nullable" {
-	const m = manifestFor(MODULE, ENTRY, exportsOf(CALC, ["add64", "name"]), ["add64", "name"]);
+	const m = manifestOf(CALC, ["add64", "name"], ["add64", "name"]);
 	assert m.errors.length == 0, m.errors.map((e) => e.message).join("; ");
 	assert !m.functions[0].params[0].nullable && !m.functions[0].resultNullable;
 	assert !m.functions[1].params[0].nullable && !m.functions[1].resultNullable;
@@ -442,7 +449,7 @@ export function maybeBy(cb: (n: int32) => string | null): int32 { return 0; }
 export function pickBy(cb: (x: int32) => int32 | null): int32 { return 0; }
 `;
 	const names = ["nameBy", "maybeBy", "pickBy"];
-	const m = manifestFor(MODULE, ENTRY, exportsOf(src, names), names);
+	const m = manifestOf(src, names, names);
 	assert m.functions.length == 3 && m.errors.length == 0, m.errors.map((e) => e.message).join("; ");
 	const named = m.functions[0].params[0].callback!;
 	assert named.result == BoundaryKind.String && named.signature == "s_i" && named.resultNullable != true;
@@ -461,7 +468,7 @@ export function holds(h: Holds): int32 { return 0; }
 export function items(xs: Vec<int32 | null>): int32 { return 0; }
 `;
 	const names = ["pick", "holds", "items"];
-	const m = manifestFor(MODULE, ENTRY, exportsOf(src, names), names);
+	const m = manifestOf(src, names, names);
 	assert m.functions.length == 0;
 	assert m.errors.length == 3, m.errors.map((e) => e.message).join("; ");
 	assert m.errors[0].message.includes("'pick'") && m.errors[0].message.includes("the result of parameter 'cb'") && m.errors[0].message.includes("Inner | null") && m.errors[0].message.includes("each but void also nullable");
@@ -474,7 +481,7 @@ test "manifest: a nullable class stays refused, because only value types carry a
 class Box { v: int32 = 0; }
 export function maybeBox(b: Box | null): int32 { return 0; }
 `;
-	const m = manifestFor(MODULE, ENTRY, exportsOf(src, ["maybeBox"]), ["maybeBox"]);
+	const m = manifestOf(src, ["maybeBox"], ["maybeBox"]);
 	assert m.functions.length == 0;
 	assert m.errors.length == 1, m.errors.map((e) => e.message).join("; ");
 	assert m.errors[0].message.includes("'maybeBox'") && m.errors[0].message.includes("parameter 'b'") && m.errors[0].message.includes("Box");
@@ -487,7 +494,7 @@ export function clashStr(s: string, sPtr: int32): int32 { return 0; }
 export function fine(x: int32 | null, y: int32 | null): int32 { return 0; }
 `;
 	const names = ["clash", "clashStr", "fine"];
-	const m = manifestFor(MODULE, ENTRY, exportsOf(src, names), names);
+	const m = manifestOf(src, names, names);
 	assert m.functions.length == 1 && m.functions[0].name == "fine";
 	assert m.errors.length == 2, m.errors.map((e) => e.message).join("; ");
 	assert m.errors[0].message.includes("'clash'") && m.errors[0].message.includes("'xSome'");
@@ -502,7 +509,7 @@ export function spanOnly(xs: Span<int32>): void {}
 export function callbackOnly(cb: (xs: Span<int32>) => void): void {}
 `;
 	const names = ["mapInto", "viewThen", "spanOnly", "callbackOnly"];
-	const m = manifestFor(MODULE, ENTRY, exportsOf(src, names), names);
+	const m = manifestOf(src, names, names);
 	assert m.functions.length == 2 && m.functions[0].name == "spanOnly" && m.functions[1].name == "callbackOnly";
 	assert m.errors.length == 2, m.errors.map((e) => e.message).join("; ");
 	assert m.errors[0].code == "span-and-callback" && m.errors[0].message.includes("'mapInto'") && m.errors[0].message.includes("pass a Vec");
@@ -526,7 +533,7 @@ export function local(cb: (x: int32) => void): void { const fs: ((x: int32) => v
 export function captures(cb: (x: int32) => void): void { saved = (x: int32): void => cb(x); }
 `;
 	const names = ["calls", "stores", "helper", "field", "local", "captures"];
-	const m = manifestFor(MODULE, ENTRY, exportsOf(src, names), names);
+	const m = manifestOf(src, names, names);
 	assert m.errors.length == 0, m.errors.map((e) => e.message).join("; ");
 	const modes = m.functions.map((f) => f.params[0].mode);
 	assert modes[0] == BoundaryMode.Borrowed && m.functions[0].params[0].keptLabel == null;
@@ -548,7 +555,7 @@ export function makeClass(): Counter { return new Counter(); }
 export function takeOwned(o: Owned): int32 { return 0; }
 `;
 	const names = ["makeClass", "takeOwned"];
-	const m = manifestFor(MODULE, ENTRY, exportsOf(src, names), names);
+	const m = manifestOf(src, names, names);
 	assert m.functions.length == 0;
 	assert errorFor(m.errors, "makeClass").includes("Counter has no JS/wasm boundary form: it crosses as Handle<Counter>");
 	assert errorFor(m.errors, "takeOwned").includes("Owned has no JS/wasm boundary form: it crosses as Handle<Owned>");
@@ -561,7 +568,7 @@ export function open(): Handle<Counter> { return null as unknown as Handle<Count
 export function use(h: Handle<Counter>): int32 { return 0; }
 `;
 	const names = ["open", "use"];
-	const m = manifestFor(MODULE, ENTRY, exportsOf(src, ["Counter", ...names]), names);
+	const m = manifestOf(src, ["Counter", ...names], names);
 	assert m.errors.length == 0;
 	assert m.functions.length == 2;
 }
@@ -576,7 +583,7 @@ export function cbResult(cb: () => Handle<Counter>): int32 { return 0; }
 export function hidden(h: Handle<Hidden>): int32 { return 0; }
 `;
 	const names = ["maybe", "cbParam", "cbResult", "hidden"];
-	const m = manifestFor(MODULE, ENTRY, exportsOf(src, ["Counter", ...names]), names);
+	const m = manifestOf(src, ["Counter", ...names], names);
 	assert m.functions.length == 0;
 	assert errorFor(m.errors, "maybe").includes("nullable Handle<T> is not supported");
 	assert errorFor(m.errors, "cbParam").includes("Handle<T> as a callback parameter or result is not supported");
@@ -592,7 +599,7 @@ export function items(): Handle<int32[]> { return null as unknown as Handle<int3
 export function spot(h: Handle<Spot>): int32 { return 0; }
 `;
 	const names = ["scalar", "items", "spot"];
-	const m = manifestFor(MODULE, ENTRY, exportsOf(src, names), names);
+	const m = manifestOf(src, names, names);
 	assert m.functions.length == 0;
 	assert errorFor(m.errors, "scalar").includes("Handle<int32>: T must be an exported class, as in Handle<Counter>");
 	assert errorFor(m.errors, "items").includes("T must be an exported class,");
@@ -604,7 +611,7 @@ test "manifest: a Handle of an exported class is recorded as a placed handle tar
 export class Counter { n: int32 = 0; }
 export function open(): Handle<Counter> { return null as unknown as Handle<Counter>; }
 `;
-	const m = manifestFor(MODULE, ENTRY, exportsOf(src, ["Counter", "open"]), ["open"]);
+	const m = manifestOf(src, ["Counter", "open"], ["open"]);
 	assert m.handles.length == 1 && m.handles[0].name == "Counter";
 }
 
@@ -614,7 +621,7 @@ export class Counter { n: int32 = 0; }
 export function open(): Handle<Counter> { return null as unknown as Handle<Counter>; }
 export function use(h: Handle<Counter>): int32 { return 0; }
 `;
-	const m = manifestFor(MODULE, ENTRY, exportsOf(src, ["Counter", "open", "use"]), ["open", "use"]);
+	const m = manifestOf(src, ["Counter", "open", "use"], ["open", "use"]);
 	assert m.functions.length == 2;
 	const open = m.functions[0];
 	assert open.result == BoundaryKind.Handle && open.resultHandle == "Counter" && open.resultNullable == false;
@@ -636,7 +643,7 @@ export function plain(h: Handle<Vec<float32>>): int32 { return 0; }
 
 test "manifest: a Handle of a VecBox of a scalar crosses unexported and carries its element kind" {
 	const names = ["make", "sum"];
-	const m = manifestFor(MODULE, ENTRY, exportsOf(VEC_BOX, names), names);
+	const m = manifestOf(VEC_BOX, names, names);
 	assert m.errors.length == 0, m.errors.map((e) => e.message).join("; ");
 	const make = m.functions[0];
 	assert make.resultHandle == "VecBox<float32>" && make.resultElement == BoundaryKind.F32;
@@ -647,7 +654,7 @@ test "manifest: a Handle of a VecBox of a scalar crosses unexported and carries 
 
 test "manifest: a Handle of a VecBox of a non-scalar, a bool or a bare Vec keeps the target refusal" {
 	const names = ["strings", "flags", "plain"];
-	const m = manifestFor(MODULE, ENTRY, exportsOf(VEC_BOX, names), names);
+	const m = manifestOf(VEC_BOX, names, names);
 	assert m.functions.length == 0;
 	for (const n of names) {
 		assert errorFor(m.errors, n).includes("T must be an exported class, as in Handle<Counter>"), n;
@@ -666,7 +673,7 @@ export function fieldF32(k: Keep): int32 { return 0; }
 export function sub(n: int32): Tagged { return null as unknown as Tagged; }
 `;
 	const names = ["f32", "clamped", "maybeI32", "takesF32", "fieldF32", "sub"];
-	const m = manifestFor(MODULE, ENTRY, exportsOf(src, names), names);
+	const m = manifestOf(src, names, names);
 	assert m.functions.length == 3, m.errors.map((e) => e.message).join("; ");
 	const f = m.functions[0];
 	assert f.result == BoundaryKind.Typed && f.resultClass == "Float32Array" && f.resultElement == BoundaryKind.F32 && !f.resultNullable;
@@ -696,7 +703,7 @@ export function refAndCb(ref n: int32, cb: (x: int32) => void): void {}
 
 test "manifest: a ref or out parameter of a copied kind crosses as that kind written back, and a sink parameter as the plain copy" {
 	const names = ["scalars", "texts", "sinks"];
-	const m = manifestFor(MODULE, ENTRY, exportsOf(MODES, [...names, "Level", "Pin"]), names);
+	const m = manifestOf(MODES, [...names, "Level", "Pin"], names);
 	assert m.errors.length == 0, m.errors.map((e) => e.message).join("; ");
 	const sc = m.functions[0].params;
 	assert sc[0].kind == BoundaryKind.Bool && sc[0].mode == BoundaryMode.Ref;
@@ -713,7 +720,7 @@ test "manifest: a ref or out parameter of a copied kind crosses as that kind wri
 
 test "manifest: a mode with no boundary form, a callback's own mode and a ref beside a callback are refused naming the mode" {
 	const names = ["vecRef", "vecOut", "spanRef", "hidden", "cbParamRef", "cbParamOut", "cbParamSink", "refAndCb"];
-	const m = manifestFor(MODULE, ENTRY, exportsOf(MODES, names), names);
+	const m = manifestOf(MODES, names, names);
 	assert m.functions.length == 0;
 	assert m.errors.length == names.length, m.errors.map((e) => e.message).join("; ");
 	assert errorFor(m.errors, "vecRef").includes("parameter 'xs' is 'ref Vec<int32>', and a Vec crosses the boundary only as a copy for the call: take a Span to write its elements in place, or return the new Vec");
@@ -742,7 +749,7 @@ export const pair: [int32, int32] = [1, 2];
 		mutable,
 		at,
 	});
-	const m = initFunctions(MODULE, ENTRY, [
+	const m = initFunctions(new InstantiationState(), MODULE, ENTRY, [
 		copy("msbInit0", 0, false),
 		{ name: "msbInit1", target: "seen", type: null, mutable: true, at },
 		copy("msbInit2", 1, true),
@@ -776,7 +783,7 @@ function heldBag(t: Type): string | null {
 
 test "manifest: an extern class declared for JS only crosses an exported function and its callback as the object itself" {
 	const names = ["touch", "pick", "each", "keep", "plain"];
-	const m = manifestFor(MODULE, ENTRY, exportsOf(HELD, names), names, heldBag);
+	const m = manifestOf(HELD, names, names, heldBag);
 	assert m.errors.length == 0, m.errors.map((e) => e.message).join("; ");
 	const touch = m.functions[0];
 	assert touch.params[0].kind == BoundaryKind.Object && touch.params[0].object == "Bag" && !touch.params[0].nullable;
@@ -792,12 +799,12 @@ test "manifest: an extern class declared for JS only crosses an exported functio
 
 test "manifest: a JS object is refused where the boundary makes a copy or writes back, and a class of the program still names Handle" {
 	const names = ["swap", "paired", "boxed"];
-	const m = manifestFor(MODULE, ENTRY, exportsOf(HELD, ["Pair", ...names]), names, heldBag);
+	const m = manifestOf(HELD, ["Pair", ...names], names, heldBag);
 	assert m.functions.length == 0;
 	assert errorFor(m.errors, "swap").includes("is 'ref Bag', and a JS object crosses as itself");
 	assert errorFor(m.errors, "paired").includes("field 'b' of parameter 'p' has type 'Bag'") && errorFor(m.errors, "paired").includes("which a JS object is not: pass it as a separate parameter");
 	assert errorFor(m.errors, "boxed").includes("it crosses as Handle<Box>");
-	const without = manifestFor(MODULE, ENTRY, exportsOf(HELD, ["touch"]), ["touch"]);
+	const without = manifestOf(HELD, ["touch"], ["touch"]);
 	assert without.functions.length == 0 && without.errors.length == 2;
 }
 
@@ -822,7 +829,7 @@ function callShapeOf(source: string, name: string): JsCallShape {
 	if (ctx == null) throw new Error("internal: test source did not check");
 	const sym = lookupSymbol(ctx.table, name);
 	if (sym == null) throw new Error("internal: test source lacks " + name);
-	return jsCallShape(MODULE, ENTRY, sym!, makeLoc(3, 1), heldBag, source.includes("export enum Mode") ? exportsIn(ctx, ["Mode"]) : []);
+	return jsCallShape(instantiationOf(ctx), MODULE, ENTRY, sym!, makeLoc(3, 1), heldBag, source.includes("export enum Mode") ? exportsIn(ctx, ["Mode"]) : []);
 }
 
 function keptCallback(source: string, name: string): BoundaryCallback {
@@ -896,7 +903,7 @@ test "manifest: a member, a constructor and a static taking a JsFunction record 
 	const owned = lookupSymbol(ctx.table, "jsOn")!.symbolType!.typeChildren[1];
 	const at = makeLoc(3, 1);
 	const held = (t: Type): string | null => t.sym != null && t.sym!.name == "Btn" ? "Btn" : null;
-	const through = (t: Type): JsCallShape => jsCallShapeOf(MODULE, ENTRY, "Btn.on", t, false, at, held);
+	const through = (t: Type): JsCallShape => jsCallShapeOf(instantiationOf(ctx), MODULE, ENTRY, "Btn.on", t, false, at, held);
 	const member = through(createFunction([owner, owned], ["this", "f"], null));
 	const made = through(createFunction([owned], ["f"], owner));
 	const stat = through(createFunction([owned], ["f"], null));
@@ -939,7 +946,7 @@ test "manifest: a JsFunction inside a closure signature or a callback of an expo
 	const inLent = keptRefusal("extern function jsInLent(f: (g: JsFunction<(n: int32) => void>) => void): void;", "jsInLent");
 	assert inLent.code == "jsfunction-callback-param" && inLent.message.includes("and a closure lent to a JS function cannot take a JsFunction"), inLent.message;
 	const src = KEPT_DECLS + "export function viaCb(cb: (f: JsFunction<(n: int32) => void>) => void): void {}";
-	const m = manifestFor(MODULE, ENTRY, exportsOf(src, ["viaCb"]), ["viaCb"]);
+	const m = manifestOf(src, ["viaCb"], ["viaCb"]);
 	assert m.functions.length == 0 && m.errors.length == 1 && m.errors[0].code == "jsfunction-callback-param", m.errors.map((e) => e.message).join("; ");
 	assert m.errors[0].message.includes("and a callback crossing the boundary cannot take a JsFunction"), m.errors[0].message;
 }
@@ -954,7 +961,7 @@ export function gives(): JsFunction<(n: int32) => void> { throw new Error("never
 export function carries(c: Carries): int32 { return 0; }
 `;
 	const names = ["takes", "takesAlias", "takesNull", "gives", "carries"];
-	const m = manifestFor(MODULE, ENTRY, exportsOf(src, ["Carries", ...names]), names);
+	const m = manifestOf(src, ["Carries", ...names], names);
 	assert m.functions.length == 0 && m.errors.length == 5, m.errors.map((e) => e.message).join("; ");
 	for (const e of m.errors) assert e.code == "jsfunction-export", e.message;
 	const WHY = "and a JsFunction is made by wasm code and handed to a JS function; it is not a parameter or result of an exported function: pass the function it wraps, borrowed for the call, or keep the owner in the wasm half";
@@ -982,7 +989,7 @@ test "manifest: one kept closure record gives the wasm half and the JS half the 
 	const entry = wasmEntrySource([], (p: string) => "./calc", [cb]);
 	assert entry.exportedFunctions.includes("_" + keptSymbolOf(0, 1)), entry.exportedFunctions.join(" ");
 	assert entry.jsLibrary.includes("msb_fn_free") && entry.jsLibrary.includes(".unfn(a0)"), entry.jsLibrary;
-	const m = manifestFor(MODULE, ENTRY, [], []);
+	const m = manifestFor(new InstantiationState(), MODULE, ENTRY, [], []);
 	const js = jsBindings(m, "./app.wasm.mjs", (f) => "bundled_" + f.name, { checked: (name) => false, jsCalls: [{ modulePath: MODULE, name: "jsOn", exported: false, native: "jsOn(#, #)", callback: cb }] });
 	const text = js.prelude + js.modules.map((mod) => mod.code).join("");
 	assert text.includes("__msbMod._" + keptSymbolOf(0, 1) + "("), "the JS half calls no " + keptSymbolOf(0, 1);
@@ -1016,7 +1023,7 @@ function heldPlan(access: HeldAccess): JsCallPlan {
 		file: "/p/m.ms",
 		at: makeLoc(3, 1),
 	};
-	return planJsCalls([], "/p/m.ms", (modulePath: string): Result<string[], string> => Result.ok([]), finder.classOf, (modulePath: string): ExportedSymInfo[] => [], [use], finder);
+	return planJsCalls(instantiationOf(ctx), [], "/p/m.ms", (modulePath: string): Result<string[], string> => Result.ok([]), finder.classOf, (modulePath: string): ExportedSymInfo[] => [], [use], finder);
 }
 
 test "a held class's member, constructor and static taking a JsFunction are JS calls with a kept closure" {
@@ -1070,7 +1077,7 @@ export function fail(): int32 { return 1; }
 function errorManifest(names: string[], placed: string[]): Manifest {
 	const ctx = checkSource(ERRORS);
 	if (ctx == null) throw new Error("internal: test source did not check");
-	return manifestFor(MODULE, ENTRY, exportsIn(ctx, names), placed, null, stdSymbol(ctx, "Error"));
+	return manifestFor(instantiationOf(ctx), MODULE, ENTRY, exportsIn(ctx, names), placed, null, stdSymbol(ctx, "Error"));
 }
 
 function errorNames(m: Manifest): string {

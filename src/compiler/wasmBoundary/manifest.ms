@@ -12,6 +12,7 @@ import {
 	makeLoc,
 	BuiltinKind,
 } from "../../ast/node";
+import { InstantiationState } from "../../checker/instantiationState";
 import {
 	ExportedSymInfo,
 	LIFECYCLE_HOOK_NAMES,
@@ -253,6 +254,7 @@ export interface Manifest {
 }
 
 interface Collector {
+	instantiation: InstantiationState;
 	errors: BoundaryRefusal[];
 	fnName: string;
 	modulePath: string;
@@ -879,10 +881,10 @@ interface ValueShape {
 	enumOf: BoundaryEnum | null;
 }
 
-function declaresHook(t: Type): boolean {
+function declaresHook(c: Collector, t: Type): boolean {
 	for (const name of LIFECYCLE_HOOK_NAMES) {
 		const op = lifecycleHookOp(name);
-		if (getAttachedOp(t, op) != null || lookupInstanceHook(t, op) != null) {
+		if (getAttachedOp(t, op) != null || lookupInstanceHook(c.instantiation, t, op) != null) {
 			return true;
 		}
 	}
@@ -897,7 +899,7 @@ function structLeaves(
 	out: BoundaryLeaf[],
 	errors: boolean = false,
 ): boolean {
-	if (declaresHook(t)) {
+	if (declaresHook(c, t)) {
 		refuse(
 			c,
 			"struct-hook",
@@ -1956,7 +1958,7 @@ function errorClassOf(c: Collector, e: ExportedSymInfo): BoundaryErrorClass | nu
 	c.fnName = e.name;
 	c.at = e.sym.location;
 	const what = `error class '${e.name}'`;
-	if (declaresHook(t)) {
+	if (declaresHook(c, t)) {
 		cannotCross(
 			c,
 			"error-hook",
@@ -1982,6 +1984,7 @@ function errorClassOf(c: Collector, e: ExportedSymInfo): BoundaryErrorClass | nu
 }
 
 export function manifestFor(
+	instantiation: InstantiationState,
 	modulePath: string,
 	entryPath: string,
 	exports: ExportedSymInfo[],
@@ -1992,6 +1995,7 @@ export function manifestFor(
 	const key = moduleKeyOf(modulePath, entryPath);
 	const at = makeLoc(0, 0);
 	const c: Collector = {
+		instantiation,
 		errors: [],
 		fnName: "",
 		modulePath,
@@ -2144,6 +2148,7 @@ function accessorOf(use: MemberUse): string | null {
 }
 
 export function memberFunctions(
+	instantiation: InstantiationState,
 	modulePath: string,
 	entryPath: string,
 	exports: ExportedSymInfo[],
@@ -2153,6 +2158,7 @@ export function memberFunctions(
 ): Manifest {
 	const key = moduleKeyOf(modulePath, entryPath);
 	const c: Collector = {
+		instantiation,
 		errors: [],
 		fnName: "",
 		modulePath,
@@ -2199,6 +2205,7 @@ export interface InitCopy {
 }
 
 export function initFunctions(
+	instantiation: InstantiationState,
 	modulePath: string,
 	entryPath: string,
 	copies: InitCopy[],
@@ -2206,6 +2213,7 @@ export function initFunctions(
 ): Manifest {
 	const key = moduleKeyOf(modulePath, entryPath);
 	const c: Collector = {
+		instantiation,
 		errors: [],
 		fnName: "",
 		modulePath,
@@ -2249,6 +2257,7 @@ export interface JsCallShape {
 }
 
 export function jsCallShape(
+	instantiation: InstantiationState,
 	modulePath: string,
 	entryPath: string,
 	sym: Symbol,
@@ -2256,10 +2265,11 @@ export function jsCallShape(
 	jsObjectOf: JsObjectOf | null = null,
 	exports: ExportedSymInfo[] = [],
 ): JsCallShape {
-	return jsCallShapeOf(modulePath, entryPath, sym.name, sym.symbolType, sym.overloads.length > 0, at, jsObjectOf, exports);
+	return jsCallShapeOf(instantiation, modulePath, entryPath, sym.name, sym.symbolType, sym.overloads.length > 0, at, jsObjectOf, exports);
 }
 
 export function jsCallShapeOf(
+	instantiation: InstantiationState,
 	modulePath: string,
 	entryPath: string,
 	name: string,
@@ -2271,6 +2281,7 @@ export function jsCallShapeOf(
 	closuresLent: boolean = true,
 ): JsCallShape {
 	const c: Collector = {
+		instantiation,
 		errors: [],
 		fnName: name,
 		modulePath,

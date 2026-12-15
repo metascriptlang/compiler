@@ -3,12 +3,13 @@
 // seeing a by-value parameter.
 
 import { Node, NodeKind, Type, TypeKind, Symbol, CallExprData, HiddenDerefData, ReturnStmtData } from "../../ast/node";
+import { instantiationOf, CheckerContext } from "../../checker/context";
 import { mapChildren } from "../../ast/visitor";
 import { isRoutineNode } from "../../ast/shape";
 import { skipModifier, createBorrow } from "../../checker/types";
 import { passedByValue } from "../../checker/varPartitions";
 import { makeHiddenAddr, makeHiddenDeref } from "../../transform/util";
-import { RaiserCompState, createCompState } from "./context";
+import { RaiserCompState, createCompState, createFuncMap } from "./context";
 import { RaiserRegClass } from "../../raiser/bytecode";
 import { heldByLocation, addressedStructOf } from "./valueCopy";
 
@@ -55,9 +56,11 @@ function returnsAddress(s: RaiserCompState, node: Node): boolean {
 	return t != null && t.kind == TypeKind.Function && t.typeReturn != null && t.typeReturn.kind == TypeKind.Borrow && addressedStructOf(s, t.typeReturn.typeReturn) != null;
 }
 
-export function lowerLentFirst(program: Node): Node {
+export function lowerLentFirst(program: Node, ctx: CheckerContext): Node {
 	const lent = new Set<Symbol>();
-	const state = createCompState();
+	const funcMap = createFuncMap(ctx.dispatchRegistry, null);
+	funcMap.instantiation = instantiationOf(ctx);
+	const state = createCompState(funcMap);
 	const addressReturns: boolean[] = [];
 	const visit = (node: Node): Node => {
 		if (node == null) return node;

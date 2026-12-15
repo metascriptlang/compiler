@@ -33,8 +33,8 @@ function projectImage(codes: string[], reloadable: string[]): RaiserModule {
 	const modules: RaiserModuleInput[] = [];
 	const inlining = new CallInlining(reloadable, null);
 	for (const path of graph.loadOrder) {
-		const program = lookupModuleProgram(path);
-		const modCtx = lookupModuleCtx(path);
+		const program = lookupModuleProgram(graph.dispatchRegistry.instantiation, path);
+		const modCtx = lookupModuleCtx(graph.dispatchRegistry.instantiation, path);
 		if (program == null || modCtx == null || hasErrors(modCtx)) throw new Error(`module ${path} did not check`);
 		modules.push({ modulePath: path, program: lowerForRaiser(program, modCtx, null, inlining) });
 	}

@@ -186,7 +186,7 @@ test "constructorOrigin: new of a class from another module carries that module'
 	const graph = loadModuleGraph(main, createMapProvider(entries));
 	assert graph.errors.length == 0;
 	checkModuleGraph(graph, "");
-	const ne = onlyNew(lookupModuleProgram(main)!);
+	const ne = onlyNew(lookupModuleProgram(graph.dispatchRegistry.instantiation, main)!);
 	assert ne.resolvedSym != null && ne.resolvedSym.symbolKind == SymbolKind.Function;
 	assert ne.resolvedSym.modulePath == shape;
 	assert ne.resolvedSym.declNode != null && ne.resolvedSym.declNode.kind == NodeKind.ConstructorDecl;

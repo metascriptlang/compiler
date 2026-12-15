@@ -1,4 +1,5 @@
 import { ModuleGraph, findModule } from "../module/graph";
+import { HookScan } from "./instantiationState";
 import { hashContent } from "../utils/contentHash";
 import { sha256, toHex } from "std/crypto/sha256";
 import { flowAddMs } from "../compiler/flows";
@@ -17,7 +18,7 @@ import {
 import { CheckerContext, ModuleExports, ExtensionRegistry, createContextWithCache, registerExtension, updateModuleExports, dispatchRecordMethod, startDispatchCapture, endDispatchCapture, moduleItemId, moduleItemPaths, errorCount, defaultCheckedAtDeclaration, DefaultsRows, DefaultsMark, defaultsMark, defaultsFrom, replayDefaults, routineFlagTextMark, routineFlagTextKeysFrom, prewarmRoutineFlagTexts } from "./context";
 import { routineFlagMark, routineFlagKeysFrom, prewarmRoutineFlags, forgetImmutableModuleConst } from "./symbol";
 import { wellKnownTypes, createMaybeType, MaybeEntry, maybeMark, maybeEntriesFrom, replayMaybeEntries, duVariantMark, duVariantsFrom, replayDuVariants, HeldNote, heldNoteMark, heldNotesFrom, replayHeldNotes } from "./types";
-import { HookScan, hookScanMark, hookScansFrom, replayHookScans, hookChangeMark, hookMayMark, instanceHookRows, localGenericCount, lookupModuleCtx, lookupModuleProgram } from "./instantiate";
+import { hookScanMark, hookScansFrom, replayHookScans, hookChangeMark, hookMayMark, instanceHookRows, localGenericCount, lookupModuleCtx, lookupModuleProgram } from "./instantiate";
 import { CtorRow, ctorVariantRoutines, startCtorCapture, endCtorCapture } from "./ctorRoutine";
 import { forwardTablesPending } from "./resolvePass";
 import { KeyedOp, opMark, opsFrom, replayOps, opByKey, isTypeBoundOp } from "../codegen/c/types";
@@ -199,9 +200,9 @@ function wellKnownShape(): int64 {
 
 export function tableMarks(db: TransAmDb): string[] {
 	return [
-		`${hookChangeMark()}`,
+		`${hookChangeMark(db.dispatchRegistry.instantiation)}`,
 		`${linkFlags().size + linkObjects().size}`, `${wellKnownShape()}`,
-		`${db.exportRegistry.cTags.size}`, `${compileTimeReadCount()}/${unrecordedHostCallCount()}`, `${db.externalReads.paths.length}`, `${localGenericCount()}`, `${forwardTablesPending()}`,
+		`${db.exportRegistry.cTags.size}`, `${compileTimeReadCount()}/${unrecordedHostCallCount()}`, `${db.externalReads.paths.length}`, `${localGenericCount(db.dispatchRegistry.instantiation)}`, `${forwardTablesPending()}`,
 		`${ctorVariantRoutines().length}`,
 	];
 }
@@ -250,7 +251,7 @@ export function openWindow(db: TransAmDb): WindowOpen {
 	w.dispatch = startDispatchCapture(db.dispatchRegistry);
 	w.ops = opMark();
 	w.held = heldNoteMark();
-	w.scans = hookScanMark();
+	w.scans = hookScanMark(db.dispatchRegistry.instantiation);
 	w.maybes = maybeMark();
 	w.duVariants = duVariantMark();
 	w.defaults = defaultsMark();
@@ -264,7 +265,7 @@ export function closeWindow(db: TransAmDb, w: WindowOpen): WindowRecords {
 	records.dispatch = endDispatchCapture(db.dispatchRegistry, w.dispatch);
 	records.ops = opsFrom(w.ops);
 	records.held = heldNotesFrom(w.held);
-	records.scans = hookScansFrom(w.scans);
+	records.scans = hookScansFrom(db.dispatchRegistry.instantiation, w.scans);
 	records.maybes = maybeEntriesFrom(w.maybes);
 	records.duVariants = duVariantsFrom(w.duVariants);
 	records.defaults = defaultsFrom(w.defaults);
@@ -443,7 +444,7 @@ export function writeModuleSegment(u: StdUnitInput, m: StdUnitModule, records: W
 		o.fail(`the writer threw: ${(e as Error).message}`);
 	}
 	for (const t of o.w.types) {
-		if (o.problem == "" && hookMayMark(t)) o.fail("an instance a later hook could mark");
+		if (o.problem == "" && hookMayMark(u.db.dispatchRegistry.instantiation, t)) o.fail("an instance a later hook could mark");
 	}
 	out.refusal = o.problem;
 	if (o.problem != "") return out;
@@ -744,7 +745,7 @@ export function restoreSegment(read: SegmentRead, db: TransAmDb): void {
 	}
 	replayOps(read.records.ops);
 	replayHeldNotes(read.records.held);
-	replayHookScans(read.records.scans);
+	replayHookScans(db.dispatchRegistry.instantiation, read.records.scans);
 	replayMaybeEntries(read.records.maybes);
 	replayDuVariants(read.records.duVariants);
 	replayDefaults(read.records.defaults);
@@ -1083,10 +1084,10 @@ function writeGroup(this s: GraphSegments, group: int32, paths: string[], publis
 	for (const path of paths) {
 		const mod = findModule(s.graph, path);
 		const ctx = s.checked.get(path);
-		const program = lookupModuleProgram(path);
+		const program = lookupModuleProgram(s.db.dispatchRegistry.instantiation, path);
 		const record = dbCheckRecord(s.db, path);
 		const records = s.records.get(path);
-		if (mod == null || ctx == null || program == null || record == null || records == null || lookupModuleCtx(path) != ctx) return "a module has no current check";
+		if (mod == null || ctx == null || program == null || record == null || records == null || lookupModuleCtx(s.db.dispatchRegistry.instantiation, path) != ctx) return "a module has no current check";
 		if (mod.extraPrelude) return "a build.ms global import";
 		const collector = record.collected ? s.collectedBy.get(path) : path;
 		if (collector == null || s.groups.groupOf.get(collector) != group) return "a module's exports were collected by a check outside its import cycle";
@@ -1419,7 +1420,7 @@ test "a check that moves a table no segment carries is named by the table" {
 	assert pair.moved == "";
 	const after = tableMarks(pair.db);
 	assert movedTable(before, after) == "";
-	after[0] = `${hookChangeMark() + 1}`;
+	after[0] = `${hookChangeMark(pair.db.dispatchRegistry.instantiation) + 1}`;
 	assert movedTable(before, after) == "an instance hook or its mark";
 }
 
@@ -1441,9 +1442,9 @@ test "a module's segment carries the type-bound ops its check lifted, and restor
 const GENERIC_SOURCE = "export class Box<T> {\n\tv: T;\n\tconstructor(v: T) { this.v = v; }\n}";
 const GENERIC_USE_SOURCE = 'import { Box } from "./lib";\nexport function three(): int32 { const b: Box<int32> = new Box<int32>(3); return b.v; }';
 
-function scannedInstanceCount(): int32 {
+function scannedInstanceCount(pair: CheckedPair): int32 {
 	let count = 0;
-	for (const typed of instanceHookRows().typed) count += typed.length;
+	for (const typed of instanceHookRows(pair.db.dispatchRegistry.instantiation).typed) count += typed.length;
 	return count as int32;
 }
 
@@ -1459,9 +1460,9 @@ test "a module's segment carries the instances its check scanned for hooks, and 
 	const warm = new CheckedPair(GENERIC_SOURCE, GENERIC_USE_SOURCE);
 	const homes = baseHomes(warm);
 	restored(warm, homes, libText);
-	const before = scannedInstanceCount();
+	const before = scannedInstanceCount(warm);
 	const appRead = restored(warm, homes, appText);
-	assert appRead.records.scans.length == scans.length && scannedInstanceCount() == before + scans.length;
+	assert appRead.records.scans.length == scans.length && scannedInstanceCount(warm) == before + scans.length;
 }
 
 const HOOKED_SOURCE = "export class Bag<T> {\n\tn: T;\n\tconstructor(n: T) { this.n = n; }\n\tonDestroy(): void {}\n}";

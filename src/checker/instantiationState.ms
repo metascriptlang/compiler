@@ -1,0 +1,59 @@
+import { Node, Symbol, Type, SourceLocation, AttachedOp } from "../ast/node";
+import type { CheckerContext } from "./context";
+import type { Scope } from "./symbol";
+
+export interface ModuleCtxRegistry {
+	ctxs: HashMap<string, CheckerContext>;
+	programs: HashMap<string, Node>;
+	inCheck: HashMap<string, CheckerContext>;
+}
+
+export function createModuleCtxRegistry(): ModuleCtxRegistry {
+	return { ctxs: new HashMap<string, CheckerContext>(), programs: new HashMap<string, Node>(), inCheck: new HashMap<string, CheckerContext>() };
+}
+
+export interface InstanceHookCheck {
+	sym: Symbol;
+	generic: Symbol;
+	hook: string;
+	ownerName: string;
+	at: SourceLocation;
+}
+
+export interface InstanceHook {
+	concreteTypes: readonly Unowned<Type>[];
+	op: AttachedOp;
+	sym: Symbol;
+}
+
+export interface HookScan {
+	owner: Symbol;
+	type: Type;
+}
+
+export class InstantiationProfile {
+	calls: int64 = 0;
+	hits: int64 = 0;
+	misses: int64 = 0;
+	time: float64 = 0;
+	bodyTime: float64 = 0;
+}
+
+export class InstantiationState {
+	modules: ModuleCtxRegistry = createModuleCtxRegistry();
+	preludeViews: HashMap<CheckerContext, HashMap<string, CheckerContext>> = new HashMap<CheckerContext, HashMap<string, CheckerContext>>();
+	localGenerics: HashMap<Symbol, Scope> = new HashMap<Symbol, Scope>();
+	localInstances: HashMap<Symbol, Node[]> = new HashMap<Symbol, Node[]>();
+	placedInstances: HashMap<Symbol, Symbol> = new HashMap<Symbol, Symbol>();
+	instanceHomes: HashMap<Symbol, string> = new HashMap<Symbol, string>();
+	hookChecks: InstanceHookCheck[] = [];
+	hooks: HashMap<Symbol, InstanceHook[]> = new HashMap<Symbol, InstanceHook[]>();
+	hookScannedInstances: HashMap<Symbol, Type[]> = new HashMap<Symbol, Type[]>();
+	hookInstanceTypes: HashMap<Symbol, Type[]> = new HashMap<Symbol, Type[]>();
+	hookScans: HookScan[] = [];
+	hookChanges: int32 = 0;
+	hooksHeld: boolean = false;
+	profile: InstantiationProfile = new InstantiationProfile();
+	templateDepth: int32 = 0;
+	gensymCounter: int32 = 0;
+}

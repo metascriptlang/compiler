@@ -1,4 +1,5 @@
 import { Symbol, BuiltinKind } from "../../ast/node";
+import { InstantiationState } from "../../checker/instantiationState";
 import { ModuleGraph } from "../../module/graph";
 import { lookupModuleCtx } from "../../checker/instantiate";
 import { NamedSymbol, moduleScopeSymbols } from "../../checker/symbol";
@@ -28,8 +29,8 @@ export function isMetaSeedName(name: string): boolean {
 
 // The module-scope symbols of `path`: its registered check, else the prelude's scope of it, because a
 // module the prelude holds is checked there and never by the graph.
-export function registeredModuleSymbols(path: string, prelude: CheckerContext | null = null): Symbol[] {
-	const ctx = lookupModuleCtx(path);
+export function registeredModuleSymbols(st: InstantiationState, path: string, prelude: CheckerContext | null = null): Symbol[] {
+	const ctx = lookupModuleCtx(st, path);
 	if (ctx != null) return moduleScopeSymbols(ctx.table);
 	return prelude != null ? prelude.preludeModuleScopes.get(path) ?? [] : [];
 }
@@ -40,7 +41,7 @@ export function metaTagged(graph: ModuleGraph, tags: BuiltinKind[]): (Symbol | n
 	for (let i = 0; i < tags.length; i += 1) found.push(null);
 	let missing = tags.length;
 	for (const path of graph.modulePaths) {
-		for (const sym of registeredModuleSymbols(path)) {
+		for (const sym of registeredModuleSymbols(graph.dispatchRegistry.instantiation, path)) {
 			if (sym.builtinKind == BuiltinKind.None) continue;
 			const at = tags.indexOf(sym.builtinKind);
 			if (at < 0 || found[at] != null) continue;

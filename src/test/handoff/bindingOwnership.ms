@@ -404,7 +404,7 @@ test "binding ownership: default diagnostics belong to their declaring module, o
 		const graph = defaultGraph(use, false);
 		assert moduleErrors(graph, "/src/defaultLibrary.ms") == 2, use;
 		assert moduleErrors(graph, "/src/defaultEntry.ms") == 0, use;
-		const ctx = lookupModuleCtx("/src/defaultLibrary.ms");
+		const ctx = lookupModuleCtx(graph.dispatchRegistry.instantiation, "/src/defaultLibrary.ms");
 		assert ctx != null;
 		let contextErrors: int32 = 0;
 		for (const error of ctx.errors) if (error.severity == Severity.Error) contextErrors += 1;

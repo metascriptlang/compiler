@@ -21,6 +21,7 @@
 //   =trace     TypeName_trace(self, callback)    — ORC cycle tracing (cyclic types only)
 
 import { Node, NodeKind, NodeFlag, DeclKind, ProgramData, FunctionDeclData, SourceLocation, makeLoc, InterfaceDeclData, ClassDeclData, ExportDeclData, VariableDeclData, TypeAliasDeclData, IdentifierData, MemberExprData, ArrayAccessData, HiddenDerefData, BlockStmtData, ExprStmtData, WhileStmtData, DoWhileStmtData, IfStmtData, BinaryExprData, ForStmtData, ForOfStmtData, TryCatchStmtData, SwitchStmtData, SwitchCaseData, CallExprData, Type, TypeKind, TypeFlag, AttachedOp, Symbol, SymbolKind, SymbolState, CallingConvention } from "../../ast/node";
+import { InstantiationState } from "../../checker/instantiationState";
 import { forEachChild } from "../../ast/visitor";
 import { TransformContext, NameSet, nameSetContains, nameSetAdd, createNameSet, createTransformContext } from "../context";
 import { resetTakenOverDecls, attachedOpSym, isRuntimeProcSym, isRuntimeProcCall, makeIdentResolved, makeTypedIdentResolved, makeBlock, makeExprStmt, makeCall, makeMember, makeAssign, makeFnDecl, makeVarDecl, makeReturn, makeIf, makeBinary, makeUnary, makeNull, makeString, makeBool, makeNumber, makeObjectLiteral, makeHiddenAddr, makeHiddenDeref, makeHiddenSubConv, makeWhile, makeArrayAccess, runtimeRef } from "../util";
@@ -35,7 +36,7 @@ import { instanceHomeOf, lookupInstanceHook } from "../../checker/instantiate";
 import { walkNode } from "../walker";
 import { canFormAcycle, isAcyclicRefElement, traceReachesCycle, cellTraceHasEdge, custodyReaches, custodyAddsEdge, formsOnlyOwnedCycles, canFormAcycleCountingOwned } from "../cycles";
 import { makeSymbol, setFlag, hasFlag, SymbolFlag } from "../../checker/symbol";
-import { CheckerContext, newSym, addError } from "../../checker/context";
+import { CheckerContext, newSym, addError, instantiationOf } from "../../checker/context";
 import { checkProgram } from "../../checker/checkPass";
 import { parseInput, checkedCtx } from "../testUtil";
 import { lowerOperators } from "./operatorLower";
@@ -82,6 +83,7 @@ export function resetLiftedOps(): void {
 
 class LiftCtx {
 	checkerCtx: CheckerContext;  // borrowed — do NOT store full TransformContext (causes double-free)
+	instantiation: InstantiationState;
 	tempCounter: number;
 	generated: NameSet;    // fully generated types (dedup)
 	trivial: NameSet;
@@ -792,7 +794,7 @@ function endHookLift(lctx: LiftCtx, outer: HookLiftScope, hook: string, sym: Sym
 // Reference parity: Named-type hooks take pointer params (ccgIntroducedPtr).
 // Wrap field accesses in HiddenAddr so codegen emits &(self.field).
 function namedObjOp(hook: string, t: Type, xf: Node, yf: Node, lctx: LiftCtx, buf: NodeBuf, loc: SourceLocation): void {
-	if (hook == "sink" && !sinkRunsUserOnMove(t)) {
+	if (hook == "sink" && !sinkRunsUserOnMove(lctx.instantiation, t)) {
 		const old = storeKeepingOld(xf, yf, lctx, buf, loc);
 		buf.items.push(makeExprStmt(makeCall(makeTypedIdentResolved(requireOpByKey(t, AttachedOp.AttachedDestructor), null, loc), [makeHiddenAddr(old, loc)], loc), loc));
 		return;
@@ -905,7 +907,7 @@ function valueCellOp(hook: string, xf: Node, yf: Node, empties: boolean, lctx: L
 // source's own destroy (the one that frees a move temp), as a hooked struct field is; releasing it here would leave that destroy
 // indexing a nil array.
 function sourceKeepsItsCell(hook: string, held: Type, lctx: LiftCtx): boolean {
-	return lctx.raiserBackend && hook == "sink" && sinkRunsUserOnMove(held);
+	return lctx.raiserBackend && hook == "sink" && sinkRunsUserOnMove(lctx.instantiation, held);
 }
 
 function releaseArrayCell(hook: string, xf: Node, yf: Node, lctx: LiftCtx, buf: NodeBuf, loc: SourceLocation): void {
@@ -1329,12 +1331,12 @@ function ensureClassHooks(body: Type, lctx: LiftCtx, loc: SourceLocation): void 
 // ===== User-Defined Hook Dispatch (Reference considerUserDefinedOp) =====
 
 function getUserDefinedHookSym(type: Type, op: AttachedOp, lctx: LiftCtx): Symbol | null {
-	if (lctx.checkerCtx == null) return lookupInstanceHook(type, op);
-	return userHookOf(type, op);
+	if (lctx.checkerCtx == null) return lookupInstanceHook(lctx.instantiation, type, op);
+	return userHookOf(lctx.instantiation, type, op);
 }
 
-export function userHookOf(type: Type, op: AttachedOp): Symbol | null {
-	const instHook = lookupInstanceHook(type, op);
+export function userHookOf(st: InstantiationState, type: Type, op: AttachedOp): Symbol | null {
+	const instHook = lookupInstanceHook(st, type, op);
 	if (instHook != null) return instHook;
 	const declared = unwrapRef(type);
 	const declSym = declared.sym;
@@ -1359,15 +1361,15 @@ function hasAnyUserHook(t: Type, lctx: LiftCtx): boolean {
 		|| hasUserDefinedHook(t, "trace", lctx);
 }
 
-export function sinkRunsUserOnMove(t: Type | null): boolean {
+export function sinkRunsUserOnMove(st: InstantiationState, t: Type | null): boolean {
 	if (t == null) return false;
-	if (t.kind == TypeKind.Alias) return sinkRunsUserOnMove(t.typeReturn);
-	if (userHookOf(t, AttachedOp.AttachedSink) != null) return true;
-	if (userHookOf(t, AttachedOp.AttachedDestructor) != null) return false;
-	if (t.kind == TypeKind.SizedArray || distinctBody(t) != null) return sinkRunsUserOnMove(distinctBody(t) != null ? distinctBody(t) : t.typeReturn);
+	if (t.kind == TypeKind.Alias) return sinkRunsUserOnMove(st, t.typeReturn);
+	if (userHookOf(st, t, AttachedOp.AttachedSink) != null) return true;
+	if (userHookOf(st, t, AttachedOp.AttachedDestructor) != null) return false;
+	if (t.kind == TypeKind.SizedArray || distinctBody(t) != null) return sinkRunsUserOnMove(st, distinctBody(t) != null ? distinctBody(t) : t.typeReturn);
 	const body = t.kind == TypeKind.GenericInstance ? unwrapGenericInstance(t).body : t;
 	if (body == null || (body.kind != TypeKind.Struct && body.kind != TypeKind.Tuple && body.kind != TypeKind.Union)) return false;
-	return body.typeChildren.some((held: Type): boolean => sinkRunsUserOnMove(held));
+	return body.typeChildren.some((held: Type): boolean => sinkRunsUserOnMove(st, held));
 }
 
 // The outermost layer of `t` (through aliases, distincts and generic distinct instances) that
@@ -1638,15 +1640,15 @@ const USER_COPY_DESTROY: readonly AttachedOp[] = [AttachedOp.AttachedDestructor,
 
 // A nullable struct, or a nullable union with a struct arm, whose struct has an onCopy or an onDestroy, or a nullable union of classes with its own onDestroy: a null value
 // holds no value, so its hooks run only when the value is present.
-function maybePayloadHasUserHook(maybe: Type): boolean {
+function maybePayloadHasUserHook(st: InstantiationState, maybe: Type): boolean {
 	if (!isMaybeType(maybe)) return false;
 	const payload = unwrapMaybeType(maybe);
 	const arms = payload.kind == TypeKind.Union ? payload.typeChildren : [payload];
 	for (const arm of arms) {
 		if (arm.kind != TypeKind.Struct) continue;
-		for (const op of USER_COPY_DESTROY) if (userHookOf(arm, op) != null) return true;
+		for (const op of USER_COPY_DESTROY) if (userHookOf(st, arm, op) != null) return true;
 	}
-	return payload.kind == TypeKind.Union && payload.typeChildren.every((arm: Type): boolean => arm.kind == TypeKind.Ref) && userHookOf(payload, AttachedOp.AttachedDestructor) != null;
+	return payload.kind == TypeKind.Union && payload.typeChildren.every((arm: Type): boolean => arm.kind == TypeKind.Ref) && userHookOf(st, payload, AttachedOp.AttachedDestructor) != null;
 }
 
 function maybeNullSkippingCopy(maybe: Type, x1: Node, x2: Node, lctx: LiftCtx, buf: NodeBuf, loc: SourceLocation): void {
@@ -1673,7 +1675,7 @@ function maybeNullSkippingSink(maybe: Type, x1: Node, x2: Node, lctx: LiftCtx, b
 	from.nodeType = payload;
 	const absent = newBuf();
 	let bothHeld = maybePresent(clonePath(x1, loc), loc);
-	if (sinkRunsUserOnMove(payload)) {
+	if (sinkRunsUserOnMove(lctx.instantiation, payload)) {
 		const dropped = newBuf();
 		fillBody("destroy", clonePath(x1, loc), clonePath(x1, loc), "value", payload, lctx, dropped, createNameSet(), loc);
 		if (dropped.items.length > 0) absent.items.push(makeIf(maybePresent(clonePath(x1, loc), loc), makeBlock(dropped.items, loc), null as unknown as Node, loc));
@@ -1684,13 +1686,13 @@ function maybeNullSkippingSink(maybe: Type, x1: Node, x2: Node, lctx: LiftCtx, b
 	fillBody("sink", clonePath(x1, loc), clonePath(x2, loc), "present", booleanType(), lctx, buf, createNameSet(), loc);
 }
 
-export function maybePayloadRunsCopyHook(maybe: Type): boolean {
+export function maybePayloadRunsCopyHook(st: InstantiationState, maybe: Type): boolean {
 	if (!isMaybeType(maybe)) return false;
 	const payload = unwrapMaybeType(maybe);
-	if (payload.kind == TypeKind.Struct) return userHookOf(payload, AttachedOp.AttachedAsgn) != null;
+	if (payload.kind == TypeKind.Struct) return userHookOf(st, payload, AttachedOp.AttachedAsgn) != null;
 	if (payload.kind != TypeKind.Union || !(raiserStructSlotUnion(payload) || storesUnionTag(payload))) return false;
 	for (const arm of payload.typeChildren) {
-		if (arm.kind == TypeKind.Struct && userHookOf(arm, AttachedOp.AttachedAsgn) != null) return true;
+		if (arm.kind == TypeKind.Struct && userHookOf(st, arm, AttachedOp.AttachedAsgn) != null) return true;
 	}
 	return false;
 }
@@ -2015,10 +2017,10 @@ function buildHook(hook: string, typeName: string, cName: string, objType: Type,
 			} else {
 				fillBody(hook, x1, x2, "", body, lctx, buf, createNameSet(), loc);
 			}
-		} else if (hook == "copy" && isMaybeType(objType) && (lctx.raiserBackend ? maybePayloadRunsCopyHook(objType) : maybePayloadHasUserHook(objType))) {
+		} else if (hook == "copy" && isMaybeType(objType) && (lctx.raiserBackend ? maybePayloadRunsCopyHook(lctx.instantiation, objType) : maybePayloadHasUserHook(lctx.instantiation, objType))) {
 			if (lctx.raiserBackend) maybePayloadCopy(objType, x1, x2, lctx, buf, loc);
 			else maybeNullSkippingCopy(objType, x1, x2, lctx, buf, loc);
-		} else if (hook == "sink" && !lctx.raiserBackend && isMaybeType(objType) && (maybePayloadHasUserHook(objType) || sinkRunsUserOnMove(unwrapMaybeType(objType)))) {
+		} else if (hook == "sink" && !lctx.raiserBackend && isMaybeType(objType) && (maybePayloadHasUserHook(lctx.instantiation, objType) || sinkRunsUserOnMove(lctx.instantiation, unwrapMaybeType(objType)))) {
 			maybeNullSkippingSink(objType, x1, x2, lctx, buf, loc);
 		} else if (walk == "destroy") {
 			const releaseBase = (): void => {
@@ -2050,7 +2052,7 @@ function buildHook(hook: string, typeName: string, cName: string, objType: Type,
 			}
 		}
 	}
-	if (hook == "destroy" && isMaybeType(objType) && maybePayloadHasUserHook(objType)) {
+	if (hook == "destroy" && isMaybeType(objType) && maybePayloadHasUserHook(lctx.instantiation, objType)) {
 		buf.items = [makeIf(maybePresent(hookParamDeref(s1, loc), loc), makeBlock(buf.items, loc), null as unknown as Node, loc)];
 	}
 	if ((hook == "destroy" || isTrace) && heldAsPointer(objType)) {
@@ -2266,7 +2268,7 @@ function ensureHooksOf(typeName: string, objType: Type, refType: Type, orig: Typ
 				|| sym.symbolKind == SymbolKind.Interface) {
 				isClassOrInterface = true;
 				if (refType == null) refType = sym.symbolType;
-				const home = instanceHomeOf(sym);
+				const home = instanceHomeOf(lctx.instantiation, sym);
 				isCrossModuleClass = !emitEverywhere() && home != "" && home != lctx.checkerCtx.modulePath;
 			}
 		}
@@ -3197,6 +3199,7 @@ function processDecl(stmt: Node, lctx: LiftCtx): void {
 function newLiftCtx(ctx: TransformContext, jsBackend: boolean): LiftCtx {
 	return {
 		checkerCtx: ctx.checkerCtx,
+		instantiation: ctx.checkerCtx != null ? instantiationOf(ctx.checkerCtx) : new InstantiationState(),
 		tempCounter: ctx.tempCounter,
 		generated: createNameSet(),
 		trivial: createNameSet(),

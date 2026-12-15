@@ -1,6 +1,7 @@
 // MetaScript Compiler CLI — compile command
 
 import { exit, exec, execFile, execFileCapture, execFileResult, execPath, findOnPath, argv, platform, cwd, env, ProcessError } from "std/process";
+import { InstantiationState } from "../checker/instantiationState";
 import { watch, nextChanges, msIoRunOnce, writeSettled, writerCloseObservable, FsWatch, FsChanges } from "std/fs/watch";
 import { exists, isDir, readDir, readFile, readFileBytes, writeFile, writeFileBytes, appendFile, remove, removeAll, rename } from "std/fs";
 import { wellFormedString } from "std/core/string/bytes";
@@ -2324,7 +2325,7 @@ function unitProgramAt(paths: string[], programs: Node[], path: string): Node | 
 	return null;
 }
 
-function routeInstances(order: Node[], programOf: (path: string) => Node | null, place: boolean, homes: HashMap<Node, string> | null, classesBesideGeneric: boolean = false): HashMap<string, Node[]> {
+function routeInstances(st: InstantiationState, order: Node[], programOf: (path: string) => Node | null, place: boolean, homes: HashMap<Node, string> | null, classesBesideGeneric: boolean = false): HashMap<string, Node[]> {
 	const grouped = new HashMap<string, Node[]>();
 	const homeOrder: string[] = [];
 	for (const instNode of order) {
@@ -2343,12 +2344,12 @@ function routeInstances(order: Node[], programOf: (path: string) => Node | null,
 	for (const home of homeOrder) {
 		const program = programOf(home);
 		if (program == null) throw new Error(`internal: generic instances are placed in ${home}, which is not a module of this build`);
-		const placed = distinctInstances(grouped.get(home)!);
+		const placed = distinctInstances(st, grouped.get(home)!);
 		for (const instNode of placed) {
 			const sym = instNode.resolvedSym!;
 			if (instNode.nodeType == null && sym.symbolType != null) instNode.nodeType = sym.symbolType;
 			if (instNode.kind == NodeKind.FunctionDecl) sym.modulePath = home;
-			if (instNode.kind == NodeKind.ClassDecl) setInstanceHome(sym, home);
+			if (instNode.kind == NodeKind.ClassDecl) setInstanceHome(st, sym, home);
 			if (place) placeInstance((program.data as ProgramData).programStmts, instNode, classesBesideGeneric);
 		}
 		byHome.set(home, placed);
@@ -2356,7 +2357,7 @@ function routeInstances(order: Node[], programOf: (path: string) => Node | null,
 	return byHome;
 }
 
-function placePendingInstances(programOf: (path: string) => Node | null, moduleCtxs: CheckerContext[], classesBesideGeneric: boolean = false, ownHome: boolean = false): void {
+function placePendingInstances(st: InstantiationState, programOf: (path: string) => Node | null, moduleCtxs: CheckerContext[], classesBesideGeneric: boolean = false, ownHome: boolean = false): void {
 	retainCheckedInstances(moduleCtxs);
 	let homes: HashMap<Node, string> | null = null;
 	if (ownHome) {
@@ -2368,12 +2369,12 @@ function placePendingInstances(programOf: (path: string) => Node | null, moduleC
 			for (const instNode of moduleCtx.generatedInstances) homes.set(instNode, moduleCtx.modulePath);
 		}
 	}
-	const _placed = routeInstances(drainPendingInstances(moduleCtxs), programOf, true, homes, classesBesideGeneric);
+	const _placed = routeInstances(st, drainPendingInstances(moduleCtxs), programOf, true, homes, classesBesideGeneric);
 }
 
 function graphCheckedModule(graph: ModuleGraph, modPath: string, mod: Module, opts: CliOptions): { program: Node, ctx: CheckerContext } {
-	const program = lookupModuleProgram(modPath);
-	const ctx = lookupModuleCtx(modPath);
+	const program = lookupModuleProgram(graph.dispatchRegistry.instantiation, modPath);
+	const ctx = lookupModuleCtx(graph.dispatchRegistry.instantiation, modPath);
 	if (program == null || ctx == null) throw new Error(`internal: module ${modPath} was not checked by the graph phase`);
 	setOuterProgramForComptime(program);
 	setOuterCheckContext(graphRegistry, graph, mod, graphPreludeCtx);
@@ -2611,6 +2612,7 @@ function wrapperArgs(u: MemberUse): Node[] {
 }
 
 function moveInitializersToWasm(
+	st: InstantiationState,
 	placed: PlacedModules,
 	importerPaths: string[],
 	handles: Symbol[],
@@ -2625,15 +2627,15 @@ function moveInitializersToWasm(
 	const programs: Node[] = [];
 	const paths: string[] = [];
 	for (const path of importerPaths) {
-		const program = lookupModuleProgram(path);
-		const ctx = lookupModuleCtx(path);
+		const program = lookupModuleProgram(st, path);
+		const ctx = lookupModuleCtx(st, path);
 		if (program == null || ctx == null || !isOutsideResolvedStd(ctx, path)) continue;
 		programs.push(program);
 		paths.push(path);
 	}
 	const roots: Node[] = [];
 	for (const path of placed.paths) {
-		const program = lookupModuleProgram(path);
+		const program = lookupModuleProgram(st, path);
 		if (program == null) continue;
 		for (const stmt of (program.data as ProgramData).programStmts) {
 			const fn = wasmFunctionOf(stmt);
@@ -2678,7 +2680,7 @@ function moveInitializersToWasm(
 			copies.push(copy(t.name, 0, t.returns));
 			for (const g of t.getters) copies.push(copy(getterName(u, g), g, true));
 		}
-		const made = initFunctions(paths[i], entryPath, copies, jsObjectOf);
+		const made = initFunctions(st, paths[i], entryPath, copies, jsObjectOf);
 		for (const e of made.errors) errors.push(e);
 		if (!movable || made.errors.length > 0) continue;
 		for (const f of made.functions) {
@@ -2745,8 +2747,8 @@ function placeWasmModules(
 	const jsOnly = new HashMap<Node, JsOnlyDecl>();
 	const importers: PlacedImporter[] = [];
 	for (const path of importerPaths) {
-		const program = lookupModuleProgram(path);
-		const ctx = lookupModuleCtx(path);
+		const program = lookupModuleProgram(graph.dispatchRegistry.instantiation, path);
+		const ctx = lookupModuleCtx(graph.dispatchRegistry.instantiation, path);
 		if (program == null || ctx == null || !isOutsideResolvedStd(ctx, path)) continue;
 		importers.push({ path, program: program!, ctx: ctx! });
 		noteJsOnlyDecls(program!, path, jsOnly);
@@ -2775,6 +2777,7 @@ function placeWasmModules(
 	const stdError = importers.length > 0 ? stdSymbol(importers[0].ctx, "Error") : null;
 	for (let i = 0; i < placed.paths.length; i += 1) {
 		const manifest = manifestFor(
+			graph.dispatchRegistry.instantiation,
 			placed.paths[i],
 			entryPath,
 			exportsOf(placed.paths[i]),
@@ -2798,11 +2801,11 @@ function placeWasmModules(
 		for (const path of placed.paths) {
 			const exported = exportsOf(path).find((e) => e.sym == cls);
 			if (exported == null) continue;
-			const members = memberFunctions(path, entryPath, exportsOf(path), exported!.name, used, jsObjects.classOf);
+			const members = memberFunctions(graph.dispatchRegistry.instantiation, path, entryPath, exportsOf(path), exported!.name, used, jsObjects.classOf);
 			for (const e of members.errors) errors.push(e);
 			for (const f of members.functions) functions.push(f);
 			const spare = publicMemberUses(cls, graph.dispatchRegistry, path, used);
-			for (const f of memberFunctions(path, entryPath, exportsOf(path), exported!.name, spare, jsObjects.classOf).functions) {
+			for (const f of memberFunctions(graph.dispatchRegistry.instantiation, path, entryPath, exportsOf(path), exported!.name, spare, jsObjects.classOf).functions) {
 				if (!f.params.some((p) => p.kind == BoundaryKind.Callback)) functions.push(f);
 			}
 			for (const u of used) {
@@ -2816,12 +2819,12 @@ function placeWasmModules(
 		}
 	}
 	const reachedJsOnly: JsOnlyDecl[] = [];
-	const thunks = moveInitializersToWasm(placed, importerPaths, handles, entryPath, errors, functions, wrapperCalledIn, reachedJsOnly, jsOnly, jsObjects.classOf);
-	const jsCalls = planJsCalls(reachedJsOnly, entryPath, wasmNamesOf, jsObjects.classOf, exportsOf, heldUses, jsObjects);
+	const thunks = moveInitializersToWasm(graph.dispatchRegistry.instantiation, placed, importerPaths, handles, entryPath, errors, functions, wrapperCalledIn, reachedJsOnly, jsOnly, jsObjects.classOf);
+	const jsCalls = planJsCalls(graph.dispatchRegistry.instantiation, reachedJsOnly, entryPath, wasmNamesOf, jsObjects.classOf, exportsOf, heldUses, jsObjects);
 	for (const e of jsCalls.errors) errors.push(e);
 	const loaded = importClosure(graph, placed.paths);
 	const jsNamed = jsOnlyDeclsNamedBy(importers.map((m): JsSideModule => ({ path: m.path, program: m.program })));
-	planNamedJsCalls(jsCalls, jsOnly.values().filter((d) => loaded.has(d.modulePath)), entryPath, wasmNamesOf, exportsOf, jsObjects, (decl: Node): boolean => jsNamed.has(decl));
+	planNamedJsCalls(graph.dispatchRegistry.instantiation, jsCalls, jsOnly.values().filter((d) => loaded.has(d.modulePath)), entryPath, wasmNamesOf, exportsOf, jsObjects, (decl: Node): boolean => jsNamed.has(decl));
 	const heldClasses = jsObjects.found.map((o) => o.sym);
 	for (const r of reachedIn) {
 		for (const e of placedObjectUses(heldClasses, r.path, r.inWasm)) errors.push(e);
@@ -2847,7 +2850,7 @@ function placeWasmModules(
 	};
 	const reachesJs = (f: BoundaryFunction): boolean => {
 		if (f.member != null || f.initializes == true) return true;
-		const ctx = lookupModuleCtx(f.modulePath);
+		const ctx = lookupModuleCtx(graph.dispatchRegistry.instantiation, f.modulePath);
 		return ctx == null || runsJs(ctx!, symOf(f)) != null;
 	};
 	installJsOnly(graph.dispatchRegistry, (decl: Node): boolean => jsOnly.has(decl));
@@ -2990,7 +2993,7 @@ export function cmdBuildJS(entryPath: string, outputDir: string, opts: CliOption
 		if (opts.sourcemap) reserveJsTreeOutput(opts, taken, `${entryName}.map`);
 		for (const file of declarations) reserveJsTreeOutput(opts, taken, file.outRel);
 	}
-	placePendingInstances((path: string): Node | null => unitProgramAt(unitPaths, unitPrograms, path), unitCtxs, true);
+	placePendingInstances(graph.dispatchRegistry.instantiation, (path: string): Node | null => unitProgramAt(unitPaths, unitPrograms, path), unitCtxs, true);
 	const dynamicPlan = planDynamicModules(graph, entryPath, unitPaths, config.stdPath);
 
 	let wasmBindings: JsBindings = { prelude: "", modules: [] };
@@ -3915,7 +3918,7 @@ function hcrCoreModules(
 	const programs: Node[] = [];
 	for (const path of graph.loadOrder) {
 		if (!isUnder(path, stdPath)) continue;
-		const program = lookupModuleProgram(path);
+		const program = lookupModuleProgram(graph.dispatchRegistry.instantiation, path);
 		if (program == null) {
 			throw new Error(`internal: HCR standard module '${path}' was not checked`);
 		}
@@ -3923,7 +3926,7 @@ function hcrCoreModules(
 		programs.push(program);
 	}
 	for (const path of coreUsers) {
-		const program = lookupModuleProgram(path);
+		const program = lookupModuleProgram(graph.dispatchRegistry.instantiation, path);
 		if (program == null) {
 			throw new Error(`internal: HCR core module '${path}' was not checked`);
 		}
@@ -3984,7 +3987,7 @@ function hcrCoreModules(
 		}
 		for (const source of baseSources) keptCSource(opts, kept, source);
 		for (const path of coreUsers) {
-			const ctx = lookupModuleCtx(path);
+			const ctx = lookupModuleCtx(graph.dispatchRegistry.instantiation, path);
 			if (ctx == null) continue;
 			for (const source of hcrCoreCSources(opts, ctx.compileDirectives, dirname(path))) keptCSource(opts, kept, source);
 		}
@@ -3994,7 +3997,7 @@ function hcrCoreModules(
 				if (owner != null && !next.includes(owner) && !raiserOnlyStd(owner, stdPath)) next.push(owner);
 				keptCUse(opts, kept, name, false);
 			}
-			const ctx = lookupModuleCtx(next[i]);
+			const ctx = lookupModuleCtx(graph.dispatchRegistry.instantiation, next[i]);
 			if (ctx != null) {
 				for (const source of hcrCoreCSources(opts, ctx.compileDirectives, dirname(next[i]))) keptCSource(opts, kept, source);
 			}
@@ -5378,7 +5381,7 @@ resetLiftedOps();
 		}
 	}
 	retainCheckedInstances(checkedModCtxs(checkedMods));
-	const instancesByOwner = routeInstances(routeOrder, (path: string): Node | null => programByPath.has(path) ? programByPath.get(path) : null, !session.keep, homes);
+	const instancesByOwner = routeInstances(graph.dispatchRegistry.instantiation, routeOrder, (path: string): Node | null => programByPath.has(path) ? programByPath.get(path) : null, !session.keep, homes);
 	flowStop("a1.route", fA1);
 
 	// Phase A2 — validate → transform every module, then analyze → lower every module, so a callee is lowered before any caller is analyzed (instances now placed).
@@ -5606,7 +5609,7 @@ resetLiftedOps();
 			stageTApply(loadedUnit.open!);
 			const top = loadedUnit.open!.deferred ? deferredTopSymbols(loadedUnit.open!) : null;
 			if (top == null && pub.tree == null) pub.tree = loadedUnit.open!.root!;
-			if (top == null) registerModuleProgram(tailPath, pub.tree);
+			if (top == null) registerModuleProgram(graph.dispatchRegistry.instantiation, tailPath, pub.tree);
 			enterModuleOps(tailPath, st.job.opView);
 			replayOps(pub.pub.ops.slice(pub.pub.headOps, pub.pub.ops.length));
 			replaySeededNames(tailPath, pub.pub.seededNames);
@@ -5898,7 +5901,7 @@ resetLiftedOps();
 		if (materializeStageT(loaded.open!)) loaded.open!.decodedFor = why;
 		loaded.pub!.tree = loaded.open!.root;
 		st.tree = loaded.open!.root;
-		registerModuleProgram(st.job.modPath, st.tree);
+		registerModuleProgram(graph.dispatchRegistry.instantiation, st.job.modPath, st.tree);
 		noteUnitDeclNodes(liftTables, st.job.modPath, st.tree);
 		if (pastBarrier && unitBuild) noteUnitDeclNodes(writeTables, st.job.modPath, st.tree);
 	};
@@ -7521,7 +7524,7 @@ resetLiftedOps();
 	}
 
 	// Single drain after A1 — each pending generic instance goes to the program of the module that minted it.
-	placePendingInstances((path: string): Node | null => programByPath.has(path) ? programByPath.get(path) : null, checkedModCtxs(checkedMods), false, true);
+	placePendingInstances(graph.dispatchRegistry.instantiation, (path: string): Node | null => programByPath.has(path) ? programByPath.get(path) : null, checkedModCtxs(checkedMods), false, true);
 
 	// Phase A2 — validate → transform every module, then analyze → lower every module, so a callee is lowered before any caller is analyzed (instances now placed).
 	const writeTables = createWriteSummaries(createRoutineDecls(), opts.isHcr ? [filePath] : [], graph.dispatchRegistry);
@@ -8240,7 +8243,7 @@ function emitJSModuleTree(filePath: string, opts: CliOptions, isTestBuild: boole
 	// module without an HMR boundary changes, so an instance only other modules
 	// asked for is written to a file of its own instead of the declaring one.
 	const instanceFiles = jsInstanceFiles(unitPaths, unitCtxs);
-	placePendingInstances((path: string): Node | null => unitProgramAt(unitPaths, unitPrograms, path), unitCtxs, true);
+	placePendingInstances(graph.dispatchRegistry.instantiation, (path: string): Node | null => unitProgramAt(unitPaths, unitPrograms, path), unitCtxs, true);
 	const instanceOutRelTaken = new HashSet<string>();
 	for (const inst of instanceFiles) {
 		const file = `${inst.owner}#${inst.name}`;
@@ -9028,9 +9031,9 @@ function lowerRaiserUnits(filePath: string, opts: CliOptions, session: BuildSess
 			}
 		}
 		retainCheckedInstances(unitCtxs);
-		byOwner = routeInstances(routeOrder, (path: string): Node | null => unitProgramAt(unitPaths, checkedPrograms, path), false, homes);
+		byOwner = routeInstances(graph.dispatchRegistry.instantiation, routeOrder, (path: string): Node | null => unitProgramAt(unitPaths, checkedPrograms, path), false, homes);
 	} else {
-		placePendingInstances((path: string): Node | null => unitProgramAt(unitPaths, checkedPrograms, path), unitCtxs, false, true);
+		placePendingInstances(graph.dispatchRegistry.instantiation, (path: string): Node | null => unitProgramAt(unitPaths, checkedPrograms, path), unitCtxs, false, true);
 	}
 	flowStop("r.route", fRoute);
 	let reuse: RaiserReuse | null = null;

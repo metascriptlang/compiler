@@ -9,10 +9,9 @@ import { createContext, isExportedBy } from "../../checker/context";
 import { defineTypeParams } from "../../checker/resolvePass";
 import { makeSymbol, lookupSymbol } from "../../checker/symbol";
 import { unknownType, createGenericParam, stringType, peelToRepr } from "../../checker/types";
-import { checkProjectDiagnostics, MapEntry } from "../helpers";
+import { checkProject, MapEntry } from "../helpers";
 import {
 	lookupModuleCtx, declaringModuleCtx, registerModuleCtx,
-	createModuleCtxRegistry, swapModuleCtxRegistry,
 } from "../../checker/instantiate";
 import { installBodyReadSink } from "../../checker/bodyReads";
 import { canonicalModulePath } from "../../module/loader";
@@ -26,12 +25,11 @@ test "genericDefaultMacro: defining scope records exact foreign body-read identi
 	const original = makeSymbol("Original", SymbolKind.TypeAlias, unknownType(), false);
 	original.modulePath = home.modulePath;
 	const seen: string[] = [];
-	const outerRegistry = swapModuleCtxRegistry(createModuleCtxRegistry());
 	const outerSink = installBodyReadSink((path: string): void => {
 		seen.push(path);
 	});
 	try {
-		registerModuleCtx(home.modulePath, home);
+		registerModuleCtx(caller.instantiation, home.modulePath, home);
 		assert declaringModuleCtx(caller, original) == home;
 		assert seen.length == 1 && seen[0] == home.modulePath;
 		assert declaringModuleCtx(home, original) == home;
@@ -44,7 +42,6 @@ test "genericDefaultMacro: defining scope records exact foreign body-read identi
 		assert seen.length == 2 && seen[1] == original.modulePath;
 	} finally {
 		installBodyReadSink(outerSink);
-		swapModuleCtxRegistry(outerRegistry);
 	}
 }
 
@@ -131,12 +128,13 @@ function generatedDefaults(macroSource: string, publicDeclaration: boolean = tru
 				produce();`,
 		},
 	];
-	const problems = checkProjectDiagnostics(entries, "test/main.ms")
+	const { graph, messages } = checkProject(entries, "test/main.ms");
+	const problems = messages
 		.filter((message: string): boolean =>
 			!message.endsWith("is declared but never used") &&
 			!message.endsWith("is imported but never used"));
 	if (problems.length != 0) return problems.join(" | ");
-	const ctx = lookupModuleCtx(canonicalModulePath(null, "test/main.ms"));
+	const ctx = lookupModuleCtx(graph.dispatchRegistry.instantiation, canonicalModulePath(null, "test/main.ms"));
 	if (ctx == null) return "no expansion module";
 	const produced = lookupSymbol(ctx.table, "Produced");
 	if (produced == null) return "no Produced declaration";
@@ -159,7 +157,7 @@ function generatedDefaults(macroSource: string, publicDeclaration: boolean = tru
 	if (peelToRepr(tuple.typeChildren[1])!.kind != TypeKind.String) {
 		return "tuple foreign name captured caller's Foreign";
 	}
-	const home = lookupModuleCtx(canonicalModulePath(null, "test/mac.ms"));
+	const home = lookupModuleCtx(graph.dispatchRegistry.instantiation, canonicalModulePath(null, "test/mac.ms"));
 	if (home == null) return "no source module";
 	const original = lookupSymbol(home.table, "Original");
 	if (original != null) {
@@ -268,12 +266,13 @@ const force = [] as Produced<int32, string, string, [int32, string]>[];
 		const entries: MapEntry[] = [
 			{ entryPath: "test/adoption.ms", entrySource: source },
 		];
-		const problems = checkProjectDiagnostics(entries, "test/adoption.ms")
+		const { graph, messages } = checkProject(entries, "test/adoption.ms");
+		const problems = messages
 			.filter((message: string): boolean =>
 				!message.endsWith("is declared but never used") &&
 				!message.endsWith("is imported but never used"));
 		assert problems.length == 0, keyword + ": " + problems.join(" | ");
-		const ctx = lookupModuleCtx(canonicalModulePath(null, "test/adoption.ms"));
+		const ctx = lookupModuleCtx(graph.dispatchRegistry.instantiation, canonicalModulePath(null, "test/adoption.ms"));
 		assert ctx != null, keyword;
 		const produced = lookupSymbol(ctx.table, "Produced");
 		assert produced != null && produced.typeParams.length == 4, keyword;

@@ -1,4 +1,5 @@
 import { Type, TypeKind, TypeFlag, Symbol, SymbolKind, AttachedOp } from "../../ast/node";
+import { InstantiationState } from "../../checker/instantiationState";
 import {
 	createPrimitive, createStruct, createMaybeType, createTuple,
 	createSizedArray, createDistinct, createGenericInstance, createPtr,
@@ -28,6 +29,8 @@ import {
 } from "../../raiser/module";
 import { raiserInt } from "../../raiser/value";
 import { execModule } from "../../raiser/vm";
+
+const noInstances = new InstantiationState();
 
 function wordType(): Type {
 	return createPrimitive(TypeKind.Int64);
@@ -72,9 +75,9 @@ test "raiserPackedPlaces: fixed value layouts include nested Maybe and wrappers"
 	for (const t of [pair, alias, generic, createDistinct(pair),
 		createMaybeType(pair), createTuple([pair, wordType()]),
 		createSizedArray(pair, 3)]) {
-		assert raiserPackedEligible(t);
+		assert raiserPackedEligible(noInstances, t);
 		const layouts = createVmLayouts();
-		const shape = packedSlotShapeOf(layouts, t);
+		const shape = packedSlotShapeOf(noInstances, layouts, t);
 		assert shape != null && shape.block;
 		assert shape!.words * 8 >= vmLayoutOf(layouts, t).size;
 	}
@@ -88,12 +91,12 @@ test "raiserPackedPlaces: byte rounding and one-word blocks keep block identity"
 		[createPrimitive(TypeKind.Uint16)], true));
 	const nine = declaredStruct(createStruct("NinePacked", ["b"],
 		[createSizedArray(createPrimitive(TypeKind.Uint8), 9)], true));
-	assert packedSlotShapeOf(layouts, small)!.words == 1;
-	assert packedSlotShapeOf(layouts, small)!.block;
-	assert packedSlotShapeOf(layouts, two)!.words == 1;
-	assert packedSlotShapeOf(layouts, nine)!.words == 2;
-	assert packedSlotShapeOf(layouts, pairType())!.words == 2;
-	assert packedSlotShapeOf(layouts,
+	assert packedSlotShapeOf(noInstances, layouts, small)!.words == 1;
+	assert packedSlotShapeOf(noInstances, layouts, small)!.block;
+	assert packedSlotShapeOf(noInstances, layouts, two)!.words == 1;
+	assert packedSlotShapeOf(noInstances, layouts, nine)!.words == 2;
+	assert packedSlotShapeOf(noInstances, layouts, pairType())!.words == 2;
+	assert packedSlotShapeOf(noInstances, layouts,
 		declaredStruct(createStruct("EmptyPacked", [], [], true)))!.words == 1;
 }
 
@@ -107,8 +110,8 @@ test "raiserPackedPlaces: scalar leaves and scalar wrappers never select block A
 		const generic = createGenericInstance(scalar, []);
 		generic.typeReturn = scalar;
 		for (const t of [scalar, alias, createDistinct(scalar), generic]) {
-			assert raiserPackedEligible(t);
-			assert packedSlotShapeOf(layouts, t) == null;
+			assert raiserPackedEligible(noInstances, t);
+			assert packedSlotShapeOf(noInstances, layouts, t) == null;
 		}
 	}
 }
@@ -118,11 +121,11 @@ test "raiserPackedPlaces: native zero-storage fields do not disqualify a value" 
 		["nothing", "tag", "payload"],
 		[voidType(), createPrimitive(TypeKind.BooleanLiteral), wordType()], true));
 	t.typeFlags = t.typeFlags.incl(TypeFlag.DuVariant);
-	assert raiserPackedEligible(t);
+	assert raiserPackedEligible(noInstances, t);
 	const layouts = createVmLayouts();
 	assert vmLayoutOf(layouts, t).size == 8;
 	assert vmLayoutOf(layouts, t).slots.length == 1;
-	assert packedSlotShapeOf(layouts, t)!.words == 1;
+	assert packedSlotShapeOf(noInstances, layouts, t)!.words == 1;
 }
 
 test "raiserPackedPlaces: managed and location-bearing neighbors stay legacy" {
@@ -134,11 +137,11 @@ test "raiserPackedPlaces: managed and location-bearing neighbors stay legacy" {
 		createPrimitive(TypeKind.Function), createPrimitive(TypeKind.Unknown),
 		createPrimitive(TypeKind.Union),
 		createStruct("NotAValue", ["x"], [wordType()], false)]) {
-		assert !raiserPackedEligible(t);
-		assert !raiserPackedEligible(createStruct("NestedLegacy", ["held"], [t], true));
-		assert packedSlotShapeOf(createVmLayouts(), t) == null;
+		assert !raiserPackedEligible(noInstances, t);
+		assert !raiserPackedEligible(noInstances, createStruct("NestedLegacy", ["held"], [t], true));
+		assert packedSlotShapeOf(noInstances, createVmLayouts(), t) == null;
 	}
-	assert isPlainDataType(createPtr(wordType()), declaresUserHook);
+	assert isPlainDataType(createPtr(wordType()), (owner: Type): boolean => declaresUserHook(noInstances, owner));
 }
 
 test "raiserPackedPlaces: each user lifecycle hook excludes nested and wrapped values" {
@@ -146,18 +149,18 @@ test "raiserPackedPlaces: each user lifecycle hook excludes nested and wrapped v
 		AttachedOp.AttachedSink, AttachedOp.AttachedWasMoved,
 		AttachedOp.AttachedDup, AttachedOp.AttachedTrace]) {
 		const t = hooked(pairType(), op);
-		assert declaresUserHook(t);
-		assert !raiserPackedEligible(t);
+		assert declaresUserHook(noInstances, t);
+		assert !raiserPackedEligible(noInstances, t);
 		const maybe = createMaybeType(t);
 		assert maybe.typeReturn == t;
-		assert !raiserPackedEligible(maybe);
-		assert !raiserPackedEligible(createTuple([wordType(), t]));
-		assert !raiserPackedEligible(createStruct("NestedHook", ["held"], [t], true));
+		assert !raiserPackedEligible(noInstances, maybe);
+		assert !raiserPackedEligible(noInstances, createTuple([wordType(), t]));
+		assert !raiserPackedEligible(noInstances, createStruct("NestedHook", ["held"], [t], true));
 		const wrapper = hooked(createDistinct(wordType()), op);
-		assert !raiserPackedEligible(wrapper);
+		assert !raiserPackedEligible(noInstances, wrapper);
 		const generic = createGenericInstance(pairType(), [wordType()]);
 		generic.typeReturn = t;
-		assert !raiserPackedEligible(generic);
+		assert !raiserPackedEligible(noInstances, generic);
 	}
 }
 
@@ -170,8 +173,8 @@ test "raiserPackedPlaces: Maybe fixtures preserve declared hook-owner identity" 
 	assert plainMaybe.typeReturn == plain;
 	assert managedMaybe.typeReturn == managed;
 	assert plainMaybe != managedMaybe;
-	assert raiserPackedEligible(plainMaybe);
-	assert !raiserPackedEligible(managedMaybe);
+	assert raiserPackedEligible(noInstances, plainMaybe);
+	assert !raiserPackedEligible(noInstances, managedMaybe);
 }
 
 test "raiserPackedPlaces: native layout requires declaration identity for named fixtures" {
@@ -188,26 +191,26 @@ test "raiserPackedPlaces: native layout requires declaration identity for named 
 test "raiserPackedPlaces: unresolved cyclic and excessive layouts are refused" {
 	const recursive = createStruct("RecursivePacked", ["self"], [wordType()], true);
 	recursive.typeChildren[0] = recursive;
-	assert !raiserPackedEligible(recursive);
+	assert !raiserPackedEligible(noInstances, recursive);
 	const alias = createPrimitive(TypeKind.Alias);
 	alias.typeReturn = alias;
-	assert !raiserPackedEligible(alias);
-	assert !raiserPackedEligible(null);
-	assert !raiserPackedEligible(createGenericInstance(pairType(), [wordType()]));
-	assert !raiserPackedEligible(createStruct("OpenPacked", ["x"],
+	assert !raiserPackedEligible(noInstances, alias);
+	assert !raiserPackedEligible(noInstances, null);
+	assert !raiserPackedEligible(noInstances, createGenericInstance(pairType(), [wordType()]));
+	assert !raiserPackedEligible(noInstances, createStruct("OpenPacked", ["x"],
 		[createPrimitive(TypeKind.GenericParam)], true));
-	assert !raiserPackedEligible(createSizedArray(wordType(), -1));
-	assert !raiserPackedEligible(createSizedArray(pairType(), 65535));
+	assert !raiserPackedEligible(noInstances, createSizedArray(wordType(), -1));
+	assert !raiserPackedEligible(noInstances, createSizedArray(pairType(), 65535));
 	let deep = wordType();
 	for (let i = 0; i < 14; i += 1) deep = createDistinct(deep);
-	assert !raiserPackedEligible(deep);
+	assert !raiserPackedEligible(noInstances, deep);
 }
 
 test "raiserPackedPlaces: eligibility does not suppress legacy cleanup or allocation" {
 	const t = pairType();
 	const ctx = createTransformContext();
 	ctx.raiserBackend = true;
-	assert raiserPackedEligible(t);
+	assert raiserPackedEligible(noInstances, t);
 	assert classifyType(t, ctx, false).needsCleanup;
 	const s = createCompState();
 	const reg = allocFor(s, t);
@@ -403,27 +406,27 @@ test "raiserPackedPlaces: jump past RetN still requires an implicit return" {
 test "raiserPackedPlaces: a struct of scalars and strings is a counted block shape, never a type-wide packed shape" {
 	const tag = declaredStruct(createStruct("CountedTag", ["name", "n"], [stringType(), wordType()], true));
 	const layouts = createVmLayouts();
-	assert raiserCountedBlockEligible(tag) && !raiserPackedEligible(tag);
-	assert packedSlotShapeOf(layouts, tag) == null;
-	assert countedSlotShapeOf(layouts, tag)!.words == 3;
+	assert raiserCountedBlockEligible(noInstances, tag) && !raiserPackedEligible(noInstances, tag);
+	assert packedSlotShapeOf(noInstances, layouts, tag) == null;
+	assert countedSlotShapeOf(noInstances, layouts, tag)!.words == 3;
 	const two = declaredStruct(createStruct("CountedTwo", ["a", "b", "k"], [stringType(), stringType(), wordType()], true));
-	assert countedSlotShapeOf(layouts, two)!.words == 5;
+	assert countedSlotShapeOf(noInstances, layouts, two)!.words == 5;
 }
 
 test "raiserPackedPlaces: a counted block refuses what is not a flat scalar-and-string struct" {
 	const word = wordType();
-	assert !raiserCountedBlockEligible(pairType());
-	assert !raiserCountedBlockEligible(stringType());
-	assert !raiserCountedBlockEligible(createTuple([stringType(), word]));
-	assert !raiserCountedBlockEligible(createStruct("Held", ["name", "r"], [stringType(), createRef(pairType())], true));
-	assert !raiserCountedBlockEligible(createStruct("Nested", ["name", "p"], [stringType(), pairType()], true));
-	assert !raiserCountedBlockEligible(createStruct("Arr", ["name", "xs"], [stringType(), createArray(word)], true));
-	assert !raiserCountedBlockEligible(createStruct("NotAValue", ["name"], [stringType()], false));
+	assert !raiserCountedBlockEligible(noInstances, pairType());
+	assert !raiserCountedBlockEligible(noInstances, stringType());
+	assert !raiserCountedBlockEligible(noInstances, createTuple([stringType(), word]));
+	assert !raiserCountedBlockEligible(noInstances, createStruct("Held", ["name", "r"], [stringType(), createRef(pairType())], true));
+	assert !raiserCountedBlockEligible(noInstances, createStruct("Nested", ["name", "p"], [stringType(), pairType()], true));
+	assert !raiserCountedBlockEligible(noInstances, createStruct("Arr", ["name", "xs"], [stringType(), createArray(word)], true));
+	assert !raiserCountedBlockEligible(noInstances, createStruct("NotAValue", ["name"], [stringType()], false));
 	for (const op of [AttachedOp.AttachedDestructor, AttachedOp.AttachedAsgn, AttachedOp.AttachedSink, AttachedOp.AttachedWasMoved]) {
 		const t = createStruct("HookedCounted", ["name"], [stringType()], true);
-		assert !raiserCountedBlockEligible(hooked(t, op));
+		assert !raiserCountedBlockEligible(noInstances, hooked(t, op));
 	}
 	const generic = createGenericInstance(createStruct("GenericCounted", ["name"], [stringType()], true), [stringType()]);
 	setAttachedOp(generic, AttachedOp.AttachedDestructor, makeSymbol("genericDrop", SymbolKind.Function, null, false));
-	assert !raiserCountedBlockEligible(generic);
+	assert !raiserCountedBlockEligible(noInstances, generic);
 }

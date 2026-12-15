@@ -285,8 +285,8 @@ test "hook declarations: an instance hook declared before the generic one is the
 		+ "function onDestroy<T>(this x: Box<T>): void { console.log(\"g\"); }\n"
 		+ "const n: Box<int32> = { v: 1 };\nconst s: Box<string> = { v: \"s\" };\n");
 	assert ctx != null && ctx.errors.length == 0;
-	const own = lookupInstanceHook(lookupSymbol(ctx.table, "n")!.symbolType, AttachedOp.AttachedDestructor);
-	const generic = lookupInstanceHook(lookupSymbol(ctx.table, "s")!.symbolType, AttachedOp.AttachedDestructor);
+	const own = lookupInstanceHook(ctx.instantiation, lookupSymbol(ctx.table, "n")!.symbolType, AttachedOp.AttachedDestructor);
+	const generic = lookupInstanceHook(ctx.instantiation, lookupSymbol(ctx.table, "s")!.symbolType, AttachedOp.AttachedDestructor);
 	assert own != null && own.instantiatedFrom == null && own.location.line == 2, "Box<int32> does not take the hook declared for it";
 	assert generic != null && generic.instantiatedFrom != null && generic.instantiatedFrom!.location.line == 3, "Box<string> does not take the generic hook";
 }
@@ -305,10 +305,10 @@ test "hook declarations: a generic hook declared after an instance is seen still
 		+ "function onDestroy<T>(this x: Bag<T>): void { console.log(\"late\"); }\n");
 	assert ctx != null && ctx.errors.length == 0;
 	const early = lookupSymbol(ctx.table, "use")!.symbolType.typeChildren[0];
-	assert lookupInstanceHook(early, AttachedOp.AttachedDestructor) != null, "Box<int32> seen before the hook never takes it";
+	assert lookupInstanceHook(ctx.instantiation, early, AttachedOp.AttachedDestructor) != null, "Box<int32> seen before the hook never takes it";
 	assert managedAsClassified(early), "Box<int32> seen before the hook is not managed";
 	const bag = lookupSymbol(ctx.table, "keep")!.symbolType.typeChildren[0];
-	assert lookupInstanceHook(bag, AttachedOp.AttachedDestructor) != null, "Bag<int32> seen before the hook never takes it";
+	assert lookupInstanceHook(ctx.instantiation, bag, AttachedOp.AttachedDestructor) != null, "Bag<int32> seen before the hook never takes it";
 }
 
 test "hook declarations: a hook declared in a function or block body binds its type for every receiver kind" {

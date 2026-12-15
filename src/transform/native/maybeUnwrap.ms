@@ -25,7 +25,7 @@ import { Node, NodeKind, NodeFlag, Type, MemberExprData, CallExprData, BinaryExp
 import { isMaybeType, peelTransparentInstance, isNullableBigInt } from "../../checker/types";
 import { raiserPackedEligible } from "../../analyzer/classify";
 import { nullAccessHead, unwrapRefusesNull } from "../maybeCarrier";
-import { TransformContext } from "../context";
+import { TransformContext, transformInstantiation } from "../context";
 import { walkNode, walkExpandBlocks, walkWithinStatement } from "../walker";
 import { makeBinary, makeNull, makeCall, makeMember, makeIdentResolved, makeString, runtimeRef } from "../util";
 import { bindOnce, blockifyArrowsReading } from "../coercion/nullishCoalesce";
@@ -88,9 +88,9 @@ function bindHeldCall(node: Node, ctx: TransformContext, temps: Node[]): Node {
 
 function unwrapMaybeNode(node: Node, ctx: TransformContext): Node {
 	if (ctx.raiserBackend) {
-		if (node.nodeType != null && isMaybeType(peelTransparentInstance(node.nodeType)) && raiserPackedEligible(node.nodeType)) return node;
-		if (node.kind == NodeKind.MemberExpr && raiserPackedEligible((node.data as MemberExprData).object.nodeType) && isMaybeType(peelTransparentInstance((node.data as MemberExprData).object.nodeType!))) return node;
-		if (node.kind == NodeKind.TypeAssertion && raiserPackedEligible((node.data as TypeAssertionData).asExpr.nodeType) && isMaybeType(peelTransparentInstance((node.data as TypeAssertionData).asExpr.nodeType!))) return node;
+		if (node.nodeType != null && isMaybeType(peelTransparentInstance(node.nodeType)) && raiserPackedEligible(transformInstantiation(ctx), node.nodeType)) return node;
+		if (node.kind == NodeKind.MemberExpr && raiserPackedEligible(transformInstantiation(ctx), (node.data as MemberExprData).object.nodeType) && isMaybeType(peelTransparentInstance((node.data as MemberExprData).object.nodeType!))) return node;
+		if (node.kind == NodeKind.TypeAssertion && raiserPackedEligible(transformInstantiation(ctx), (node.data as TypeAssertionData).asExpr.nodeType) && isMaybeType(peelTransparentInstance((node.data as TypeAssertionData).asExpr.nodeType!))) return node;
 	}
 	if (node == null) return node;
 	const loc = node.location;

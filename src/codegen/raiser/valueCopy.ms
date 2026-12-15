@@ -1,4 +1,5 @@
 import { Type, TypeKind, TypeFlag, AttachedOp, SymbolKind } from "../../ast/node";
+import { InstantiationState } from "../../checker/instantiationState";
 import { SymbolFlag, hasFlag } from "../../checker/symbol";
 import { userHookOf } from "../../transform/lowering/destructorLifting";
 import { TAG_FIELD, VALUE_FIELD } from "../../transform/lowering/unionTagLower";
@@ -19,10 +20,11 @@ import { sameType, nonNullMemberOfNullable } from "../../checker/compat";
 import { sizeOfType, alignOfType } from "../../checker/types";
 
 export function packedSlotShapeOf(
+	st: InstantiationState,
 	layouts: VmLayouts,
 	valueType: Type | null,
 ): RaiserSlotShape | null {
-	if (!raiserPackedEligible(valueType) || valueType == null) return null;
+	if (!raiserPackedEligible(st, valueType) || valueType == null) return null;
 	let body = valueType;
 	while ((body.kind == TypeKind.Alias || body.kind == TypeKind.Distinct ||
 		body.kind == TypeKind.GenericInstance) && body.typeReturn != null) {
@@ -37,20 +39,22 @@ export function packedSlotShapeOf(
 }
 
 export function countedSlotShapeOf(
+	st: InstantiationState,
 	layouts: VmLayouts,
 	valueType: Type | null,
 ): RaiserSlotShape | null {
-	if (valueType == null || !raiserCountedBlockEligible(valueType)) return null;
+	if (valueType == null || !raiserCountedBlockEligible(st, valueType)) return null;
 	const layout = vmLayoutOf(layouts, valueType);
 	if (layout.kind != MemKind.Block) return null;
 	return { words: Math.max(1, Math.ceil((layout.size as number) / 8)), block: true };
 }
 
 export function frameSlotShapeOf(
+	st: InstantiationState,
 	layouts: VmLayouts,
 	valueType: Type | null,
 ): RaiserSlotShape | null {
-	return packedSlotShapeOf(layouts, valueType) ?? countedSlotShapeOf(layouts, valueType);
+	return packedSlotShapeOf(st, layouts, valueType) ?? countedSlotShapeOf(st, layouts, valueType);
 }
 
 function copyPlan(s: RaiserCompState, valueType: Readonly<Type | null>): int32 {
@@ -327,7 +331,7 @@ export function aggregateAssignPlan(s: RaiserCompState, valueType: Type | null):
 	const t = valueShape(valueType);
 	if (t == null) return -1;
 	if (t.kind == TypeKind.Array || t.kind == TypeKind.SizedArray) return copyPlan(s, t);
-	if (t.kind == TypeKind.Union && isUnionCell(t) && userHookOf(t, AttachedOp.AttachedDestructor) == null) return copyPlan(s, t);
+	if (t.kind == TypeKind.Union && isUnionCell(t) && userHookOf(s.funcMap.instantiation, t, AttachedOp.AttachedDestructor) == null) return copyPlan(s, t);
 	return -1;
 }
 
@@ -417,7 +421,7 @@ function isArityAdapterEnv(t: Type | null): boolean {
 export function structShapeOperand(s: RaiserCompState, t: Type | null, laid: Type | null, fields: string[], kinds: RaiserRegClass[]): int32 {
 	const held = t != null && t.kind == TypeKind.Ref && t.typeReturn != null && t.typeReturn.kind == TypeKind.GenericInstance && !isAwaitable(t.typeReturn) ? t.typeReturn : t;
 	const body = held != null && held.kind == TypeKind.GenericInstance && held.typeReturn != null ? held.typeReturn : held;
-	const destroyOp = held != null && body != null && (body.kind != TypeKind.Union || userHookOf(held, AttachedOp.AttachedDestructor) != null) ? getOpByKey(held, AttachedOp.AttachedDestructor) : null;
+	const destroyOp = held != null && body != null && (body.kind != TypeKind.Union || userHookOf(s.funcMap.instantiation, held, AttachedOp.AttachedDestructor) != null) ? getOpByKey(held, AttachedOp.AttachedDestructor) : null;
 	if (fields.length == 0 && destroyOp == null) return 0;
 	const tagged = fields.length == 0 && body != null && body.kind == TypeKind.Union;
 	const classType = tagged ? createClassType("", -1, [], [TAG_FIELD, VALUE_FIELD], [RaiserRegClass.Word, RaiserRegClass.Dyn]) : createClassType(isClosureValue(t) ? CLOSURE_LAYOUT : isArityAdapterEnv(t) ? ARITY_ADAPTER_LAYOUT : "", -1, [], fields, kinds);
@@ -574,7 +578,7 @@ export function placedUnionArm(s: RaiserCompState, t: Type | null, keys: string[
 	if (shape == null || shape.kind != TypeKind.Union || !raiserStructSlotUnion(shape)) return null;
 	const at = findUnionVariant(shape, keys, valueTypes);
 	const arm = at >= 0 ? shape.typeChildren[at] : null;
-	return arm != null && arm.kind == TypeKind.Struct && (userHookOf(arm, AttachedOp.AttachedDestructor) != null || addressedStructOf(s, arm) != null) ? arm : null;
+	return arm != null && arm.kind == TypeKind.Struct && (userHookOf(s.funcMap.instantiation, arm, AttachedOp.AttachedDestructor) != null || addressedStructOf(s, arm) != null) ? arm : null;
 }
 
 function isStructSlotUnion(t: Readonly<Type>): boolean {
@@ -616,7 +620,7 @@ function scalarAddressedOf(s: RaiserCompState, t: Type | null): Type | null {
 
 export function countedStructOf(s: RaiserCompState, t: Type | null): Type | null {
 	const bare = skipModifier(t);
-	if (bare == null || !raiserCountedBlockEligible(bare)) return null;
+	if (bare == null || !raiserCountedBlockEligible(s.funcMap.instantiation, bare)) return null;
 	let body: Type = bare;
 	while ((body.kind == TypeKind.Alias || body.kind == TypeKind.Distinct || body.kind == TypeKind.GenericInstance) && body.typeReturn != null) body = body.typeReturn;
 	if (body.kind != TypeKind.Struct || body.typeNames.length != body.typeChildren.length || (body.sym != null && hasFlag(body.sym, SymbolFlag.ClosureEnv)) || keepsOmittedField(body)) return null;
@@ -640,7 +644,7 @@ function keepsOmittedField(body: Type): boolean {
 
 function scalarTreeOf(s: RaiserCompState, t: Type | null): Type | null {
 	const bare = skipModifier(t);
-	if (bare == null || !raiserPackedEligible(bare)) return null;
+	if (bare == null || !raiserPackedEligible(s.funcMap.instantiation, bare)) return null;
 	let body: Type = bare;
 	while ((body.kind == TypeKind.Alias || body.kind == TypeKind.Distinct || body.kind == TypeKind.GenericInstance) && body.typeReturn != null) body = body.typeReturn;
 	if (body.kind != TypeKind.Struct || !isStructType(body) || isMaybeType(body) || body.typeNames.length == 0 || body.typeNames.length != body.typeChildren.length) return null;

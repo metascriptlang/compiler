@@ -27,6 +27,7 @@ import {
 	ExportDeclData, ProgramData,
 	TypeAssertionData, HiddenStdConvData, AttachedOp,
 } from "../ast/node";
+import { InstantiationState } from "../checker/instantiationState";
 import { forEachChild } from "../ast/visitor";
 import { isAssignOp } from "../ast/operators";
 import { getAttachedOp, unwrapRef, unwrapRefNullUnion } from "../checker/types";
@@ -37,7 +38,7 @@ import { parseSource } from "../parser/statements/validation";
 import { checkProgram } from "../checker/checkPass";
 import { CK_ROOT_OF, Partitions, createPartitions, variableId, registerVariable as registerPartitionVariable, ufRoot, ufConnect, potentialMutation, dangerousMutation, containsPointer, holdsRefOrPtr } from "../checker/varPartitions";
 import { calledRoutineType, judgedImmutableModuleConst, isViewCall, receiverOf, routineBody, viewCallSources } from "../checker/effects";
-import { ANY_HEAP_SLOT, APPEND_SLOT, UNOWNED_TARGET_SLOT, addressSlots, callerDefsOf, callsPlainRoutine, canAlias, canOwn, collectsHeld, createRoutineDecls, createWriteSummaries, holdsUnownedRead, LocalDefs, mayWrite, noteHeldAcrossCallbacks, reachesModuleState, readsArrayData, readsUnownedEdge, releasesAnything, retainsArg, runsCallbacks, runsHooks, stepSlot, storesUnownedEdge, valueFieldSlots, viewReturnSlots, WriteEffects } from "./writeEffects";
+import { ANY_HEAP_SLOT, APPEND_SLOT, UNOWNED_TARGET_SLOT, addressSlots, callerDefsOf, callsPlainRoutine, canAlias, canOwn, collectsHeld, createRoutineDecls, createWriteSummaries, holdsUnownedRead, LocalDefs, mayWrite, noteHeldAcrossCallbacks, reachesModuleState, readsArrayData, readsUnownedEdge, releasesAnything, retainsArg, runsCallbacks, runsHooks, stepSlot, storesUnownedEdge, valueFieldSlots, viewReturnSlots, WriteEffects, writesInstantiation } from "./writeEffects";
 import { makeCtx } from "../transform/testUtil";
 import { RcInfo, classifyType } from "./classify";
 import { isAwaitable, isReadonlyView, withoutReadonlyView, ownedEdgeOf, isSinkTypeForParam, isCursorSlot, isOwningRef } from "../checker/types";
@@ -605,9 +606,9 @@ function destMightOwn(w: WriteEffects, p: Partitions, destIdx: int32, src: Node)
 // Walk AST to register variables and compute alive ranges.
 // Must traverse in the same order as pass 2 for consistent abstractTime.
 
-function destroyHookOf(t: Type | null): Symbol | null {
+function destroyHookOf(st: InstantiationState, t: Type | null): Symbol | null {
 	if (t == null) return null;
-	const instance = lookupInstanceHook(t, AttachedOp.AttachedDestructor);
+	const instance = lookupInstanceHook(st, t, AttachedOp.AttachedDestructor);
 	if (instance != null) return instance;
 	const declared = unwrapRef(t);
 	return declared.sym != null ? getAttachedOp(unwrapRef(declared.sym.symbolType), AttachedOp.AttachedDestructor) : null;
@@ -619,8 +620,8 @@ function isClassRef(t: Type | null): boolean {
 }
 
 function convMightOwn(w: WriteEffects, p: Partitions, destIdx: int32, conv: Node, operand: Node): void {
-	const made = destroyHookOf(conv.nodeType);
-	if (made != null && !isClassRef(conv.nodeType) && made != destroyHookOf(operand != null ? operand.nodeType : null)) {
+	const made = destroyHookOf(writesInstantiation(w), conv.nodeType);
+	if (made != null && !isClassRef(conv.nodeType) && made != destroyHookOf(writesInstantiation(w), operand != null ? operand.nodeType : null)) {
 		p.vars[destIdx].flags = p.vars[destIdx].flags | VF_OWNS_DATA;
 		return;
 	}

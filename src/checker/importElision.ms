@@ -1,4 +1,5 @@
 import { stmtsOf } from "./unitsInCheck";
+import { InstantiationState } from "./instantiationState";
 import { ModuleGraph, ImportEntry } from "../module/graph";
 import { Node, NodeKind, NodeFlag, Symbol, SymbolKind, ImportDeclData, ExportDeclData, Type, TypeKind } from "../ast/node";
 import { forEachChild } from "../ast/visitor";
@@ -61,6 +62,7 @@ function elidableBinding(sym: Symbol | null, use: RuntimeUse, reexport: boolean,
 }
 
 interface HookReach {
+	st: InstantiationState;
 	known: HashMap<Type, boolean>;
 }
 
@@ -82,15 +84,15 @@ function searchHook(t: Type | null, reach: HookReach, marker: HashSet<Type>, vis
 	marker.add(t);
 	visited.push(t);
 	_hookSearchVisits += 1;
-	let found = ownsUserHook(t) || searchHook(t.typeReturn, reach, marker, visited) || searchHook(t.typeExtra, reach, marker, visited);
+	let found = ownsUserHook(reach.st, t) || searchHook(t.typeReturn, reach, marker, visited) || searchHook(t.typeExtra, reach, marker, visited);
 	for (let i = 0; !found && i < t.typeChildren.length; i += 1) found = searchHook(t.typeChildren[i], reach, marker, visited);
 	if (found) reach.known.set(t, true);
 	return found;
 }
 
-function ownsUserHook(t: Type): boolean {
+function ownsUserHook(st: InstantiationState, t: Type): boolean {
 	for (const op of t.attachedOps) if (op != null) return true;
-	return t.sym != null && declaresInstanceHooks(t.sym);
+	return t.sym != null && declaresInstanceHooks(st, t.sym);
 }
 
 function runsImplicitCode(program: Node): boolean {
@@ -129,7 +131,7 @@ function typeOnlyEntry(entry: ImportEntry, reexport: boolean, ctx: CheckerContex
 	if (entry.dynamic || entry.names.length == 0) return false;
 	if (entry.aliases.length == 1 && entry.aliases[0] == "*") return false;
 	if (stdPath != "" && entry.sourcePath.startsWith(stdPath)) return false;
-	const target = lookupModuleProgram(entry.sourcePath);
+	const target = lookupModuleProgram(reach.st, entry.sourcePath);
 	if (target == null) return false;
 	if (!implicit.has(entry.sourcePath)) implicit.set(entry.sourcePath, runsImplicitCode(target));
 	if (implicit.get(entry.sourcePath)) return false;
@@ -144,13 +146,14 @@ function typeOnlyEntry(entry: ImportEntry, reexport: boolean, ctx: CheckerContex
 
 export function markTypeOnlyImports(graph: ModuleGraph, stdPath: string, kept: HashMap<string, KeptRuntimeUse> | null = null, rechecked: HashSet<string> | null = null): void {
 	const implicit = new HashMap<string, boolean>();
-	const reach: HookReach = { known: new HashMap<Type, boolean>() };
+	const st = graph.dispatchRegistry.instantiation;
+	const reach: HookReach = { st, known: new HashMap<Type, boolean>() };
 	for (const mod of graph.modules) {
 		mod.runtimeDeps = [];
 		for (let i = 0; i < mod.imports.length; i += 1) mod.imports[i].typeOnly = false;
 		if (stdPath != "" && mod.path.startsWith(stdPath)) continue;
-		const program = lookupModuleProgram(mod.path);
-		const ctx = lookupModuleCtx(mod.path);
+		const program = lookupModuleProgram(st, mod.path);
+		const ctx = lookupModuleCtx(st, mod.path);
 		if (program == null || ctx == null) continue;
 		const use = runtimeUseKept(program, mod.path, kept, rechecked);
 		const dynamicTargets: string[] = [];
@@ -180,7 +183,7 @@ test "a hook search visits each type a value holds once, however densely the typ
 	const types: Type[] = [];
 	for (let i = 0; i < n; i += 1) types.push(createStruct(`T${i}`, [], [], false));
 	for (const t of types) for (const u of types) t.typeChildren.push(u);
-	const reach: HookReach = { known: new HashMap<Type, boolean>() };
+	const reach: HookReach = { st: new InstantiationState(), known: new HashMap<Type, boolean>() };
 	_hookSearchVisits = 0;
 	assert !reachesUserHook(types[0], reach);
 	assert _hookSearchVisits <= n, `${_hookSearchVisits} visits of ${n} types`;

@@ -3,6 +3,7 @@
 
 
 import { Node, Symbol, SymbolKind, SymbolFlag, SymbolState, Type, createNode, NodeKind, ProgramData, FunctionDeclData, ClassDeclData, MethodDeclData, ExportDeclData, DecoratedDeclData, CallExprData, makeLoc, BuiltinKind, TypeKind } from "../../ast/node";
+import { InstantiationState } from "../../checker/instantiationState";
 import { forEachChild } from "../../ast/visitor";
 import { parseSource } from "../../parser/statements/validation";
 import { definesForBackend } from "../../parser/context";
@@ -268,6 +269,11 @@ function inEngineCompilation(token: CheckerContext): boolean {
 	if (_engine == null) return false;
 	if (token.moduleGraph != null) return _engineGraph != null && token.moduleGraph.dispatchRegistry == _engineGraph.dispatchRegistry;
 	return _engineGraph == null && token == _engineToken;
+}
+
+// A view of the process's Raiser prelude instantiates for the compile the engine serves.
+function engineInstantiation(): InstantiationState {
+	return _engine.funcMap.instantiation;
 }
 
 // The table a compile-time run reads: its compile's own, or one the engine owns when the compile has none.
@@ -572,8 +578,8 @@ function engineBodyCtx(definingModulePath: string, owner: Symbol | null, moduleI
 	if (outer == null || outer.registry == null || outer.graph == null) return null;
 	const mod = findModule(outer.graph, definingModulePath);
 	if (mod == null) return null;
-	if (mod.stdPrelude) return owner != null && isVmPreludeSym(owner) ? preludeBodyCtx(raiserPreludeCtx(), definingModulePath) : null;
-	const declCtx = lookupModuleCtx(definingModulePath) ?? (moduleInCheck ? moduleCtxInCheck(definingModulePath) : null);
+	if (mod.stdPrelude) return owner != null && isVmPreludeSym(owner) ? preludeBodyCtx(raiserPreludeCtx(), definingModulePath, engineInstantiation()) : null;
+	const declCtx = lookupModuleCtx(engineInstantiation(), definingModulePath) ?? (moduleInCheck ? moduleCtxInCheck(engineInstantiation(), definingModulePath) : null);
 	if (declCtx == null || declCtx.errors.some((e: CheckerError): boolean => e.severity == Severity.Error)) return null;
 	const known = _engine.bodyCtxs.get(declCtx);
 	if (known != null) return known;
@@ -761,7 +767,7 @@ function seedCtxForSym(sym: Symbol): CheckerContext {
 		if (host != null && host != _engineToken && sym.modulePath == host.modulePath) return host;
 	}
 	if (sym.modulePath != "" && _engineToken != null && sym.modulePath != _engineToken.modulePath) {
-		const mc = lookupModuleCtx(sym.modulePath) ?? preludeModuleCtx(_engineToken, sym.modulePath) ?? cleanBoundModuleCtx(sym.modulePath);
+		const mc = lookupModuleCtx(engineInstantiation(), sym.modulePath) ?? preludeModuleCtx(_engineToken, sym.modulePath) ?? cleanBoundModuleCtx(sym.modulePath);
 		if (mc != null) return mc;
 	}
 	if (_engineToken != null) return _engineToken;
@@ -938,7 +944,7 @@ function tierGenericAt(generic: Symbol, built: Symbol, builtShape: string): Symb
 
 function tierModuleView(generic: Symbol): CheckerContext {
 	recordBodyRead(generic.modulePath);
-	return preludeBodyCtx(raiserPreludeCtx(), generic.modulePath);
+	return preludeBodyCtx(raiserPreludeCtx(), generic.modulePath, engineInstantiation());
 }
 
 function instantiateTier(generic: Symbol, types: Type[], built: Symbol): Symbol | null {
@@ -991,8 +997,7 @@ let _buildLoweringBlockedBy = "";
 function unservedCall(call: Node): string {
 	const sym = (call.data as CallExprData).callee.resolvedSym;
 	if (sym != null && sym.modulePath.endsWith(".jms")) return "js prelude routine";
-	const s = createCompState();
-	s.funcMap = _engine.funcMap;
+	const s = createCompState(_engine.funcMap);
 	return unservedCallReason(s, call);
 }
 
@@ -1250,11 +1255,11 @@ function ensureCompiledIntoEngine(sym: Symbol): int32 {
 	if (sym.declNode == null || hasHostCallback(_engine.funcMap.routines, sym)) return -1;
 	if (sym.symFlags.has(SymbolFlag.GeneratedOp)) return compileLiftedOpIntoEngine(sym);
 	_engineBodyNames.push(sym.name);
-	const homeOutsideBuild = lookupModuleCtx(sym.modulePath) == null;
+	const homeOutsideBuild = lookupModuleCtx(engineInstantiation(), sym.modulePath) == null;
 	const vmStd = isVmPreludeSym(sym) || (homeOutsideBuild && isVmStdHelper(sym));
 	const checkedByVmPrelude = isVmPreludeSym(sym) || isVmStdHelper(sym);
 	if (checkedByVmPrelude && isCheckedRoutineDecl(sym.declNode)) {
-		return compileCheckedBodyIntoEngine(sym, sym.declNode, isClass ? name : "$comptime:helper", preludeBodyCtx(raiserPreludeCtx(), sym.modulePath));
+		return compileCheckedBodyIntoEngine(sym, sym.declNode, isClass ? name : "$comptime:helper", preludeBodyCtx(raiserPreludeCtx(), sym.modulePath, engineInstantiation()));
 	}
 	const checkedBy = _engine.instanceCtxs.get(sym);
 	if (checkedBy != null && isCheckedRoutineDecl(sym.declNode)) {

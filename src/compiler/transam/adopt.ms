@@ -264,7 +264,7 @@ export function adoptStmt(out: Adoption, stmt: Node): void {
 	}
 	const sym = pair(out, was, now, null);
 	if (sym != null) {
-		forgetInstanceHooks(sym);
+		forgetInstanceHooks(out.dispatchRegistry.instantiation, sym);
 	}
 	if (sym != null && !out.summariesDropped) {
 		out.summariesDropped = true;

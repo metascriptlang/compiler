@@ -23,6 +23,7 @@ import {
 	FieldRole,
 	FieldRoleKind,
 } from "./rowCodec";
+import { InstantiationState } from "./instantiationState";
 import { Symbol, Type, Node, AttachedOp, TypeFlag, CallingConvention } from "../ast/node";
 import {
 	CheckerContext,
@@ -205,6 +206,7 @@ export const CHECKER_CONTEXT_FIELD_ROLES: { [K in keyof CheckerContext]-?: Field
 	preludeCtx: derivedAs("module: the restored base (asserted at write); base: null"),
 	preludeBodyViews: derivedAs("empty: preludeBodyCtx builds each view again on first use"),
 	globalImportsCtx: refusedUnlessNull("no build.ms global import is visible to a std module"),
+	instantiation: derivedAs("its registry's, as createContext gives it"),
 	instantiatingCtx: encodedAs("reference row 1: a context of the unit, refused otherwise"),
 	interf: encodedAs("row t"),
 	interfSet: encodedAs("row u"),
@@ -298,6 +300,7 @@ export const DISPATCH_REGISTRY_FIELD_ROLES: { [K in keyof DispatchRegistry]-?: F
 	raises: derivedAs("fresh, as a reading registry makes it: the raise inference runs on a compile's lowered trees, never in a graph check"),
 	flow: derivedAs("fresh, as a reading registry makes it: memos of flow queries over checked bodies, cleared at each module bind"),
 	partitions: derivedAs("fresh, as a reading registry makes it: summaries of checked bodies, rebuilt on demand; no lend waits on a cycle once its graph is checked"),
+	instantiation: encodedAs("rows h/H/c/C/k/K: the instance hooks; the restored modules register themselves, no local generic is open (asserted at write) and placement starts after the checks"),
 };
 
 export const DISP_METHOD_ENTRY_FIELD_ROLES: { [K in keyof DispMethodEntry]-?: FieldRole } = {
@@ -431,13 +434,14 @@ export function processFreshness(registry: DispatchRegistry | null): string {
 	if (moduleItemPaths().length != 0) return "module item ids were interned";
 	const defaults = defaultsRows();
 	if (defaults.checked.length != 0 || defaults.stored.length != 0) return "default-argument tables are not empty";
-	const hooks = instanceHookRows();
+	const st = registry != null ? registry.instantiation : new InstantiationState();
+	const hooks = instanceHookRows(st);
 	if (hooks.owners.length != 0 || hooks.scannedOwners.length != 0 || hooks.typedOwners.length != 0) return "instance hook tables are not empty";
 	const held = heldBeyondRows();
 	if (held.syms.length != 0 || held.slots.length != 0) return "held-beyond tables are not empty";
 	if (registry != null && effectsCheckedModules(registry).length != 0) return "the effect checker saw a module";
-	if (registeredModuleCount() != 0) return "module contexts are registered";
-	if (localGenericCount() != 0) return "a local generic is declared";
+	if (registeredModuleCount(st) != 0) return "module contexts are registered";
+	if (localGenericCount(st) != 0) return "a local generic is declared";
 	if (forwardTablesPending() != 0) return "forward type tables are not empty";
 	if (checksInFlight() != 0) return "a routine, field or block check is in flight";
 	return "";
@@ -890,7 +894,7 @@ function putGlobals(o: UnitOut, u: StdUnitInput): void {
 		o.putNode(defaults.sources[k]);
 	}
 	o.end();
-	const hooks = instanceHookRows();
+	const hooks = instanceHookRows(u.db.dispatchRegistry.instantiation);
 	o.begin("h");
 	o.putInt(hooks.owners.length);
 	o.end();
@@ -1587,7 +1591,7 @@ export function writeStdUnit(u: StdUnitInput, stats: StdUnitStats): string {
 	if (blocker != "") return blocker;
 	if (!effectsAtRestAfter(u.graph)) return "the effect checker holds deferred work";
 	if (!opTablesAtRest()) return "type-bound ops are written to a module table";
-	if (localGenericCount() != 0) return "a local generic was never released";
+	if (localGenericCount(u.db.dispatchRegistry.instantiation) != 0) return "a local generic was never released";
 	if (forwardTablesPending() != 0) return "forward type tables hold entries";
 	if (checksInFlight() != 0) return "a routine, field or block check is still in flight";
 	if (engineMark() != u.engineMark) return "the compile-time engine ran during the prelude";
@@ -2871,7 +2875,7 @@ export function applyStdUnit(loaded: StdUnitLoaded, db: TransAmDb, graph: Module
 		if (m.ctx.itemModule != moduleItemId(m.path)) throw new Error(`internal: the std unit restored ${m.path} as item module ${m.ctx.itemModule}`);
 	}
 	replayDefaults(loaded.defaults);
-	replayInstanceHooks(loaded.hooks);
+	replayInstanceHooks(db.dispatchRegistry.instantiation, loaded.hooks);
 	replayHeldBeyond(loaded.held);
 	restoreEffectsAfterPrelude(loaded.effects, graph);
 	replayOps(loaded.ops);

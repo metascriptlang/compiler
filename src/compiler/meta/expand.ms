@@ -54,7 +54,7 @@ import {
 	SymbolKind, NodeFlag, Symbol,
 } from "../../ast/node";
 import { BuiltinKind } from "../../ast/node";
-import { CheckerContext, CheckerError, Severity, addError, addErrorFullRange, createContext, extractGenericNames, macroPreludeSym } from "../../checker/context";
+import { CheckerContext, CheckerError, Severity, addError, addErrorFullRange, createContext, extractGenericNames, macroPreludeSym, instantiationOf } from "../../checker/context";
 import { walkNode, mapChildren } from "../../transform/walker";
 import { forEachChild } from "../../ast/visitor";
 import { nextQuoteGensymSuffix } from "../../checker/template";
@@ -507,7 +507,7 @@ function quotedSymbolOf(node: Node): Symbol | null {
 function bindSymHostOf(declCtx: CheckerContext): Symbol | null {
 	const bindSym = metaTaggedFor(declCtx.moduleGraph, declCtx, [BuiltinKind.MetaBindSym])[0];
 	if (bindSym == null) return null;
-	for (const sym of registeredModuleSymbols(bindSym.modulePath, declCtx.preludeCtx ?? declCtx)) {
+	for (const sym of registeredModuleSymbols(instantiationOf(declCtx), bindSym.modulePath, declCtx.preludeCtx ?? declCtx)) {
 		if (sym.name == "msMetaBindSym") return sym;
 	}
 	return null;
@@ -2224,7 +2224,7 @@ function invokeMacroOrThrow(node: Node, ctx: CheckerContext): Node {
 	}
 
 	// Deserialize result
-	const result = valueToExpansion(vmCtx.lastResult, vmCtx.objectHeap, vmCtx.arrayHeap, node.location, nextQuoteGensymSuffix());
+	const result = valueToExpansion(vmCtx.lastResult, vmCtx.objectHeap, vmCtx.arrayHeap, node.location, nextQuoteGensymSuffix(ctx));
 	for (const refusal of takeWireRefusals()) {
 		const at = refusal.location.line > 0 ? refusal.location : node.location;
 		addError(ctx, `Macro '${d.macroName}': ${refusal.message}`, at.line, at.column);

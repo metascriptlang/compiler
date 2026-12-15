@@ -98,7 +98,7 @@ export function analyzeForRaiser(program: Node, ctx: CheckerContext, tables: Wri
 	const outer = enterCompilerFuncs(ctx.compilerFuncs, ctx.table.identCache);
 	try {
 		ctx.gcMode = GcMode.Drc;
-		return lowerLentFirst(lowerStaticFieldReads(analyzeProgram(program, ctx, tables, true)));
+		return lowerLentFirst(lowerStaticFieldReads(analyzeProgram(program, ctx, tables, true)), ctx);
 	} finally {
 		leaveCompilerFuncs(outer);
 	}
@@ -210,7 +210,7 @@ function collectRootsIn(s: RaiserCompState, node: Node, aliases: Symbol[]): void
 	if (node.kind == NodeKind.CallExpr) {
 		const d = node.data as CallExprData;
 		if (d.arguments.length > 0 && locationResult(s, node.nodeType, new TypeVisitSet())) markAddressTaken(s, d.arguments[0]);
-		if (isFrameOwnershipCall(d)) {
+		if (isFrameOwnershipCall(s.funcMap.instantiation, d)) {
 			for (const arg of d.arguments) collectRootsIn(s, arg.kind == NodeKind.HiddenAddr ? (arg.data as HiddenDerefData).expr : arg, aliases);
 			return;
 		}
@@ -265,7 +265,7 @@ export function collectCountedLocals(s: RaiserCompState, body: Node, params: Sym
 }
 
 function findCountedLocals(node: Node, scan: CountedScan, found: Symbol[]): void {
-	if (node.kind == NodeKind.VariableDecl && node.resolvedSym != null && raiserCountedBlockEligible(node.nodeType)) {
+	if (node.kind == NodeKind.VariableDecl && node.resolvedSym != null && raiserCountedBlockEligible(scan.s.funcMap.instantiation, node.nodeType)) {
 		const init = (node.data as VariableDeclData).initializer;
 		if (init == null || init.kind == NodeKind.NullLiteral || init.kind == NodeKind.ObjectLiteral || init.kind == NodeKind.Identifier || init.kind == NodeKind.CallExpr && callReturnsCountedBlock(scan, init.data as CallExprData)) {
 			scan.candidates.add(node.resolvedSym);
@@ -279,7 +279,7 @@ function callReturnsCountedBlock(scan: CountedScan, call: CallExprData): boolean
 	const idx = staticCalleeIndex(scan.s, call);
 	if (idx < 0) return false;
 	const plan = scan.s.funcMap.packed.get(idx);
-	if (plan != null) return plan.shape.result.block && plan.resultType != null && raiserCountedBlockEligible(plan.resultType);
+	if (plan != null) return plan.shape.result.block && plan.resultType != null && raiserCountedBlockEligible(scan.s.funcMap.instantiation, plan.resultType);
 	return idx == scan.selfIdx && scan.resultCounted;
 }
 
@@ -361,7 +361,7 @@ function admitsCountedUse(id: Node, up: Node[], scan: CountedScan): boolean {
 		if (grand != null && grand.kind != NodeKind.CallExpr) return isAddressPointer(scan, grand);
 		if (grand == null || grand.kind != NodeKind.CallExpr) return false;
 		const call = grand.data as CallExprData;
-		const hook = countedBlockHook(call);
+		const hook = countedBlockHook(scan.s.funcMap.instantiation, call);
 		if (hook == 0) return call.callee != parent && !isParam(scan, id) && passesByAddress(scan, call, parent);
 		if (hook == 3) {
 			if (call.arguments[0] == parent && isParam(scan, id)) return false;
@@ -427,12 +427,11 @@ function countedFieldType(t: Type, at: int32): Type {
 export function planPackedRoutine(funcMap: RaiserFuncMap, idx: int32, params: Symbol[], body: Node, routine: Symbol | null, entryIdx: int32): boolean {
 	if (routine == null || routine.symbolType == null || runtimeHostName(funcMap.routines, routine) != "" || routine.symFlags.has(SymbolFlag.GeneratedOp) || dispatchEntryFor(funcMap.dispatchRegistry, routine) != null) return false;
 	const resultType = routine.symbolType.typeReturn;
-	const s = createCompState();
+	const s = createCompState(funcMap);
 	if (locationResult(s, resultType, new TypeVisitSet())) return false;
 	collectLegacyRoots(s, body);
-	s.funcMap = funcMap;
-	const countedCandidates = params.filter((param: Symbol): boolean => !s.legacyRoots.has(param) && raiserCountedBlockEligible(param.symbolType));
-	let resultCounted = raiserCountedBlockEligible(resultType) && !isExpressionBody(body);
+	const countedCandidates = params.filter((param: Symbol): boolean => !s.legacyRoots.has(param) && raiserCountedBlockEligible(funcMap.instantiation, param.symbolType));
+	let resultCounted = raiserCountedBlockEligible(funcMap.instantiation, resultType) && !isExpressionBody(body);
 	if (countedCandidates.length > 0 || resultCounted) {
 		if (!collectCountedLocals(s, body, countedCandidates, idx, params, resultCounted) && resultCounted) {
 			resultCounted = false;
@@ -447,12 +446,12 @@ export function planPackedRoutine(funcMap: RaiserFuncMap, idx: int32, params: Sy
 	for (const param of params) {
 		paramTypes.push(param.symbolType!);
 		const address = params.indexOf(param) == 0 && lentFirstLocation(s, routine.symbolType) && addressedStructOf(s, param.symbolType) != null;
-		const packed = !address && !s.legacyRoots.has(param) ? packedSlotShapeOf(layouts, param.symbolType) ?? (s.countedLocals.has(param) ? countedSlotShapeOf(layouts, param.symbolType) : null) : null;
+		const packed = !address && !s.legacyRoots.has(param) ? packedSlotShapeOf(funcMap.instantiation, layouts, param.symbolType) ?? (s.countedLocals.has(param) ? countedSlotShapeOf(funcMap.instantiation, layouts, param.symbolType) : null) : null;
 		const shape: RaiserSlotShape = packed ?? { words: 1, block: false };
 		shapes.push(shape);
 		if (shape.block) block = true;
 	}
-	const result: RaiserSlotShape = packedSlotShapeOf(layouts, resultType) ?? (resultCounted ? countedSlotShapeOf(layouts, resultType) : null) ?? { words: 1, block: false };
+	const result: RaiserSlotShape = packedSlotShapeOf(funcMap.instantiation, layouts, resultType) ?? (resultCounted ? countedSlotShapeOf(funcMap.instantiation, layouts, resultType) : null) ?? { words: 1, block: false };
 	if (!block && !result.block) return false;
 	const sinkParams: boolean[] = [];
 	for (const formal of routine.symbolType.typeChildren) if (formal.kind != TypeKind.Void) sinkParams.push(isSinkTypeForParam(formal));
@@ -461,8 +460,7 @@ export function planPackedRoutine(funcMap: RaiserFuncMap, idx: int32, params: Sy
 }
 
 export function compileFuncBody(funcMap: RaiserFuncMap, fnName: string, paramSyms: Symbol[], body: Node, globals: RaiserGlobalMap | null = null, routine: Symbol | null = null): RaiserFunction {
-	const s = createCompState();
-	s.funcMap = funcMap;
+	const s = createCompState(funcMap);
 	if (globals != null) s.globals = globals;
 
 	const idx = routine != null ? funcMap.symbolIndices.get(routine) : null;
@@ -471,8 +469,8 @@ export function compileFuncBody(funcMap: RaiserFuncMap, fnName: string, paramSym
 	for (let i = 0; i < paramSyms.length; i += 1) if (packed == null || !packed.shape.params[i].block) legacyParams.push(paramSyms[i]);
 	collectLegacyRoots(s, body, legacyParams);
 	const countedParams: Symbol[] = [];
-	for (let i = 0; i < paramSyms.length; i += 1) if (packed != null && packed.shape.params[i].block && raiserCountedBlockEligible(paramSyms[i].symbolType)) countedParams.push(paramSyms[i]);
-	const resultCounted = packed != null && packed.shape.result.block && raiserCountedBlockEligible(packed.resultType);
+	for (let i = 0; i < paramSyms.length; i += 1) if (packed != null && packed.shape.params[i].block && raiserCountedBlockEligible(funcMap.instantiation, paramSyms[i].symbolType)) countedParams.push(paramSyms[i]);
+	const resultCounted = packed != null && packed.shape.result.block && raiserCountedBlockEligible(funcMap.instantiation, packed.resultType);
 	if (!collectCountedLocals(s, body, countedParams, idx != null ? idx : -1, paramSyms, resultCounted)) throw new Error(`internal: '${fnName}' is planned with a counted block result but a return in the body hands on another value`);
 	for (const param of countedParams) if (!s.countedLocals.has(param)) throw new Error(`internal: parameter '${param.name}' is planned as a counted block but a use in the body keeps it a cell`);
 	s.resultType = routine != null && routine.symbolType != null ? routine.symbolType.typeReturn : null;
@@ -538,8 +536,7 @@ export function compileClassInit(
 	className: string, classBody: Node[],
 	ctorSyms: Symbol[], ctorBody: Node | null, globals: RaiserGlobalMap | null = null
 ): RaiserFunction {
-	const s = createCompState();
-	s.funcMap = funcMap;
+	const s = createCompState(funcMap);
 	if (globals != null) s.globals = globals;
 	const thisReg = allocRef(s);
 	s.receiverReg = thisReg;
@@ -562,8 +559,7 @@ export function compileClassConstructor(
 	ctorSyms: Symbol[], ctorBody: Node | null, globals: RaiserGlobalMap | null = null,
 	classSym: Symbol | null = null
 ): RaiserFunction {
-	const s = createCompState();
-	s.funcMap = funcMap;
+	const s = createCompState(funcMap);
 	if (globals != null) s.globals = globals;
 
 	if (ctorBody != null) collectLegacyRoots(s, ctorBody, ctorSyms);
@@ -671,7 +667,7 @@ export function appendProgramToImage(image: RaiserModule, funcMap: RaiserFuncMap
 		const func = compileFuncBody(funcMap, r.fnName, r.paramSyms, r.body, null, r.routine);
 		image.functions[r.idx] = func;
 		const packed = funcMap.packed.get(r.idx as int32);
-		if (packed != null) image.functions[packed.entryIdx] = createLegacyEntry(r.idx as int32, func, packed.paramTypes, packed.resultType, packed.sinkParams);
+		if (packed != null) image.functions[packed.entryIdx] = createLegacyEntry(funcMap, r.idx as int32, func, packed.paramTypes, packed.resultType, packed.sinkParams);
 	}
 	for (const c of ctors) {
 		image.functions[c.idx] = compileClassConstructor(funcMap, c.className, c.classBody, c.ctorSyms, c.ctorBody, null, c.classSym);
@@ -888,14 +884,12 @@ function compileReloadableBody(s: RaiserCompState, stmts: Node[], firstLoad: int
 export function compileModuleBody(program: Node, funcMap: RaiserFuncMap, globals: RaiserGlobalMap, suffix: string, hostKeepsGlobals: boolean, firstLoad: int32 = -1, carried: HashSet<Node> | null = null): RaiserModuleBody {
 	const stmts: Node[] = [];
 	for (const stmt of (program.data as ProgramData).programStmts) if (carried == null || !carried.has(stmt)) stmts.push(stmt);
-	const s = createCompState();
-	s.funcMap = funcMap;
+	const s = createCompState(funcMap);
 	s.globals = globals;
 	collectLegacyRootsOf(s, stmts);
 	s.defaultResult = allocDyn(s);
 	emitLoadConst(s, s.defaultResult, raiserNil());
-	const deinit = createCompState();
-	deinit.funcMap = funcMap;
+	const deinit = createCompState(funcMap);
 	deinit.globals = globals;
 
 	const body: Node[] = [];
@@ -1076,7 +1070,7 @@ function generateProjectCode(modules: RaiserModuleInput[], dispatchRegistry: Dis
 			functions[idx] = compileFuncBody(globalFuncMap, dcl.fnName, dcl.paramSyms, dcl.body, globals, dcl.routine);
 		}
 		const packed = globalFuncMap.packed.get(idx);
-		if (packed != null) functions[packed.entryIdx] = createLegacyEntry(idx, functions[idx], packed.paramTypes, packed.resultType, packed.sinkParams);
+		if (packed != null) functions[packed.entryIdx] = createLegacyEntry(globalFuncMap, idx, functions[idx], packed.paramTypes, packed.resultType, packed.sinkParams);
 		setRaiserModulePath(prevModule);
 	};
 	registerRaiserFuncDemand(demandBody);
@@ -1115,7 +1109,7 @@ function generateProjectCode(modules: RaiserModuleInput[], dispatchRegistry: Dis
 
 	// --- Create synthetic entry function ---
 	// Calls all init functions in order, halts with last result
-	const entryS = createCompState();
+	const entryS = createCompState(globalFuncMap);
 	let lastResultReg = 0;
 	for (const ii of runs) {
 		if (plan.lazy.has(modules[ii].modulePath)) continue;
@@ -1146,7 +1140,7 @@ function generateProjectCode(modules: RaiserModuleInput[], dispatchRegistry: Dis
 	const compiled = createRaiserModule("project", functions, functions.length - 1);
 	compiled.globalCount = globalCount;
 	compiled.exports = exports;
-	const zeroState = createCompState();
+	const zeroState = createCompState(globalFuncMap);
 	for (let gi = 0; gi < globalCount; gi += 1) compiled.globalInit.push(raiserNil());
 	for (const entry of globals.items) {
 		if (isScalarClass(regClassOf(zeroState, entry.symbol.symbolType))) compiled.globalInit[entry.index] = zeroScalar(zeroState, entry.symbol.symbolType);

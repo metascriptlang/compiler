@@ -1,4 +1,5 @@
 import { checkSource } from "./helpers";
+import { InstantiationState } from "../../checker/instantiationState";
 import { lookupSymbol, makeSymbol } from "../../checker/symbol";
 import { createContext } from "../../checker/context";
 import { instanceArgsOf, sameCheckedInstance, distinctInstances, retainCheckedInstances, lookupInstanceHook, placedInstanceOf, placedInstances } from "../../checker/instantiate";
@@ -33,7 +34,7 @@ test "instanceHookIdentity: placement keeps phantom arguments even when signatur
 	second.name = first.name;
 	(second.declNode!.data as FunctionDeclData).fnName = first.name;
 	assert !sameCheckedInstance(first, second);
-	assert distinctInstances([first.declNode!, second.declNode!]).length == 2;
+	assert distinctInstances(ctx.instantiation, [first.declNode!, second.declNode!]).length == 2;
 	assert instanceArgsOf(first) == instances[0].concreteTypes;
 }
 
@@ -49,7 +50,7 @@ test "instanceHookIdentity: independent requesters retain checked records withou
 	retainCheckedInstances([ctx, requester]);
 	assert sameCheckedInstance(copy, instances[0].sym);
 	assert !sameCheckedInstance(copy, instances[1].sym);
-	const placed = distinctInstances([instances[0].sym.declNode!, instances[0].sym.declNode!, instances[1].sym.declNode!]);
+	const placed = distinctInstances(ctx.instantiation, [instances[0].sym.declNode!, instances[0].sym.declNode!, instances[1].sym.declNode!]);
 	assert placed.length == 2;
 }
 
@@ -66,7 +67,7 @@ function change(value: Cell): int32 { const box = new Box<Cell>(value); box.valu
 	assert classes.length == 2;
 	assert !sameCheckedInstance(classes[0].sym, classes[1].sym);
 	assert classes[0].sym.name != classes[1].sym.name;
-	assert distinctInstances(ctx.generatedInstances).length == ctx.generatedInstances.length;
+	assert distinctInstances(ctx.instantiation, ctx.generatedInstances).length == ctx.generatedInstances.length;
 	for (const instance of classes) {
 		const ctor = ctorRoutineOf(instance.sym)!;
 		assert ctor.symbolKind == SymbolKind.Function;
@@ -88,11 +89,11 @@ function change(value: Cell): int32 { const slot: Slot<Cell> = { item: value, ta
 	const cell = lookupSymbol(ctx.table, "Cell")!;
 	const mutable = createGenericInstance(unwrapRef(owner.symbolType), [cell.symbolType]);
 	const readonly = createGenericInstance(unwrapRef(owner.symbolType), [createReadonlyView(cell.symbolType)]);
-	const mutableHook = lookupInstanceHook(mutable, AttachedOp.AttachedDestructor);
-	const readonlyHook = lookupInstanceHook(readonly, AttachedOp.AttachedDestructor);
+	const mutableHook = lookupInstanceHook(ctx.instantiation, mutable, AttachedOp.AttachedDestructor);
+	const readonlyHook = lookupInstanceHook(ctx.instantiation, readonly, AttachedOp.AttachedDestructor);
 	assert mutableHook != null && readonlyHook != null;
 	assert !sameCheckedInstance(mutableHook, readonlyHook);
-	assert lookupInstanceHook(mutable, AttachedOp.AttachedAsgn) == null;
+	assert lookupInstanceHook(ctx.instantiation, mutable, AttachedOp.AttachedAsgn) == null;
 }
 
 test "instanceHookIdentity: DCE follows an independent requester copy by phantom arguments rather than name" {
@@ -129,8 +130,8 @@ const second: Ticket<int32> = { value: 4, tag: 2 };
 	const first = lookupSymbol(ctx.table, "first")!.symbolType;
 	const second = lookupSymbol(ctx.table, "second")!.symbolType;
 	assert hasAsgnFlag(first) && hasAsgnFlag(second);
-	assert lookupInstanceHook(first, AttachedOp.AttachedDestructor) != null;
-	assert lookupInstanceHook(first, AttachedOp.AttachedDestructor) == lookupInstanceHook(second, AttachedOp.AttachedDestructor);
+	assert lookupInstanceHook(ctx.instantiation, first, AttachedOp.AttachedDestructor) != null;
+	assert lookupInstanceHook(ctx.instantiation, first, AttachedOp.AttachedDestructor) == lookupInstanceHook(ctx.instantiation, second, AttachedOp.AttachedDestructor);
 }
 
 test "instanceHookIdentity: same-spelled nominal arguments from sibling scopes have distinct emitted class names" {
@@ -147,7 +148,7 @@ function right(): int32 { type Token = distinct int32; const box = new Box<Token
 	assert classes[0].sym.name != classes[1].sym.name;
 	assert classes[0].concreteTypes[0].sym!.disamb != classes[1].concreteTypes[0].sym!.disamb;
 	assert classes[0].sym.disamb == 0 && classes[1].sym.disamb == 0;
-	assert distinctInstances(ctx.generatedInstances).length == 2;
+	assert distinctInstances(ctx.instantiation, ctx.generatedInstances).length == 2;
 }
 
 function mintedMap(prelude: CheckerContext): Node {
@@ -165,11 +166,12 @@ function mintedMap(prelude: CheckerContext): Node {
 test "instanceHookIdentity: a constructor of a class instance two modules minted places onto the emitted instance's constructor" {
 	resetBuildState();
 	const prelude = preludeContextFor("", ".cms", createDefineTable());
+	const st = new InstantiationState();
 	const emitted = mintedMap(prelude);
 	const duplicate = mintedMap(prelude);
 	assert emitted.resolvedSym != duplicate.resolvedSym;
-	assert distinctInstances([emitted, duplicate]).length == 1;
+	assert distinctInstances(st, [emitted, duplicate]).length == 1;
 	const ctor = ctorRoutineOf(emitted.resolvedSym)!;
-	assert placedInstanceOf(placedInstances(), ctorRoutineOf(duplicate.resolvedSym)!) == ctor;
-	assert placedInstanceOf(placedInstances(), ctor) == ctor;
+	assert placedInstanceOf(placedInstances(st), ctorRoutineOf(duplicate.resolvedSym)!) == ctor;
+	assert placedInstanceOf(placedInstances(st), ctor) == ctor;
 }

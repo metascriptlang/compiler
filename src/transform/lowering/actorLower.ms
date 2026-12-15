@@ -14,7 +14,8 @@ import { Node, NodeKind, NodeFlag, SourceLocation, DeclKind, Type, TypeKind, Typ
 	BlockStmtData,
 	MemberExprData, HiddenDerefData, BinaryExprData, CallExprData,
 	Symbol, SymbolKind, createNode } from "../../ast/node";
-import { TransformContext, ModuleFact, freshTempSym, freshOwnedSym, mintSym, noteFact, reportTransformError, pointDeclAt, retypeChecked, retypeCheckedParts, flagChecked } from "../context";
+import { InstantiationState } from "../../checker/instantiationState";
+import { TransformContext, ModuleFact, freshTempSym, freshOwnedSym, mintSym, noteFact, reportTransformError, pointDeclAt, retypeChecked, retypeCheckedParts, flagChecked, transformInstantiation } from "../context";
 import { canFormAcycle } from "../cycles";
 import { mapChildren } from "../walker";
 import { parseInput } from "../testUtil";
@@ -1365,7 +1366,7 @@ function handleType(h: ActorHandles, t: Type | null): Type | null {
 	if (actor != null) return handleOf(h, actor);
 	if (h.seen.has(t)) return t;
 	h.seen.add(t);
-	const ownedByFields = ownsOnlyThroughFields(t);
+	const ownedByFields = ownsOnlyThroughFields(transformInstantiation(h.ctx), t);
 	const children = t.typeChildren.map((c: Type): Type => handleType(h, c) as Type);
 	const flags = ownedByFields && !children.some(carriesAsgn) ? t.typeFlags.excl(TypeFlag.HasAsgn) : t.typeFlags;
 	retypeCheckedParts(t, children, handleType(h, t.typeReturn), handleType(h, t.typeExtra), handleType(h, t.typeInst), flags);
@@ -1374,9 +1375,9 @@ function handleType(h: ActorHandles, t: Type | null): Type | null {
 
 const USER_HOOK_OPS: AttachedOp[] = [AttachedOp.AttachedDestructor, AttachedOp.AttachedAsgn, AttachedOp.AttachedSink, AttachedOp.AttachedWasMoved, AttachedOp.AttachedDup, AttachedOp.AttachedTrace];
 
-function ownsOnlyThroughFields(t: Type): boolean {
+function ownsOnlyThroughFields(st: InstantiationState, t: Type): boolean {
 	if (t.kind != TypeKind.Struct && t.kind != TypeKind.Union && t.kind != TypeKind.Tuple) return false;
-	return hasAsgnFlag(t) && t.typeChildren.some(carriesAsgn) && !USER_HOOK_OPS.some((op: AttachedOp): boolean => userHookOf(t, op) != null);
+	return hasAsgnFlag(t) && t.typeChildren.some(carriesAsgn) && !USER_HOOK_OPS.some((op: AttachedOp): boolean => userHookOf(st, t, op) != null);
 }
 
 function isHandle(h: ActorHandles, t: Type | null): boolean {

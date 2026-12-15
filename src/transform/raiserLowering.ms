@@ -9,7 +9,7 @@ import { walkNode } from "./walker";
 import { pickWhenRaiser } from "./lowering/whenRaiserPick";
 import { WriteSummaries } from "../analyzer/writeEffects";
 import { CheckerContext } from "../checker/context";
-import { createTransformContextWithChecker, TransformContext, ModuleFact } from "./context";
+import { createTransformContextWithChecker, TransformContext, ModuleFact, transformInstantiation } from "./context";
 import { lowerStaticInit } from "./lowering/staticLower";
 import { lowerEnumNames, lowerArrayLengthAssign } from "./native/builtinLower";
 import { lowerEchoSpreadsRaiser } from "./native/debugLower";
@@ -121,7 +121,7 @@ function lowerForRaiser(program: Node, ctx: TransformContext, placed: boolean, n
 	result = markCounterProofs(result, true);
 	result = lowerForLoop(result, ctx);
 	const inlineStart = performance.now();
-	result = lowerCallInline(result, inlining);
+	result = lowerCallInline(result, inlining, transformInstantiation(ctx));
 	flowAddMs("pass.lowerCallInline", performance.now() - inlineStart);
 	result = lowerYieldDelegate(result, ctx);
 	result = lowerForOf(result, ctx);

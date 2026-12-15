@@ -16,7 +16,7 @@ import { Node, NodeKind, Type, BinaryExprData, UnaryExprData, MemberExprData, St
 import { foldConstantExpression, foldBinaryLiterals, foldUnaryLiteral, foldConstInitializer, foldConstAggregateLeaves } from "../../checker/constFold";
 import { booleanType, getMinArity, int32Type } from "../../checker/types";
 import { declaresUserHook } from "../../checker/instantiate";
-import { TransformContext } from "../context";
+import { TransformContext, transformInstantiation } from "../context";
 import { walkNode } from "../walker";
 import { forEachChild } from "../../ast/visitor";
 import { makeNumber } from "../util";
@@ -26,7 +26,7 @@ import { firstExprKindAfter } from "../testUtil";
 
 export function lowerConstFold(program: Node, ctx: TransformContext): Node {
 	const reloadable = ctx.reloadableModules;
-	walkNode(program, reloadable.length == 0 ? (node: Node): Node => foldNode(node, declaresUserHook) : (n: Node): Node => foldReloadableNode(n, reloadable));
+	walkNode(program, reloadable.length == 0 ? (node: Node): Node => foldNode(node, (owner: Type): boolean => declaresUserHook(transformInstantiation(ctx), owner)) : (n: Node): Node => foldReloadableNode(n, reloadable));
 	return program;
 }
 

@@ -13,7 +13,7 @@ import { findChar, splitTopLevel } from "../utils/string";
 import { WriteSite, isLocation, placeBehindAssertions, lvalueText, viewRefusal, writeRefusal, readonlyRootType, writeThroughArc } from "./assignable";
 import { callCheckStmt, callReadonlyFieldWrite, callDemandReturn, callDemandField, callSelfReadType, callEvalComptimeBlock, callExpandMacroInvocation, callInstantiateGeneric, callCheckExpr, checkInTypeSlot, boundModuleCtx } from "./checkerCallbacks";
 import { isCompileTimeValue, isUserOperatorConstant } from "./constFold";
-import { flowMemosOf, macroPreludeKind, markUsedIn, noteImported, shadowedImportOf, refusesTypeAsValue, CheckerContext, ExtensionMethod, addError, addErrorRange, addWarning, extractGenericNames, filterExtsByReceiverType, findAllExtensionsByName, findExportedSymbol, findFirstMatchingExt, getExtFnType, isEngineCheckMode, isGenericFn, sgRecordSym, stripReceiverParam, errorCount, extDeclaresReceiver, extReceiverDisplay, extReceiverSym, filterStaticExtsByOwner, nominalTypeSym, stampItem, defaultCheckedAtDeclaration, sourceOfDefault, hasAccessor, accessorNamesOf, dispatchMethodOf, dispatchEntryFor, declaredKeyHash, stdSymbol, assignTemp, boundRead, hoistedTemp, getExtTypeName, isStaticExtensionFlag, ExtensionRegistry, resolveUserOperator, findVecRefusedExt, vecRefusalMessage } from "./context";
+import { flowMemosOf, macroPreludeKind, markUsedIn, noteImported, shadowedImportOf, refusesTypeAsValue, CheckerContext, ExtensionMethod, addError, addErrorRange, addWarning, extractGenericNames, filterExtsByReceiverType, findAllExtensionsByName, findExportedSymbol, findFirstMatchingExt, getExtFnType, isEngineCheckMode, isGenericFn, sgRecordSym, stripReceiverParam, errorCount, extDeclaresReceiver, extReceiverDisplay, extReceiverSym, filterStaticExtsByOwner, nominalTypeSym, stampItem, defaultCheckedAtDeclaration, sourceOfDefault, hasAccessor, accessorNamesOf, dispatchMethodOf, dispatchEntryFor, declaredKeyHash, stdSymbol, assignTemp, boundRead, hoistedTemp, getExtTypeName, isStaticExtensionFlag, ExtensionRegistry, resolveUserOperator, findVecRefusedExt, vecRefusalMessage, instantiationOf } from "./context";
 import { duVariantIndexOfType, findVariantByEnumMember, CandidateScore, convertsImplicitly, numericConvRefuses, numericRefusalReason, checkGenericSpecialization, cmpCandidates, complexDisambiguation, emptyCandidateScore, explainStructuralPrefix, findFirstMismatch, isAssignable, foldTypeParamCandidates, TypeParamFold, isNoMatch, isNominalMismatch, needsStdConv, expectsEnumMember, sameType, scoreCandidateWithSkip, takesAddressAtCArg, TypeRelation, countRelation, unmetConstraint, typeRelation, unknownReturnRefusal, returnReprRefusal, unownedElementsRefusal, arityAdapts, dropsReadonlyView, nonNullMemberOfNullable, functionRefusalReason, builtinMemberType } from "./compat";
 import { iteratorSlotArgument, heldOfPlace, declaredTypeOfLocation, branchFitsSlot, nullConstantOfRead, comparesAtBase, convertsBetweenUnions, convertUnionToUnion, fitUnionIntoUnion, numericUnionRefusal, checkSwitchCase, recordOverloadArgContexts, convertIntoUnknown, fitIntegerConstant, storedTypeOfNullRead, fitJoinedBranch, fitNode, slotRefuses, instantiateGenericFnValue, isFittingNumericConstant, float32ConstantLiteral, widenNumberLiteral, numericConstantForCarrier, fitNumericIntoUnion, reportNumericConvConstAware, isNodeIntLit, intLiteralExactInFloat, joinBranchTypes, literalFitsInType, narrowUnionToVariant, synthCStringConv, synthClosureThunk, synthMaybeWrap, tryAdoptAnonStruct, tryApplyConverter, valueOfInPlace, widenMaybePayload, viewNullablePayload, widenVariantToUnion, declaredTagUnionOf, propagatedErrorConverter, synthStringify, refDerefHint, cstringIntoStringHint, adoptLiteralArms, adoptLiteralTo, kindArmHandled, distinctText, refuseNamespaceText, distinctTextRefusal, textlessValue, wrappedFnText, wrapInConv, tryStructUpcast, boundCallOf, variantIntoObjectRefusal, offersProtocol, fitSendable, fitNoThrow, refuseDanglingCString, fitOwnership, checkedProjection, isSlotUnion, tagUnionMemberSlot, convertsUnionImplicitly, formsOwnedClosure, pickOverloadAsValue, refuseGenericRoutineBinding, nullTakesSlot } from "./fit";
 import { checkImportCall } from "./importCall";
@@ -1291,7 +1291,7 @@ export function checkNewExpr(ctx: CheckerContext, node: Node, expected: Type | n
 		// SHARE pointee rule (PARALOCK Amendment I): the pointee is aliased
 		// across threads, so it must be deep-immutable data.
 		if (pointee != null && pointee.kind != TypeKind.Error) {
-			checkArcPointeeSendable(ctx, pointee, (owner: Type): boolean => declaresUserHook(owner), d.newCallee.location.line, d.newCallee.location.column);
+			checkArcPointeeSendable(ctx, pointee, (owner: Type): boolean => declaresUserHook(instantiationOf(ctx), owner), d.newCallee.location.line, d.newCallee.location.column);
 		}
 		const arcType = createArc(pointee);
 			typeNewCallee(ctx, d.newCallee);
@@ -1316,7 +1316,7 @@ export function checkNewExpr(ctx: CheckerContext, node: Node, expected: Type | n
 			const payloadArgType = d.newArguments[0].nodeType;
 			if (payload == null && payloadArgType != null) { payload = payloadArgType; }
 			if (payload != null && payload.kind != TypeKind.Error) {
-				checkLockedPayloadSendable(ctx, payload, (owner: Type): boolean => declaresUserHook(owner), d.newCallee.location.line, d.newCallee.location.column);
+				checkLockedPayloadSendable(ctx, payload, (owner: Type): boolean => declaresUserHook(instantiationOf(ctx), owner), d.newCallee.location.line, d.newCallee.location.column);
 			}
 			const lockedType = createLocked(payload);
 			typeNewCallee(ctx, d.newCallee);
@@ -2463,7 +2463,7 @@ function foldTypeTrait(ctx: CheckerContext, node: Node, callType: Type): Type {
 		node.nodeType = booleanType();
 		return node.nodeType;
 	}
-	const answer = trait.builtinKind == BuiltinKind.IsPlainData ? isPlainDataType(asked, (owner: Type): boolean => declaresUserHook(owner))
+	const answer = trait.builtinKind == BuiltinKind.IsPlainData ? isPlainDataType(asked, (owner: Type): boolean => declaresUserHook(instantiationOf(ctx), owner))
 		: trait.builtinKind == BuiltinKind.IsArray ? isArrayType(asked)
 		: trait.builtinKind == BuiltinKind.IsObject ? isAssignable(asked, nonPrimitiveType())
 		: trait.builtinKind == BuiltinKind.IsPlainObject ? isPlainObjectType(asked)

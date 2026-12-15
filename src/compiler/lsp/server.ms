@@ -13,7 +13,6 @@ import { TransAmDb, createTransAmDb, dbEnsurePrelude, dbSetStdPath, dbSetResolve
 import { TaQueryKind } from "../transam/revision";
 import { extraGlobalImports, extraGlobalImportOrigin } from "../../checker/prelude";
 import { findProjectRoot } from "../../utils/path";
-import { ModuleCtxRegistry, createModuleCtxRegistry, swapModuleCtxRegistry } from "../../checker/instantiate";
 import { ensureDir, mkdir, realpath, writeFile, removeAll } from "std/fs";
 import { normalize } from "std/fs/path";
 import { registrySrcPath } from "../package/cache";
@@ -59,7 +58,6 @@ export class LspServerState {
 	root: string;
 	dbs: Map<string, TransAmDb>;
 	entries: Map<string, Result<string, string>>;
-	registries: Map<string, ModuleCtxRegistry>;
 	completionCache: CompletionCache;
 	inputPending: (() => boolean) | null;
 	inputClosed: boolean;
@@ -75,7 +73,6 @@ export function createServerState(): LspServerState {
 		root: "",
 		dbs: new Map<string, TransAmDb>(),
 		entries: new Map<string, Result<string, string>>(),
-		registries: new Map<string, ModuleCtxRegistry>(),
 		completionCache: createCompletionCache(),
 		inputPending: null,
 		inputClosed: false,
@@ -93,8 +90,6 @@ function selectProject(state: LspServerState, root: string): string {
 	const applied = applyProjectConfig(opts, root);
 	if (!applied.ok) lspLog("build.ms: " + applied.error);
 	state.entries.set(root, applied.ok ? Result.ok(applied.value.entry) : Result.err("build.ms: " + applied.error));
-	const next = state.registries.get(root);
-	state.registries.set(state.root, swapModuleCtxRegistry(next != null ? next : createModuleCtxRegistry()));
 	let db = state.dbs.get(root);
 	if (db == null) {
 		db = createTransAmDb();

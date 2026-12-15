@@ -34,8 +34,8 @@ function graphDeclarations(
 	const modules: DeclarationModule[] = [];
 	for (const source of entries) {
 		const path = canonicalModulePath(null, source.entryPath);
-		const program = lookupModuleProgram(path);
-		const ctx = lookupModuleCtx(path);
+		const program = lookupModuleProgram(graph.dispatchRegistry.instantiation, path);
+		const ctx = lookupModuleCtx(graph.dispatchRegistry.instantiation, path);
 		if (program == null || ctx == null) {
 			throw new Error("declaration fixture module was not checked: " + path);
 		}

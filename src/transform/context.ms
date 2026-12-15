@@ -1,6 +1,7 @@
 // Transform Context — shared state across all transforms
 
-import { CheckerContext, addError, newSym, stampItem, createContext } from "../checker/context";
+import { CheckerContext, addError, newSym, stampItem, createContext, instantiationOf } from "../checker/context";
+import { InstantiationState } from "../checker/instantiationState";
 import { Node, Type, TypeFlag, Symbol, SymbolKind, SymbolState, SourceLocation } from "../ast/node";
 import { makeSymbol, setFlag, hasFlag, SymbolFlag } from "../checker/symbol";
 import { noneType } from "../checker/types";
@@ -92,6 +93,11 @@ export function mayContain(ctx: TransformContext, need: BitSet<ModuleFact>): boo
 // symbol's declaration did before the pass.
 export function keepOutOfTree(ctx: TransformContext, node: Node): void {
 	if (ctx != null && ctx.checkerCtx != null) ctx.checkerCtx.outOfTree.push(node);
+}
+
+export function transformInstantiation(ctx: TransformContext): InstantiationState {
+	if (ctx.checkerCtx == null) throw new Error("internal: a transform without a checker context asked what the compile instantiated");
+	return instantiationOf(ctx.checkerCtx);
 }
 
 export function reportTransformError(ctx: TransformContext, msg: string, loc: SourceLocation): void {

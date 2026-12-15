@@ -5281,8 +5281,8 @@ const FRAME_COUNT_RULE = "; a frame counts what it holds without atomics, so the
 
 function sharedByEveryThread(ctx: CheckerContext, sym: Symbol): boolean {
 	const target = aliasTarget(sym) ?? sym;
-	if (target.symbolKind == SymbolKind.Function) return declaredAtModuleLevel(target);
-	return isImmortalModuleConst(effectWalk(ctx), target) || declaredAtModuleLevel(target);
+	if (target.symbolKind == SymbolKind.Function) return declaredAtModuleLevel(effectWalk(ctx), target);
+	return isImmortalModuleConst(effectWalk(ctx), target) || declaredAtModuleLevel(effectWalk(ctx), target);
 }
 
 function taskCaptures(ctx: CheckerContext, node: Node | null, inner: Symbol[], out: Symbol[]): void {

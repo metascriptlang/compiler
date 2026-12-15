@@ -448,7 +448,7 @@ function keptAcrossReloads(sym: Symbol): boolean {
 function addOwnGlobals(st: ChunkState, node: Node, copyKey: string): void {
 	const found: RaiserGlobalMap = { items: [] };
 	collectRaiserGlobals(node, found, 0);
-	const zero = createCompState();
+	const zero = createCompState(st.funcMap);
 	for (const entry of found.items) {
 		if (st.globalSlots.has(entry.symbol)) continue;
 		const symbol = globalSymbolName(entry.symbol);
@@ -630,7 +630,7 @@ function compileDecl(st: ChunkState, at: int32): void {
 		return;
 	}
 	compileSources(st, entry, decl.fnName + "_legacy", inStd, (): void => {
-		createLegacyEntry(local, compiled!, packed.paramTypes, packed.resultType, packed.sinkParams);
+		createLegacyEntry(st.funcMap, local, compiled!, packed.paramTypes, packed.resultType, packed.sinkParams);
 	});
 	if (decl.copyKey != "") st.slots[entry]!.copyKey = decl.copyKey + "/legacy";
 }
@@ -742,8 +742,7 @@ function compileProgramChunk(table: ChunkDecls, chunks: RaiserChunk[], plan: Dyn
 	const st = newChunkState(table, "", false, false);
 	const outer = setRaiserChunkLinks(linksOf(st));
 	try {
-		const entryS = createCompState();
-		entryS.funcMap = st.funcMap;
+		const entryS = createCompState(st.funcMap);
 		let lastResultReg = 0;
 		const runs = evaluationPositions(plan, table.modules.map((m: RaiserModuleInput): string => m.modulePath));
 		for (const mi of runs) {

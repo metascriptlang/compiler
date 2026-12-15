@@ -1,4 +1,4 @@
-import { resetInstantiationState } from "../../checker/instantiate";
+import { resetDeclarationTables } from "../../checker/instantiate";
 import { createTransAmDb, dbSetFileText, dbSetStdPath, dbTypeCheck } from "../../compiler/transam/index";
 import { cacheGet } from "../../compiler/transam/cache";
 import { getFileId } from "../../compiler/transam/fileInput";
@@ -9,7 +9,7 @@ import { writeFile } from "std/fs";
 import { cwd } from "std/process";
 
 test "a file read by @comptime during a check is a FileText input of that check" {
-	resetInstantiationState();
+	resetDeclarationTables();
 	const dir = `${cwd().replaceAll("\\", "/")}/out/test/icComptimeReads.${performance.now()}`;
 	ensureDir(dir);
 	const data = `${dir}/data.txt`;

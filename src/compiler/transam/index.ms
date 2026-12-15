@@ -59,7 +59,7 @@ import {
 import { parseSource } from "../../parser/statements/validation";
 import { preludeContextFor, bindModuleForCheck, finishModuleCheck, BoundModule, sharedPreludeOwns, buildGlobalImportsLayer, bindModulePassesFrom, openModuleScope } from "../../checker/checkPass";
 import { resetCapturedAssignments, capturedAssignmentCount } from "../../checker/flow";
-import { registerModuleProgram, registerModuleCtx, lookupModuleProgram, lookupModuleCtx, registeredModuleCtx, registerMakeModuleCurrentFn, resetInstantiationState, withoutInstanceHooks, preludeViewHolders } from "../../checker/instantiate";
+import { registerModuleProgram, registerModuleCtx, lookupModuleProgram, lookupModuleCtx, registeredModuleCtx, registerMakeModuleCurrentFn, resetDeclarationTables, withoutInstanceHooks, preludeViewHolders } from "../../checker/instantiate";
 import { registerBoundModuleFn, callDecoratorDefers } from "../../checker/checkerCallbacks";
 import { transformProgram } from "../../transform/index";
 import { lowerIterInline, offerIterBodies } from "../../transform/lowering/iterInline";
@@ -1045,8 +1045,8 @@ function collectModuleExports(db: TransAmDb, depPath: string, depId: int32, depP
 	try {
 		collectTopLevel(tmpCtx, collected);
 		db.cache.collected += 1;
-		if (db.preludeCtx != null && db.preludeCtx.preludeModuleScopes.has(depPath)) withoutSubclassNotes((): void => withoutInstanceHooks((): void => resolveDeclarations(tmpCtx, collected)));
-		else withoutInstanceHooks((): void => resolveDeclarations(tmpCtx, collected));
+		if (db.preludeCtx != null && db.preludeCtx.preludeModuleScopes.has(depPath)) withoutSubclassNotes((): void => withoutInstanceHooks(db.dispatchRegistry.instantiation, (): void => resolveDeclarations(tmpCtx, collected)));
+		else withoutInstanceHooks(db.dispatchRegistry.instantiation, (): void => resolveDeclarations(tmpCtx, collected));
 		if (!isCancelled(db.cancelCtx, startVersion)) settleAdoption(adoption);
 		db.trees.set(exportNodeKey(depId), collected);
 
@@ -1391,7 +1391,7 @@ export function dbEnsureModuleExports(db: TransAmDb, filePath: string): void {
 	try {
 		collectTopLevel(tmpCtx, collected);
 		db.cache.collected += 1;
-		withoutInstanceHooks((): void => resolveDeclarations(tmpCtx, collected));
+		withoutInstanceHooks(db.dispatchRegistry.instantiation, (): void => resolveDeclarations(tmpCtx, collected));
 		settleAdoption(adoption);
 		db.trees.set(exportNodeKey(fileId), collected);
 		const exports = collectExports(tmpCtx, filePath);
@@ -1489,7 +1489,7 @@ function bindUncheckedModule(db: TransAmDb, modulePath: string): void {
 }
 
 function checkedElsewhere(db: TransAmDb, modulePath: string): boolean {
-	const held = registeredModuleCtx(modulePath);
+	const held = registeredModuleCtx(db.dispatchRegistry.instantiation, modulePath);
 	return held != null && held.exportRegistry != db.exportRegistry || sharedPreludeOwns(db.preludeCtx, modulePath)
 		|| db.preludeCtx != null && db.preludeCtx.preludeModuleScopes.has(modulePath);
 }
@@ -1583,7 +1583,7 @@ function dbBindModule(db: TransAmDb, filePath: string, program: Node, imports: I
 	}
 	const prelude = dbPrelude(db);
 	resetCapturedAssignments(db.dispatchRegistry.flow);
-	registerModuleProgram(filePath, program);
+	registerModuleProgram(db.dispatchRegistry.instantiation, filePath, program);
 	db.cache.bound += 1;
 	const adoption = earlyAdoptions(db, filePath);
 	const owner = enterModuleOwner(db, getFileId(db.fileInput, filePath));
@@ -1648,7 +1648,7 @@ function dbBoundModule(modulePath: string): CheckerContext | null {
 	}
 	for (const message of unchecked) addError(unit.ctx, message, 1, 1);
 	db.checkInProgress.delete(filePath);
-	if (!checkedElsewhere(db, filePath) && !isCancelled(db.cancelCtx, startVersion)) registerModuleCtx(filePath, unit.ctx);
+	if (!checkedElsewhere(db, filePath) && !isCancelled(db.cancelCtx, startVersion)) registerModuleCtx(db.dispatchRegistry.instantiation, filePath, unit.ctx);
 	return unit.ctx;
 }
 
@@ -1996,7 +1996,7 @@ export function dbRestoreCheck(db: TransAmDb, filePath: string, ctx: CheckerCont
 	} else {
 		restoreSourceQueries(db, fileId, graphMod != null && graphMod.source != "" ? graphMod.source : getFileText(db.fileInput, fileId));
 	}
-	registerModuleProgram(filePath, program);
+	registerModuleProgram(db.dispatchRegistry.instantiation, filePath, program);
 	const key = createQueryKey(TaQueryKind.TypeCheck, fileId);
 	pushFrame(db.depStack, key);
 	const inputs = new HashSet<string>();
@@ -2013,7 +2013,7 @@ export function dbRestoreCheck(db: TransAmDb, filePath: string, ctx: CheckerCont
 	db.trees.set(checkNodeKey(fileId), program);
 	executeQueryWith(db.cache, db.fileInput, db.depStack, key, db.revision.value, db.revision.value, true);
 	if (record.collected) markCollected(db.exportStore, fileId, db.revision.value, false);
-	registerModuleCtx(filePath, ctx);
+	registerModuleCtx(db.dispatchRegistry.instantiation, filePath, ctx);
 }
 
 export function dbFileTextOf(db: TransAmDb, filePath: string): string | null {
@@ -2862,7 +2862,7 @@ test "a module's type check registers the program it checked" {
 	dbSetFileText(db, "/test/registered.ms", "export function one(): int32 { return 1; }");
 	const ctx = dbTypeCheck(db, "/test/registered.ms");
 	assert ctx != null;
-	const program = lookupModuleProgram("/test/registered.ms");
+	const program = lookupModuleProgram(db.dispatchRegistry.instantiation, "/test/registered.ms");
 	assert program != null;
 	assert program == dbGetCheckedProgram(db, "/test/registered.ms");
 }
@@ -3231,7 +3231,7 @@ test "a user module's check keeps its file's durability" {
 const MAP_USE = "const m = new Map<string, int32>();\nm.set(\"k\", 1);\nconsole.log(m.get(\"k\"), [3, 4].findIndex((x: int32): boolean => x == 4));\n";
 
 function checkAfterOpening(stdFile: string): string[] {
-	resetInstantiationState();
+	resetDeclarationTables();
 	const db = createTransAmDb();
 	const std = resolveRuntimeDir() + "/std";
 	dbSetStdPath(db, std);
@@ -3240,10 +3240,10 @@ function checkAfterOpening(stdFile: string): string[] {
 	const opened = std + stdFile;
 	dbSetFileText(db, opened, try readStdFile(opened) catch "");
 	dbTypeCheck(db, opened);
-	if (lookupModuleCtx(opened) != null) problems.push(opened + " was registered over the prelude's copy");
+	if (lookupModuleCtx(db.dispatchRegistry.instantiation, opened) != null) problems.push(opened + " was registered over the prelude's copy");
 	dbSetFileText(db, "/p/a.ms", MAP_USE + "const n = 2;\n");
 	const after = dbTypeCheck(db, "/p/a.ms");
-	if (lookupModuleCtx("/p/a.ms") != after) problems.push("the edited module is not registered");
+	if (lookupModuleCtx(db.dispatchRegistry.instantiation, "/p/a.ms") != after) problems.push("the edited module is not registered");
 	for (const e of after.errors) problems.push("after: " + e.message);
 	return problems;
 }
@@ -3259,35 +3259,35 @@ test "opening a directory module the shared prelude loaded leaves its generics o
 }
 
 test "an edited module checks clean again and stays registered for its importers" {
-	resetInstantiationState();
+	resetDeclarationTables();
 	const db = createTransAmDb();
 	dbSetStdPath(db, resolveRuntimeDir() + "/std");
 	for (const tail of ["", "const n = 1;\n", "const n = 2;\n"]) {
 		dbSetFileText(db, "/p/b.ms", MAP_USE + tail);
 		const ctx = dbTypeCheck(db, "/p/b.ms");
 		assert ctx.errors.length == 0, ctx.errors.map((e: CheckerError): string => e.message).join("\n");
-		assert lookupModuleCtx("/p/b.ms") == ctx;
+		assert lookupModuleCtx(db.dispatchRegistry.instantiation, "/p/b.ms") == ctx;
 	}
 }
 
 test "edits of a module in a kept db leave no table holding the prelude views of its replaced checks" {
-	resetInstantiationState();
+	resetDeclarationTables();
 	const db = createTransAmDb();
 	dbSetStdPath(db, resolveRuntimeDir() + "/std");
 	dbSetFileText(db, "/p/v.ms", MAP_USE);
 	dbTypeCheck(db, "/p/v.ms");
-	const held = preludeViewHolders();
+	const held = preludeViewHolders(db.dispatchRegistry.instantiation);
 	for (let i = 1; i <= 6; i += 1) {
 		dbSetFileText(db, "/p/v.ms", i % 2 == 1 ? MAP_USE + `// edit ${i}\n` : MAP_USE + `const n: int32 = ${i};\n`);
 		dbTypeCheck(db, "/p/v.ms");
 	}
-	assert preludeViewHolders() == held, `${preludeViewHolders()} contexts hold prelude views after 6 edits, ${held} after the open`;
+	assert preludeViewHolders(db.dispatchRegistry.instantiation) == held, `${preludeViewHolders(db.dispatchRegistry.instantiation)} contexts hold prelude views after 6 edits, ${held} after the open`;
 }
 
 const STD_BODY_READER = 'export const same: boolean = valueEquals<[int32, int32]>([1, 2], [1, 3]);\n';
 
 test "a module reading a body the shared prelude parsed stays green across an edit of another module" {
-	resetInstantiationState();
+	resetDeclarationTables();
 	const db = createTransAmDb();
 	const std = resolveRuntimeDir() + "/std";
 	dbSetStdPath(db, std);
@@ -3309,7 +3309,7 @@ test "a module reading a body the shared prelude parsed stays green across an ed
 }
 
 test "a module the shared prelude imports stays registered when checked, as a build registers it" {
-	resetInstantiationState();
+	resetDeclarationTables();
 	const db = createTransAmDb();
 	const std = resolveRuntimeDir() + "/std";
 	dbSetStdPath(db, std);
@@ -3319,14 +3319,14 @@ test "a module the shared prelude imports stays registered when checked, as a bu
 	assert db.preludeCtx.preludeModuleScopes.has(imported), imported;
 	dbSetFileText(db, imported, try readStdFile(imported) catch "");
 	const ctx = dbTypeCheck(db, imported);
-	assert lookupModuleCtx(imported) == ctx;
+	assert lookupModuleCtx(db.dispatchRegistry.instantiation, imported) == ctx;
 }
 
 const MACRO_TWICE = 'import { Node } from "std/meta";\nexport macro twice(n: Node): Node {\n\treturn quote { (${n} * 2) };\n}\n';
 const MACRO_USER = 'import { twice } from "./mac";\nexport const x: int32 = twice(2);\n';
 
 function macroDb(macroText: string, userText: string): TransAmDb {
-	resetInstantiationState();
+	resetDeclarationTables();
 	const db = createTransAmDb();
 	dbSetStdPath(db, resolveRuntimeDir() + "/std");
 	dbSetFileText(db, "/m/mac.ms", macroText);
@@ -3355,14 +3355,14 @@ const GENERIC_LIB = "export function twice<T>(x: T): T { const y = x; return y; 
 const GENERIC_USE = 'import { twice, Box } from "./lib";\nconst a: int32 = twice(1);\nconst b = new Box<int32>(2);\nconst c: string = twice("s");\n';
 
 function instanceBodiesKept(libPath: string, usePath: string, lib: string, use: string): string {
-	resetInstantiationState();
+	resetDeclarationTables();
 	const db = createTransAmDb();
 	dbSetStdPath(db, resolveRuntimeDir() + "/std");
 	dbSetFileText(db, libPath, lib);
 	dbSetFileText(db, usePath, use);
 	recordModuleImport(db.moduleDeps, getFileId(db.fileInput, usePath), getFileId(db.fileInput, libPath));
 	const kept = (): int32 => {
-		const libCtx = lookupModuleCtx(libPath)!;
+		const libCtx = lookupModuleCtx(db.dispatchRegistry.instantiation, libPath)!;
 		return libCtx.table.allScopes.length + libCtx.symRecords.length;
 	};
 	for (let k = 0; k < 2; k += 1) {
@@ -3392,7 +3392,7 @@ test "rechecking a module leaves no instance body on the module whose class cons
 }
 
 function capturedFlowKept(libPath: string, usePath: string, lib: string, use: string): string {
-	resetInstantiationState();
+	resetDeclarationTables();
 	const db = createTransAmDb();
 	dbSetStdPath(db, resolveRuntimeDir() + "/std");
 	dbSetFileText(db, libPath, lib);
@@ -3504,7 +3504,7 @@ const HANDLE_USE = 'import { wrapped, hasImpl, other } from "./hlib";\n'
 	+ 'const second: int32 = wrapped(other().length + other().length + other().length + other().length + other().length + other().length);\n';
 
 test "a macro first built inside another macro's run keeps the symbol its body baked" {
-	resetInstantiationState();
+	resetDeclarationTables();
 	const db = createTransAmDb();
 	dbSetStdPath(db, resolveRuntimeDir() + "/std");
 	dbSetFileText(db, "/h/hlib.ms", HANDLE_LIB);
@@ -3846,7 +3846,7 @@ test "a declaration a macro generated keeps its Symbol when its module is edited
 const RESIZE_HEAD = 'struct S { n: int32; }\nfunction grow(a: S[]): void { }\nfunction run(): int32 { let xs: S[] = [{ n: 1 }]; const sp: Span<S> = xs; grow(xs); return sp[0].n; }\nrun();\n';
 
 test "an edit that makes a callee resize is seen by the borrow check of its adopted Symbol" {
-	resetInstantiationState();
+	resetDeclarationTables();
 	const db = createTransAmDb();
 	dbSetStdPath(db, resolveRuntimeDir() + "/std");
 	dbSetFileText(db, "/r/a.ms", RESIZE_HEAD);
@@ -3859,7 +3859,7 @@ const HOOK_BOX = 'export class Box<T> {\n\tv: T;\n\tconstructor(v: T) { this.v =
 const HOOK_USE = 'import { Box } from "./box";\nexport const held: Box<int32> = new Box<int32>(1);\n';
 
 test "a generic class's instance hook is forgotten when its module is edited to drop the hook" {
-	resetInstantiationState();
+	resetDeclarationTables();
 	const db = createTransAmDb();
 	dbSetStdPath(db, resolveRuntimeDir() + "/std");
 	dbSetFileText(db, "/h/box.ms", HOOK_BOX);
@@ -3868,15 +3868,15 @@ test "a generic class's instance hook is forgotten when its module is edited to 
 	assert checkMessages(db, "/h/box.ms") == "";
 	assert checkMessages(db, "/h/use.ms") == "";
 	const op = lifecycleHookOp("onDestroy");
-	assert lookupInstanceHook(exportedSym(db, "/h/use.ms", "held").symbolType, op) != null;
+	assert lookupInstanceHook(db.dispatchRegistry.instantiation, exportedSym(db, "/h/use.ms", "held").symbolType, op) != null;
 	dbSetFileText(db, "/h/box.ms", HOOK_BOX.replace("\tonDestroy(): void { }\n", ""));
 	assert checkMessages(db, "/h/box.ms") == "";
 	assert checkMessages(db, "/h/use.ms") == "";
-	assert lookupInstanceHook(exportedSym(db, "/h/use.ms", "held").symbolType, op) == null;
+	assert lookupInstanceHook(db.dispatchRegistry.instantiation, exportedSym(db, "/h/use.ms", "held").symbolType, op) == null;
 }
 
 test "a method removed from a class is not an overridden method of its subclass in another module" {
-	resetInstantiationState();
+	resetDeclarationTables();
 	const db = createTransAmDb();
 	dbSetStdPath(db, resolveRuntimeDir() + "/std");
 	const base = "export class C {\n\tm(): void { }\n}\n";
@@ -3975,7 +3975,7 @@ function stopAtProbe(db: TransAmDb, probe: int32): int32[] {
 }
 
 function stdCheckStoppedAt(probe: int32): string {
-	resetInstantiationState();
+	resetDeclarationTables();
 	const db = createTransAmDb();
 	dbSetStdPath(db, DISCARD_STD);
 	dbSetFileText(db, DISCARD_LIB, DISCARD_TEXT);
@@ -3989,7 +3989,7 @@ function stdCheckStoppedAt(probe: int32): string {
 }
 
 function probesOfOneCheck(): int32 {
-	resetInstantiationState();
+	resetDeclarationTables();
 	const db = createTransAmDb();
 	dbSetStdPath(db, DISCARD_STD);
 	dbSetFileText(db, DISCARD_LIB, DISCARD_TEXT);
@@ -4144,7 +4144,7 @@ test "a companion source created after its header was translated changes the hea
 }
 
 function globalsDb(): TransAmDb {
-	resetInstantiationState();
+	resetDeclarationTables();
 	const db = createTransAmDb();
 	dbSetStdPath(db, resolveRuntimeDir() + "/std");
 	dbSetFileText(db, "/gl/g.ms", "export const gv: int32 = 1;");

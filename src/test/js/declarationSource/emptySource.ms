@@ -15,7 +15,7 @@ import { getInputId, getFileChangedAt } from "../../../compiler/transam/fileInpu
 import { createDefineTable, initDefines } from "../../../compiler/defines";
 import { errorCount } from "../../../checker/context";
 import { checkModuleGraph } from "../../../checker/orchestrator";
-import { lookupModuleCtx, resetInstantiationState } from "../../../checker/instantiate";
+import { lookupModuleCtx, resetDeclarationTables } from "../../../checker/instantiate";
 import { hashContent } from "../../../utils/contentHash";
 import { writeFile, ensureDir, removeAll } from "std/fs";
 import { cwd } from "std/process";
@@ -76,8 +76,8 @@ test "binding a graph records parsed empty modules and their type-only edges, no
 }
 
 test "graph checking registers parsed empty modules but leaves unresolved and prelude stubs alone" {
-	resetInstantiationState();
-	defer resetInstantiationState();
+	resetDeclarationTables();
+	defer resetDeclarationTables();
 	const path = "/emptySourceCheck/empty.ms";
 	const graph = loadModuleGraph(path, createMapProvider([
 		{ entryPath: path, entrySource: "" },
@@ -92,11 +92,11 @@ test "graph checking registers parsed empty modules but leaves unresolved and pr
 	addModule(graph, unresolved);
 	graph.loadOrder.push(unresolved.path);
 	checkModuleGraph(graph, "");
-	const ctx = lookupModuleCtx(path);
+	const ctx = lookupModuleCtx(graph.dispatchRegistry.instantiation, path);
 	assert ctx != null;
 	assert errorCount(ctx) == 0;
-	assert lookupModuleCtx(stub.path) == null;
-	assert lookupModuleCtx(unresolved.path) == null;
+	assert lookupModuleCtx(graph.dispatchRegistry.instantiation, stub.path) == null;
+	assert lookupModuleCtx(graph.dispatchRegistry.instantiation, unresolved.path) == null;
 }
 
 test "a warm negative source dependency becomes a present empty module" {

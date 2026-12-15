@@ -623,7 +623,7 @@ function maybePayloadType(carrier: Type): Type | null {
 }
 
 function assertsInPlace(s: RaiserCompState, node: Node, inner: Node): boolean {
-	if (node.nodeType == null || inner.nodeType == null || packedSlotShapeOf(s.layouts, inner.nodeType) == null || packedSlotShapeOf(s.layouts, node.nodeType) == null) return false;
+	if (node.nodeType == null || inner.nodeType == null || packedSlotShapeOf(s.funcMap.instantiation, s.layouts, inner.nodeType) == null || packedSlotShapeOf(s.funcMap.instantiation, s.layouts, node.nodeType) == null) return false;
 	if (typeKey(inner.nodeType) == typeKey(node.nodeType)) return true;
 	if (node.flags.has(NodeFlag.ObjCheck)) return false;
 	if (!node.flags.has(NodeFlag.ConvCheck) && typeKey(peelDistinct(inner.nodeType)) == typeKey(peelDistinct(node.nodeType))) return true;
@@ -643,7 +643,7 @@ function assertedPlace(s: RaiserCompState, node: Node, carrier: RaiserFramePlace
 
 function packedRvalue(s: RaiserCompState, node: Node): boolean {
 	return (node.kind == NodeKind.CallExpr || node.kind == NodeKind.ObjectLiteral || node.kind == NodeKind.ConditionalExpr) &&
-		node.nodeType != null && packedSlotShapeOf(s.layouts, node.nodeType) != null;
+		node.nodeType != null && packedSlotShapeOf(s.funcMap.instantiation, s.layouts, node.nodeType) != null;
 }
 
 function storedField(object: Node, property: string): boolean {
@@ -660,7 +660,7 @@ function rootsInPackedRvalue(s: RaiserCompState, node: Node): boolean {
 		if (storedField(d.object, d.property)) inner = d.object;
 	} else if (node.kind == NodeKind.ArrayAccess) {
 		const d = node.data as ArrayAccessData;
-		if (d.index.kind == NodeKind.NumberLiteral && d.array.nodeType != null && packedSlotShapeOf(s.layouts, d.array.nodeType) != null) inner = d.array;
+		if (d.index.kind == NodeKind.NumberLiteral && d.array.nodeType != null && packedSlotShapeOf(s.funcMap.instantiation, s.layouts, d.array.nodeType) != null) inner = d.array;
 	} else if (node.kind == NodeKind.TypeAssertion) {
 		const d = node.data as TypeAssertionData;
 		if (assertsInPlace(s, node, d.asExpr)) inner = d.asExpr;
@@ -716,9 +716,9 @@ function checkPackedPresent(s: RaiserCompState, place: RaiserFramePlace): void {
 }
 
 export function copyPackedExpr(s: RaiserCompState, dest: RaiserFramePlace, node: Node): void {
-	if (isCountedBlock(dest.valueType)) {
+	if (isCountedBlock(s.funcMap.instantiation, dest.valueType)) {
 		const held = node.kind == NodeKind.Identifier ? storedFramePlace(s, node) : node.kind == NodeKind.MemberExpr && isCountedInline(s, node) ? emitAddressToPacked(s, s.layouts, compileInlineAddress(s, node, inlineFieldOffset(s, node)), node.nodeType!) : null;
-		if (held == null || !isCountedBlock(held.valueType)) throw new Error("internal: a counted block is copied from a use the counted-local predicate did not admit");
+		if (held == null || !isCountedBlock(s.funcMap.instantiation, held.valueType)) throw new Error("internal: a counted block is copied from a use the counted-local predicate did not admit");
 		emitCountedCopy(s, s.layouts, dest, held);
 		return;
 	}
@@ -760,9 +760,9 @@ export function notePackedMove(s: RaiserCompState, dest: Type, node: Node): void
 }
 
 export function movePackedExpr(s: RaiserCompState, dest: RaiserFramePlace, node: Node): void {
-	if (isCountedBlock(dest.valueType)) {
+	if (isCountedBlock(s.funcMap.instantiation, dest.valueType)) {
 		const held = node.kind == NodeKind.Identifier ? storedFramePlace(s, node) : null;
-		if (node.kind != NodeKind.ObjectLiteral && node.kind != NodeKind.CallExpr && (held == null || !isCountedBlock(held.valueType))) throw new Error("internal: a counted block is replaced from a use the counted-local predicate did not admit");
+		if (node.kind != NodeKind.ObjectLiteral && node.kind != NodeKind.CallExpr && (held == null || !isCountedBlock(s.funcMap.instantiation, held.valueType))) throw new Error("internal: a counted block is replaced from a use the counted-local predicate did not admit");
 		if (held != null && held.base == dest.base && held.offset == dest.offset) return;
 		const source = held ?? compilePackedExpr(s, node, dest.valueType);
 		emitReleaseCounted(s, s.layouts, dest);
@@ -777,7 +777,7 @@ export function movePackedExpr(s: RaiserCompState, dest: RaiserFramePlace, node:
 // keeps it in a two-word block the bridge fills in place, as a routine's shaped call window holds a block result.
 function hostBlockShape(s: RaiserCompState, resultType: Type | null): RaiserSlotShape | null {
 	if (resultType == null || !isMaybeType(peelTransparentInstance(resultType))) return null;
-	const shape = packedSlotShapeOf(s.layouts, resultType);
+	const shape = packedSlotShapeOf(s.funcMap.instantiation, s.layouts, resultType);
 	if (shape == null || shape.words != 2) return null;
 	const slots = vmLayoutOf(s.layouts, resultType).slots;
 	if (slots.length != 2 || slots[0].name != "value" || slots[0].offset != 0 || slots[1].name != "present" || slots[1].offset != 8) return null;
@@ -792,7 +792,7 @@ interface HostCallSite { sym: Symbol; name: string; args: Node[]; callee: Node; 
 // the types alone, as the reference's builtin is chosen by the routine's name; the kernel does the whole operation and never hands back to the body.
 interface MapKernelCall { name: string; params: readonly Unowned<Type>[]; }
 
-function mapKernelCall(node: Node): MapKernelCall | null {
+function mapKernelCall(s: RaiserCompState, node: Node): MapKernelCall | null {
 	if (node.kind != NodeKind.CallExpr) return null;
 	const d = node.data as CallExprData;
 	let sym = d.callee.resolvedSym;
@@ -803,7 +803,7 @@ function mapKernelCall(node: Node): MapKernelCall | null {
 	const name = key == "std/core/struct.set" ? MAP_SET_KERNEL : key == "std/core/struct.has" ? MAP_HAS_KERNEL : key == "std/core/struct.get" ? MAP_GET_KERNEL : "";
 	if (name == "") return null;
 	if (sym.overloads.length > 0) sym = overloadAt(sym, resolveOverloadWinner(sym, d.resolvedOverloadIdx));
-	const params = calleeParamTypes(sym);
+	const params = calleeParamTypes(s, sym);
 	if (params == null || params.length != (name == MAP_SET_KERNEL ? 3 : 2)) return null;
 	const owner = declaringSymOf(params[0]);
 	if (owner == null || owner.name != "Map" || stdModuleName(owner.modulePath) != "std/core/struct") return null;
@@ -813,13 +813,13 @@ function mapKernelCall(node: Node): MapKernelCall | null {
 	return { name, params };
 }
 
-function hostCallSite(routines: HostRoutines | null, node: Node): HostCallSite | null {
+function hostCallSite(s: RaiserCompState, node: Node): HostCallSite | null {
 	if (node.kind != NodeKind.CallExpr) return null;
 	const d = node.data as CallExprData;
 	const sym = d.callee.resolvedSym;
 	if (sym == null || (d.callee.kind != NodeKind.Identifier && d.callee.kind != NodeKind.MemberExpr)) return null;
-	const kernel = mapKernelCall(node);
-	const name = kernel != null ? kernel.name : runtimeHostName(routines, sym);
+	const kernel = mapKernelCall(s, node);
+	const name = kernel != null ? kernel.name : runtimeHostName(s.funcMap.routines, sym);
 	if (name == "") return null;
 	const all: Node[] = [];
 	if (d.callee.kind == NodeKind.MemberExpr && !node.flags.has(NodeFlag.ExtStatic)) all.push((d.callee.data as MemberExprData).object);
@@ -860,7 +860,7 @@ function hostLegacyResult(s: RaiserCompState, node: Node, dest: int32): int32 {
 
 function hostBlockCall(s: RaiserCompState, node: Node): int32 {
 	const shape = hostBlockShape(s, node.nodeType);
-	const site = shape != null ? hostCallSite(s.funcMap.routines, node) : null;
+	const site = shape != null ? hostCallSite(s, node) : null;
 	if (shape == null || site == null) return -1;
 	return emitHostCall(s, node, site);
 }
@@ -875,7 +875,7 @@ export function staticCalleeIndex(s: RaiserCompState, d: CallExprData): int32 {
 
 export function movedCountedBlock(s: RaiserCompState, node: Node, valueType: Type): RaiserFramePlace {
 	const held = node.kind == NodeKind.Identifier ? storedFramePlace(s, node) : null;
-	if (held == null || !isCountedBlock(held.valueType)) throw new Error("internal: a counted block is handed on from a use the counted-local predicate did not admit");
+	if (held == null || !isCountedBlock(s.funcMap.instantiation, held.valueType)) throw new Error("internal: a counted block is handed on from a use the counted-local predicate did not admit");
 	const result = allocPackedValue(s, s.layouts, valueType);
 	emitPackedCopy(s, s.layouts, result, held);
 	return result;
@@ -892,9 +892,9 @@ export function movedCellBlock(s: RaiserCompState, node: Node, valueType: Type):
 }
 
 function compileBlockArgument(s: RaiserCompState, arg: Node, valueType: Type, sink: boolean): RaiserFramePlace {
-	if (!isCountedBlock(valueType)) return compilePackedExpr(s, arg, valueType);
+	if (!isCountedBlock(s.funcMap.instantiation, valueType)) return compilePackedExpr(s, arg, valueType);
 	const held = arg.kind == NodeKind.Identifier ? storedFramePlace(s, arg) : null;
-	if (held != null && isCountedBlock(held.valueType)) return held;
+	if (held != null && isCountedBlock(s.funcMap.instantiation, held.valueType)) return held;
 	const inner = sameTypeInner(arg, valueType);
 	if (inner.kind == NodeKind.MemberExpr && isCountedInline(s, inner)) {
 		const block = emitAddressToPacked(s, s.layouts, compileInlineAddress(s, inner, inlineFieldOffset(s, inner)), valueType);
@@ -915,7 +915,7 @@ function shapedSourceCall(s: RaiserCompState, node: Node): int32 {
 	if (d.callee.kind != NodeKind.Identifier || resolveLocal(s, d.callee.resolvedSym) >= 0 || resolveGlobal(s, d.callee.resolvedSym) >= 0) return -1;
 	let sym = d.callee.resolvedSym;
 	if (sym != null && sym.overloads.length > 0) sym = overloadAt(sym, resolveOverloadWinner(sym, d.resolvedOverloadIdx));
-	if (sym == null || runtimeHostName(s.funcMap.routines, sym) != "" || mapKernelCall(node) != null) return -1;
+	if (sym == null || runtimeHostName(s.funcMap.routines, sym) != "" || mapKernelCall(s, node) != null) return -1;
 	const idx = routineIndex(s, sym);
 	const packed = s.funcMap.packed.get(idx);
 	if (packed == null) return -1;
@@ -925,7 +925,7 @@ function shapedSourceCall(s: RaiserCompState, node: Node): int32 {
 	}
 	if (argCount != packed.paramTypes.length) throw new Error("internal: packed source arity mismatch");
 	const cells = reserveCells(s, d.arguments);
-	const closures = reserveClosureArgs(s, node, d.arguments, -1, null, calleeParamTypes(sym));
+	const closures = reserveClosureArgs(s, node, d.arguments, -1, null, calleeParamTypes(s, sym));
 	const dest = allocShapedCall(s, packed.paramTypes, packed.resultType, packed.shape);
 	let lastRunner = -1;
 	for (let i = 0; i < d.arguments.length; i += 1) if (runsCode(d.arguments[i])) lastRunner = i;
@@ -968,7 +968,7 @@ export function compilePackedExpr(s: RaiserCompState, node: Node, valueType: Typ
 
 function compilePackedExprRaw(s: RaiserCompState, node: Node, valueType: Type): RaiserFramePlace {
 	const stored = storedFramePlace(s, node);
-	if (stored != null && isCountedBlock(valueType)) throw new Error("internal: a counted block is read whole by a use the counted-local predicate did not admit");
+	if (stored != null && isCountedBlock(s.funcMap.instantiation, valueType)) throw new Error("internal: a counted block is read whole by a use the counted-local predicate did not admit");
 	if (stored != null && typeKey(stored.valueType) == typeKey(valueType)) {
 		const result = allocPackedValue(s, s.layouts, valueType);
 		emitPackedCopy(s, s.layouts, result, stored);
@@ -991,7 +991,7 @@ function compilePackedExprRaw(s: RaiserCompState, node: Node, valueType: Type): 
 		const carrierType = inner.nodeType != null ? peelTransparentInstance(inner.nodeType) : null;
 		if (isMaybeType(carrierType) &&
 			!isMaybeType(peelTransparentInstance(valueType)) &&
-			packedSlotShapeOf(s.layouts, inner.nodeType) != null) {
+			packedSlotShapeOf(s.funcMap.instantiation, s.layouts, inner.nodeType) != null) {
 			const carrier = compilePackedExpr(s, inner, inner.nodeType!);
 			checkPackedPresent(s, carrier);
 			const payload = packedField(s, s.layouts, carrier, "value");
@@ -1030,7 +1030,7 @@ function compilePackedExprRaw(s: RaiserCompState, node: Node, valueType: Type): 
 		}
 		let sym = call.callee.resolvedSym;
 		if (sym != null && sym.overloads.length > 0) sym = overloadAt(sym, resolveOverloadWinner(sym, call.resolvedOverloadIdx));
-		const idx = call.callee.kind == NodeKind.Identifier && mapKernelCall(node) == null ? routineIndex(s, sym) : -1;
+		const idx = call.callee.kind == NodeKind.Identifier && mapKernelCall(s, node) == null ? routineIndex(s, sym) : -1;
 		const packed = s.funcMap.packed.get(idx);
 		if (packed != null && packed.shape.result.block) {
 			if (packed.resultType == null || typeKey(packed.resultType) != typeKey(valueType)) throw new Error("internal: packed source result schema mismatch");
@@ -1115,8 +1115,8 @@ function literalArmOf(node: Node): Type | null {
 
 function compileTypedExpr(s: RaiserCompState, node: Node): int32 {
 	const arm = literalArmOf(node);
-	if (arm != null && packedSlotShapeOf(s.layouts, arm) != null) return emitPackedToLegacy(s, s.layouts, compilePackedExpr(s, node, arm)).reg;
-	if (packedSlotShapeOf(s.layouts, node.nodeType) != null &&
+	if (arm != null && packedSlotShapeOf(s.funcMap.instantiation, s.layouts, arm) != null) return emitPackedToLegacy(s, s.layouts, compilePackedExpr(s, node, arm)).reg;
+	if (packedSlotShapeOf(s.funcMap.instantiation, s.layouts, node.nodeType) != null &&
 		(node.kind == NodeKind.ObjectLiteral || node.kind == NodeKind.ConditionalExpr)) return emitPackedToLegacy(s, s.layouts, compilePackedExpr(s, node, node.nodeType!)).reg;
 	const reg = compileExprRaw(s, node);
 	if (classOfReg(s, reg) != RaiserRegClass.Dyn || holdsLocation(node) || node.resolvedSym != null && node.resolvedSym == s.lentParam) return reg;
@@ -1347,7 +1347,7 @@ function compileCountedSource(s: RaiserCompState, node: Node, type: Type, parts:
 		}
 	}
 	const held = inner.kind == NodeKind.Identifier ? storedFramePlace(s, inner) : null;
-	if (held != null && isCountedBlock(held.valueType)) {
+	if (held != null && isCountedBlock(s.funcMap.instantiation, held.valueType)) {
 		return { regs: parts.map((part: CountedPart): int32 => emitPackedLoad(s, s.layouts, packedField(s, s.layouts, held, part.name))), owned: sink, cell: -1, release: false };
 	}
 	if (inner.kind == NodeKind.MemberExpr && isCountedInline(s, inner)) {
@@ -1499,7 +1499,7 @@ function compileExprRaw(s: RaiserCompState, node: Node): int32 {
 	if (frame != null) return vmLayoutOf(s.layouts, frame.valueType).kind == MemKind.Block && !isCountedString(frame.valueType) ? emitPackedToLegacy(s, s.layouts, frame).reg : emitPackedLoad(s, s.layouts, frame);
 	if (node.kind == NodeKind.TypeAssertion) {
 		const inner = (node.data as TypeAssertionData).asExpr;
-		if (inner.nodeType != null && isMaybeType(peelTransparentInstance(inner.nodeType)) && packedSlotShapeOf(s.layouts, inner.nodeType) != null && !isMaybeType(peelTransparentInstance(node.nodeType!))) {
+		if (inner.nodeType != null && isMaybeType(peelTransparentInstance(inner.nodeType)) && packedSlotShapeOf(s.funcMap.instantiation, s.layouts, inner.nodeType) != null && !isMaybeType(peelTransparentInstance(node.nodeType!))) {
 			const carrier = packedPlaceOf(s, inner) ?? cellMaybeCarrier(s, inner);
 			if (carrier == null) return unwrapCellCarrier(s, node, inner);
 			checkPackedPresent(s, carrier);
@@ -1530,7 +1530,7 @@ function compileExprRaw(s: RaiserCompState, node: Node): int32 {
 		if (inlineAt >= 0 && isCountedInline(s, node)) throw new Error(`internal: the struct field '${d.property}' with string parts is read whole where its owner's cell holds it, by a use that gives it no copy: the analyzer leaves a cell value to its own temporary, at ${node.location.line}:${node.location.column}`);
 		if (inlineAt >= 0) return emitPackedToLegacy(s, s.layouts, emitAddressToPacked(s, s.layouts, compileInlineAddress(s, node, inlineAt), node.nodeType!)).reg;
 		if (addressedMemberOf(s, node) >= 0) return emitPackedToLegacy(s, s.layouts, emitAddressToPacked(s, s.layouts, compileFieldOwner(s, node), node.nodeType!)).reg;
-		if (d.object.nodeType != null && isMaybeType(peelTransparentInstance(d.object.nodeType)) && packedSlotShapeOf(s.layouts, d.object.nodeType) != null) {
+		if (d.object.nodeType != null && isMaybeType(peelTransparentInstance(d.object.nodeType)) && packedSlotShapeOf(s.funcMap.instantiation, s.layouts, d.object.nodeType) != null) {
 			const carrier = compileExpr(s, d.object);
 			if (d.property == "value") {
 				if (node.flags.has(NodeFlag.ConvCheck)) {
@@ -2434,7 +2434,7 @@ export function condJumps(s: RaiserCompState, node: Node, whenTrue: boolean): in
 			const negated = d.operator == "!==" || d.operator == "!=";
 			if (isEqOp && (d.left.kind == NodeKind.NullLiteral || d.right.kind == NodeKind.NullLiteral)) {
 				const otherSide: Node = d.left.kind == NodeKind.NullLiteral ? d.right : d.left;
-				if (otherSide.nodeType != null && isMaybeType(peelTransparentInstance(otherSide.nodeType)) && packedSlotShapeOf(s.layouts, otherSide.nodeType) != null) {
+				if (otherSide.nodeType != null && isMaybeType(peelTransparentInstance(otherSide.nodeType)) && packedSlotShapeOf(s.funcMap.instantiation, s.layouts, otherSide.nodeType) != null) {
 					const carrier = compilePackedExpr(s, otherSide, otherSide.nodeType);
 					return jumpIfValue(s, emitPackedLoad(s, s.layouts, packedField(s, s.layouts, carrier, "present")), negated ? whenTrue : !whenTrue);
 				}
@@ -2467,7 +2467,7 @@ export function condJumps(s: RaiserCompState, node: Node, whenTrue: boolean): in
 			return jumpAfterSkip(s, whenTrue);
 		}
 	}
-	if (node.nodeType != null && isMaybeType(peelTransparentInstance(node.nodeType)) && packedSlotShapeOf(s.layouts, node.nodeType) != null) {
+	if (node.nodeType != null && isMaybeType(peelTransparentInstance(node.nodeType)) && packedSlotShapeOf(s.funcMap.instantiation, s.layouts, node.nodeType) != null) {
 		const carrier = compilePackedExpr(s, node, node.nodeType);
 		const present = emitPackedLoad(s, s.layouts, packedField(s, s.layouts, carrier, "present"));
 		const payload = packedField(s, s.layouts, carrier, "value");
@@ -2636,7 +2636,7 @@ function compileBinaryExpr(s: RaiserCompState, node: Node): int32 {
 	const hasNullLit = d.left.kind == NodeKind.NullLiteral || d.right.kind == NodeKind.NullLiteral;
 	if (isEqOp && hasNullLit) {
 		const otherSide: Node = d.left.kind == NodeKind.NullLiteral ? d.right : d.left;
-		if (otherSide.nodeType != null && isMaybeType(peelTransparentInstance(otherSide.nodeType)) && packedSlotShapeOf(s.layouts, otherSide.nodeType) != null) {
+		if (otherSide.nodeType != null && isMaybeType(peelTransparentInstance(otherSide.nodeType)) && packedSlotShapeOf(s.funcMap.instantiation, s.layouts, otherSide.nodeType) != null) {
 			const carrier = compilePackedExpr(s, otherSide, otherSide.nodeType);
 			const present = emitPackedLoad(s, s.layouts, packedField(s, s.layouts, carrier, "present"));
 			if (op == "!==" || op == "!=") return present;
@@ -3059,14 +3059,14 @@ function callBlock(s: RaiserCompState, resultType: Type | null, args: Node[], pa
 	return allocBlock(s, classes);
 }
 
-function calleeParamTypes(sym: Symbol | null): readonly Unowned<Type>[] | null {
+function calleeParamTypes(s: RaiserCompState, sym: Symbol | null): readonly Unowned<Type>[] | null {
 	if (sym == null) return null;
-	const declared = placedInstanceOf(placedInstances(), sym).symbolType;
+	const declared = placedInstanceOf(placedInstances(s.funcMap.instantiation), sym).symbolType;
 	return declared != null && declared.kind == TypeKind.Function ? declared.typeChildren : null;
 }
 
-function constructorParamTypes(classSym: Symbol, position: int32): Type[] | null {
-	const decl = classDeclNodeOf(placedInstanceOf(placedInstances(), classSym));
+function constructorParamTypes(s: RaiserCompState, classSym: Symbol, position: int32): Type[] | null {
+	const decl = classDeclNodeOf(placedInstanceOf(placedInstances(s.funcMap.instantiation), classSym));
 	if (decl == null || decl.kind != NodeKind.ClassDecl) return null;
 	for (const member of (decl.data as ClassDeclData).classBody) {
 		if (member.kind != NodeKind.ConstructorDecl || isCtorSignature(member) || ctorBodyPosition(member.resolvedSym) != position) continue;
@@ -3142,7 +3142,7 @@ function readsInPlace(call: Node): boolean {
 }
 
 function neverNullPacked(s: RaiserCompState, node: Node): boolean {
-	return node.nodeType != null && packedSlotShapeOf(s.layouts, node.nodeType) != null && maybePayloadType(node.nodeType) == null;
+	return node.nodeType != null && packedSlotShapeOf(s.funcMap.instantiation, s.layouts, node.nodeType) != null && maybePayloadType(node.nodeType) == null;
 }
 
 function compareNeverNull(s: RaiserCompState, node: Node, negated: boolean): int32 {
@@ -3630,7 +3630,7 @@ function compileCallExprBody(s: RaiserCompState, node: Node): int32 {
 		return dest;
 	}
 
-	if (mapKernelCall(node) != null) return hostLegacyResult(s, node, emitHostCall(s, node, hostCallSite(s.funcMap.routines, node)!));
+	if (mapKernelCall(s, node) != null) return hostLegacyResult(s, node, emitHostCall(s, node, hostCallSite(s, node)!));
 
 	// Generic native call: any callee resolved to a Symbol with nativeName
 	// (extern decl) becomes a CallHost lookup at the registered name. New
@@ -3642,7 +3642,7 @@ function compileCallExprBody(s: RaiserCompState, node: Node): int32 {
 		const sym = d.callee.resolvedSym;
 		const hostName = runtimeHostName(s.funcMap.routines, sym);
 		if (hostName != "") {
-			return hostLegacyResult(s, node, emitHostCall(s, node, hostCallSite(s.funcMap.routines, node)!));
+			return hostLegacyResult(s, node, emitHostCall(s, node, hostCallSite(s, node)!));
 		}
 		refuseUnknownRuntimeProc(sym);
 	}
@@ -3661,7 +3661,7 @@ function compileCallExprBody(s: RaiserCompState, node: Node): int32 {
 		}
 		const hostName = runtimeHostName(s.funcMap.routines, sym);
 		if (hostName != "") {
-			return hostLegacyResult(s, node, emitHostCall(s, node, hostCallSite(s.funcMap.routines, node)!));
+			return hostLegacyResult(s, node, emitHostCall(s, node, hostCallSite(s, node)!));
 		}
 	}
 
@@ -3686,9 +3686,9 @@ function compileCallExprBody(s: RaiserCompState, node: Node): int32 {
 				const result = shapedSourceCall(s, node);
 				if (!packed.shape.result.block) return result;
 				const place = packedFramePlace(s, s.layouts, result, packed.resultType!, packed.shape.result);
-				return isCountedBlock(packed.resultType!) ? emitCountedBlockToCell(s, s.layouts, place) : emitPackedToLegacy(s, s.layouts, place).reg;
+				return isCountedBlock(s.funcMap.instantiation, packed.resultType!) ? emitCountedBlockToCell(s, s.layouts, place) : emitPackedToLegacy(s, s.layouts, place).reg;
 			}
-			const declaredParams = calleeParamTypes(calleeSym);
+			const declaredParams = calleeParamTypes(s, calleeSym);
 			const runtimeArgs: Node[] = [];
 			const runtimeParams: Unowned<Type>[] = [];
 			for (let i = 0; i < d.arguments.length; i = i + 1) {
@@ -3703,7 +3703,7 @@ function compileCallExprBody(s: RaiserCompState, node: Node): int32 {
 			}
 			const cells = reserveCells(s, runtimeArgs);
 			const closures = reserveClosureArgs(s, node, runtimeArgs, -1, declaredParams != null ? runtimeParams : null);
-			const dest = callBlock(s, node.nodeType, runtimeArgs, declaredParams != null ? runtimeParams : null, calleeSym != null ? placedInstanceOf(placedInstances(), calleeSym).symbolType : null);
+			const dest = callBlock(s, node.nodeType, runtimeArgs, declaredParams != null ? runtimeParams : null, calleeSym != null ? placedInstanceOf(placedInstances(s.funcMap.instantiation), calleeSym).symbolType : null);
 			for (let i = 0; i < runtimeArgs.length; i = i + 1) compileClosureArg(s, runtimeArgs[i], dest + 1 + i, closures.held[i]);
 			emitInst(s, raiserABC(RaiserOpcode.Call, dest, funcIdx, runtimeArgs.length));
 			releaseClosureArgs(s, closures);
@@ -3910,7 +3910,7 @@ export function compileExprForEffect(s: RaiserCompState, node: Node): void {
 		}
 		if (storeInlineField(s, d.left, d.right) != null) return;
 	}
-	if (packedSlotShapeOf(s.layouts, node.nodeType) != null) { compilePackedExpr(s, node, node.nodeType!); return; }
+	if (packedSlotShapeOf(s.funcMap.instantiation, s.layouts, node.nodeType) != null) { compilePackedExpr(s, node, node.nodeType!); return; }
 
 	if (node.kind == NodeKind.UpdateExpr) compileUpdateExpr(s, node, true);
 	else if (node.kind == NodeKind.ConditionalExpr) compileConditionalForEffect(s, node);
@@ -4098,7 +4098,7 @@ function compileNewExpr(s: RaiserCompState, node: Node): int32 {
 					node.location.line, node.location.column);
 				callArgs = [];
 			}
-			const params = sym != null ? constructorParamTypes(sym, ctorBodyPosition(node.resolvedSym)) : null;
+			const params = sym != null ? constructorParamTypes(s, sym, ctorBodyPosition(node.resolvedSym)) : null;
 			const closures = reserveClosureArgs(s, node, callArgs, -1, params, null, constructorOwnedArgs(node.resolvedSym, params, callArgs.length));
 			const dest = callBlock(s, node.nodeType, callArgs, params);
 			for (let i = 0; i < callArgs.length; i = i + 1) compileClosureArg(s, callArgs[i], dest + 1 + i, closures.held[i]);
@@ -4567,7 +4567,7 @@ function compileBlockKernelCall(s: RaiserCompState, node: Node, native: string, 
 		emitInst(s, raiserABC(RaiserOpcode.AddrElem, address, arrReg, at));
 		const taken = emitAddressToPacked(s, s.layouts, address, element);
 		emitPackedToAddress(s, s.layouts, address, allocPackedValue(s, s.layouts, element), true);
-		return isCountedBlock(taken.valueType) ? emitCountedBlockToCell(s, s.layouts, taken) : emitPackedToLegacy(s, s.layouts, taken).reg;
+		return isCountedBlock(s.funcMap.instantiation, taken.valueType) ? emitCountedBlockToCell(s, s.layouts, taken) : emitPackedToLegacy(s, s.layouts, taken).reg;
 	}
 	if (ARRAY_FILL_NATIVES.includes(native)) {
 		const source = compileBlockArgument(s, d.arguments[0], element, false);
@@ -4990,15 +4990,15 @@ function literalObjectType(t: Type | null): Type | null {
 	return t != null && t.kind == TypeKind.Ref ? t.typeReturn : t;
 }
 
-function literalClass(t: Type | null): Symbol | null {
+function literalClass(s: RaiserCompState, t: Type | null): Symbol | null {
 	const bare = literalObjectType(t);
 	if (runtimeClassSym(bare) == null) return null;
 	const sym = classSymOfType(bare);
-	return sym != null ? placedInstanceOf(placedInstances(), sym) : null;
+	return sym != null ? placedInstanceOf(placedInstances(s.funcMap.instantiation), sym) : null;
 }
 
 function emitObjectShell(s: RaiserCompState, dest: int32, t: Type | null): void {
-	const classSym = literalClass(t);
+	const classSym = literalClass(s, t);
 	const decl = classSym != null ? classDeclNodeOf(classSym) : null;
 	const className = decl != null && decl.kind == NodeKind.ClassDecl ? (decl.data as ClassDeclData).className : "";
 	const shape = classSym != null ? classTypeOperand(s, className != "" ? className : classSym.name, classSym) : structShapeOperand(s, t, t, layoutOf(t), slotKindsOf(s, t));

@@ -256,8 +256,9 @@ function inheritanceErrors(entrySource: string): string[] {
 		{ entryPath: canonicalModulePath(null, "/declarationBoundaries/a.ms"), entrySource },
 		{ entryPath: canonicalModulePath(null, "/declarationBoundaries/b.ms"), entrySource: "class Base { tag(): string { return \"b\"; } }\nexport class Mid extends Base { }\n" },
 	];
-	checkModuleGraph(loadModuleGraph(entries[0].entryPath, createMapProvider(entries)), "");
-	const ctx = lookupModuleCtx(entries[0].entryPath);
+	const graph = loadModuleGraph(entries[0].entryPath, createMapProvider(entries));
+	checkModuleGraph(graph, "");
+	const ctx = lookupModuleCtx(graph.dispatchRegistry.instantiation, entries[0].entryPath);
 	const messages: string[] = [];
 	if (ctx == null) { messages.push("no module context"); return messages; }
 	for (const e of ctx.errors) messages.push(e.message);

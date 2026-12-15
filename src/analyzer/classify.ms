@@ -6,6 +6,7 @@
 // The RcInfo result carries enough info to emit the correct AST calls.
 
 import { valueCopyRepr, isUnownedSlot, isReadonlyUnownedSlot, isPlainFunctionPointer, peelTransparentInstance, distinctBody, distinctLayerBody, isPrimitiveKind, hasAsgnFlag, isAwaitable, isAtomicRef, createPrimitive, createStruct, createArray, createFunction, createClosureType, createPtr, createRef, createUnion, createStringLiteral, numberType, stringType, booleanType, voidType, nullType, unknownType, unwrapRefNullUnion, isAllStringLiteralUnion, tupleTypeName, duVariantRegistry, isCountedRef, isForeignPointer, isUncountedElement, createPromise, isMaybeType, unwrapMaybeType, isIteratorResult, isStructType, setRepr, instantiateGenericBody, genericParamsOf, createUnionInOrder, spelled, markDuVariant, isReadonlyArray, isReadonlyView, isSendableFunction, readonlyCountedElement } from "../checker/types";
+import { InstantiationState } from "../checker/instantiationState";
 import { hasFlag, setFlag, SymbolFlag, makeSymbol } from "../checker/symbol";
 import { isSlotUnion, storesUnionTag } from "../checker/fit";
 import { TransformContext, NameSet, createNameSet, nameSetAdd, nameSetContains, createTransformContext } from "../transform/context";
@@ -24,15 +25,15 @@ import {
 const PACKED_MAX_DEPTH = 12;
 const PACKED_MAX_BYTES = 65535 * 8;
 
-export function raiserPackedEligible(t: Type | null): boolean {
-	return packedEligibleAt(t, 0);
+export function raiserPackedEligible(st: InstantiationState, t: Type | null): boolean {
+	return packedEligibleAt(st, t, 0);
 }
 
-function packedEligibleAt(t: Type | null, depth: int32): boolean {
+function packedEligibleAt(st: InstantiationState, t: Type | null, depth: int32): boolean {
 	if (t == null || depth > PACKED_MAX_DEPTH || isAwaitable(t)) return false;
-	if (hasAsgnFlag(t) || packedHasUserHook(t)) return false;
+	if (hasAsgnFlag(t) || packedHasUserHook(st, t)) return false;
 	if (t.kind == TypeKind.GenericInstance && t.typeExtra != null &&
-		packedHasUserHook(t.typeExtra)) return false;
+		packedHasUserHook(st, t.typeExtra)) return false;
 	const supported = match (t.kind) {
 		TypeKind.Int8 | TypeKind.Int16 | TypeKind.Int32 | TypeKind.Int64
 			| TypeKind.Uint8 | TypeKind.Uint16 | TypeKind.Uint32 | TypeKind.Uint64
@@ -40,10 +41,10 @@ function packedEligibleAt(t: Type | null, depth: int32): boolean {
 			| TypeKind.Boolean | TypeKind.BooleanLiteral | TypeKind.NumberLiteral
 			| TypeKind.Number | TypeKind.Float32 | TypeKind.Float64 => true,
 		TypeKind.Alias | TypeKind.Distinct | TypeKind.GenericInstance =>
-			packedEligibleAt(t.typeReturn, depth + 1),
-		TypeKind.SizedArray => packedArrayEligible(t, depth),
-		TypeKind.Struct => isStructType(t) && packedFieldsEligible(t, depth),
-		TypeKind.Tuple => packedFieldsEligible(t, depth),
+			packedEligibleAt(st, t.typeReturn, depth + 1),
+		TypeKind.SizedArray => packedArrayEligible(st, t, depth),
+		TypeKind.Struct => isStructType(t) && packedFieldsEligible(st, t, depth),
+		TypeKind.Tuple => packedFieldsEligible(st, t, depth),
 		_ => false,
 	};
 	if (!supported) return false;
@@ -52,11 +53,11 @@ function packedEligibleAt(t: Type | null, depth: int32): boolean {
 	return size >= 0 && size <= PACKED_MAX_BYTES && alignOfType(target, t) > 0;
 }
 
-export function raiserCountedBlockEligible(t: Type | null): boolean {
+export function raiserCountedBlockEligible(st: InstantiationState, t: Type | null): boolean {
 	if (t == null) return false;
 	let body = t;
 	while (true) {
-		if (packedHasUserHook(body) || body.kind == TypeKind.GenericInstance && body.typeExtra != null && packedHasUserHook(body.typeExtra)) return false;
+		if (packedHasUserHook(st, body) || body.kind == TypeKind.GenericInstance && body.typeExtra != null && packedHasUserHook(st, body.typeExtra)) return false;
 		if ((body.kind != TypeKind.Alias && body.kind != TypeKind.Distinct && body.kind != TypeKind.GenericInstance) || body.typeReturn == null) break;
 		body = body.typeReturn;
 	}
@@ -69,46 +70,46 @@ export function raiserCountedBlockEligible(t: Type | null): boolean {
 			strings += 1;
 			continue;
 		}
-		if (field.kind == TypeKind.Struct || field.kind == TypeKind.Tuple || field.kind == TypeKind.SizedArray || !packedEligibleAt(field, 1)) return false;
+		if (field.kind == TypeKind.Struct || field.kind == TypeKind.Tuple || field.kind == TypeKind.SizedArray || !packedEligibleAt(st, field, 1)) return false;
 	}
 	const target = hostTargetInfo();
 	const size = sizeOfType(target, body);
 	return strings > 0 && size >= 0 && size <= PACKED_MAX_BYTES && alignOfType(target, body) > 0;
 }
 
-export function raiserCellFieldCounted(node: Node | null): boolean {
-	if (node != null && (node.kind == NodeKind.HiddenDeref || node.kind == NodeKind.ArrayAccess) && raiserCountedBlockEligible(skipModifier(node.nodeType))) return true;
-	if (node == null || node.kind != NodeKind.MemberExpr || !raiserCountedBlockEligible(node.nodeType)) return false;
+export function raiserCellFieldCounted(st: InstantiationState, node: Node | null): boolean {
+	if (node != null && (node.kind == NodeKind.HiddenDeref || node.kind == NodeKind.ArrayAccess) && raiserCountedBlockEligible(st, skipModifier(node.nodeType))) return true;
+	if (node == null || node.kind != NodeKind.MemberExpr || !raiserCountedBlockEligible(st, node.nodeType)) return false;
 	const object = (node.data as MemberExprData).object;
 	if (object.kind == NodeKind.HiddenDeref) return true;
 	const owner = object.nodeType == null ? null : skipModifier(object.nodeType);
 	return owner != null && owner.kind == TypeKind.Ref;
 }
 
-export function packedHasUserHook(t: Type): boolean {
-	if (declaresUserHook(t)) return true;
+export function packedHasUserHook(st: InstantiationState, t: Type): boolean {
+	if (declaresUserHook(st, t)) return true;
 	for (const op of t.attachedOps) {
 		if (op != null && !hasFlag(op, SymbolFlag.GeneratedOp)) return true;
 	}
 	return false;
 }
 
-function packedArrayEligible(t: Type, depth: int32): boolean {
+function packedArrayEligible(st: InstantiationState, t: Type, depth: int32): boolean {
 	if (t.typeValue < 0 || t.typeValue > 65535 ||
-		!packedEligibleAt(t.typeReturn, depth + 1)) return false;
+		!packedEligibleAt(st, t.typeReturn, depth + 1)) return false;
 	const elementSize = sizeOfType(hostTargetInfo(), t.typeReturn!);
 	const count = Math.max(1, t.typeValue) as int64;
 	return count * elementSize <= PACKED_MAX_BYTES;
 }
 
-function packedFieldsEligible(t: Type, depth: int32): boolean {
+function packedFieldsEligible(st: InstantiationState, t: Type, depth: int32): boolean {
 	if (t.kind == TypeKind.Struct && t.typeNames.length != t.typeChildren.length) {
 		return false;
 	}
 	let bytes: int64 = 0;
 	for (const field of t.typeChildren) {
 		if (storesNothing(t, field)) continue;
-		if (!packedEligibleAt(field, depth + 1)) return false;
+		if (!packedEligibleAt(st, field, depth + 1)) return false;
 		bytes += sizeOfType(hostTargetInfo(), field);
 		if (bytes > PACKED_MAX_BYTES) return false;
 	}

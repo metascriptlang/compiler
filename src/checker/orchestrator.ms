@@ -22,7 +22,7 @@ import { isAssignableProfile } from "./compat";
 import { TargetInfo, hostTargetInfo, hasAsgnFlag, isPlainFunctionPointer, typeDisplayName, refuseWrittenSharedTypes, refuseWrittenInstances, shareGenericInstances, unifyTypeProfile, substituteParamsProfile, typeNameOfProfile, typeDisplayNameProfile, getPropertyProfile, findVariantByFieldNameProfile } from "./types";
 import { findAllExtensionsByNameProfile } from "./context";
 import { checkCallExprProfile } from "./callResolve";
-import { instantiateProfile, instantiateTimings, lookupModuleCtx, lookupModuleProgram, resetInstantiationState } from "./instantiate";
+import { instantiateProfile, instantiateTimings, lookupModuleCtx, lookupModuleProgram, resetDeclarationTables } from "./instantiate";
 import { CheckedModuleUnit, immutableModuleConsts, judgeGraphModuleConsts } from "./effects";
 import { createVmOnlyPass, vmOnlyModuleChecked, vmOnlyFinish, KeptReferences } from "./vmOnly";
 import { KeptRuntimeUse } from "./importElision";
@@ -351,8 +351,8 @@ export function checkModuleGraph(graph: ModuleGraph, stdPath: string, backendExt
 		if (segments != null) console.log(`    segments: ${segments.segmentsReport()}`);
 		const tp = threePassTimings();
 		console.log(`    3pass: collect=${tp[0]}ms resolve=${tp[1]}ms flow=${tp[2]}ms body=${tp[3]}ms unused=${tp[4]}ms`);
-		const ip = instantiateProfile();
-		const it = instantiateTimings();
+		const ip = instantiateProfile(db.dispatchRegistry.instantiation);
+		const it = instantiateTimings(db.dispatchRegistry.instantiation);
 		console.log(`    instantiate: calls=${ip[0]} hits=${ip[1]} misses=${ip[2]} totalTime=${it[0]}ms bodyCheck=${it[1]}ms`);
 		const isa = isAssignableProfile();
 		const uni = unifyTypeProfile();
@@ -402,8 +402,8 @@ class StdUnitPlan {
 function checkedUnits(graph: ModuleGraph): CheckedModuleUnit[] {
 	const units: CheckedModuleUnit[] = [];
 	for (const path of graph.loadOrder) {
-		const program = lookupModuleProgram(path);
-		if (program != null) units.push({ path, program, ctx: lookupModuleCtx(path) });
+		const program = lookupModuleProgram(graph.dispatchRegistry.instantiation, path);
+		if (program != null) units.push({ path, program, ctx: lookupModuleCtx(graph.dispatchRegistry.instantiation, path) });
 	}
 	return units;
 }
@@ -478,11 +478,11 @@ function writeUnitAfterPrelude(plan: StdUnitPlan, db: TransAmDb, graph: ModuleGr
 		if (why != "") break;
 		const path = c.mod.path;
 		const diagnostic = preludeDiagnostic(c.ctx);
-		const program = lookupModuleProgram(path);
+		const program = lookupModuleProgram(db.dispatchRegistry.instantiation, path);
 		const record = dbCheckRecord(db, path);
 		if (!c.mod.stdPrelude) why = `${path}, outside the prelude, was checked before the prelude finished`;
 		else if (diagnostic != "") why = `${path} reports '${diagnostic}'`;
-		else if (lookupModuleCtx(path) != c.ctx) why = `${path} registered another context`;
+		else if (lookupModuleCtx(db.dispatchRegistry.instantiation, path) != c.ctx) why = `${path} registered another context`;
 		else if (program == null) why = `${path} registered no checked tree`;
 		else if (record == null) why = `${path} has no current check entry`;
 		else {
@@ -659,8 +659,8 @@ test "imported function has Function type" {
 	assert modB.errors.length == 0;
 }
 
-function scopeSymbolOf(path: string, name: string): Symbol | null {
-	const ctx = lookupModuleCtx(path);
+function scopeSymbolOf(graph: ModuleGraph, path: string, name: string): Symbol | null {
+	const ctx = lookupModuleCtx(graph.dispatchRegistry.instantiation, path);
 	if (ctx == null) return null;
 	return lookupLocal(ctx.table, name);
 }
@@ -671,10 +671,10 @@ test "an import binds the defining module's own symbol under every alias" {
 	entries.push({ entryPath: "/src/a.ms", entrySource: "import { foo, foo as bar } from \"./b\"; const x = foo(1) + bar(2);" });
 	const graph = loadModuleGraph("/src/a.ms", createMapProvider(entries));
 	checkModuleGraph(graph, "");
-	const defining = scopeSymbolOf("/src/b.ms", "foo");
+	const defining = scopeSymbolOf(graph, "/src/b.ms", "foo");
 	assert defining != null;
-	assert scopeSymbolOf("/src/a.ms", "foo") == defining;
-	assert scopeSymbolOf("/src/a.ms", "bar") == defining;
+	assert scopeSymbolOf(graph, "/src/a.ms", "foo") == defining;
+	assert scopeSymbolOf(graph, "/src/a.ms", "bar") == defining;
 }
 
 test "both sides of an import cycle bind the symbols the other side checks" {
@@ -683,11 +683,11 @@ test "both sides of an import cycle bind the symbols the other side checks" {
 	entries.push({ entryPath: "/src/b.ms", entrySource: "import { fa } from \"./a\"; export function fb(n: number): number { return n <= 0 ? 0 : fa(n - 1); }" });
 	const graph = loadModuleGraph("/src/a.ms", createMapProvider(entries));
 	checkModuleGraph(graph, "");
-	const fa = scopeSymbolOf("/src/a.ms", "fa");
-	const fb = scopeSymbolOf("/src/b.ms", "fb");
+	const fa = scopeSymbolOf(graph, "/src/a.ms", "fa");
+	const fb = scopeSymbolOf(graph, "/src/b.ms", "fb");
 	assert fa != null && fb != null;
-	assert scopeSymbolOf("/src/b.ms", "fa") == fa;
-	assert scopeSymbolOf("/src/a.ms", "fb") == fb;
+	assert scopeSymbolOf(graph, "/src/b.ms", "fa") == fa;
+	assert scopeSymbolOf(graph, "/src/a.ms", "fb") == fb;
 }
 
 test "an import used by one module is still unused in another" {
@@ -722,12 +722,12 @@ function preludeDeclaresWhatMainBinds(backendExt: string): boolean {
 	loadStdGlobalImportModules(graph, provider, config);
 	loadModule(graph, mainPath, provider, config, 1);
 	checkModuleGraph(graph, stdPath, backendExt);
-	const main = lookupModuleCtx(moduleIdentity(mainPath, config, provider));
+	const main = lookupModuleCtx(graph.dispatchRegistry.instantiation, moduleIdentity(mainPath, config, provider));
 	if (main == null) return false;
 	const math = lookupSymbol(main.table, "Math");
 	const trim = findFirstMatchingExt(findAllExtensionsByName(main.extensionRegistry, "trim"), stringType());
 	if (math == null || trim == null || trim.sym == null) return false;
-	return scopeSymbolOf(math.modulePath, "Math") == math && scopeSymbolOf(trim.sym.modulePath, "trim") == trim.sym;
+	return scopeSymbolOf(graph, math.modulePath, "Math") == math && scopeSymbolOf(graph, trim.sym.modulePath, "trim") == trim.sym;
 }
 
 test "a module binds the prelude module's own declarations, never a second copy" {
@@ -811,12 +811,12 @@ function itemsOfModuleB(): string {
 	const seen: int32[] = [];
 	let out = "";
 	for (const name of ["foo", "k", "helper", "Box"]) {
-		const sym = scopeSymbolOf("/src/b.ms", name);
+		const sym = scopeSymbolOf(graph, "/src/b.ms", name);
 		if (sym == null || sym.itemModule != moduleB || sym.item <= 0 || seen.includes(sym.item)) return "";
 		seen.push(sym.item);
 		out = out + name + "=" + sym.item.toString() + " ";
 	}
-	if (scopeSymbolOf("/src/a.ms", "foo") != scopeSymbolOf("/src/b.ms", "foo")) return "";
+	if (scopeSymbolOf(graph, "/src/a.ms", "foo") != scopeSymbolOf(graph, "/src/b.ms", "foo")) return "";
 	return out;
 }
 
@@ -834,8 +834,8 @@ function ownerCountersAfter(importer: string): string {
 	entries.push({ entryPath: "/src/a.ms", entrySource: importer });
 	const graph = loadModuleGraph("/src/a.ms", createMapProvider(entries));
 	checkModuleGraph(graph, "");
-	const owner = lookupModuleCtx("/src/b.ms");
-	const user = lookupModuleCtx("/src/a.ms");
+	const owner = lookupModuleCtx(graph.dispatchRegistry.instantiation, "/src/b.ms");
+	const user = lookupModuleCtx(graph.dispatchRegistry.instantiation, "/src/a.ms");
 	if (owner == null || user == null) return "unchecked";
 	let instances = 0;
 	for (const cache of [user.procInstCache, user.typeInstCache]) {
@@ -869,8 +869,8 @@ function lazyCtorModule(firstAsker: string): string {
 	entries.push({ entryPath: "/src/a.ms", entrySource: firstAsker == "c" ? "import { pc } from \"./c\";\nimport { pd } from \"./d\";\nconst x = pc + pd;" : "import { pd } from \"./d\";\nimport { pc } from \"./c\";\nconst x = pc + pd;" });
 	const graph = loadModuleGraph("/src/a.ms", createMapProvider(entries));
 	checkModuleGraph(graph, "");
-	const owner = lookupModuleCtx("/src/b.ms");
-	const plain = scopeSymbolOf("/src/b.ms", "Plain");
+	const owner = lookupModuleCtx(graph.dispatchRegistry.instantiation, "/src/b.ms");
+	const plain = scopeSymbolOf(graph, "/src/b.ms", "Plain");
 	const routine = ctorRoutineOf(plain);
 	if (owner == null || routine == null) return "no constructor routine";
 	return `${routine.modulePath} ${routine.disamb} ${routine.itemModule == owner.itemModule ? "owner" : "importer"}`;
@@ -888,7 +888,7 @@ function fooModuleIdWith(firstModule: string): int32 {
 	entries.push({ entryPath: "/src/a.ms", entrySource: firstModule == "z" ? "import { z } from \"./z\";\nimport { foo } from \"./b\";\nconst x = foo(z);" : "import { foo } from \"./b\";\nconst x = foo(1);" });
 	const graph = loadModuleGraph("/src/a.ms", createMapProvider(entries));
 	checkModuleGraph(graph, "");
-	const foo = scopeSymbolOf("/src/b.ms", "foo");
+	const foo = scopeSymbolOf(graph, "/src/b.ms", "foo");
 	return foo != null ? foo.itemModule : -2;
 }
 
@@ -900,20 +900,28 @@ test "a module's item id is interned by its path, not by its place in the load o
 
 const KEYED_B = "export function foo(n: number): number { return n; }\nexport const k = 2;\nfunction helper(): number { return 1; }\nexport class Box<T> { v: T; constructor(v: T) { this.v = v; } show(): T { return this.v; } }\nexport function g<A, B>(a: A, b: B): A { return a; }";
 
-function keysOfB(bSource: string): string {
+function graphOfB(bSource: string): ModuleGraph {
 	const entries: MapEntry[] = [];
 	entries.push({ entryPath: "/src/b.ms", entrySource: bSource });
 	entries.push({ entryPath: "/src/a.ms", entrySource: "import { foo, Box } from \"./b\"; const x = foo(1) + new Box<number>(2).show();" });
 	const graph = loadModuleGraph("/src/a.ms", createMapProvider(entries));
 	checkModuleGraph(graph, "");
+	return graph;
+}
+
+function keysOfB(bSource: string): string {
+	return keysIn(graphOfB(bSource));
+}
+
+function keysIn(graph: ModuleGraph): string {
 	let out = "";
 	for (const name of ["foo", "k", "helper", "Box", "g"]) {
-		const sym = scopeSymbolOf("/src/b.ms", name);
+		const sym = scopeSymbolOf(graph, "/src/b.ms", name);
 		if (sym == null) return "no " + name;
 		out = out + symbolKey(sym) + " ";
 		for (const tp of sym.typeParams) out = out + (tp.sym != null ? symbolKey(tp.sym) : "unbound") + " ";
 	}
-	const box = scopeSymbolOf("/src/b.ms", "Box");
+	const box = scopeSymbolOf(graph, "/src/b.ms", "Box");
 	for (const member of (box!.declNode.data as ClassDeclData).classBody) {
 		if (member.kind == NodeKind.MethodDecl && member.resolvedSym != null) out = out + symbolKey(member.resolvedSym) + " ";
 	}
@@ -926,8 +934,9 @@ test "a declaration's key is its name, per-name ordinal and module, unmoved by c
 	assert keysOfB(KEYED_B) == cold;
 	assert keysOfB("// a comment\n" + KEYED_B) == cold;
 	assert keysOfB("function other(): number { return 0; }\nclass Zed {}\n" + KEYED_B) == cold;
-	assert keysOfB(KEYED_B + "\nexport function foo(s: string): string { return s; }") == cold;
-	const foo = scopeSymbolOf("/src/b.ms", "foo");
+	const overloaded = graphOfB(KEYED_B + "\nexport function foo(s: string): string { return s; }");
+	assert keysIn(overloaded) == cold;
+	const foo = scopeSymbolOf(overloaded, "/src/b.ms", "foo");
 	assert foo != null && foo.overloads.length == 1 && symbolKey(foo.overloads[0]) == "foo.1./src/b.ms", foo != null && foo.overloads.length > 0 ? symbolKey(foo.overloads[0]) : "no overload";
 }
 
@@ -945,7 +954,7 @@ function showCallOwners(generic: boolean): string {
 	if (main == null || main.errors.length > 0) return "errors";
 	let owners = "";
 	for (const name of ["sa", "sb"]) {
-		const decl = scopeSymbolOf("/src/main.ms", name);
+		const decl = scopeSymbolOf(graph, "/src/main.ms", name);
 		if (decl == null || decl.declNode == null) return "no " + name;
 		const init = (decl.declNode.data as VariableDeclData).initializer;
 		if (init.kind != NodeKind.CallExpr || init.resolvedSym == null) return "unresolved " + name;
@@ -1316,7 +1325,7 @@ function sharedPreludeShape(ctx: CheckerContext): string {
 }
 
 test "a graph check leaves the prelude every build shares as it found it" {
-	resetInstantiationState();
+	resetDeclarationTables();
 	const shared = preludeContextFor("", ".cms", createDefineTable());
 	const before = sharedPreludeShape(shared);
 	const entries: MapEntry[] = [];

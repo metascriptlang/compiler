@@ -71,9 +71,9 @@ interface CheckedUnit {
 	ctx: CheckerContext;
 }
 
-function checkedUnit(path: string): CheckedUnit | null {
-	const program = lookupModuleProgram(path);
-	const ctx = lookupModuleCtx(path);
+function checkedUnit(graph: ModuleGraph, path: string): CheckedUnit | null {
+	const program = lookupModuleProgram(graph.dispatchRegistry.instantiation, path);
+	const ctx = lookupModuleCtx(graph.dispatchRegistry.instantiation, path);
 	if (program == null || ctx == null) return null;
 	return { path, program, ctx };
 }
@@ -140,7 +140,7 @@ function compileToCIn(source: string, target: TargetInfo, manualGc: boolean, low
 
 	checkModuleGraph(graph, "", ".cms", platform, target, GcMode.Drc, bareConfig(defines));
 
-	const unit = checkedUnit(modPath);
+	const unit = checkedUnit(graph, modPath);
 	if (unit == null) return Result.err(uncheckedError(mod));
 	const checkerCtx = unit.ctx;
 	if (hasErrors(checkerCtx)) return Result.err(collectErrors(checkerCtx.errors, "check:"));
@@ -249,7 +249,7 @@ export function compileToCWithStd(source: string, session: CheckSession | null =
 
 	checkModuleGraph(graph, stdPath, ".cms", platform, hostTargetInfo(), GcMode.Drc, config, session);
 
-	const unit = checkedUnit(modPath);
+	const unit = checkedUnit(graph, modPath);
 	if (unit == null) return Result.err(uncheckedError(mod));
 	const checkerCtx = unit.ctx;
 	if (hasErrors(checkerCtx)) return Result.err(collectErrors(checkerCtx.errors, "check:"));
@@ -306,7 +306,7 @@ export function compileToJS(source: string, target: TargetInfo = hostTargetInfo(
 
 	checkModuleGraph(graph, "", ".cms", platform, target);
 
-	const unit = checkedUnit(modPath);
+	const unit = checkedUnit(graph, modPath);
 	if (unit == null) return Result.err(uncheckedError(mod));
 	const checkerCtx = unit.ctx;
 	if (hasErrors(checkerCtx)) return Result.err(collectErrors(checkerCtx.errors, "check:"));
@@ -346,7 +346,7 @@ export function compileToJSWithStd(source: string, target: TargetInfo = hostTarg
 
 	checkModuleGraph(graph, stdPath, ".jms", platform, target, GcMode.Drc, config);
 
-	const unit = checkedUnit(modPath);
+	const unit = checkedUnit(graph, modPath);
 	if (unit == null) return Result.err(uncheckedError(mod));
 	const checkerCtx = unit.ctx;
 	if (hasErrors(checkerCtx)) return Result.err(collectErrors(checkerCtx.errors, "check:"));
@@ -449,7 +449,7 @@ export function compileTestBuildToJS(source: string): CompileResult {
 
 	checkModuleGraph(graph, stdPath);
 
-	const unit = checkedUnit(modPath);
+	const unit = checkedUnit(graph, modPath);
 	if (unit == null) return Result.err(uncheckedError(mod));
 	const checkerCtx = unit.ctx;
 	if (hasErrors(checkerCtx)) return Result.err(collectErrors(checkerCtx.errors, "check:"));
@@ -521,7 +521,7 @@ export function compileProjectToC(entries: MapEntry[], entryPath: string, define
 	for (const modPath of graph.loadOrder) {
 		const mod = findModule(graph, modPath);
 		if (mod == null) continue;
-		const unit = checkedUnit(modPath);
+		const unit = checkedUnit(graph, modPath);
 		if (unit == null) return `ERROR: ${uncheckedError(mod)}`;
 		if (hasErrors(unit.ctx)) return checkErrorMessage(unit);
 		units.push(unit);
@@ -617,6 +617,15 @@ function isEntryPath(entries: MapEntry[], modPath: string): boolean {
 // runs after validate in BOTH loops so macro-emitted callees (e.g. bindSym targets)
 // reach the alive set.
 export function checkProjectDiagnostics(entries: MapEntry[], entryPath: string, backend: Backend = Backend.C): string[] {
+	return checkProject(entries, entryPath, backend).messages;
+}
+
+export interface CheckedProject {
+	graph: ModuleGraph;
+	messages: string[];
+}
+
+export function checkProject(entries: MapEntry[], entryPath: string, backend: Backend = Backend.C): CheckedProject {
 	resetBuildState();
 	const canonEntries: MapEntry[] = [];
 	for (const e of entries) {
@@ -630,24 +639,24 @@ export function checkProjectDiagnostics(entries: MapEntry[], entryPath: string, 
 	const graph = loadModuleGraphWithConfig(entryPath, provider, createDefaultConfig(backend, stdPath));
 	const messages: string[] = [];
 	for (const e of graph.errors) messages.push(`${e}`);
-	if (messages.length > 0) return messages;
+	if (messages.length > 0) return { graph, messages };
 	const mod = findModule(graph, entryPath);
-	if (mod == null) return messages;
+	if (mod == null) return { graph, messages };
 	const loadErr = loadFailure(mod);
 	if (loadErr != "") {
 		const pr = parseSource(mod.source, createDefineTable());
 		messages.push(pr.ok ? loadErr : `${pr.error}`);
-		return messages;
+		return { graph, messages };
 	}
 	checkModuleGraph(graph, stdPath, backend == Backend.JS ? ".jms" : ".cms");
-	const unit = checkedUnit(entryPath);
+	const unit = checkedUnit(graph, entryPath);
 	if (unit == null) {
 		const pr = parseSource(mod.source, createDefineTable());
 		messages.push(pr.ok ? `internal: ${entryPath} was not checked by the graph phase` : `${pr.error}`);
-		return messages;
+		return { graph, messages };
 	}
 	for (const err of unit.ctx.errors) messages.push(err.message);
-	return messages;
+	return { graph, messages };
 }
 
 export function compileProjectToCWithStd(entries: MapEntry[], entryPath: string, defines: DefineTable = createDefineTable()): string {
@@ -686,7 +695,7 @@ export function compileProjectToCWithStd(entries: MapEntry[], entryPath: string,
 		if (!isEntryPath(canonEntries, modPath)) continue;
 		const mod = findModule(graph, modPath);
 		if (mod == null) continue;
-		const unit = checkedUnit(modPath);
+		const unit = checkedUnit(graph, modPath);
 		if (unit == null) return `ERROR: ${uncheckedError(mod)}`;
 		if (hasErrors(unit.ctx)) return checkErrorMessage(unit);
 		units.push(unit);
@@ -792,7 +801,7 @@ function emitJSTwoPhase(graph: ModuleGraph, entryFilter: MapEntry[] | null, cano
 		const mod = findModule(graph, modPath);
 		if (mod == null) continue;
 
-		const unit = checkedUnit(modPath);
+		const unit = checkedUnit(graph, modPath);
 		if (unit == null) return `ERROR: ${uncheckedError(mod)}`;
 		const ctx = unit.ctx;
 		if (hasErrors(ctx)) return checkErrorMessage(unit);

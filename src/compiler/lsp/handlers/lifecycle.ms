@@ -1559,13 +1559,13 @@ test "a check stopped for input leaves the module context of the last finished c
 	const db = createTransAmDb();
 	dbSetFileText(db, path, STOP_SOURCE);
 	dbTypeCheck(db, path);
-	const finished = lookupModuleCtx(path);
+	const finished = lookupModuleCtx(db.dispatchRegistry.instantiation, path);
 	assert finished != null;
 	dbSetFileText(db, path, STOP_SOURCE + "\nexport const more = 1;");
 	stopAtProbe(db, 2);
 	dbTypeCheck(db, path);
 	assert db.cancelCtx.stoppedForInput;
-	assert lookupModuleCtx(path) == finished;
+	assert lookupModuleCtx(db.dispatchRegistry.instantiation, path) == finished;
 }
 
 test "a check stopped for input registers no module context for a module never checked before" {
@@ -1575,7 +1575,7 @@ test "a check stopped for input registers no module context for a module never c
 	stopAtProbe(db, 2);
 	dbTypeCheck(db, path);
 	assert db.cancelCtx.stoppedForInput;
-	assert lookupModuleCtx(path) == null;
+	assert lookupModuleCtx(db.dispatchRegistry.instantiation, path) == null;
 }
 
 test "diagnostics stopped for input stay pending and publish the same once input is read" {

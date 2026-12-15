@@ -2,6 +2,7 @@
 // Extracted from checkPass.ms. Uses checkerCallbacks for mutual recursion with checkStmt.
 
 import { recordsConsumed } from "./bodyReads";
+import { InstantiationState } from "./instantiationState";
 import { membersOf } from "./unitsInCheck";
 import { refuseUnassignedRead, refuseHookValue, refusePatternExternValue, requiresInit, noDefaultReason, hiddenHolder, refusePrivateField, refuseActorAsObject, declaresReadonlyField, hiddenPrivateField, declaringSymOf, fieldDeclarer, befriend, unfriend, expansionOf, markExpansion } from "./visibility";
 import { callCheckStmt, checkInTypeSlot, registerCheckExpr, registerReadonlyFieldWrite, callDemandReturn, callDemandBinding, callUndefinedVariableMessage, callExpandMacroInvocation, callEvalComptimeBlock } from "./checkerCallbacks";
@@ -11,7 +12,7 @@ import { isAssignOp, isLogicalAssignOp } from "../ast/operators";
 import { TokenKind, createToken } from "../lexer/token";
 import { isJsKeptFunction, iterableElemType, signatureText, isLiteralKind, heldAt, isReadonlyArray, READONLY_ARRAY_WRITE, genericParamsOf, unownedSlotOf, ownedSlotOf, withoutOwned, isOwnedRef, peelTransparentInstance, isStdCollection, isTagCarriedUnion, symGenericParams, genericParamNamesOf, runtimeClassSym, soleUnionMember, isFunctionKind, isArrayShaped, inferredType, noneType, numberType, int32Type, float64Type, isFloatType, createReadonlyView, propagateReadonlyView, isReadonlyView, isNodeGraphType, createRef, createStruct, stringType, booleanType, charType, voidType, nullType, errorType, createArray, createTuple, isAtomicRef, createSpan, createFunction, createClosureType, closureStorageType, createPrimitive, anonStructName, isNumeric, isIntegerType, getElementType, getProperty, sizeOfType, typeNameOf, isIndexableMapType, unwrapRef, unwrapRefNullUnion, isDiscriminatedUnion, getDiscriminantName, findVariantByStringDiscriminant, findSharedStringDiscriminant, findSharedNumberDiscriminant, findVariantByNumberDiscriminant, findFieldInVariant, findUnionVariant, isAmbiguousVariant, hasGenericParams, getMinArity, setMinArity, skipModifier, createPromise, isAwaitable, isAffineAwaitable, awaitedType, asyncBodyType, isResult, getResultOkType, getAttachedOp, instantiateGenericBody, isStringLike, isPrimitiveKind, isStructType, isMaybeType, unwrapMaybeType, typeDisplayName, booleanLiteralValue, peelToStructOrUnion, unknownRefusal, unknownRefusalText, UnknownRefusal, smuggledIntoUnknown, objectConversion, ObjConv, isUnknownType, isUnresolvedType, distinctCallTarget, literalTagDiscriminant, withoutReadonlyView, isViewType, unwrapRefBase, spelled, peelThrough, PEEL_ALL, PEEL_ALIAS, literalBase, getResultErrType, isValuePointee, classParentOf, isNullableShape, isOutParam, distinctBody, genericInstanceMembers, functionSlotOf, holdsInferred, createNumberLiteral, numberLiteralBase, integerLiteralName, fractionLiteralName, widenNumberLiteralType, isIterator, isLockedRef, getBuiltinKind, withoutNullMember, nullableUnionOf, createUnion, isSendableFunction, copyTypeShallow, isLiteralSet, isEnumLiteral, withoutUnowned, classBodyOf, instantiatedUnionBehind, asyncIteratorYield, sendingIteratorSent, sendingAsyncIteratorSent, isGeneratorResult, generatorYieldType, generatorReturnType, asyncGeneratorReturnType, isSteppedIterator, findSharedBooleanDiscriminant, findVariantByBooleanDiscriminant } from "./types";
 import { ScopeKind, SymbolFlag, defineSymbol, isCapturableValue, isCapturedAcross, isFrameValue, lookupSymbol, makeSymbol, makeSymbolState, openScope, closeScope, hasOverloads, hasFlag, isDeclaredCompileTime, setFlag, markConsumed, classDeclNodeOf, parentClassSymOf, isVisibleSymbol, scopeHolding, Scope, RoutineFlag, routineFlagSet } from "./symbol";
-import { flowMemosOf, stdSymbol, markUsedIn, noteDefaultSource, noteDefaultCheckedAtDeclaration, CheckerContext, Severity, addError, addErrorRange, addWarning, findAllExtensionsByName, resolveOperatorCall, resolveUserOperator, ExtensionMethod, isCancelled, filterExtsByReceiverType, getExtFnType, sgRecordSym, findExportedSymbol, isGenericFn, isEngineCheckMode, macroConverterFor, isGeneratorFlags, routineFlags, routineSuspends, refusesTypeAsValue, extDeclaresReceiver, addFatalError, hasAccessor, dispatchMethodOf } from "./context";
+import { flowMemosOf, stdSymbol, markUsedIn, noteDefaultSource, noteDefaultCheckedAtDeclaration, CheckerContext, Severity, addError, addErrorRange, addWarning, findAllExtensionsByName, resolveOperatorCall, resolveUserOperator, ExtensionMethod, isCancelled, filterExtsByReceiverType, getExtFnType, sgRecordSym, findExportedSymbol, isGenericFn, isEngineCheckMode, macroConverterFor, isGeneratorFlags, routineFlags, routineSuspends, refusesTypeAsValue, extDeclaresReceiver, addFatalError, hasAccessor, dispatchMethodOf, instantiationOf } from "./context";
 import {
 	isAssignable, isReinterpretUnsafe, isUnnamedShape,
 	sameType, sameGenericBase, dropsReadonlyView, isValueStructDecl, sameNominal, expectsEnumMember, valueStructBaseDepth, numericConvRefuses, viewFieldNotHeld, numericRefusalReason, explainStructuralPrefix, fieldReprMismatch } from "./compat";
@@ -1376,7 +1377,7 @@ function refuseEmptiedSlot(ctx: CheckerContext, place: Node, move: Node): void {
 	const holders: Type[] = [];
 	const root = ownedPathRoot(ctx, place, holders);
 	const body = root != null ? routineBodyOf(ctx.currentFunction) : null;
-	const reuse = body != null ? destroyHookReuse(holders, (root!.data as IdentifierData).name) || laterUse((root!.data as IdentifierData).name, root!.resolvedSym!, body, move) : "";
+	const reuse = body != null ? destroyHookReuse(instantiationOf(ctx), holders, (root!.data as IdentifierData).name) || laterUse((root!.data as IdentifierData).name, root!.resolvedSym!, body, move) : "";
 	if (body != null && reuse == "") return;
 	const what = isField ? "field" : "element";
 	const why = `${noDefaultReason(ctx, slot)}, so the move would leave the ${what} without a value` + (body != null ? ` and ${reuse}` : "");
@@ -1420,7 +1421,7 @@ function lockedUntilRefill(ctx: CheckerContext, place: Node, move: Node): boolea
 	if (moved == null || moved.root == null || ctx.capturedSyms.has(moved.root) || placesOf(scope, place).length > 1) return false;
 	if (moved.rootKind != RootKind.Local && moved.rootKind != RootKind.OwnedParam && moved.rootKind != RootKind.SinkParam) return false;
 	const holders: Type[] = [];
-	if (!reachedOnlyThroughOwners(place, holders) || destroyHookReuse(holders, "") != "") return false;
+	if (!reachedOnlyThroughOwners(place, holders) || destroyHookReuse(instantiationOf(ctx), holders, "") != "") return false;
 	ctx.lockedMoves.push({ move, routine });
 	return true;
 }
@@ -1522,19 +1523,19 @@ function ownedPathRoot(ctx: CheckerContext, place: Node, holders: Type[]): Node 
 	return hasFlag(sym, SymbolFlag.Global) || ctx.capturedSyms.has(sym) ? null : n;
 }
 
-function destroyHookReuse(holders: Type[], name: string): string {
+function destroyHookReuse(st: InstantiationState, holders: Type[], name: string): string {
 	for (const held of holders) {
-		const owner = destroyHookOwner(held);
+		const owner = destroyHookOwner(st, held);
 		if (owner != null) return `${typeDisplayName(owner)}'s onDestroy reads it when '${name}' is destroyed`;
 	}
 	return "";
 }
 
-function destroyHookOwner(t: Type): Type | null {
+function destroyHookOwner(st: InstantiationState, t: Type): Type | null {
 	let held = skipModifier(t);
 	while (held != null) {
 		const declared = held.sym != null && held.kind != TypeKind.GenericInstance && held.sym.instantiatedFrom == null ? getAttachedOp(unwrapRef(held.sym.symbolType), AttachedOp.AttachedDestructor) : null;
-		if (lookupInstanceHook(held, AttachedOp.AttachedDestructor) != null || declared != null) return held;
+		if (lookupInstanceHook(st, held, AttachedOp.AttachedDestructor) != null || declared != null) return held;
 		if (held.kind != TypeKind.Alias && held.kind != TypeKind.Distinct && held.kind != TypeKind.GenericInstance) return null;
 		held = held.typeReturn;
 	}
@@ -2518,7 +2519,7 @@ function checkObjectLiteral(ctx: CheckerContext, node: Node, expectedType: Type 
 	}
 	if (objExpected != null && isAtomicRef(objExpected) && !isLockedRef(objExpected)
 		&& objExpected.typeReturn != null && !hasGenericParams(objExpected.typeReturn)) {
-		checkArcPointeeSendable(ctx, objExpected.typeReturn, (owner: Type): boolean => declaresUserHook(owner), node.location.line, node.location.column);
+		checkArcPointeeSendable(ctx, objExpected.typeReturn, (owner: Type): boolean => declaresUserHook(instantiationOf(ctx), owner), node.location.line, node.location.column);
 	}
 	// Unwrap Ref for class types — ObjectLiteral constructs the inner struct
 	if (objExpected != null && objExpected.kind == TypeKind.Ref && objExpected.typeReturn != null) {

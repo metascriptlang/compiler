@@ -1,4 +1,5 @@
 import { Type, TypeKind } from "../../ast/node";
+import { InstantiationState } from "../../checker/instantiationState";
 import { isViewKind, TypeVisitSet, typeVisitAdd } from "../../checker/types";
 import {
 	RaiserCallShape, RaiserSlotShape, RaiserRegClass, RaiserOpcode,
@@ -8,6 +9,7 @@ import { RaiserFunction } from "../../raiser/module";
 import {
 	RaiserCompState, createCompState, allocBlock, allocReg, emitInst,
 	createCompiledFunction,
+	RaiserFuncMap,
 } from "./context";
 import { createVmLayouts, VmLayouts } from "./layout";
 import { frameSlotShapeOf, regClassOf, heldByLocation } from "./valueCopy";
@@ -42,17 +44,19 @@ function parameterWords(actual: RaiserCallShape): int32 {
 }
 
 function validateSchema(
+	st: InstantiationState,
 	layouts: VmLayouts, valueType: Type | null, actual: RaiserSlotShape,
 ): void {
 	slotWords(actual);
 	if (!actual.block) return;
-	const expected = frameSlotShapeOf(layouts, valueType);
+	const expected = frameSlotShapeOf(st, layouts, valueType);
 	if (expected == null || actual.words != expected.words) {
 		throw new Error("internal: packed call schema shape mismatch");
 	}
 }
 
 function validateSchemas(
+	st: InstantiationState,
 	layouts: VmLayouts, paramTypes: Type[], resultType: Type | null,
 	actual: RaiserCallShape,
 ): void {
@@ -60,9 +64,9 @@ function validateSchemas(
 	if (paramTypes.length != actual.params.length) {
 		throw new Error("internal: packed call logical arity mismatch");
 	}
-	validateSchema(layouts, resultType, actual.result);
+	validateSchema(st, layouts, resultType, actual.result);
 	for (let i = 0; i < paramTypes.length; i += 1) {
-		validateSchema(layouts, paramTypes[i], actual.params[i]);
+		validateSchema(st, layouts, paramTypes[i], actual.params[i]);
 	}
 }
 
@@ -79,7 +83,7 @@ export function allocShapedCall(
 	s: RaiserCompState, paramTypes: Type[], resultType: Type | null,
 	actual: RaiserCallShape,
 ): int32 {
-	validateSchemas(createVmLayouts(), paramTypes, resultType, actual);
+	validateSchemas(s.funcMap.instantiation, createVmLayouts(), paramTypes, resultType, actual);
 	const classes: RaiserRegClass[] = [];
 	appendClasses(s, classes, resultType, actual.result);
 	for (let i = 0; i < paramTypes.length; i += 1) {
@@ -147,7 +151,7 @@ export function locationResult(
 }
 
 export function createLegacyEntry(
-	bodyIdx: int32, body: RaiserFunction, paramTypes: Type[],
+	funcMap: RaiserFuncMap, bodyIdx: int32, body: RaiserFunction, paramTypes: Type[],
 	resultType: Type | null, sinkParams: boolean[] = [],
 ): RaiserFunction {
 	const actual = body.callShape;
@@ -155,11 +159,11 @@ export function createLegacyEntry(
 		throw new Error("internal: legacy entry requires a shaped body");
 	}
 	const layouts = createVmLayouts();
-	validateSchemas(layouts, paramTypes, resultType, actual);
+	validateSchemas(funcMap.instantiation, layouts, paramTypes, resultType, actual);
 	if (body.arity != paramTypes.length) {
 		throw new Error("internal: legacy entry body arity mismatch");
 	}
-	const s = createCompState();
+	const s = createCompState(funcMap);
 	if ((actual.result.block || actual.params.some((p) => p.block)) &&
 		locationResult(s, resultType, new TypeVisitSet())) {
 		throw new Error("internal: packed legacy entry cannot return a location");
@@ -183,7 +187,7 @@ export function createLegacyEntry(
 		const dest = shapedArgumentBase(result, actual, i);
 		if (shape.block) {
 			const legacy: RaiserLegacyValue = { reg: i, valueType: paramTypes[i], shape: { words: 1, block: false } };
-			const packed = isCountedBlock(paramTypes[i])
+			const packed = isCountedBlock(funcMap.instantiation, paramTypes[i])
 				? emitCountedCellPack(s, layouts, legacy, i < sinkParams.length && sinkParams[i])
 				: emitLegacyToPacked(s, layouts, legacy);
 			emitInst(s, raiserABC(RaiserOpcode.MoveN, dest, packed.base,
@@ -196,7 +200,7 @@ export function createLegacyEntry(
 	const resultPlace = actual.result.block
 		? packedFramePlace(s, layouts, result, resultType!, actual.result) : null;
 	const returned = resultPlace == null ? result
-		: isCountedBlock(resultType!) ? emitCountedBlockToCell(s, layouts, resultPlace)
+		: isCountedBlock(funcMap.instantiation, resultType!) ? emitCountedBlockToCell(s, layouts, resultPlace)
 			: emitPackedToLegacy(s, layouts, resultPlace).reg;
 	emitInst(s, raiserABC(RaiserOpcode.Ret, returned, 0, 0));
 	return createCompiledFunction(s, body.name + "_legacy", paramTypes.length);

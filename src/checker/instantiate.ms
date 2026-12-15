@@ -13,13 +13,14 @@ import { decideInstanceTypeTests, decideParameterTypeTests, decideSignatureTypeT
 import { instanceIdentityFlags, boxedCountedReference, boxedReferenceRefusal, boundParamName, getAttachedOp, setAttachedOp, isMaybeType, createGenericParam, inferredType, isUnresolvedType, createFunction, createRef, createStruct, isStructType, typeDisplayName, voidType, createEnum, createEnumLiteral, int32Type, createUnifyBindings, unifyType, hasGenericParams, createGenericInstance, isAwaitable, unwrapRef, genericParamsOf, instantiateGenericBody, symGenericParams, peelTransparentInstance, classParentOf, runtimeClassSym, genericParamNamesOf, substituteParams, substituteBound, declaredTypeParams, TypeVisitSet, typeVisitAdd, isDeclaredStruct, UnifyBindings, bindParam, bindAt, boundSlot, isBrandDistinct } from "./types";
 import { ensureShaped, refuseHookInferredReturn } from "./resolvePass";
 import { lookupSymbol, makeSymbol, addSymbolToScope, globalScope, SymbolFlag, hasFlag, setFlag, openScope, Scope, ScopeKind } from "./symbol";
-import { mintCtorRoutine, mintCtorBody, joinCtorBody, ctorBodiesOf, ctorBodyPosition, isCtorSignature, mintCtorVariant, resetCtorRoutines, swapCtorRoutines, CtorRoutinesState, ctorRoutineOf, ctorSignaturesOf, ctorFormalTypes, signatureRoutine, linkSignatureRoutine } from "./ctorRoutine";
+import { mintCtorRoutine, mintCtorBody, joinCtorBody, ctorBodiesOf, ctorBodyPosition, isCtorSignature, mintCtorVariant, resetCtorRoutines, ctorRoutineOf, ctorSignaturesOf, ctorFormalTypes, signatureRoutine, linkSignatureRoutine } from "./ctorRoutine";
 import { splitTopLevel } from "../utils/string";
 import { monoRoutineBaseName } from "../monomorphize/registry";
 import { callCheckExpr, boundModuleCtx } from "./checkerCallbacks";
 import { fitNode, adaptedValueOf } from "./fit";
 import { CheckerContext, stripGenFlag, getExtReceiverType, isExtensionFlag, registerExtension, truncateExtensions, addError, isEngineCheckMode, nominalTypeSym, newSym, stampItem, LIFECYCLE_HOOK_NAMES, isLifecycleHookName, lifecycleHookOp, hookReceiverSym, hookReceiverFormal, declaredTypeSym, ownExtensionCount, extensionsUnsharedWith } from "./context";
-import { createContext, resetDefaultsCheckedAtDeclaration, swapDefaultsCheckedAtDeclaration, DefaultsCheckedState } from "./context";
+import { createContext, resetDefaultsCheckedAtDeclaration, instantiationOf } from "./context";
+import { InstantiationState, InstanceHook, InstanceHookCheck, HookScan } from "./instantiationState";
 import { monoCloneNode } from "../monomorphize/clone";
 import { mangleMonoName, monoInstanceNameOf } from "../monomorphize/registry";
 import { callCheckFunctionBody, callCheckLocalInstance, callCheckActorInstance, registerActorInstanceType, registerInstantiateGeneric, registerTypeInstanceHooks, registerGenericTypeHook } from "./checkerCallbacks";
@@ -44,27 +45,22 @@ import { recordBodyRead } from "./bodyReads";
 //
 // Populated by checkProgramCore (checkPass.ms) at the end of each module's check.
 // Looked up by instantiateGenericFunction / instantiateClassConstructor.
-let _moduleCtxMap: HashMap<string, CheckerContext> = new HashMap<string, CheckerContext>();
-let _localGenerics: HashMap<Symbol, Scope> = new HashMap<Symbol, Scope>();
-let _localInstances: HashMap<Symbol, Node[]> = new HashMap<Symbol, Node[]>();
 
-export function registerModuleCtx(modulePath: string, ctx: CheckerContext): void {
+export function registerModuleCtx(st: InstantiationState, modulePath: string, ctx: CheckerContext): void {
 	if (modulePath == "") return;
-	_moduleCtxMap.set(modulePath, ctx);
+	st.modules.ctxs.set(modulePath, ctx);
 }
 
-let _modulesInCheck: HashMap<string, CheckerContext> = new HashMap<string, CheckerContext>();
-
-export function enterModuleCheck(modulePath: string, ctx: CheckerContext): void {
-	if (modulePath != "") _modulesInCheck.set(modulePath, ctx);
+export function enterModuleCheck(st: InstantiationState, modulePath: string, ctx: CheckerContext): void {
+	if (modulePath != "") st.modules.inCheck.set(modulePath, ctx);
 }
 
-export function leaveModuleCheck(modulePath: string): void {
-	_modulesInCheck.delete(modulePath);
+export function leaveModuleCheck(st: InstantiationState, modulePath: string): void {
+	st.modules.inCheck.delete(modulePath);
 }
 
-export function moduleCtxInCheck(modulePath: string): CheckerContext | null {
-	return _modulesInCheck.get(modulePath) ?? null;
+export function moduleCtxInCheck(st: InstantiationState, modulePath: string): CheckerContext | null {
+	return st.modules.inCheck.get(modulePath) ?? null;
 }
 
 let _makeModuleCurrentFn: (modulePath: string) => void = (modulePath: string): void => {};
@@ -73,48 +69,28 @@ export function registerMakeModuleCurrentFn(fn: (modulePath: string) => void): v
 	_makeModuleCurrentFn = fn;
 }
 
-export function registeredModuleCtx(modulePath: string): CheckerContext | null {
+export function registeredModuleCtx(st: InstantiationState, modulePath: string): CheckerContext | null {
 	if (modulePath == "") return null;
-	if (!_moduleCtxMap.has(modulePath)) return null;
-	return _moduleCtxMap.get(modulePath);
+	if (!st.modules.ctxs.has(modulePath)) return null;
+	return st.modules.ctxs.get(modulePath);
 }
 
-export function lookupModuleCtx(modulePath: string): CheckerContext | null {
+export function lookupModuleCtx(st: InstantiationState, modulePath: string): CheckerContext | null {
 	if (modulePath == "") return null;
 	_makeModuleCurrentFn(modulePath);
-	return registeredModuleCtx(modulePath);
+	return registeredModuleCtx(st, modulePath);
 }
 
-let _moduleProgramMap: HashMap<string, Node> = new HashMap<string, Node>();
-
-export function registerModuleProgram(modulePath: string, program: Node): void {
+export function registerModuleProgram(st: InstantiationState, modulePath: string, program: Node): void {
 	if (modulePath == "") return;
-	_moduleProgramMap.set(modulePath, program);
+	st.modules.programs.set(modulePath, program);
 }
 
-export function lookupModuleProgram(modulePath: string): Node | null {
+export function lookupModuleProgram(st: InstantiationState, modulePath: string): Node | null {
 	if (modulePath == "") return null;
 	_makeModuleCurrentFn(modulePath);
-	if (!_moduleProgramMap.has(modulePath)) return null;
-	return _moduleProgramMap.get(modulePath);
-}
-
-export interface ModuleCtxRegistry {
-	ctxs: HashMap<string, CheckerContext>;
-	programs: HashMap<string, Node>;
-	inCheck: HashMap<string, CheckerContext>;
-}
-
-export function createModuleCtxRegistry(): ModuleCtxRegistry {
-	return { ctxs: new HashMap<string, CheckerContext>(), programs: new HashMap<string, Node>(), inCheck: new HashMap<string, CheckerContext>() };
-}
-
-export function swapModuleCtxRegistry(next: ModuleCtxRegistry): ModuleCtxRegistry {
-	const prev: ModuleCtxRegistry = { ctxs: _moduleCtxMap, programs: _moduleProgramMap, inCheck: _modulesInCheck };
-	_moduleCtxMap = next.ctxs;
-	_moduleProgramMap = next.programs;
-	_modulesInCheck = next.inCheck;
-	return prev;
+	if (!st.modules.programs.has(modulePath)) return null;
+	return st.modules.programs.get(modulePath);
 }
 
 // Pick the right ctx for re-checking a body defined in `definingModulePath`:
@@ -137,7 +113,7 @@ export function registerEngineBodyCtxFn(fn: (definingModulePath: string, owner: 
 export function declaringModuleCtx(ctx: CheckerContext, sym: Symbol): CheckerContext | null {
 	if (sym.modulePath == "" || sym.modulePath == ctx.modulePath) return ctx;
 	recordBodyRead(sym.modulePath);
-	const defining = lookupModuleCtx(sym.modulePath);
+	const defining = lookupModuleCtx(instantiationOf(ctx), sym.modulePath);
 	if (defining != null) return defining;
 	const own = preludeModuleCtx(ctx, sym.modulePath);
 	if (own != null) return own;
@@ -157,6 +133,7 @@ export function preludeModuleCtx(ctx: CheckerContext, modulePath: string): Check
 	const members = prelude.preludeModuleScopes.get(modulePath);
 	if (members == null) return null;
 	const view = createContext(ctx.dispatchRegistry);
+	view.instantiation = ctx.instantiation;
 	view.table.identCache = prelude.table.identCache;
 	view.table.current = globalScope(prelude.table);
 	openScope(view.table, ScopeKind.Module);
@@ -178,7 +155,7 @@ export function pickBodyCtx(definingModulePath: string, ctx: CheckerContext, own
 		const engineCtx = _engineBodyCtxFn(definingModulePath, owner);
 		if (engineCtx != null) return engineCtx;
 	}
-	const defining = lookupModuleCtx(definingModulePath);
+	const defining = lookupModuleCtx(instantiationOf(ctx), definingModulePath);
 	if (defining != null && !preludeModuleDeclares(ctx.preludeCtx != null ? ctx.preludeCtx! : ctx, definingModulePath, owner)) return defining;
 	const bound = ownerBoundCtx(definingModulePath, ctx);
 	if (bound != null) return bound;
@@ -203,162 +180,79 @@ function ownerBoundCtx(definingModulePath: string, ctx: CheckerContext): Checker
 	return boundModuleCtx(definingModulePath);
 }
 
-let _viewsOfSharedPreludes = new HashMap<CheckerContext, HashMap<string, CheckerContext>>();
-
-function preludeBodyViewsOf(ctx: CheckerContext): HashMap<string, CheckerContext> {
+function preludeBodyViewsOf(st: InstantiationState, ctx: CheckerContext): HashMap<string, CheckerContext> {
 	if (ctx.preludeCtx != null) return ctx.preludeBodyViews;
-	let views = _viewsOfSharedPreludes.get(ctx);
+	let views = st.preludeViews.get(ctx);
 	if (views == null) {
 		views = new HashMap<string, CheckerContext>();
-		_viewsOfSharedPreludes.set(ctx, views);
+		st.preludeViews.set(ctx, views);
 	}
 	return views;
 }
 
-export function preludeViewHolders(): int32 {
-	return _viewsOfSharedPreludes.size as int32;
+export function preludeViewHolders(st: InstantiationState): int32 {
+	return st.preludeViews.size as int32;
 }
 
-export function preludeBodyCtx(ctx: CheckerContext, modulePath: string): CheckerContext {
-	const views = preludeBodyViewsOf(ctx);
+export function preludeBodyCtx(ctx: CheckerContext, modulePath: string, st: InstantiationState = instantiationOf(ctx)): CheckerContext {
+	const views = preludeBodyViewsOf(st, ctx);
 	const known = views.get(modulePath);
 	if (known != null) return known;
 	const prelude = ctx.preludeCtx != null ? ctx.preludeCtx : ctx;
-	const own = preludeModuleCtx(ctx, modulePath) ?? prelude;
+	const view = preludeModuleCtx(ctx, modulePath);
+	if (view != null) view.instantiation = st;
+	const own = view ?? prelude;
 	views.set(modulePath, own);
 	return own;
 }
 
-export function resetInstantiationState(): void {
-	_localGenerics = new HashMap<Symbol, Scope>();
-	_localInstances = new HashMap<Symbol, Node[]>();
-	_placedInstances = new HashMap<Symbol, Symbol>();
-	_instanceHomes = new HashMap<Symbol, string>();
-	_moduleCtxMap = new HashMap<string, CheckerContext>();
-	_moduleProgramMap = new HashMap<string, Node>();
+export function resetDeclarationTables(): void {
 	resetCtorRoutines();
 	resetDefaultsCheckedAtDeclaration();
-	_instanceHooks = new HashMap<Symbol, InstanceHook[]>();
-	_hookScannedInstances = new HashMap<Symbol, Type[]>();
-	_hookInstanceTypes = new HashMap<Symbol, Type[]>();
-	_instanceHookChecks = [];
-	_hookScans = [];
-	_hookChanges = 0;
-	_viewsOfSharedPreludes = new HashMap<CheckerContext, HashMap<string, CheckerContext>>();
 }
 
-export class InstantiationState {
-	ctorRoutines: CtorRoutinesState;
-	defaultsChecked: DefaultsCheckedState;
-	localGenerics: HashMap<Symbol, Scope>;
-	localInstances: HashMap<Symbol, Node[]>;
-	placedInstances: HashMap<Symbol, Symbol>;
-	instanceHomes: HashMap<Symbol, string>;
-	moduleCtxMap: HashMap<string, CheckerContext>;
-	moduleProgramMap: HashMap<string, Node>;
-	instanceHooks: HashMap<Symbol, InstanceHook[]>;
-	hookScannedInstances: HashMap<Symbol, Type[]>;
-	hookInstanceTypes: HashMap<Symbol, Type[]>;
-	instanceHookChecks: InstanceHookCheck[];
-	hookScans: HookScan[];
-	hookChanges: int32;
-	viewsOfSharedPreludes: HashMap<CheckerContext, HashMap<string, CheckerContext>>;
-}
-
-export function swapInstantiationState(next: InstantiationState | null): InstantiationState {
-	const ctorRoutines = swapCtorRoutines(null);
-	const defaultsChecked = swapDefaultsCheckedAtDeclaration(null);
-	const prev: InstantiationState = { ctorRoutines, defaultsChecked, localGenerics: _localGenerics, localInstances: _localInstances, placedInstances: _placedInstances, instanceHomes: _instanceHomes, moduleCtxMap: _moduleCtxMap, moduleProgramMap: _moduleProgramMap, instanceHooks: _instanceHooks, hookScannedInstances: _hookScannedInstances, hookInstanceTypes: _hookInstanceTypes, instanceHookChecks: _instanceHookChecks, hookScans: _hookScans, hookChanges: _hookChanges, viewsOfSharedPreludes: _viewsOfSharedPreludes };
-	resetInstantiationState();
-	if (next != null) {
-		_localGenerics = next.localGenerics;
-		_localInstances = next.localInstances;
-		_placedInstances = next.placedInstances;
-		_instanceHomes = next.instanceHomes;
-		_moduleCtxMap = next.moduleCtxMap;
-		_moduleProgramMap = next.moduleProgramMap;
-		_instanceHooks = next.instanceHooks;
-		_hookScannedInstances = next.hookScannedInstances;
-		_hookInstanceTypes = next.hookInstanceTypes;
-		_instanceHookChecks = next.instanceHookChecks;
-		_hookScans = next.hookScans;
-		_hookChanges = next.hookChanges;
-		_viewsOfSharedPreludes = next.viewsOfSharedPreludes;
-		swapCtorRoutines(next.ctorRoutines);
-		swapDefaultsCheckedAtDeclaration(next.defaultsChecked);
-	}
-	return prev;
-}
-
-export interface InstanceHookCheck {
-	sym: Symbol;
-	generic: Symbol;
-	hook: string;
-	ownerName: string;
-	at: SourceLocation;
-}
-
-let _instanceHookChecks: InstanceHookCheck[] = [];
-
-export function takeInstanceHookChecks(): InstanceHookCheck[] {
-	const taken = _instanceHookChecks;
-	_instanceHookChecks = [];
+export function takeInstanceHookChecks(st: InstantiationState): InstanceHookCheck[] {
+	const taken = st.hookChecks;
+	st.hookChecks = [];
 	return taken;
 }
 
-export function forgetInstanceHooks(owner: Symbol): void {
-	_hookScannedInstances.delete(owner);
-	_hookInstanceTypes.delete(owner);
-	const hooks = _instanceHooks.get(owner);
+export function forgetInstanceHooks(st: InstantiationState, owner: Symbol): void {
+	st.hookScannedInstances.delete(owner);
+	st.hookInstanceTypes.delete(owner);
+	const hooks = st.hooks.get(owner);
 	if (hooks == null) return;
 	const kept: InstanceHook[] = [];
 	for (const hook of hooks) {
 		const declared = hook.sym.instantiatedFrom;
 		if (declared == null || declared.modulePath != owner.modulePath) kept.push(hook);
 	}
-	_instanceHooks.set(owner, kept);
+	st.hooks.set(owner, kept);
 }
 
-interface InstanceHook {
-	concreteTypes: readonly Unowned<Type>[];
-	op: AttachedOp;
-	sym: Symbol;
+export function hookScanMark(st: InstantiationState): int32 {
+	return st.hookScans.length as int32;
 }
 
-let _instanceHooks: HashMap<Symbol, InstanceHook[]> = new HashMap<Symbol, InstanceHook[]>();
-let _hookScannedInstances: HashMap<Symbol, Type[]> = new HashMap<Symbol, Type[]>();
-let _hookInstanceTypes: HashMap<Symbol, Type[]> = new HashMap<Symbol, Type[]>();
-let _hookScans: HookScan[] = [];
-let _hookChanges: int32 = 0;
-
-export interface HookScan {
-	owner: Symbol;
-	type: Type;
+export function hookScansFrom(st: InstantiationState, mark: int32): HookScan[] {
+	return st.hookScans.slice(mark);
 }
 
-export function hookScanMark(): int32 {
-	return _hookScans.length as int32;
+export function replayHookScans(st: InstantiationState, scans: HookScan[]): void {
+	for (const scan of scans) scanInstance(st, scan.owner, scan.type);
 }
 
-export function hookScansFrom(mark: int32): HookScan[] {
-	return _hookScans.slice(mark);
+export function hookChangeMark(st: InstantiationState): int32 {
+	return st.hookChanges;
 }
 
-export function replayHookScans(scans: HookScan[]): void {
-	for (const scan of scans) scanInstance(scan.owner, scan.type);
-}
-
-export function hookChangeMark(): int32 {
-	return _hookChanges;
-}
-
-export function hookMayMark(t: Type): boolean {
+export function hookMayMark(st: InstantiationState, t: Type): boolean {
 	if (t.kind != TypeKind.GenericInstance || instanceMarked(t) || isAwaitable(t) || isUnresolvedType(t) || hasGenericParams(t)) return false;
 	const base = t.typeExtra != null ? unwrapRef(t.typeExtra) : null;
 	const owner = base != null ? base.sym : null;
 	if (owner == null) return false;
 	for (const op of unwrapRef(owner.symbolType).attachedOps) if (op != null) return true;
-	const hooks = _instanceHooks.get(owner);
+	const hooks = st.hooks.get(owner);
 	if (hooks != null) {
 		for (const hook of hooks) if (sameInstanceArgs(hook.concreteTypes, t.typeChildren)) return true;
 	}
@@ -382,9 +276,9 @@ export class InstanceHookRows {
 	typed: Type[][] = [];
 }
 
-export function instanceHookRows(): InstanceHookRows {
+export function instanceHookRows(st: InstantiationState): InstanceHookRows {
 	const rows = new InstanceHookRows();
-	for (const [owner, hooks] of _instanceHooks) {
+	for (const [owner, hooks] of st.hooks) {
 		for (const hook of hooks) {
 			rows.owners.push(owner);
 			rows.concreteTypes.push(hook.concreteTypes);
@@ -392,36 +286,36 @@ export function instanceHookRows(): InstanceHookRows {
 			rows.syms.push(hook.sym);
 		}
 	}
-	for (const [owner, types] of _hookScannedInstances) {
+	for (const [owner, types] of st.hookScannedInstances) {
 		rows.scannedOwners.push(owner);
 		rows.scanned.push(types);
 	}
-	for (const [owner, types] of _hookInstanceTypes) {
+	for (const [owner, types] of st.hookInstanceTypes) {
 		rows.typedOwners.push(owner);
 		rows.typed.push(types);
 	}
 	return rows;
 }
 
-export function replayInstanceHooks(rows: InstanceHookRows): void {
+export function replayInstanceHooks(st: InstantiationState, rows: InstanceHookRows): void {
 	for (let i = 0; i < rows.owners.length; i += 1) {
-		let hooks = _instanceHooks.get(rows.owners[i]);
+		let hooks = st.hooks.get(rows.owners[i]);
 		if (hooks == null) {
 			hooks = [];
-			_instanceHooks.set(rows.owners[i], hooks);
+			st.hooks.set(rows.owners[i], hooks);
 		}
 		hooks.push({ concreteTypes: rows.concreteTypes[i], op: rows.ops[i], sym: rows.syms[i] });
 	}
-	for (let i = 0; i < rows.scannedOwners.length; i += 1) _hookScannedInstances.set(rows.scannedOwners[i], rows.scanned[i]);
-	for (let i = 0; i < rows.typedOwners.length; i += 1) _hookInstanceTypes.set(rows.typedOwners[i], rows.typed[i]);
+	for (let i = 0; i < rows.scannedOwners.length; i += 1) st.hookScannedInstances.set(rows.scannedOwners[i], rows.scanned[i]);
+	for (let i = 0; i < rows.typedOwners.length; i += 1) st.hookInstanceTypes.set(rows.typedOwners[i], rows.typed[i]);
 }
 
-export function registeredModuleCount(): int32 {
-	return (_moduleCtxMap.size + _moduleProgramMap.size + _modulesInCheck.size) as int32;
+export function registeredModuleCount(st: InstantiationState): int32 {
+	return (st.modules.ctxs.size + st.modules.programs.size + st.modules.inCheck.size) as int32;
 }
 
-export function localGenericCount(): int32 {
-	return (_localGenerics.size + _localInstances.size) as int32;
+export function localGenericCount(st: InstantiationState): int32 {
+	return (st.localGenerics.size + st.localInstances.size) as int32;
 }
 
 export function instanceArgsOf(sym: Symbol): readonly Unowned<Type>[] {
@@ -440,8 +334,8 @@ export function sameCheckedInstance(a: Symbol, b: Symbol): boolean {
 		&& sameInstanceArgs(instanceArgsOf(a), instanceArgsOf(b));
 }
 
-function instanceHook(owner: Symbol, types: readonly Unowned<Type>[], op: AttachedOp): Symbol | null {
-	const hooks = _instanceHooks.get(owner);
+function instanceHook(st: InstantiationState, owner: Symbol, types: readonly Unowned<Type>[], op: AttachedOp): Symbol | null {
+	const hooks = st.hooks.get(owner);
 	if (hooks == null) return null;
 	for (const hook of hooks) {
 		if (hook.op == op && sameInstanceArgs(hook.concreteTypes, types)) return hook.sym;
@@ -453,25 +347,25 @@ export function instanceHookKey(modulePath: string, name: string): string {
 	return `${modulePath}\u0000${name}`;
 }
 
-export function checkedInstanceHooks(): HashMap<string, Symbol> {
+export function checkedInstanceHooks(st: InstantiationState): HashMap<string, Symbol> {
 	const byKey = new HashMap<string, Symbol>();
-	for (const hooks of _instanceHooks.values()) {
+	for (const hooks of st.hooks.values()) {
 		for (const hook of hooks) byKey.set(instanceHookKey(hook.sym.modulePath, hook.sym.name), hook.sym);
 	}
 	return byKey;
 }
 
-export function declaresInstanceHooks(owner: Symbol): boolean {
-	const hooks = _instanceHooks.get(owner);
+export function declaresInstanceHooks(st: InstantiationState, owner: Symbol): boolean {
+	const hooks = st.hooks.get(owner);
 	return hooks != null && hooks.length > 0;
 }
 
-function recordInstanceHook(owner: Symbol, types: readonly Unowned<Type>[], op: AttachedOp, sym: Symbol): void {
-	_hookChanges += 1;
-	let hooks = _instanceHooks.get(owner);
+function recordInstanceHook(st: InstantiationState, owner: Symbol, types: readonly Unowned<Type>[], op: AttachedOp, sym: Symbol): void {
+	st.hookChanges += 1;
+	let hooks = st.hooks.get(owner);
 	if (hooks == null) {
 		hooks = [];
-		_instanceHooks.set(owner, hooks);
+		st.hooks.set(owner, hooks);
 	}
 	for (const hook of hooks) {
 		if (hook.op == op && sameInstanceArgs(hook.concreteTypes, types)) {
@@ -482,26 +376,26 @@ function recordInstanceHook(owner: Symbol, types: readonly Unowned<Type>[], op: 
 	hooks.push({ concreteTypes: types, op, sym });
 }
 
-export function lookupInstanceHook(type: Type, op: AttachedOp): Symbol | null {
+export function lookupInstanceHook(st: InstantiationState, type: Type, op: AttachedOp): Symbol | null {
 	let t = type;
 	while ((t.kind == TypeKind.Ref || t.kind == TypeKind.Var || t.kind == TypeKind.Ptr) && t.typeReturn != null) t = t.typeReturn;
 	if (t.typeInst != null) t = t.typeInst;
 	if (t.kind == TypeKind.GenericInstance) {
 		const owner = declaredTypeSym(t);
-		return owner != null ? instanceHook(owner, t.typeChildren, op) : null;
+		return owner != null ? instanceHook(st, owner, t.typeChildren, op) : null;
 	}
 	if (t.sym != null && t.sym.instantiatedFrom != null) {
-		return instanceHook(t.sym.instantiatedFrom, instanceArgsOf(t.sym), op);
+		return instanceHook(st, t.sym.instantiatedFrom, instanceArgsOf(t.sym), op);
 	}
 	return null;
 }
 
-export function declaresUserHook(t: Type): boolean {
+export function declaresUserHook(st: InstantiationState, t: Type): boolean {
 	const owner = nominalTypeSym(t);
 	const slot = owner != null ? unwrapRef(owner.symbolType) : null;
 	for (const hookName of LIFECYCLE_HOOK_NAMES) {
 		const op = lifecycleHookOp(hookName);
-		if (lookupInstanceHook(t, op) != null || getAttachedOp(slot, op) != null) return true;
+		if (lookupInstanceHook(st, t, op) != null || getAttachedOp(slot, op) != null) return true;
 	}
 	return false;
 }
@@ -520,8 +414,9 @@ function instantiateInstanceHooks(owner: Symbol, members: Node[], instanceName: 
 		ensureShaped(hookSym, ctx);
 		const inst = instantiateGenericFunction(hookSym, params, types, ctx, loc);
 		if (inst == null) continue;
-		recordInstanceHook(owner, types, lifecycleHookOp(md.methodName), inst);
-		_instanceHookChecks.push({ sym: inst, generic: hookSym, hook: md.methodName, ownerName: instanceName, at: loc });
+		const st = instantiationOf(ctx);
+		recordInstanceHook(st, owner, types, lifecycleHookOp(md.methodName), inst);
+		st.hookChecks.push({ sym: inst, generic: hookSym, hook: md.methodName, ownerName: instanceName, at: loc });
 	}
 }
 
@@ -530,7 +425,7 @@ function instantiateBoundHooks(genericSym: Symbol, instType: Type, ctx: CheckerC
 	for (let i = 0; i < slot.attachedOps.length; i += 1) {
 		const hookSym = slot.attachedOps[i];
 		const op = i as AttachedOp;
-		if (hookSym == null || instanceHook(genericSym, instType.typeChildren, op) != null) continue;
+		if (hookSym == null || instanceHook(instantiationOf(ctx), genericSym, instType.typeChildren, op) != null) continue;
 		instantiateBoundHook(genericSym, instType, op, hookSym, ctx, loc);
 	}
 }
@@ -545,60 +440,62 @@ function instantiateBoundHook(genericSym: Symbol, instType: Type, op: AttachedOp
 	if (bindings.names.length == 0) return;
 	const inst = instantiateGenericFunction(hookSym, bindings.params, bindings.types, ctx, loc);
 	if (inst == null) return;
-	recordInstanceHook(genericSym, instType.typeChildren, op, inst);
-	_instanceHookChecks.push({ sym: inst, generic: hookSym, hook: hookSym.name, ownerName: typeDisplayName(instType), at: loc });
+	const st = instantiationOf(ctx);
+	recordInstanceHook(st, genericSym, instType.typeChildren, op, inst);
+	st.hookChecks.push({ sym: inst, generic: hookSym, hook: hookSym.name, ownerName: typeDisplayName(instType), at: loc });
 }
 
 function bindGenericTypeHook(ctx: CheckerContext, hookSym: Symbol, receiver: Type, hook: string, at: SourceLocation): void {
 	const genericSym = hookReceiverSym(receiver);
 	const formal = hookReceiverFormal(receiver);
 	if (genericSym == null || formal.kind != TypeKind.GenericInstance) throw new Error(`internal: hook '${hook}' binds to a generic type, but its receiver is no generic instance`);
+	const st = instantiationOf(ctx);
 	const op = lifecycleHookOp(hook);
 	const slot = unwrapRef(genericSym.symbolType);
 	const ofEveryInstance = hasGenericParams(formal);
-	const prev = getAttachedOp(slot, op) ?? (ofEveryInstance ? null : instanceHook(genericSym, formal.typeChildren, op));
+	const prev = getAttachedOp(slot, op) ?? (ofEveryInstance ? null : instanceHook(st, genericSym, formal.typeChildren, op));
 	if (prev == hookSym) return;
 	if (prev != null) {
 		addError(ctx, "cannot bind another '" + hook + "' to '" + (ofEveryInstance ? genericSym.name : typeDisplayName(formal)) + "': previous declaration at line " + prev.location.line.toString(), at.line, at.column);
 		return;
 	}
 	if (!ofEveryInstance) {
-		recordInstanceHook(genericSym, formal.typeChildren, op, hookSym);
+		recordInstanceHook(st, genericSym, formal.typeChildren, op, hookSym);
 		return;
 	}
 	setAttachedOp(slot, op, hookSym);
-	const seen = _hookScannedInstances.get(genericSym);
+	const seen = st.hookScannedInstances.get(genericSym);
 	if (seen == null) return;
 	for (const instType of seen) {
-		if (instanceHook(genericSym, instType.typeChildren, op) == null) instantiateBoundHook(genericSym, instType, op, hookSym, ctx, at);
+		if (instanceHook(st, genericSym, instType.typeChildren, op) == null) instantiateBoundHook(genericSym, instType, op, hookSym, ctx, at);
 	}
-	for (const instType of _hookInstanceTypes.get(genericSym)!) markInstanceHookType(instType, genericSym);
+	for (const instType of st.hookInstanceTypes.get(genericSym)!) markInstanceHookType(st, instType, genericSym);
 }
 
 function instanceMarked(t: Type): boolean {
 	return t.typeFlags.has(TypeFlag.HasAsgn) && (t.typeReturn == null || t.typeReturn.typeFlags.has(TypeFlag.HasAsgn));
 }
 
-function markInstanceHookType(t: Type, owner: Symbol): void {
-	const hooks = _instanceHooks.get(owner);
+function markInstanceHookType(st: InstantiationState, t: Type, owner: Symbol): void {
+	const hooks = st.hooks.get(owner);
 	if (hooks == null) return;
 	for (const hook of hooks) {
 		if (!sameInstanceArgs(hook.concreteTypes, t.typeChildren)) continue;
-		if (!instanceMarked(t)) _hookChanges += 1;
+		if (!instanceMarked(t)) st.hookChanges += 1;
 		t.typeFlags = t.typeFlags.incl(TypeFlag.HasAsgn);
 		if (t.typeReturn != null) t.typeReturn.typeFlags = t.typeReturn.typeFlags.incl(TypeFlag.HasAsgn);
 		return;
 	}
 }
 
-function scanInstance(owner: Symbol, t: Type): boolean {
-	let scanned = _hookScannedInstances.get(owner);
+function scanInstance(st: InstantiationState, owner: Symbol, t: Type): boolean {
+	let scanned = st.hookScannedInstances.get(owner);
 	if (scanned == null) {
 		scanned = [];
-		_hookScannedInstances.set(owner, scanned);
-		_hookInstanceTypes.set(owner, []);
+		st.hookScannedInstances.set(owner, scanned);
+		st.hookInstanceTypes.set(owner, []);
 	}
-	_hookInstanceTypes.get(owner)!.push(t);
+	st.hookInstanceTypes.get(owner)!.push(t);
 	for (const seen of scanned) {
 		if (sameInstanceArgs(seen.typeChildren, t.typeChildren)) return false;
 	}
@@ -606,20 +503,19 @@ function scanInstance(owner: Symbol, t: Type): boolean {
 	return true;
 }
 
-let _instanceHooksHeld: boolean = false;
-
-export function withoutInstanceHooks(collect: () => void): void {
-	const outer = _instanceHooksHeld;
-	_instanceHooksHeld = true;
+export function withoutInstanceHooks(st: InstantiationState, collect: () => void): void {
+	const outer = st.hooksHeld;
+	st.hooksHeld = true;
 	try {
 		collect();
 	} finally {
-		_instanceHooksHeld = outer;
+		st.hooksHeld = outer;
 	}
 }
 
 function instantiateHooksInType(t: Type | null, ctx: CheckerContext, loc: SourceLocation, depth: int32): void {
-	if (_instanceHooksHeld || t == null || depth > 8) return;
+	const st = instantiationOf(ctx);
+	if (st.hooksHeld || t == null || depth > 8) return;
 	const k = t.kind;
 	if (k == TypeKind.Union || k == TypeKind.Tuple) {
 		for (const c of t.typeChildren) instantiateHooksInType(c, ctx, loc, depth + 1);
@@ -633,9 +529,9 @@ function instantiateHooksInType(t: Type | null, ctx: CheckerContext, loc: Source
 	const base = t.typeExtra != null ? unwrapRef(t.typeExtra) : null;
 	const owner = base != null ? base.sym : null;
 	if (owner == null) return;
-	_hookScans.push({ owner, type: t });
-	if (!scanInstance(owner, t)) {
-		markInstanceHookType(t, owner);
+	st.hookScans.push({ owner, type: t });
+	if (!scanInstance(st, owner, t)) {
+		markInstanceHookType(st, t, owner);
 		return;
 	}
 	for (const arg of t.typeChildren) instantiateHooksInType(arg, ctx, loc, depth + 1);
@@ -648,7 +544,7 @@ function instantiateHooksInType(t: Type | null, ctx: CheckerContext, loc: Source
 	if (body != null && body.kind == TypeKind.Struct) {
 		for (const field of body.typeChildren) instantiateHooksInType(field, ctx, loc, depth + 1);
 	}
-	markInstanceHookType(t, owner);
+	markInstanceHookType(st, t, owner);
 }
 
 export function instanceGenericOf(node: Node): Symbol | null {
@@ -657,18 +553,15 @@ export function instanceGenericOf(node: Node): Symbol | null {
 	return sym.instantiatedFrom;
 }
 
-let _placedInstances: HashMap<Symbol, Symbol> = new HashMap<Symbol, Symbol>();
-let _instanceHomes: HashMap<Symbol, string> = new HashMap<Symbol, string>();
-
-export function setInstanceHome(sym: Symbol, home: string): void {
-	_instanceHomes.set(sym, home);
+export function setInstanceHome(st: InstantiationState, sym: Symbol, home: string): void {
+	st.instanceHomes.set(sym, home);
 }
 
-export function instanceHomeOf(sym: Readonly<Symbol>): string {
-	return _instanceHomes.readonlyGet(sym) ?? sym.modulePath;
+export function instanceHomeOf(st: InstantiationState, sym: Readonly<Symbol>): string {
+	return st.instanceHomes.readonlyGet(sym) ?? sym.modulePath;
 }
 
-export function distinctInstances(order: Node[]): Node[] {
+export function distinctInstances(st: InstantiationState, order: Node[]): Node[] {
 	const seen = new HashMap<Symbol, CheckedInstantiation[]>();
 	const out: Node[] = [];
 	for (const node of order) {
@@ -685,12 +578,12 @@ export function distinctInstances(order: Node[]): Node[] {
 			if (sameInstanceArgs(held.concreteTypes, inst.concreteTypes)) { placed = held.sym; break; }
 		}
 		if (placed != null) {
-			_placedInstances.set(inst.sym, placed);
+			st.placedInstances.set(inst.sym, placed);
 			adoptCtorBodies(placed, node);
-			placeCtorBodies(placed, inst.sym);
+			placeCtorBodies(st, placed, inst.sym);
 			continue;
 		}
-		_placedInstances.set(inst.sym, inst.sym);
+		st.placedInstances.set(inst.sym, inst.sym);
 		instances.push(inst);
 		out.push(node);
 	}
@@ -723,18 +616,18 @@ function adoptCtorBodies(placed: Symbol, duplicate: Node): void {
 }
 
 // NIM-REF CK-49: one routine per generic instance, its constructors included.
-function placeCtorBodies(placed: Symbol, duplicate: Symbol): void {
+function placeCtorBodies(st: InstantiationState, placed: Symbol, duplicate: Symbol): void {
 	const emitted = ctorBodiesOf(placed);
 	for (const routine of ctorBodiesOf(duplicate)) {
 		for (const body of emitted) {
-			if (body != routine && body.instantiatedFrom == routine.instantiatedFrom) _placedInstances.set(routine, body);
+			if (body != routine && body.instantiatedFrom == routine.instantiatedFrom) st.placedInstances.set(routine, body);
 		}
 	}
 }
 
 // The placement table, handed to emission through its facts.
-export function placedInstances(): HashMap<Symbol, Symbol> {
-	return _placedInstances;
+export function placedInstances(st: InstantiationState): HashMap<Symbol, Symbol> {
+	return st.placedInstances;
 }
 
 export function placedInstanceOf(placed: HashMap<Symbol, Symbol>, sym: Symbol): Symbol;
@@ -743,10 +636,10 @@ export function placedInstanceOf(placed: Readonly<HashMap<Symbol, Symbol>>, sym:
 	return placed.readonlyGet(sym) ?? sym;
 }
 
-export function placedCtorBody(routine: Symbol): Symbol {
+export function placedCtorBody(st: InstantiationState, routine: Symbol): Symbol {
 	const owner = routine.ctorOwner;
 	if (owner == null) return routine;
-	const emitted = _placedInstances.get(owner);
+	const emitted = st.placedInstances.get(owner);
 	if (emitted == null || emitted == owner) return routine;
 	for (const body of ctorBodiesOf(emitted)) {
 		if (body.instantiatedFrom == routine.instantiatedFrom) return body;
@@ -1284,16 +1177,16 @@ export function replaceTypeVars(node: Node, params: Type[], concreteTypes: reado
 
 // ===== On-Demand Instantiation =====
 
-export function declareLocalGeneric(sym: Symbol, declScope: Scope): void {
-	_localGenerics.set(sym, declScope);
-	_localInstances.set(sym, []);
+export function declareLocalGeneric(st: InstantiationState, sym: Symbol, declScope: Scope): void {
+	st.localGenerics.set(sym, declScope);
+	st.localInstances.set(sym, []);
 }
 
-export function takeLocalInstances(sym: Symbol): Node[] | null {
-	const placed = _localInstances.get(sym);
+export function takeLocalInstances(st: InstantiationState, sym: Symbol): Node[] | null {
+	const placed = st.localInstances.get(sym);
 	if (placed == null) return null;
-	_localGenerics.delete(sym);
-	_localInstances.delete(sym);
+	st.localGenerics.delete(sym);
+	st.localInstances.delete(sym);
 	return placed;
 }
 
@@ -1312,20 +1205,15 @@ function instantiateLocalGeneric(ctx: CheckerContext, sym: Symbol, name: string,
 	});
 	ctx.table.current = callerScope;
 	if (instSym == null) throw new Error(`internal: the instance '${name}' of local generic '${sym.name}' declared no symbol`);
-	_localInstances.get(sym)!.push(cloned);
+	instantiationOf(ctx).localInstances.get(sym)!.push(cloned);
 	return instSym;
 }
 
-let _igfCalls: int64 = 0;
-let _igfHits: int64 = 0;
-let _igfMisses: int64 = 0;
-let _igfTime: float64 = 0;
-let _igfBodyTime: float64 = 0;
-export function instantiateProfile(): int64[] {
-	return [_igfCalls, _igfHits, _igfMisses];
+export function instantiateProfile(st: InstantiationState): int64[] {
+	return [st.profile.calls, st.profile.hits, st.profile.misses];
 }
-export function instantiateTimings(): float64[] {
-	return [_igfTime, _igfBodyTime];
+export function instantiateTimings(st: InstantiationState): float64[] {
+	return [st.profile.time, st.profile.bodyTime];
 }
 
 export function instantiateGenericFunction(sym: Symbol, params: Type[], concreteTypes: readonly Unowned<Type>[], ctx: CheckerContext, callLoc: SourceLocation): Symbol {
@@ -1333,7 +1221,8 @@ export function instantiateGenericFunction(sym: Symbol, params: Type[], concrete
 		addError(ctx, "generic instantiation too nested: instantiating '" + sym.name + "' goes deeper than 50 nested instantiations", callLoc.line, callLoc.column);
 		return null as unknown as Symbol;
 	}
-	_igfCalls = _igfCalls + 1;
+	const st = instantiationOf(ctx);
+	st.profile.calls = st.profile.calls + 1;
 
 	// Extern/ImportC generic functions are handled by the C runtime (nativeName binding).
 	// Don't instantiate — the runtime provides the implementation.
@@ -1360,7 +1249,7 @@ export function instantiateGenericFunction(sym: Symbol, params: Type[], concrete
 	const existing = cachedInstance(host.procInstCache, sym, dedup.types);
 	if (existing != null) {
 		ctx.genericInstDepth = ctx.genericInstDepth - 1;
-		_igfHits = _igfHits + 1;
+		st.profile.hits = st.profile.hits + 1;
 		return existing;
 	}
 
@@ -1380,7 +1269,7 @@ export function instantiateGenericFunction(sym: Symbol, params: Type[], concrete
 	const mangledName = mangleMonoName(monoRoutineBaseName(mangleBase, sym.modulePath, sym.disamb), dedup.types);
 
 
-	const declScope = _localGenerics.get(sym);
+	const declScope = st.localGenerics.get(sym);
 	if (declScope != null) {
 		const local = instantiateLocalGeneric(ctx, sym, mangledName, routine, host, declScope);
 		ctx.genericInstDepth = ctx.genericInstDepth - 1;
@@ -1389,7 +1278,7 @@ export function instantiateGenericFunction(sym: Symbol, params: Type[], concrete
 
 	const bodyCtx = pickBodyCtx(sym.modulePath, ctx, sym);
 	const _ig0 = performance.now();
-	_igfMisses = _igfMisses + 1;
+	st.profile.misses = st.profile.misses + 1;
 	const fnNode = unwrapToFunctionDecl(sym.declNode);
 	if (fnNode == null) {
 		ctx.genericInstDepth = ctx.genericInstDepth - 1;
@@ -1473,13 +1362,13 @@ export function instantiateGenericFunction(sym: Symbol, params: Type[], concrete
 		bodyCtx.inferredReturn = instType.typeReturn != null ? instType.typeReturn : inferredType();
 		bodyCtx.inferredReturnStmts = [];
 		const _igb0 = performance.now();
-		const outerGensym = beginGensymUnit();
+		const outerGensym = beginGensymUnit(st);
 		cloned.paramSyms = callCheckFunctionBody(bodyCtx, instSym, cd.params, cd.fnBody, null);
-		rewindTemplateGensym(outerGensym);
+		rewindTemplateGensym(st, outerGensym);
 		checkRoutineBorrows(bodyCtx, cloned);
 		checkMovesIn(bodyCtx, cloned);
 		listMovePaths(bodyCtx, cloned, sym.modulePath);
-		_igfBodyTime = _igfBodyTime + (performance.now() - _igb0);
+		st.profile.bodyTime = st.profile.bodyTime + (performance.now() - _igb0);
 		// Mirror the decl-side apply: an unresolved (un-annotated) return
 		// adopts the body's inferred return so the instance is fully typed.
 		if (instType.kind == TypeKind.Function
@@ -1527,7 +1416,7 @@ export function instantiateGenericFunction(sym: Symbol, params: Type[], concrete
 	}
 
 	ctx.genericInstDepth = ctx.genericInstDepth - 1;
-	_igfTime = _igfTime + (performance.now() - _ig0);
+	st.profile.time = st.profile.time + (performance.now() - _ig0);
 	return instSym;
 }
 
@@ -1811,14 +1700,14 @@ function instantiateActor(actorSym: Symbol, decl: Node, params: Type[], types: r
 	for (const ct of types) injectConcreteTypeSyms(ct, bodyCtx, ctx, injectedSyms);
 	const extPreCount = injectCallerExtensions(bodyCtx, ctx);
 	const errBefore = bodyCtx.errors.length;
-	const outerGensym = beginGensymUnit();
+	const outerGensym = beginGensymUnit(instantiationOf(ctx));
 	const instSym = callCheckActorInstance(bodyCtx, cloned, (declared: Symbol): void => {
 		cacheInstance(host.typeInstCache, actorSym, declared, params, types);
 	});
 	instSym.instantiatedFrom = actorSym;
 	instSym.instanceArgs = types;
 	instSym.instanceParams = params;
-	rewindTemplateGensym(outerGensym);
+	rewindTemplateGensym(instantiationOf(ctx), outerGensym);
 	if (bodyCtx != ctx && bodyCtx.errors.length > errBefore && newSite != null) {
 		addError(ctx, "in instantiation of '" + actorSym.name + displayTypeArgs(types) + "': " + bodyCtx.errors[errBefore].message, newSite.line, newSite.column);
 		while (bodyCtx.errors.length > errBefore) bodyCtx.errors.pop();
@@ -1924,7 +1813,7 @@ function instanceCtorDecl(ctorNode: Node, classSym: Symbol, instSym: Symbol, nam
 	ctorSym.instanceParams = params;
 
 	// Re-check constructor body with concrete types in the class's DEFINING module ctx
-	// (from _moduleCtxMap registry). This resolves private module-level symbols
+	// (from the module context registry). This resolves private module-level symbols
 	// referenced by the body — e.g. `let cap = INITIAL_CAPACITY;` in `HashSet.constructor`.
 	// Fallback chain: registry → preludeCtx → caller's ctx. Inject concrete type symbols so user types in type
 	// args (e.g. Item in `new HashSet<Item>(...)`) are visible during resolveAnnotation.
@@ -1948,9 +1837,9 @@ function instanceCtorDecl(ctorNode: Node, classSym: Symbol, instSym: Symbol, nam
 		const ctorParams: string[] = ["this"];
 		for (const p of fnParams) { ctorParams.push(p); }
 		const errBefore = bodyCtx.errors.length;
-		const outerGensym = beginGensymUnit();
+		const outerGensym = beginGensymUnit(instantiationOf(ctx));
 		ctorDeclNode.paramSyms = callCheckFunctionBody(bodyCtx, ctorSym, ctorParams, clonedBody, null);
-		rewindTemplateGensym(outerGensym);
+		rewindTemplateGensym(instantiationOf(ctx), outerGensym);
 		checkRoutineBorrows(bodyCtx, ctorDeclNode);
 		checkMovesIn(bodyCtx, ctorDeclNode);
 		listMovePaths(bodyCtx, ctorDeclNode, classSym.modulePath);
@@ -2038,9 +1927,9 @@ function ctorVariant(ctx: CheckerContext, owner: Symbol, impl: Symbol, sig: Symb
 	const callerScope = openInstanceScope(ctx, [], []);
 	ctx.table.current.privateAccess = owner;
 	const errBefore = ctx.errors.length;
-	const outerGensym = beginGensymUnit();
+	const outerGensym = beginGensymUnit(instantiationOf(ctx));
 	declNode.paramSyms = callCheckFunctionBody(ctx, routine, ["this"].concat(params), body, null);
-	rewindTemplateGensym(outerGensym);
+	rewindTemplateGensym(instantiationOf(ctx), outerGensym);
 	const checked = ctx.errors.length == errBefore;
 	if (checked) {
 		checkRoutineBorrows(ctx, declNode);

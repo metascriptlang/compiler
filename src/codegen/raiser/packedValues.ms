@@ -1,4 +1,5 @@
 import { Type, TypeKind } from "../../ast/node";
+import { InstantiationState } from "../../checker/instantiationState";
 import {
 	storesNothing, typeKey, isMaybeType, literalBase, peelTransparentInstance,
 	getElementType, enumMemberValue, declaredFieldType,
@@ -51,12 +52,12 @@ export function isCountedString(t: Type): boolean {
 	return bodyOf(t).kind == TypeKind.String;
 }
 
-export function isCountedBlock(t: Type): boolean {
-	return raiserCountedBlockEligible(t);
+export function isCountedBlock(st: InstantiationState, t: Type): boolean {
+	return raiserCountedBlockEligible(st, t);
 }
 
-function refuseCounted(t: Type, use: string): void {
-	if (isCountedBlock(t) || isCountedString(t)) {
+function refuseCounted(st: InstantiationState, t: Type, use: string): void {
+	if (isCountedBlock(st, t) || isCountedString(t)) {
 		throw new Error(`internal: ${use} reached a counted frame block of ${typeKey(t)}; only scalar blocks cross it`);
 	}
 }
@@ -73,7 +74,7 @@ function validatePlace(
 		!integerIn(place.words, 1, 65535) ||
 		!integerIn(place.offset, 0, place.words * 8) ||
 		place.base + place.words > s.regClasses.length ||
-		!(raiserPackedEligible(place.valueType) || isCountedBlock(place.valueType) || isCountedString(place.valueType))) {
+		!(raiserPackedEligible(s.funcMap.instantiation, place.valueType) || isCountedBlock(s.funcMap.instantiation, place.valueType) || isCountedString(place.valueType))) {
 		throw new Error("internal: invalid packed frame place");
 	}
 	const size = vmLayoutOf(layouts, place.valueType).size;
@@ -93,7 +94,7 @@ export function packedFramePlace(
 	s: RaiserCompState, layouts: VmLayouts, base: int32, valueType: Type,
 	actualShape: RaiserSlotShape,
 ): RaiserFramePlace {
-	const expected = frameSlotShapeOf(layouts, valueType);
+	const expected = frameSlotShapeOf(s.funcMap.instantiation, layouts, valueType);
 	if (expected == null || !actualShape.block ||
 		actualShape.words != expected.words) {
 		throw new Error("internal: packed frame storage shape mismatch");
@@ -109,7 +110,7 @@ export function packedFramePlace(
 export function allocPackedValue(
 	s: RaiserCompState, layouts: VmLayouts, valueType: Type,
 ): RaiserFramePlace {
-	const shape = frameSlotShapeOf(layouts, valueType);
+	const shape = frameSlotShapeOf(s.funcMap.instantiation, layouts, valueType);
 	if (shape == null) throw new Error("internal: value has no packed block shape");
 	const place = packedFramePlace(s, layouts, allocPackedBlock(s, shape),
 		valueType, shape);
@@ -255,7 +256,7 @@ function rawKind(width: int32): MemKind {
 export function emitBlockPushPacked(
 	s: RaiserCompState, layouts: VmLayouts, array: int32, place: RaiserFramePlace, copy: boolean = false,
 ): void {
-	if (copy && isCountedBlock(place.valueType)) emitCountedHold(s, layouts, place);
+	if (copy && isCountedBlock(s.funcMap.instantiation, place.valueType)) emitCountedHold(s, layouts, place);
 	const len = allocWord(s);
 	emitInst(s, raiserABC(RaiserOpcode.ArrayLen, len, array, 0));
 	const at = allocWord(s);
@@ -336,7 +337,7 @@ export function emitPackedToAddress(
 	s: RaiserCompState, layouts: VmLayouts, address: int32, place: RaiserFramePlace, raw: boolean = false,
 ): void {
 	validatePlace(s, layouts, place);
-	if (!raw) refuseCounted(place.valueType, "a whole store through an address");
+	if (!raw) refuseCounted(s.funcMap.instantiation, place.valueType, "a whole store through an address");
 	storePartsAt(s, layouts, address, place, place);
 }
 
@@ -368,7 +369,7 @@ export function emitCountedHold(
 ): void {
 	validatePlace(s, layouts, place);
 	const body = bodyOf(place.valueType);
-	if (!isCountedBlock(place.valueType)) throw new Error("internal: only a counted block copies its parts");
+	if (!isCountedBlock(s.funcMap.instantiation, place.valueType)) throw new Error("internal: only a counted block copies its parts");
 	for (let i = 0; i < body.typeNames.length; i += 1) {
 		if (storesNothing(body, body.typeChildren[i]) || !isCountedString(body.typeChildren[i])) continue;
 		emitInst(s, raiserABC(RaiserOpcode.RcInc, emitPackedLoad(s, layouts, packedField(s, layouts, place, body.typeNames[i])), 0, 0));
@@ -380,7 +381,7 @@ export function emitReleaseCounted(
 ): void {
 	validatePlace(s, layouts, place);
 	const body = bodyOf(place.valueType);
-	if (!isCountedBlock(place.valueType)) throw new Error("internal: only a counted block releases its parts");
+	if (!isCountedBlock(s.funcMap.instantiation, place.valueType)) throw new Error("internal: only a counted block releases its parts");
 	for (let i = 0; i < body.typeNames.length; i += 1) {
 		if (storesNothing(body, body.typeChildren[i]) || !isCountedString(body.typeChildren[i])) continue;
 		const held = emitPackedLoad(s, layouts, packedField(s, layouts, place, body.typeNames[i]));
@@ -400,7 +401,7 @@ export function emitCountedCopy(
 export function emitCountedCellPack(
 	s: RaiserCompState, layouts: VmLayouts, typed: RaiserLegacyValue, owned: boolean,
 ): RaiserFramePlace {
-	if (!isCountedBlock(typed.valueType) || classOfReg(s, typed.reg) != RaiserRegClass.Ref) throw new Error("internal: a cell packed as a counted block must be a Ref register of a counted struct");
+	if (!isCountedBlock(s.funcMap.instantiation, typed.valueType) || classOfReg(s, typed.reg) != RaiserRegClass.Ref) throw new Error("internal: a cell packed as a counted block must be a Ref register of a counted struct");
 	const result = allocPackedValue(s, layouts, typed.valueType);
 	const body = bodyOf(typed.valueType);
 	const names = layoutOf(typed.valueType);
@@ -422,7 +423,7 @@ export function emitCountedBlockToCell(
 	s: RaiserCompState, layouts: VmLayouts, place: RaiserFramePlace,
 ): int32 {
 	validatePlace(s, layouts, place);
-	if (!isCountedBlock(place.valueType)) throw new Error("internal: only a counted block becomes a cell by its parts");
+	if (!isCountedBlock(s.funcMap.instantiation, place.valueType)) throw new Error("internal: only a counted block becomes a cell by its parts");
 	const body = bodyOf(place.valueType);
 	const result = allocRef(s);
 	emitInst(s, raiserABC(RaiserOpcode.NewObject, result,
@@ -486,7 +487,7 @@ export function emitPackedCopy(
 function validateLegacy(s: RaiserCompState, legacy: RaiserLegacyValue): void {
 	if (legacy.shape.block || legacy.shape.words != 1 ||
 		!integerIn(legacy.reg, 0, s.regClasses.length - 1) ||
-		!raiserPackedEligible(legacy.valueType)) {
+		!raiserPackedEligible(s.funcMap.instantiation, legacy.valueType)) {
 		throw new Error("internal: invalid legacy packed-codec carrier");
 	}
 	const cls = classOfReg(s, legacy.reg);
@@ -600,7 +601,7 @@ function packInto(
 	s: RaiserCompState, layouts: VmLayouts, place: RaiserFramePlace,
 	legacy: int32,
 ): void {
-	refuseCounted(place.valueType, "a legacy-to-block conversion");
+	refuseCounted(s.funcMap.instantiation, place.valueType, "a legacy-to-block conversion");
 	const body = bodyOf(place.valueType);
 	if (vmLayoutOf(layouts, place.valueType).kind != MemKind.Block) {
 		packScalar(s, layouts, place, legacy);
@@ -692,7 +693,7 @@ function copiesBySlot(s: RaiserCompState, layouts: VmLayouts, t: Type): boolean 
 function packBySlot(
 	s: RaiserCompState, layouts: VmLayouts, place: RaiserFramePlace, cell: int32,
 ): void {
-	refuseCounted(place.valueType, "a cell-to-block conversion");
+	refuseCounted(s.funcMap.instantiation, place.valueType, "a cell-to-block conversion");
 	const body = bodyOf(place.valueType);
 	const names = layoutOf(place.valueType);
 	const classes = slotKindsOf(s, place.valueType);
@@ -716,7 +717,7 @@ function packBySlot(
 export function emitTypedCellToPacked(
 	s: RaiserCompState, layouts: VmLayouts, typed: RaiserLegacyValue,
 ): RaiserFramePlace {
-	refuseCounted(typed.valueType, "a cell-to-block conversion");
+	refuseCounted(s.funcMap.instantiation, typed.valueType, "a cell-to-block conversion");
 	if (classOfReg(s, typed.reg) != RaiserRegClass.Ref || !copiesBySlot(s, layouts, typed.valueType)) return emitLegacyToPacked(s, layouts, typed);
 	validateLegacy(s, typed);
 	const result = allocPackedValue(s, layouts, typed.valueType);
@@ -727,7 +728,7 @@ export function emitTypedCellToPacked(
 export function emitLegacyToPacked(
 	s: RaiserCompState, layouts: VmLayouts, legacy: RaiserLegacyValue,
 ): RaiserFramePlace {
-	refuseCounted(legacy.valueType, "a legacy-to-block conversion");
+	refuseCounted(s.funcMap.instantiation, legacy.valueType, "a legacy-to-block conversion");
 	validateLegacy(s, legacy);
 	const result = allocPackedValue(s, layouts, legacy.valueType);
 	const source = allocDyn(s);
@@ -740,7 +741,7 @@ export function emitLegacyToPacked(
 function unpack(
 	s: RaiserCompState, layouts: VmLayouts, place: RaiserFramePlace,
 ): int32 {
-	refuseCounted(place.valueType, "a block-to-cell conversion");
+	refuseCounted(s.funcMap.instantiation, place.valueType, "a block-to-cell conversion");
 	const body = bodyOf(place.valueType);
 	if (vmLayoutOf(layouts, place.valueType).kind != MemKind.Block) {
 		return emitPackedLoad(s, layouts, place);
@@ -813,7 +814,7 @@ export function emitPackedToLegacy(
 	s: RaiserCompState, layouts: VmLayouts, place: RaiserFramePlace,
 ): RaiserLegacyValue {
 	validatePlace(s, layouts, place);
-	refuseCounted(place.valueType, "a block-to-cell conversion");
+	refuseCounted(s.funcMap.instantiation, place.valueType, "a block-to-cell conversion");
 	return { reg: unpack(s, layouts, place), valueType: place.valueType,
 		shape: { words: 1, block: false } };
 }
@@ -835,7 +836,7 @@ export function cellMaybeFieldOf(
 ): RaiserCellMaybe | null {
 	const layouts = s.layouts;
 	if (objectType == null || valueType == null || regClassOf(s, objectType) != RaiserRegClass.Ref) return null;
-	if (!isMaybeType(peelTransparentInstance(valueType)) || packedSlotShapeOf(layouts, valueType) == null) return null;
+	if (!isMaybeType(peelTransparentInstance(valueType)) || packedSlotShapeOf(s.funcMap.instantiation, layouts, valueType) == null) return null;
 	const declared = declaredFieldType(objectType, property);
 	if (declared == null || typeKey(declared) != typeKey(valueType)) return null;
 	const slot = layoutOf(objectType).indexOf(property);

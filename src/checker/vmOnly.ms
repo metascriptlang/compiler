@@ -175,7 +175,7 @@ function decideGroup(pass: VmOnlyPass, group: VmOnlyGroup): void {
 	const refs: Reference[] = [];
 	for (const mod of pass.graph.modules) {
 		if (!group.members.includes(mod.path)) continue;
-		const program = lookupModuleProgram(mod.path);
+		const program = lookupModuleProgram(pass.graph.dispatchRegistry.instantiation, mod.path);
 		if (program == null) continue;
 		for (const r of referencesKept(pass, program, mod.path)) refs.push(r);
 	}

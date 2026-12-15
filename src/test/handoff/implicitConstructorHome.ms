@@ -1,4 +1,5 @@
 import { Symbol } from "../../ast/node";
+import { CheckerContext } from "../../checker/context";
 import { MapEntry, createMapProvider, loadModuleGraph } from "../../module/loader";
 import { checkModuleGraph } from "../../checker/orchestrator";
 import { lookupModuleCtx } from "../../checker/instantiate";
@@ -6,14 +7,18 @@ import { lookupLocal, symbolKey } from "../../checker/symbol";
 import { ctorRoutineOf } from "../../checker/ctorRoutine";
 import { resetBuildState } from "../../compiler/buildSession";
 
-function ctorKeyOf(user: string, className: string): string {
+function ownerCheckedWith(user: string): CheckerContext | null {
 	resetBuildState();
 	const entries: MapEntry[] = [];
 	entries.push({ entryPath: "/implicitCtorHome/b.ms", entrySource: "export function g<T>(x: T): T { return x; }\nexport class P { v: number = 1; }\nexport class Cell<T> { v: number = 1; }\nexport class Q extends P { w: number = 2; }" });
 	entries.push({ entryPath: "/implicitCtorHome/a.ms", entrySource: user });
 	const graph = loadModuleGraph(user == "" ? "/implicitCtorHome/b.ms" : "/implicitCtorHome/a.ms", createMapProvider(entries));
 	checkModuleGraph(graph, "");
-	const owner = lookupModuleCtx("/implicitCtorHome/b.ms");
+	return lookupModuleCtx(graph.dispatchRegistry.instantiation, "/implicitCtorHome/b.ms");
+}
+
+function ctorKeyOf(user: string, className: string): string {
+	const owner = ownerCheckedWith(user);
 	if (owner == null) return "b unchecked";
 	const cls: Symbol | null = lookupLocal(owner.table, className);
 	const routine = ctorRoutineOf(cls);
@@ -44,8 +49,7 @@ test "a generic class and a subclass of a class without a constructor do the sam
 }
 
 function idSpaceAfter(user: string): string {
-	ctorKeyOf(user, "P");
-	const owner = lookupModuleCtx("/implicitCtorHome/b.ms")!;
+	const owner = ownerCheckedWith(user)!;
 	const names: string[] = [];
 	for (const name of owner.disambTable.keys()) names.push(`${name}=${owner.disambTable.get(name)}`);
 	names.sort();
