@@ -29,6 +29,10 @@
 // GUARD-CHECK-FAIL calls the external 'setTimeout'
 // GUARD-CHECK-FAIL calls the external 'finally'
 // GUARD-CHECK-FAIL calls the external 'keepCb'
+// GUARD-CHECK-FAIL a call with side effects may keep an alias of it: calls 'viaPromiseAll'
+// GUARD-CHECK-FAIL a call with side effects may keep an alias of it: calls 'builtThroughAll'
+// GUARD-CHECK-FAIL which calls the external 'Promise_all'
+// GUARD-CHECK-FAIL which calls the external 'lendReplyBox'
 
 interface Box { n: int32; }
 interface Holder { b: Box | null; }
@@ -208,4 +212,43 @@ function fromExternClosure(): int32 {
 	return await spawn(() => g.items.length as int32, { move: [g] }); // GUARD-REFUSED
 }
 
+async function one(): Promise<int32> { return 1; }
+async function viaPromiseAll(): Promise<Box> {
+	const xs = await Promise.all([one(), one()]);
+	return { n: xs[0] };
+}
+
+// 16 — std's Promise.all registers the future it returns on its inputs, so it keeps what it returns.
+function fromPromiseAll(): int32 {
+	const g = await viaPromiseAll();
+	return await spawn(() => { g.n = 5; return g.n; }, { move: [g] }); // GUARD-REFUSED
+}
+
+struct Built { tag: int32; b: Box; }
+async function builtThroughAll(): Promise<Built> {
+	const xs = await Promise.all([one(), one()]);
+	return { tag: xs[0], b: { n: 1 } };
+}
+
+extern function lendReplyBox(tag: string): Box;
+async function builtThroughExtern(): Promise<Built> {
+	await Promise.resolve(0);
+	return { tag: 1, b: lendReplyBox("r") };
+}
+
+// 17, 18 — an actor reply moving out of a value built through Promise.all, or through an author
+// extern returning a reference after awaiting Promise.resolve, is refused as a spawn move is.
+actor Replier {
+	fromAll(): Built {
+		let got = await builtThroughAll();
+		return { tag: got.tag, b: move got.b }; // GUARD-REFUSED
+	}
+	fromExtern(): Built {
+		let got = await builtThroughExtern();
+		return { tag: got.tag, b: move got.b }; // GUARD-REFUSED
+	}
+}
+
+const replier = new Replier();
+console.log((await replier.fromAll()).tag + (await replier.fromExtern()).tag + fromPromiseAll());
 console.log(fromTimerClosure() + fromFinallyClosure() + fromExternClosure() + fromWritableViewExtern() + fromRefViewExtern() + fromRefReturningMethod() + fromRefMethodInFactory() + fromPointerParamExtern() + fromRefReturningExtern() + fromAliasingFactory() + fromPublishingConstructor() + afterStashingMethod() + fieldFromModuleState() + fieldAssignedFromCall() + fromWritingToString());

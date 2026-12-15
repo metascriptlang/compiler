@@ -9,7 +9,8 @@
 //   their moves. An extern whose parameters and return carry no pointer (a
 //   string in, a boolean out) has no address to keep, so a factory that calls
 //   one also keeps its move (NIM-REF AN-2), and so does a builder that fills
-//   local arrays and a Buffer through std's native methods.
+//   local arrays and a Buffer through std's native methods, or that awaits
+//   `Promise.resolve`, a std native keeping no address of what it returns.
 //
 // WHAT IT CATCHES: the callee check refusing a pure routine, which would make
 //   `{ move }` unusable for values built by ordinary factories.
@@ -91,17 +92,29 @@ async function fromNativeBuilders(): Promise<int32> {
 	return await spawn((): int32 => { let s: int32 = 0; for (const x of b.items) s += x; return s + b.names.length + (b.bytes[0] as int32); }, { move: [b] });
 }
 
+async function buildResolved(): Promise<Bag> {
+	const n = await Promise.resolve(3);
+	return buildBag(n);
+}
+
+async function fromResolvedPromise(): Promise<int32> {
+	const b = await buildResolved();
+	return await spawn((): int32 => { let s: int32 = 0; for (const x of b.items) s += x; return s + b.names.length + (b.bytes[0] as int32); }, { move: [b] });
+}
+
 async function main(): Promise<int32> {
 	const a = await fromFactory();
 	const b = await fromRecursiveFactory();
 	const d = await fromConstructor();
 	const e = await fromScalarExtern();
 	const f = await fromNativeBuilders();
+	const g = await fromResolvedPromise();
 	if (a != 5) { throw "GUARD RED: fromFactory"; }
 	if (b != 6) { throw "GUARD RED: fromRecursiveFactory"; }
 	if (d != 12) { throw "GUARD RED: fromConstructor"; }
 	if (e != 14) { throw "GUARD RED: fromScalarExtern"; }
 	if (f != 14) { throw "GUARD RED: fromNativeBuilders"; }
+	if (g != 11) { throw "GUARD RED: fromResolvedPromise"; }
 	console.log("GUARD-OK");
 	return 0;
 }
