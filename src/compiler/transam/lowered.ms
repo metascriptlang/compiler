@@ -1137,6 +1137,25 @@ function missingNames(modPath: string, u: UnitIn, reg: LoweredHomes, refusal: ((
 	throw new Error(`internal: lowered tree of ${modPath} names ${missing[0]}, which no module of this build defines${more}`);
 }
 
+// A unit names the modules its symbols were minted by in its own order, in the row after its tree and publication.
+function itemPathsAfterRoot(u: UnitIn): string[] {
+	let tag = u.rd.startRow();
+	while (tag >= 0 && tag != 113) {
+		u.rd.skipRow();
+		tag = u.rd.startRow();
+	}
+	if (tag < 0) return [];
+	u.peeked = tag;
+	u.row("q");
+	const paths = u.getTexts().map(loadedPath);
+	u.close();
+	return paths;
+}
+
+function adoptItemModules(syms: Symbol[], itemPaths: string[]): void {
+	for (const s of syms) if (s.itemModule >= 0 && s.itemModule < itemPaths.length) s.itemModule = moduleItemId(itemPaths[s.itemModule]);
+}
+
 export function decodeLowered(text: string, modPath: string, ctx: CheckerContext, reg: LoweredHomes, refusal: ((name: string) => string) | null = null): Node {
 	const u = new UnitIn(text);
 	const key = `\nK\t${escapeP(unitModuleKey(modPath))}`;
@@ -1193,6 +1212,7 @@ export function decodeLowered(text: string, modPath: string, ctx: CheckerContext
 		u.close();
 	}
 	if (u.problem != "" || root == null) throw new Error(`internal: lowered tree of ${modPath} cannot be read: ${u.problem != "" ? u.problem : "no root"}`);
+	adoptItemModules(syms, itemPathsAfterRoot(u));
 	if (nameTexts.length > syms.length) throw new Error(`internal: lowered tree of ${modPath} names ${nameTexts.length} symbols of ${syms.length}`);
 	missingNames(modPath, u, reg, refusal);
 	const adopted = new HashSet<int32>();
@@ -1823,7 +1843,7 @@ function parseUnit(text: string, headerEnd: int32, modPath: string, ctx: Checker
 	const fNames = flowStart();
 	const syms = u.objs.syms;
 	const types = u.objs.types;
-	for (const s of syms) if (s.itemModule >= 0 && s.itemModule < itemPaths.length) s.itemModule = moduleItemId(itemPaths[s.itemModule]);
+	adoptItemModules(syms, itemPaths);
 	if (p.nameTexts.length > syms.length) throw new Error(`internal: lowered unit of ${modPath} names ${p.nameTexts.length} symbols of ${syms.length}`);
 	for (let i = 0; i < p.names.keys.length; i += 1) {
 		const key = p.names.keys[i];
