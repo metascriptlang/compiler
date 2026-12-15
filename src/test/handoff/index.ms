@@ -168,6 +168,7 @@ import "./destructuringDefaultFit";
 import "./paralockLicences";
 import "./spawnHandleEscape";
 import "./spawnPairLend";
+import "./promiseArrayElementTypes";
 import "./spawnContainerLend";
 import "./externCallChangesArguments";
 import "./spanElementReplace";
