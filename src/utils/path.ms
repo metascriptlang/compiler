@@ -162,9 +162,18 @@ export function resolveRuntimeDir(): string {
 	}
 	const fromArgv0 = runtimeDirFrom(resolveArgv0(argv[0]));
 	if (fromArgv0 != "") return fromArgv0;
-	const base = cwd();
-	if (exists(join(base, "std/core/system/index.ms"))) return base;
-	return "";
+	return rootFromWorkingDir(cwd());
+}
+
+export function rootFromWorkingDir(dir: string): string {
+	return exists(join(dir, "std/core/system/index.ms")) ? canonicalRootDir(dir) : "";
+}
+
+test "a root found from the working directory is spelled as a root found from the executable" {
+	const root = rootFromWorkingDir(cwd());
+	if (root == "") return;
+	assert rootFromWorkingDir(`${cwd()}/./`) == root;
+	assert rootFromWorkingDir(`${cwd()}/src/..`) == root;
 }
 
 // The directory of stand-in system headers cparse reads in place of the C compiler's own.
