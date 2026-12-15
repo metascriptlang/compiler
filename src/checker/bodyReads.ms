@@ -43,6 +43,20 @@ export function recordBodyRead(modulePath: string): void {
 	recordConsumed(modulePath);
 }
 
+let _factSink: ((modulePath: string) => void) | null = null;
+
+export function installFactReadSink(sink: ((modulePath: string) => void) | null): ((modulePath: string) => void) | null {
+	const outer = _factSink;
+	_factSink = sink;
+	return outer;
+}
+
+// A read of a routine's judged facts, which its module's interface carries; where no reader tells it apart, it reads the body.
+export function recordFactRead(modulePath: string): void {
+	if (_factSink != null) _factSink!(modulePath);
+	else recordBodyRead(modulePath);
+}
+
 export function installConsumedSink(sink: ((owner: string, modulePath: string) => void) | null): ((owner: string, modulePath: string) => void) | null {
 	const outer = _consumedInstalled ? _consumedSink : null;
 	_consumedInstalled = sink != null;
@@ -177,6 +191,18 @@ test "an installed sink receives the module and the previous sink is restored" {
 	assert inner != null;
 	recordBodyRead("/c.ms");
 	assert seen.length == 1 && seen[0] == "/b.ms";
+}
+
+test "a fact read goes to its own reader, and to the body readers when it has none" {
+	const bodies: string[] = [];
+	const facts: string[] = [];
+	const outerBodies = installBodyReadSink((p: string): void => { bodies.push(p); });
+	recordFactRead("/a.ms");
+	const outerFacts = installFactReadSink((p: string): void => { facts.push(p); });
+	recordFactRead("/b.ms");
+	installFactReadSink(outerFacts);
+	installBodyReadSink(outerBodies);
+	assert bodies.join(" ") == "/a.ms" && facts.join(" ") == "/b.ms", `${bodies.join(" ")} | ${facts.join(" ")}`;
 }
 
 test "a consumed read is given to the owner on top, never to the module it reads, and leaving restores the outer owner" {

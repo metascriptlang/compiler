@@ -26,7 +26,7 @@ import {
 import { taHashString } from "./hash";
 import { ifaceDigest, implDigest, surfaceDigest } from "./digest";
 import { TaExportStore, TaClosureSurface, createExportStore, keepPreviousExports, previousExports, forgetPreviousExports, forgetCollected, forgetAllCollected, markCollected, holdsPlaceholders, placeholderHolders, forgetPlaceholders, collectedAtOf, collectedSeqOf, knownImplChangedAt, recordImpl, recordImplSource, hasImplStamp, undigestedImplSource, settleImplText, closureSurfaceOf, setClosureSurface, noteWritten, noteEntryChanged, recordSurfaceMoved, surfaceStampOf, writtenSinceCollected, addConsumed, consumedOf, consumedFloorOf, clearConsumed } from "./exportStore";
-import { installBodyReadSink, installConsumedSink, enterOwner, leaveOwner, installImportShapeSink, installVerdictReadSink } from "../../checker/bodyReads";
+import { installBodyReadSink, installConsumedSink, enterOwner, leaveOwner, installImportShapeSink, installVerdictReadSink, installFactReadSink } from "../../checker/bodyReads";
 import {
 	TaCacheEntry, createCacheEntry,
 	TaDependencyStack,
@@ -1716,6 +1716,8 @@ function typeCheckQuery(db: TransAmDb, filePath: string): CheckerContext | null 
 	const entryDb = _checkingDb;
 	const entrySink = installBodyReadSink(null);
 	installBodyReadSink(entrySink);
+	const entryFacts = installFactReadSink(null);
+	installFactReadSink(entryFacts);
 	const entryTimeReads = installCompileTimeReadSink(null);
 	installCompileTimeReadSink(entryTimeReads);
 	try {
@@ -1763,6 +1765,8 @@ function typeCheckQuery(db: TransAmDb, filePath: string): CheckerContext | null 
 		if (bound == null && db.handedToCheck != null) db.handedToCheck.add(fileId);
 		const bodyReads = new HashSet<string>();
 		const outerSink = installBodyReadSink((modulePath: string): void => { bodyReads.add(modulePath); });
+		const factReads = new HashSet<string>();
+		const outerFacts = installFactReadSink((modulePath: string): void => { factReads.add(modulePath); });
 		const outerTimeReads = installCompileTimeReadSink((key: string, isValue: boolean): void => { dbRecordExternalRead(db, key, isValue); });
 		const owner = enterCheckOwner(db, fileId);
 		let finished: CheckerContext | null = null;
@@ -1775,6 +1779,7 @@ function typeCheckQuery(db: TransAmDb, filePath: string): CheckerContext | null 
 		const checkerCtx = finished!;
 		for (const message of unchecked) addError(checkerCtx, message, 1, 1);
 		installBodyReadSink(outerSink);
+		installFactReadSink(outerFacts);
 		installCompileTimeReadSink(outerTimeReads);
 		_checkingDb = outerDb;
 		db.bound.delete(filePath);
@@ -1799,6 +1804,10 @@ function typeCheckQuery(db: TransAmDb, filePath: string): CheckerContext | null 
 			const readId = getFileId(db.fileInput, read);
 			if (readId >= 0 && readId != fileId) recordImplRead(db, readId);
 		}
+		for (const read of factReads) {
+			const readId = getFileId(db.fileInput, read);
+			if (readId >= 0 && readId != fileId) recordInterfaceRead(db, readId);
+		}
 		const kept = db.handedToCheck == null;
 		const iface = kept ? ifaceDigest(checkerCtx) : null;
 		const checkChangedAt = outputChangedAt(db.outputs, db.cache, key, iface, [], db.revision.value);
@@ -1812,11 +1821,19 @@ function typeCheckQuery(db: TransAmDb, filePath: string): CheckerContext | null 
 		db.checkInProgress.delete(filePath);
 		_checkingDb = entryDb;
 		installBodyReadSink(entrySink);
+		installFactReadSink(entryFacts);
 		installCompileTimeReadSink(entryTimeReads);
 		db.bound.delete(filePath);
 		forgetClientsOfDiscardedUnit(db, fileId);
 		throw e;
 	}
+}
+
+// A judged fact of another module's routine is part of that module's interface digest, so its check stands for it.
+function recordInterfaceRead(db: TransAmDb, readId: int32): void {
+	const checkKey = createQueryKey(TaQueryKind.TypeCheck, readId);
+	if (!checkedElsewhere(db, getFilePath(db.fileInput, readId)) && cacheGet(db.cache, checkKey) != null) recordDependency(db.depStack, checkKey);
+	else recordImplRead(db, readId);
 }
 
 function recordImplRead(db: TransAmDb, readId: int32): void {
