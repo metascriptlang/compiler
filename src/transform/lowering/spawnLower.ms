@@ -273,7 +273,7 @@ function disownAfterBody(body: Node, retType: Type, beforeDisown: (() => Node[])
 	const decl = makeVarDecl(result.name, null as unknown as Node, DeclKind.Let, loc);
 	decl.nodeType = retType;
 	decl.resolvedSym = result;
-	const stmts = [decl, holdResultPastBody(body, result, ctx)];
+	const stmts = [decl, holdResultPastBody(body, result)];
 	if (beforeDisown != null) for (const s of beforeDisown()) stmts.push(s);
 	stmts.push(disownStmt(makeIdentResolved(result, loc), retType, loc));
 	stmts.push(makeReturn(makeIdentResolved(result, loc), loc));

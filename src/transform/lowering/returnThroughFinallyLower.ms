@@ -55,21 +55,21 @@ function processBody(fn: Node, body: Node, ctx: TransformContext, everyValue: bo
 	if (settlesFuture && (retType == null || retType.kind == TypeKind.Void)) {
 		if (!returnsThroughFinally(body, false, true)) return body;
 		const exit = freshOwnedSym(ctx, "exit", null);
-		return makeBlock([exitBlock(rewriteReturns(body, exit, false, true, ctx), exit)], loc);
+		return makeBlock([exitBlock(rewriteReturns(body, exit, false, true), exit)], loc);
 	}
 	if (retType == null || (!everyValue && !settlesFuture && classifyType(retType, ctx, false).rcKind == RcKind.None)) return body;
 	if (!returnsThroughFinally(body, false, false)) return body;
 
 	const result = freshOwnedSym(ctx, "result", retType);
-	const wrapped = rewriteReturns(body, result, false, false, ctx);
+	const wrapped = rewriteReturns(body, result, false, false);
 	const decl = makeVarDecl(result.name, null as unknown as Node, DeclKind.Let, loc);
 	decl.nodeType = retType;
 	decl.resolvedSym = result;
 	return makeBlock([decl, exitBlock(wrapped, result), makeReturn(makeIdentResolved(result, loc), loc)], loc);
 }
 
-export function holdResultPastBody(body: Node, result: Symbol, ctx: TransformContext): Node {
-	return exitBlock(rewriteReturns(body, result, true, false, ctx), result);
+export function holdResultPastBody(body: Node, result: Symbol): Node {
+	return exitBlock(rewriteReturns(body, result, true, false), result);
 }
 
 function exitBlock(body: Node, label: Symbol): Node {
@@ -88,7 +88,7 @@ function returnsThroughFinally(n: Node | null, inside: boolean, bare: boolean): 
 	return found;
 }
 
-function rewriteReturns(n: Node, result: Symbol, inside: boolean, bare: boolean, ctx: TransformContext): Node {
+function rewriteReturns(n: Node, result: Symbol, inside: boolean, bare: boolean): Node {
 	if (n == null || isFuncBoundary(n) || n.kind == NodeKind.MethodDecl || n.kind == NodeKind.ClassDecl) return n;
 	if (n.kind == NodeKind.ReturnStmt) {
 		const arg = (n.data as ReturnStmtData).argument;
@@ -96,15 +96,10 @@ function rewriteReturns(n: Node, result: Symbol, inside: boolean, bare: boolean,
 		const brk = makeBreak(n.location);
 		(brk.data as { breakLabel: string }).breakLabel = result.name;
 		if (arg == null) return brk;
-		if (arg.kind != NodeKind.AwaitExpr) return makeBlock([makeExprStmt(makeAssign(makeIdentResolved(result, n.location), arg, n.location), n.location), brk], n.location);
-		const awaited = freshOwnedSym(ctx, "awaited", result.symbolType);
-		const decl = makeVarDecl(awaited.name, arg, DeclKind.Const, n.location);
-		decl.nodeType = result.symbolType;
-		decl.resolvedSym = awaited;
-		return makeBlock([decl, makeExprStmt(makeAssign(makeIdentResolved(result, n.location), makeIdentResolved(awaited, n.location), n.location), n.location), brk], n.location);
+		return makeBlock([makeExprStmt(makeAssign(makeIdentResolved(result, n.location), arg, n.location), n.location), brk], n.location);
 	}
 	const within = inside || runsAFinally(n);
-	mapChildren(n, (c: Node): Node => rewriteReturns(c, result, within, bare, ctx));
+	mapChildren(n, (c: Node): Node => rewriteReturns(c, result, within, bare));
 	return n;
 }
 
