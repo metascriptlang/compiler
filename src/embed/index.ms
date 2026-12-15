@@ -1935,6 +1935,34 @@ test "a kept interpreter saving an edited library again and again holds no more 
 	if (fresh.ok && kept.ok) assert sameSaved(kept.value, fresh.value), "the kept interpreter saved other bytes than a fresh one";
 }
 
+const ONE_EDITED = (edit: int32): string => `export function one(): int32 { return 1; }\nconst edit${edit}: int32 = ${edit};\n`;
+
+test "a kept interpreter keeps one reading of a module whose lowering reads a module saved again and again, so it holds no more after the sixth save than after the second" {
+	const dir = scratchDir();
+	const entry = `${dir}/main.ms`;
+	writeFile(`${dir}/one.ms`, ONE_EDITED(0));
+	writeFile(`${dir}/x.ms`, `import { one } from "./one";\nexport function x(): int32 { return one() + 1; }\n`);
+	writeFile(entry, `import { x } from "./x";\nconsole.log(x());\n`);
+	const interp = testInterpreter();
+	const readings: string[] = [];
+	const held: int32[][] = [];
+	for (let edit = 0; edit <= 6; edit += 1) {
+		writeFile(`${dir}/one.ms`, ONE_EDITED(edit));
+		assert saveProgram(interp, entry).ok;
+		let kept = 0;
+		for (const [path, memos] of interp.session.raiserVariants) if (path.endsWith(`${dir}/x.ms`)) kept = memos.length as int32;
+		readings.push(`${kept}`);
+		held.push(heldCounts(interp.session));
+	}
+	const fresh = saveProgram(testInterpreter(), entry);
+	const kept = saveProgram(interp, entry);
+	removeAll(dir);
+	assert readings.join(",") == "1,1,1,1,1,1,1", `readings of x.ms kept per save: ${readings.join(",")}`;
+	assert held[6][2] == held[2][2] && held[6][3] == held[2][3], `the lowering held ${held[2][2]} symbols and ${held[2][3]} types after the second save, ${held[6][2]} and ${held[6][3]} after the sixth`;
+	assert fresh.ok && kept.ok;
+	if (fresh.ok && kept.ok) assert sameSaved(kept.value, fresh.value), "the kept interpreter saved other bytes than a fresh one";
+}
+
 function checkedAgain(check: CheckSession, name: string): boolean {
 	for (const path of check.rechecked) if (path.endsWith(name)) return true;
 	return false;
