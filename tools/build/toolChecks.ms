@@ -1,4 +1,4 @@
-import { Arg, Executable, executable, LazyPath, systemCommand } from "std/build";
+import { Arg, Executable, executable, LazyPath, systemCommand, testExecutable } from "std/build";
 import { portableToolchainTest, toolNode } from "../gate/lanes";
 import { candidate, laneNode, wanted } from "./laneGraph";
 import { repoGlob as glob, repoPath as path, sources } from "./paths";
@@ -9,6 +9,8 @@ function tool(label: string, command: Arg[], inputs: LazyPath[]): LazyPath[] {
 	const name = toolNode(label);
 	return wanted(name) ? [laneNode(name, argv.concat(command), {}, inputs).captureStdOut()] : [];
 }
+
+const GRAPH_TEST_MODULES = 5;
 
 const inScratch = '"$@" "$(mktemp -u "${TMPDIR:-/tmp}/msc-tools.XXXXXX")"';
 
@@ -36,10 +38,15 @@ export function addToolChecks(gateTool: Executable): void {
 		else if (file == "windowsRuntimeTest.ms") tool(`${source.sub}: run`, ["bash", "-c", inScratch, "scratch", candidate, "run", "--target=raiser", source], toolSources);
 		else tool(`${source.sub}: run`, [candidate, "run", source], toolSources);
 	}
-	if (checkBuildGraph) {
+	const graphShards: string[] = [];
+	for (let shard = 0; shard < GRAPH_TEST_MODULES; shard++) {
+		if (checkBuildGraph || wanted(`tools.buildGraph.${shard}`)) graphShards.push(`${shard}/${GRAPH_TEST_MODULES}`);
+	}
+	const graphTests = graphShards.length == 0 ? null : testExecutable({ entry: path("tools/build/graphTest/index.ms"), testsInDir: true });
+	for (const shard of graphShards) {
 		laneNode(
-			"tools.buildGraph",
-			[candidate, "test", "tools/build/graphTest.ms", "--tests-in-dir"],
+			`tools.buildGraph.${shard.split("/")[0]}`,
+			[graphTests!, `--shard=${shard}`],
 			{ MSC: candidate },
 			toolSources.concat([path("build.ms"), path("src/test/corpus/run.ms")]),
 		);
