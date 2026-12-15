@@ -11,7 +11,7 @@ import { RaiserContext } from "../../raiser/context";
 import { RaiserValueKind } from "../../raiser/value";
 import { RaiserHostValue, RaiserHostFn, field, length, at, text, boxString, unboxString, unboxFloat } from "../../raiser/marshal";
 import { RaiserValue } from "../../raiser/value";
-import { storeHostIn, HostCapability } from "../../raiser/hostRegistry";
+import { storeHostIn, HostCapability, unrecordedHostCallCount } from "../../raiser/hostRegistry";
 import { ensureHostTableLoaded } from "../meta/hostTable";
 import { MODE_RELEASE, MODE_DANGER } from "../options";
 import { resolve, join, dirname, basename, isAbsolute } from "std/fs/path";
@@ -633,12 +633,14 @@ export function configure(buildFile: string, opts: CliOptions, loaded: string[] 
 	let compiled = savedConfigurer(buildFile, raiser, loaded);
 	if (compiled == null) {
 		const artifact: uint8[][] = [];
+		const unrecordedBefore = unrecordedHostCallCount();
 		try {
 			compiled = compileRaiser(buildFile, raiser, null, true, false, loaded, artifact);
 		} catch (e) {
 			if (e.message != BUILD_STOPPED) problems.push({ file: buildFile, line: 0, message: `internal: ${e.message}` });
 		}
-		if (compiled != null && artifact.length == 1) saveConfigurer(buildFile, raiser, loaded, artifact[0]);
+		const foldsReadTheCommandLine = unrecordedHostCallCount() != unrecordedBefore;
+		if (compiled != null && artifact.length == 1 && !foldsReadTheCommandLine) saveConfigurer(buildFile, raiser, loaded, artifact[0]);
 	}
 	if (compiled == null) return Result.err(problems);
 	const run = runRaiser(compiled, [buildFile], (line: string): void => { console.log(line); }, false, buildFile);
