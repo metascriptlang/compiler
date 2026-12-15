@@ -170,6 +170,7 @@ import "./testsFilter";
 import "./testsSkipFrom";
 import "./testsIsolated";
 import "./testsOwnPackage";
+import "./compilerThroughLink";
 import "./testsNoExec";
 import "./raiserRunFailures";
 import "./macFsWatchInStd";
