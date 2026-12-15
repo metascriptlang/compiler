@@ -792,6 +792,8 @@ test "a long takes the width of the target's long" {
 	assert llp64.includes("type ul = uint32") && llp64.includes("type sl = int32"), llp64;
 	const ilp32 = translateHeaderModule(src, "header.h", [], null, null, targetFor("linux", "i386")).source;
 	assert ilp32.includes("type ul = uint32") && ilp32.includes("type sl = int32"), ilp32;
+	const js = translateHeaderModule(src, "header.h", [], null, null, targetFor("linux", "js")).source;
+	assert js.includes("type ul = uint32") && js.includes("type sl = int32"), js;
 }
 
 test "emit function pointer param" {
