@@ -634,66 +634,64 @@ function capturesLent(node: Node, lent: Symbol[]): boolean {
 	return hit[0];
 }
 
-function reachesLent(n: Node | null, lent: Symbol[]): boolean {
+function reachesLent(n: Node | null, lent: Symbol[], walking: Node[] = []): boolean {
 	if (n == null) return false;
 	const p = peelView(n);
 	if (p == null) return false;
 	if (p.kind == NodeKind.ArrowFunction || p.kind == NodeKind.FunctionExpr) return capturesLent(p, lent);
 	if (p.kind == NodeKind.ConditionalExpr) {
 		const d = p.data as ConditionalExprData;
-		return reachesLent(d.ternaryConsequent, lent) || reachesLent(d.ternaryAlternate, lent);
+		return reachesLent(d.ternaryConsequent, lent, walking) || reachesLent(d.ternaryAlternate, lent, walking);
 	}
 	if (p.kind == NodeKind.MatchExpr) {
 		for (const c of (p.data as MatchExprData).matchCases) {
-			if (reachesLent((c.data as MatchCaseData).caseBody, lent)) return true;
+			if (reachesLent((c.data as MatchCaseData).caseBody, lent, walking)) return true;
 		}
 		return false;
 	}
 	if (p.kind == NodeKind.ObjectLiteral) {
-		for (const v of (p.data as ObjectLiteralData).properties) { if (reachesLent(v, lent)) return true; }
+		for (const v of (p.data as ObjectLiteralData).properties) { if (reachesLent(v, lent, walking)) return true; }
 		return false;
 	}
 	if (p.kind == NodeKind.ArrayLiteral) {
-		for (const e of (p.data as ArrayLiteralData).elements) { if (reachesLent(e, lent)) return true; }
+		for (const e of (p.data as ArrayLiteralData).elements) { if (reachesLent(e, lent, walking)) return true; }
 		return false;
 	}
 	const root = rootOfPath(p);
-	if (root != null && root.kind == NodeKind.CallExpr) return (p.nodeType == null || typeCarriesRef(p.nodeType)) && callReturnsLent(root, lent);
+	if (root != null && root.kind == NodeKind.CallExpr) return (p.nodeType == null || typeCarriesRef(p.nodeType)) && callReturnsLent(root, lent, walking);
 	if (root == null || root.kind != NodeKind.Identifier || root.resolvedSym == null || !lent.includes(root.resolvedSym)) return false;
 	return p.nodeType == null || typeCarriesRef(p.nodeType);
 }
 
-const returnWalk: Node[] = [];
-
-function callReturnsLent(call: Node, lent: Symbol[]): boolean {
+function callReturnsLent(call: Node, lent: Symbol[], walking: Node[]): boolean {
 	const d = call.data as CallExprData;
-	const reached = d.arguments.map((a: Node): boolean => reachesLent(a, lent));
+	const reached = d.arguments.map((a: Node): boolean => reachesLent(a, lent, walking));
 	if (!reached.includes(true)) return false;
 	const callee = peelView(d.callee);
 	const routine = routineParts(call.resolvedSym != null ? call.resolvedSym : (callee != null ? callee.resolvedSym : null));
 	if (routine == null || routine.paramSyms == null) return true;
-	if (returnWalk.includes(routine)) return false;
+	if (walking.includes(routine)) return false;
 	const inner: Symbol[] = [];
 	const first = firstArgParam(routine, call);
 	for (let i = 0; i < reached.length && first + i < routine.paramSyms!.length; i += 1) {
 		if (reached[i]) inner.push(routine.paramSyms![first + i]);
 	}
-	returnWalk.push(routine);
-	const hit = returnsReach(routineBody(routine), inner);
-	returnWalk.pop();
+	walking.push(routine);
+	const hit = returnsReach(routineBody(routine), inner, walking);
+	walking.pop();
 	return hit;
 }
 
-function returnsReach(node: Node | null, lent: Symbol[]): boolean {
+function returnsReach(node: Node | null, lent: Symbol[], walking: Node[]): boolean {
 	if (node == null || node.kind == NodeKind.ArrowFunction || node.kind == NodeKind.FunctionExpr) return false;
 	if (node.kind == NodeKind.VariableDecl) {
 		const sym = node.resolvedSym;
-		if (sym != null && reachesLent((node.data as VariableDeclData).initializer, lent)) lent.push(sym);
+		if (sym != null && reachesLent((node.data as VariableDeclData).initializer, lent, walking)) lent.push(sym);
 	} else if (node.kind == NodeKind.ReturnStmt) {
-		if (reachesLent((node.data as ReturnStmtData).argument, lent)) return true;
+		if (reachesLent((node.data as ReturnStmtData).argument, lent, walking)) return true;
 	}
 	const hit: boolean[] = [false];
-	forEachChild(node, (child: Node): void => { if (!hit[0] && returnsReach(child, lent)) hit[0] = true; });
+	forEachChild(node, (child: Node): void => { if (!hit[0] && returnsReach(child, lent, walking)) hit[0] = true; });
 	return hit[0];
 }
 
