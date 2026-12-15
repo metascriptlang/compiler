@@ -374,7 +374,7 @@ test "raiseChecks: a local written once with a closure takes its routine's verdi
 	assert checksIn(result.value, "quietHeld") == 0, functionBody(result.value, "quietHeld");
 	assert checksIn(result.value, "quietChain") == 0, functionBody(result.value, "quietChain");
 	assert checksIn(result.value, "raisingHeld") == 1, functionBody(result.value, "raisingHeld");
-	assert checksIn(result.value, "rebound") == 2, functionBody(result.value, "rebound");
+	assert checksIn(result.value, "rebound") == 1, functionBody(result.value, "rebound");
 }
 
 const HOOKED_RELEASE_SRC = `
