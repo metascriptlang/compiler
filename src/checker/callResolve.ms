@@ -4770,9 +4770,9 @@ function tryInstantiateGenericCallee(ctx: CheckerContext, node: Node, calleeType
 				callCheckExpr(ctx, arg, carried);
 			}
 			if (arg.nodeType == null) arg.nodeType = carried;
-			const widened = substitutedObject.kind == TypeKind.Union && instantiatedUnionBehind(arg.nodeType).kind != TypeKind.Union
-				? widenVariantToUnion(arg, carried, arg.nodeType, ctx) : null as unknown as Node;
-			const built = widened != null as unknown as Node ? widened : arg;
+			const widened: Node | null = substitutedObject.kind == TypeKind.Union && instantiatedUnionBehind(arg.nodeType).kind != TypeKind.Union
+				? widenVariantToUnion(arg, carried, arg.nodeType, ctx) : null;
+			const built = widened ?? arg;
 			if (carried != substituted && !isMaybeType(built.nodeType)) {
 				cd.arguments[pi] = synthMaybeWrap(built, substituted, built.nodeType!, ctx);
 				if (pi < argTypes.length) argTypes[pi] = substituted;
