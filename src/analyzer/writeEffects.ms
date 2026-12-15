@@ -1696,7 +1696,9 @@ function spoilLocal(d: LocalDefs, n: Node | null): void {
 }
 
 // A local a nested routine names, a local passed by address and a local given a compound
-// assignment can change behind the definitions this walk sees, so none of them is fresh.
+// assignment can change behind the definitions this walk sees, so none of them is fresh. The address
+// of the object a local holds (`&*xs`, as an in-place resize of a `T[]` takes it) leaves the local
+// holding that object.
 function collectDefs(w: WriteEffects, d: LocalDefs, n: Node, nested: boolean): void {
 	if (!nested && (n.kind == NodeKind.ArrowFunction || n.kind == NodeKind.FunctionExpr)) w.tables.literalFrames.set(n, d);
 	if (nested || isScopeBoundary(n)) {
@@ -1724,11 +1726,15 @@ function collectDefs(w: WriteEffects, d: LocalDefs, n: Node, nested: boolean): v
 				return;
 			}
 		},
-		NodeKind.HiddenAddr => { if (!borrowsReferenceValue(n.nodeType)) spoilLocal(d, n); },
+		NodeKind.HiddenAddr => { if (!borrowsReferenceValue(n.nodeType) && !addressesHeldObject(n)) spoilLocal(d, n); },
 		NodeKind.OutExpr => spoilLocal(d, (n.data as OutExprData).outArg),
 		_ => {},
 	};
 	forEachChild(n, (c: Node): void => { collectDefs(w, d, c, false); });
+}
+
+function addressesHeldObject(addr: Node): boolean {
+	return skipConvDfa((addr.data as HiddenDerefData).expr).kind == NodeKind.HiddenDeref;
 }
 
 function returnsNewObject(w: WriteEffects, s: WriteSummary, call: Node): boolean {
