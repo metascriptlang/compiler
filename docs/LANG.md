@@ -4905,10 +4905,11 @@ A store into a `Cursor<T>` whose object is certain to die before the slot is ref
 | `return t` from a function returning `Cursor<T>`, `t` local | error `'t' is local to 'mk', so returning it as 'Cursor<T>' leaves a Cursor to a destroyed object; …` |
 | `const c: Cursor<T> = t`, then `t = new T()` while `c` is still read | error at build `'t' is reassigned while 'c' (a Cursor to it) is still read, so 'c' would read a destroyed object; …` |
 | `k.up = p` with `p` a parameter or the owner of `k`; an `Owned<T>` stored into a `Cursor`; `const c: Cursor<T> = t` with `t` left alone | accepted |
+| `keep.push(t); s.decl = t`, or `t` read from a field or returned by a call that may hand back an existing object | accepted: the rule refuses only a value certain to die with the routine, a construction or a local holding one that reaches no other owner |
 
 A lifetime only the heap decides (a kid kept after its parent is dropped) is not this rule's; such a back edge is
 `Unowned<T>`, below. Measured 2026-12-16 with `msc` built from this tree on rtx: `src/test/handoff/cursorStore.ms`
-8 passed, corpus `cursorBackEdgeToOwner` 6 cells and the 10 corpus programs naming `Cursor<` 42 cells pass, and the
+9 passed, the corpus programs naming `Cursor<` 52 cells pass (C, danger, JS, ESM, Raiser), the compiler's own source checks clean, and the
 first four rows compile on the installed msc 879587aec8d0. Not measured: a `Cursor<T>` on a generic parameter, threads.
 
 #### Stored back edges: `Unowned<T>`
