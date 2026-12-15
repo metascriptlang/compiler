@@ -471,11 +471,19 @@ function isViewArg(arg: Node): boolean {
 	return arg.kind == NodeKind.Identifier && arg.resolvedSym != null && isReadonlyView(arg.resolvedSym.symbolType);
 }
 
-function potentialMutationViaArg(p: Partitions, arg: Node): void {
+function potentialMutationViaArg(p: Partitions, arg: Node, formal: Type | null): void {
 	if (arg == null || arg.kind == NodeKind.HiddenAddr) return;
-	if (!holdsRefOrPtr(arg.nodeType)) return;
+	const shared = formal != null && formal.kind == TypeKind.Ref;
+	if (shared ? !containsPointer(arg.nodeType, 0) : !holdsRefOrPtr(arg.nodeType)) return;
 	const roots: Symbol[] = [];
 	allRoots(p, arg, roots);
+	for (const r of roots) { potentialMutation(p, r); }
+}
+
+function potentialMutationViaReceiver(p: Partitions, recv: Node): void {
+	if (!containsPointer(recv.nodeType, 0)) return;
+	const roots: Symbol[] = [];
+	allRoots(p, recv, roots);
 	for (const r of roots) { potentialMutation(p, r); }
 }
 
@@ -1152,7 +1160,7 @@ function trav(w: WriteEffects, p: Partitions, node: Node | null): void {
 					if (formals != null && formals.length > 0 && formals[0].kind == TypeKind.Var) {
 						throw new Error(`internal: '.${(d.callee.data as MemberExprData).property}' takes its receiver by var but reached cursor inference as a member call, where no address marks the receiver written`);
 					}
-					if (!readOnlyFormal(formals, 0) && !sinkFormal(formals, 0) && !isViewArg(obj)) potentialMutationViaArg(p, obj);
+					if (!readOnlyFormal(formals, 0) && !sinkFormal(formals, 0) && !isViewArg(obj)) potentialMutationViaReceiver(p, obj);
 				} else {
 					const objRoots: Symbol[] = [];
 					allRoots(p, obj, objRoots);
@@ -1179,7 +1187,7 @@ function trav(w: WriteEffects, p: Partitions, node: Node | null): void {
 			const readsArguments = leavesGraph || storesUnownedEdge(node) || readsArrayData(node);
 			for (let ai = 0; ai < d.arguments.length; ai += 1) {
 				const fi = ai + receiverFormals;
-				if (!readsArguments && !readOnlyFormal(formals, fi) && !sinkFormal(formals, fi) && !isViewArg(d.arguments[ai])) potentialMutationViaArg(p, d.arguments[ai]);
+				if (!readsArguments && !readOnlyFormal(formals, fi) && !sinkFormal(formals, fi) && !isViewArg(d.arguments[ai])) potentialMutationViaArg(p, d.arguments[ai], formals != null && fi < formals.length ? formals[fi] : null);
 			}
 			recordWrite(p, node);
 		},
@@ -1292,7 +1300,7 @@ function trav(w: WriteEffects, p: Partitions, node: Node | null): void {
 			const d = node.data as NewExprData;
 			trav(w, p, d.newCallee);
 			for (const a of d.newArguments) { trav(w, p, a); }
-			for (const a of d.newArguments) { potentialMutationViaArg(p, a); }
+			for (const a of d.newArguments) { potentialMutationViaArg(p, a, null); }
 			recordWrite(p, node);
 		},
 		NodeKind.HiddenStdConv | NodeKind.HiddenSubConv => {
@@ -1763,6 +1771,11 @@ test "passing the owner through an overload whose implementation mutates it ends
 test "a string method called on the borrow keeps it a cursor" {
 	const body = inferredNamed("function f(names: string[], text: string): int32 { let i = 0; let n = 0; while (i < names.length) { const s = names[i]; i = i + 1; if (s.charCodeAt(0) == text.charCodeAt(0)) n = n + 1; } return n; }", "f");
 	assert isCursorNamed(body, "s");
+}
+
+test "a value array local grown through a method is not a cursor of the parameter it was copied from" {
+	const body = inferredNamed("function grown(xs: Vec<float64>): Vec<float64> { let ys = xs; ys.push(1); return ys; }", "grown");
+	assert !isCursorNamed(body, "ys");
 }
 
 test "pushing the borrow into the array it came from ends the cursor" {
