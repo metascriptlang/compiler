@@ -159,6 +159,11 @@ drift still compiles. Same `main()` + `run.sh` shape; no ledger directive.
   messaging an actor without running `MsMain` (so nothing claimed the loop thread before): the host thread
   becomes the loop thread at its first actor and the actor runs. Builds at `--danger`, drives it from
   `python3` ctypes; skipped on Windows and without `python3`.
+- **`libraryCompilesRuntimeSourceOnce.ms`** — a `--app=lib` build compiles a support-tree C source once
+  when a user module reaches it as well as std: through a header that includes `runtime/core/string.h`
+  (whose companion `.c` files are `runtime/allocator.c` and `runtime/drc.c`), and through a bare
+  `@compile("runtime/allocator.c")`. Each variant builds the executable control (prints 42), then the
+  library, and loads it from `python3` ctypes. Skipped on Windows.
 - **`libraryExportsOnlyItsApi.ms`** — a shared library (`--app=lib`) exports its `@exportName`
   function and `@exportName` let (a plain exported let stays hidden), the host's entry points (`MsMain`, `MsDestroyGlobals`, `msDrainAtExit`,
   `msReportOrphanFailures`; no module's `__DatInit000` or `__Init000`) and the C function of a
