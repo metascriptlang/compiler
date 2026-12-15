@@ -5,7 +5,7 @@
 
 import { Node, NodeKind, NodeFlag, ExternKind, FunctionDeclData, EnumDeclData, InterfaceDeclData, ClassDeclData, ExportDeclData, VariableDeclData, DecoratedDeclData, ExternDeclData, ProgramData, PropertyDeclData, ObjectLiteralData, ExprStmtData, MacroInvocationData, NumberLiteralData, StringLiteralData, BooleanLiteralData, DeclKind, TypeKind, Type, Symbol, SymbolKind } from "../../ast/node";
 import { readonlyDataConstBinding, staticDataConstBinding } from "../../checker/constFold";
-import { hasGenericParams, isIntegerType, importedScalarSym, storesNothing, fieldTypeView, peelToStructOrUnion, skipModifier } from "../../checker/types";
+import { isNrvoReturnType, hasGenericParams, isIntegerType, importedScalarSym, storesNothing, fieldTypeView, peelToStructOrUnion, skipModifier } from "../../checker/types";
 import {
 	CGen, CProc, CSection,
 	createProc, add, addLine, addNewline, sec, nameSetHas, nameSetAdd, readProcStmts, readProcLocals,
@@ -15,7 +15,7 @@ import {
 import { genExpr } from "./expressions";
 import { emitCallRaiseCheck, genStmt, isComptimeOnlyVarDecl, readonlyDataBracedInit, resolveEmitArgs } from "./statements";
 import { mangledTypeName, mangleFieldName, mangledFunctionName, mangledGlobalName, safeName, paramCName, staticFieldCName, threadStorageOf, isModuleGlobalVar, isExportedStaticConst, exportedConstArrayType, isStdModule } from "./names";
-import { getTypeDesc, globalDeclaration, emitSymKey, isNrvoReturnType, ccgIntroducedPtr, shouldIndirectParam, typeInfoRef, ensureRefArrayCellTypeInfo, isHcrImageModule, isNilableValueType, procHeader, assertExternLayout, isOpenArrayParam, returnsBorrow, openArrayDataName, openArrayLenName, isTypeBoundOp, enumCTypeName, zeroInit, defineDeferredElements } from "./types";
+import { getTypeDesc, globalDeclaration, emitSymKey, ccgIntroducedPtr, shouldIndirectParam, typeInfoRef, ensureRefArrayCellTypeInfo, isHcrImageModule, isNilableValueType, procHeader, assertExternLayout, isOpenArrayParam, returnsBorrow, openArrayDataName, openArrayLenName, isTypeBoundOp, enumCTypeName, zeroInit, defineDeferredElements } from "./types";
 import { genTestDeclNode } from "./test";
 import { formatCNumberLit, cBoolLiteral, cStringLiteral, msStringPoolRef, cStringByteLen } from "./literals";
 import { copiesInline, inlineDeclOf } from "./forward";

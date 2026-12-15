@@ -5,7 +5,7 @@ import { CBlock, useHeader } from "./context";
 // Uses emitStmts/emitStmtsLine for direct write (avoids value-type Builder copy).
 
 import { Node, NodeKind, NodeFlag, DeclKind, VariableDeclData, ArrayLiteralData, IfStmtData, WhileStmtData, DoWhileStmtData, BreakStmtData, ContinueStmtData, BlockStmtData, ExprStmtData, ReturnStmtData, TryCatchStmtData, ThrowStmtData, SwitchStmtData, SwitchCaseData, CallExprData, IdentifierData, UnreachableStmtData, MacroInvocationData, StringLiteralData, BooleanLiteralData, TypeAssertionData, NumberLiteralData, BinaryExprData, isEmptyBlock, Type, TypeKind, Symbol, SymbolKind, MemberExprData, ArrayAccessData, HiddenStdConvData, UnaryExprData, ConditionalExprData, ObjectLiteralData, SpreadExprData, MoveExprData, HiddenDerefData } from "../../ast/node";
-import { isStructType, isUnresolvedType, mayHoldAddress, peelThrough, PEEL_ALL, PEEL_ALIAS, hasAsgnFlag, isIntegerType, isFloatType, peelTransparentInstance, isMaybeType, unwrapRefNullUnion, declaredFieldType, peelToStructOrUnion } from "../../checker/types";
+import { isNrvoReturnType, isStructType, isUnresolvedType, mayHoldAddress, peelThrough, PEEL_ALL, PEEL_ALIAS, hasAsgnFlag, isIntegerType, isFloatType, peelTransparentInstance, isMaybeType, unwrapRefNullUnion, declaredFieldType, peelToStructOrUnion } from "../../checker/types";
 import { hasFlag, noInitFlag, SymbolFlag } from "../../checker/symbol";
 import { statementCanRaise, inferredCallRaises, finallyIsErrorBlind } from "../../checker/raises";
 import {
@@ -20,7 +20,7 @@ import { readonlyDataConstBinding, cstringLiteralOf, isCConstant } from "../../c
 import { ensureCrossModuleProto } from "./forward";
 import { safeName, mangledGlobalName, mangledFunctionName, isModuleGlobalVar, mangleFieldName, overloadAt, referenceName } from "./names";
 import { isRuntimeProcSym } from "../../transform/util";
-import { getTypeDesc, isNrvoReturnType, getCalleeReturnType, getCalleeFuncType, callOverloadWinner, genClFullCastNrvo, genClHalfCastNrvo, zeroInit, returnsBorrow } from "./types";
+import { getTypeDesc, getCalleeReturnType, getCalleeFuncType, callOverloadWinner, genClFullCastNrvo, genClHalfCastNrvo, zeroInit, returnsBorrow } from "./types";
 import { computedGotoSize, isComputedGotoMark } from "../../checker/computedGoto";
 import { createDefineTable } from "../../compiler/defines";
 

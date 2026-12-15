@@ -1,10 +1,10 @@
 import { Node, NodeKind, NodeFlag, ProgramData, ExportDeclData, DecoratedDeclData, ClassDeclData, InterfaceDeclData, StructDeclData, FunctionDeclData, BlockStmtData, IdentifierData, MemberExprData, NewExprData, ObjectLiteralData, CallExprData, Symbol, createNode, SymbolKind, Type, TypeKind } from "../../ast/node";
 import { exportedFunctionOf } from "../../checker/decoratorHelpers";
-import { hasGenericParams, createPtr, createStruct, spelled, voidType } from "../../checker/types";
+import { isNrvoReturnType, hasGenericParams, createPtr, createStruct, spelled, voidType } from "../../checker/types";
 import { hasFlag, SymbolFlag, RoutineFlag, routineFlagSet } from "../../checker/symbol";
 import { isGenericFn } from "../../checker/context";
 import { mangledFunctionName, mangledGlobalName, isModuleGlobalVar, referenceName, mangleModuleName, buildModuleNameRoots, overloadAt, staticFieldCName, paramCName } from "../../codegen/c/names";
-import { isNrvoReturnType, opCName, callOverloadWinner, hasNoRuntimeRepr, isOpenArrayParam, openArrayDataName, openArrayLenName } from "../../codegen/c/types";
+import { opCName, callOverloadWinner, hasNoRuntimeRepr, isOpenArrayParam, openArrayDataName, openArrayLenName } from "../../codegen/c/types";
 import { hcrSignatureKey, hcrVariableKey } from "../../compiler/hcrAbi";
 import { walkNode } from "../walker";
 import { forEachChild } from "../../ast/visitor";

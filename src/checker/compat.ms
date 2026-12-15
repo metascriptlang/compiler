@@ -3,7 +3,7 @@
 import { membersOf } from "./unitsInCheck";
 import { Type, TypeKind, TypeFlag, SymbolKind, CallingConvention, Node, NodeKind, NodeFlag, MethodDeclData, DecoratedDeclData } from "../ast/node";
 import { makeSymbol, classDeclNodeOf } from "./symbol";
-import { iteratorSlotView, isJsKeptFunction, isNoThrowFunction, withoutNullMember, isLiteralKind, positionalFieldsOf, signatureText, paramModeWord, isReadonlyArray, createReadonlyArray, noteHeldBeyond, classDistance, isNumeric, createPromise, neverType, isIntegerType, isFloatType, integerRank, skipModifier, numberType, stringType, booleanType, voidType, nullType, inferredType, createPrimitive, createArray, createFunction, createStruct, createUnion, createEnum, createResult, createRef, createPtr, createCursor, createDistinct, createGenericParam, createSizedArray, createSpan, createEnumLiteral, getMinArity, isAtomicRef, isReadonlyView, createReadonlyView, propagateReadonlyView, isAllStringLiteralUnion, isBrandDistinct, distinctWidenBody, unwrapRefBase, isMaybeType, unwrapRef, isTagCarriedUnion, isPrimitiveUnionMember, primitiveMemberIndexInUnion, peelToStruct, peelTransparentInstance, hasGenericParams, unwrapRefNullUnion, createBitSet, isUnresolvedType, isUnknownType, unknownType, isNonPrimitiveType, unknownRefusal, UnknownRefusal, substituteParams, typeDisplayName, isValuePointee, classAncestorInstance, isAwaitable, variantKeyMember, literalUnionBase, numberLiteralBase, storesNothing, createBooleanLiteral, int32Type, classBodyOf, derivesFromClass, peelToStructOrUnion, isVarargs, unwrapVarargs, UnifyBindings, instantiatedUnionBehind, createUnifyBindings, sameDeclaredSym, isOwnedRef, isUnownedSlot, withoutUnowned, isOutParam, isStringLike, isArrayType, typedArrayElement, nullableUnionOf, heldAt, functionSlotOf } from "./types";
+import { iteratorSlotView, cConventionReturnDiffers, isJsKeptFunction, isNoThrowFunction, withoutNullMember, isLiteralKind, positionalFieldsOf, signatureText, paramModeWord, isReadonlyArray, createReadonlyArray, noteHeldBeyond, classDistance, isNumeric, createPromise, neverType, isIntegerType, isFloatType, integerRank, skipModifier, numberType, stringType, booleanType, voidType, nullType, inferredType, createPrimitive, createArray, createFunction, createStruct, createUnion, createEnum, createResult, createRef, createPtr, createCursor, createDistinct, createGenericParam, createSizedArray, createSpan, createEnumLiteral, getMinArity, isAtomicRef, isReadonlyView, createReadonlyView, propagateReadonlyView, isAllStringLiteralUnion, isBrandDistinct, distinctWidenBody, unwrapRefBase, isMaybeType, unwrapRef, isTagCarriedUnion, isPrimitiveUnionMember, primitiveMemberIndexInUnion, peelToStruct, peelTransparentInstance, hasGenericParams, unwrapRefNullUnion, createBitSet, isUnresolvedType, isUnknownType, unknownType, isNonPrimitiveType, unknownRefusal, UnknownRefusal, substituteParams, typeDisplayName, isValuePointee, classAncestorInstance, isAwaitable, variantKeyMember, literalUnionBase, numberLiteralBase, storesNothing, createBooleanLiteral, int32Type, classBodyOf, derivesFromClass, peelToStructOrUnion, isVarargs, unwrapVarargs, UnifyBindings, instantiatedUnionBehind, createUnifyBindings, sameDeclaredSym, isOwnedRef, isUnownedSlot, withoutUnowned, isOutParam, isStringLike, isArrayType, typedArrayElement, nullableUnionOf, heldAt, functionSlotOf } from "./types";
 import { resolveRuntimeDir } from "../utils/path";
 import { join } from "std/fs/path";
 
@@ -1075,7 +1075,17 @@ export function closureIntoCPointerReason(source: Type | null, target: Type | nu
 
 export function functionRefusalReason(source: Type | null, target: Type | null): string {
 	const pointer = closureIntoCPointerReason(source, target);
-	return pointer != "" ? pointer : jsKeptRefusalReason(source, target);
+	if (pointer != "") return pointer;
+	const cReturn = cConventionReturnReason(source, target);
+	return cReturn != "" ? cReturn : jsKeptRefusalReason(source, target);
+}
+
+function cConventionReturnReason(source: Type | null, target: Type | null): string {
+	if (source == null || target == null) return "";
+	const from = withoutNullMember(source);
+	const to = withoutNullMember(target);
+	if (from.kind != TypeKind.Function || to.kind != TypeKind.Function || from.callConv != CallingConvention.CcCDecl || !cConventionReturnDiffers(from, to)) return "";
+	return "a function value: an @exportName function returns '" + typeDisplayName(from.typeReturn) + "' by value as its C callers declare it, while a function value returns it through the caller's result slot; pass a lambda that calls it";
 }
 
 export function jsKeptRefusalReason(source: Type | null, target: Type | null): string {
@@ -1090,6 +1100,7 @@ export function jsKeptRefusalReason(source: Type | null, target: Type | null): s
 function callConvMismatch(source: Type, target: Type): boolean {
 	if (isJsKeptFunction(source) != isJsKeptFunction(target)) return true;
 	if (source.callConv == CallingConvention.CcInline) return target.callConv != CallingConvention.CcInline;
+	if (cConventionReturnDiffers(source, target)) return true;
 	return source.callConv == CallingConvention.CcClosure && target.callConv != CallingConvention.CcClosure;
 }
 

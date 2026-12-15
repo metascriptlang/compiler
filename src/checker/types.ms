@@ -536,6 +536,26 @@ export function isPlainFunctionPointer(t: Readonly<Type>): boolean {
 	return t.kind == TypeKind.Function && t.callConv != CallingConvention.CcClosure;
 }
 
+export function isNrvoReturnType(retType: Readonly<Type | null>, funcType: Readonly<Type | null>): boolean {
+	if (retType == null) return false;
+	if (retType.sym != null && retType.sym.symFlags.has(SymbolFlag.ImportC)) return false;
+	if (funcType != null && funcType.sym != null && funcType.sym.symFlags.has(SymbolFlag.ImportC)) return false;
+	if (hasArrayRepr(retType)) return true;
+	if (funcType != null && funcType.callConv == CallingConvention.CcCDecl) return false;
+	return isStructType(retType) || retType.kind == TypeKind.Span || isResult(retType) || retType.kind == TypeKind.Tuple;
+}
+
+function hasArrayRepr(t: Readonly<Type | null>): boolean {
+	if (t != null && t.kind == TypeKind.Alias) return hasArrayRepr(t.typeReturn);
+	const repr = peelToRepr(t);
+	return repr != null && repr.kind == TypeKind.SizedArray;
+}
+
+export function cConventionReturnDiffers(source: Readonly<Type>, target: Readonly<Type>): boolean {
+	return (source.callConv == CallingConvention.CcCDecl) != (target.callConv == CallingConvention.CcCDecl)
+		&& isNrvoReturnType(source.typeReturn, source) != isNrvoReturnType(target.typeReturn, target);
+}
+
 export function plainFunctionPointerType(t: Type): Type {
 	if (t.kind != TypeKind.Function || t.callConv != CallingConvention.CcClosure) return t;
 	const p = copyTypeShallow(t);

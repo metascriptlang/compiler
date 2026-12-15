@@ -2648,6 +2648,7 @@ export function resolveFunction(ctx: CheckerContext, node: Node): void {
 	const fnType = createFunction(paramTypes, d.params, returnType);
 	if (hasFlag(sym, SymbolFlag.IteratorHelper)) refuseIteratorHelperTypes(ctx, node, sym, paramTypes, returnType);
 	if (hasFlag(sym, SymbolFlag.Inline)) fnType.callConv = CallingConvention.CcInline;
+	if (sym.exportName != "") fnType.callConv = CallingConvention.CcCDecl;
 	if (predicateSentinel != null) {
 		fnType.typeExtra = predicateSentinel;
 	}

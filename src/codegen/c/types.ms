@@ -4,7 +4,7 @@
 // Two-tier cache (forwTypeCache for forward decls, typeCache for full defs).
 // Topological emit with cycle detection via forward declarations.
 
-import { callConvKey, TargetInfo, unwrapVarargs, genericInstanceAbiRepr, isStructType, sizeOfType, alignOfType, offsetOfField, skipModifier, isAwaitable, awaitedType, isResult, createStruct, createArray, createRef, needsRC, hasAsgnFlag, importedScalarSym, isPrimitiveUnionMember, isStringLike, unwrapRefNullUnion, peelToStructOrUnion, peelTransparentInstance, distinctInstanceRepr, distinctBody, isBrandDistinct, isAtomicRef, isUnownedSlot, setRepr, tupleTypeNameIn, inlineVariantStruct, genericParamsOf, nominalTypeKeyIn, isNominalKind, enumStorageKind, peelToRepr, isValueStorage, runtimeClassSym, typeDisplayNameUnprofiled, storesNothing, createPrimitive, createEnum, createTuple, createFunction, createDistinct, literalUnionBase, representedPayload, numberLiteralBase, createGenericInstance, isIntegerType, isUncountedElement, isReadonlyView, createReadonlyView, viewsAsReadonlyStruct, isReadonlyUnownedSlot, isSendableFunction, isTagCarriedUnion, isClassOrArrayRef, nullableUnionOf } from "../../checker/types";
+import { isNrvoReturnType, callConvKey, TargetInfo, unwrapVarargs, genericInstanceAbiRepr, isStructType, sizeOfType, alignOfType, offsetOfField, skipModifier, isAwaitable, awaitedType, createStruct, createArray, createRef, needsRC, hasAsgnFlag, importedScalarSym, isPrimitiveUnionMember, isStringLike, unwrapRefNullUnion, peelToStructOrUnion, peelTransparentInstance, distinctInstanceRepr, distinctBody, isBrandDistinct, isAtomicRef, isUnownedSlot, setRepr, tupleTypeNameIn, inlineVariantStruct, genericParamsOf, nominalTypeKeyIn, isNominalKind, enumStorageKind, isValueStorage, runtimeClassSym, typeDisplayNameUnprofiled, storesNothing, createPrimitive, createEnum, createTuple, createFunction, createDistinct, literalUnionBase, representedPayload, numberLiteralBase, createGenericInstance, isIntegerType, isUncountedElement, isReadonlyView, createReadonlyView, viewsAsReadonlyStruct, isReadonlyUnownedSlot, isSendableFunction, isTagCarriedUnion, isClassOrArrayRef, nullableUnionOf } from "../../checker/types";
 import { AttachedOp, Node, NodeKind, NodeFlag, CallExprData, ObjectLiteralData, Type, TypeKind, TypeFlag, SymbolKind, SymbolState, Symbol, CallingConvention } from "../../ast/node";
 import { monoInstanceName, monoInstanceNameIn } from "../../monomorphize/registry";
 import { hashToBase36 as _stdHashToBase36 } from "std/hash";
@@ -1446,27 +1446,6 @@ function useImportedTypeHeader(g: CGen, t: Readonly<Type>): void {
 	if (t.sym != null && t.sym.headerPath != "") {
 		useHeader(g, t.sym);
 	}
-}
-
-// Reference parity (isInvalidReturnType): returns true when NRVO needed.
-// Takes the return type AND optionally the function type (for cdecl/importc check).
-export function isNrvoReturnType(retType: Readonly<Type | null>, funcType: Readonly<Type | null>): boolean {
-	if (retType == null) return false;
-	// importc return types → no NRVO (C struct returned by value)
-	if (isImportedType(retType)) return false;
-	// importc/cdecl functions → no NRVO (C ABI compatibility)
-	if (funcType != null && funcType.sym != null && hasFlag(funcType.sym, SymbolFlag.ImportC)) return false;
-	if (isStructType(retType)) return true;
-	if (retType.kind == TypeKind.Span) return true;
-	if (isResult(retType)) return true;
-	if (retType.kind == TypeKind.Tuple) return true;
-	return hasArrayRepr(retType);
-}
-
-function hasArrayRepr(t: Readonly<Type | null>): boolean {
-	if (t != null && t.kind == TypeKind.Alias) return hasArrayRepr(t.typeReturn);
-	const repr = peelToRepr(t);
-	return repr != null && repr.kind == TypeKind.SizedArray;
 }
 
 // ===== NRVO Call-Site Detection (Standard reference pattern) =====

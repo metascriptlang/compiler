@@ -66,6 +66,7 @@ export enum CallingConvention {
 	CcClosure,
 	CcInline,
 	CcNoInline,
+	CcCDecl,
 }
 
 // ===== Type Flags =====
