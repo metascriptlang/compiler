@@ -535,7 +535,7 @@ count must survive until C is finished. Calling `process.exit()` is not a substi
 | `Ref<T>` | Managed heap pointer; distinct from the `ref` parameter mode. |
 | `Span<T>` | Pointer plus length; bounded non-owning access, not copied elements. |
 | `Borrow<T>` | Reads an existing location; its owner/storage must outlive every use. |
-| `Cursor<T>` | No-count non-owning view treatment, not an implicit nullable/weak edge. Prefer inference; the approved target requires lender/lifetime proof rather than an unchecked RC override. |
+| `Cursor<T>` | No-count non-owning view treatment, not an implicit nullable/weak edge, and its read is unchecked. Prefer inference; the approved target requires lender/lifetime proof rather than an unchecked RC override. A stored edge whose target can die first is `Unowned<T>`: [which edge to use](LANG.md#which-edge-to-use). |
 | `Unowned<T>` | Back edge stored in a field or an array element; not a local, parameter or result type (an array of them is held anywhere). The target is destroyed with its last strong reference and a read after that stops; design the teardown order. See [LANG 5a](LANG.md#stored-back-edges-unownedt). |
 | `Owned<T>` | An edge its holder owns: the class leaves the cycle collector when every cycle must pass one. Use sites stay plain TS; an object may sit in several owned slots. See [LANG 5b](LANG.md#5b-owned-edges-ownedt). |
 | `Readonly<T>` | Access restriction; storage and ownership still follow `T`. |

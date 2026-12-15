@@ -4900,8 +4900,14 @@ as a plain `T`; nullability stays explicit.
 | `h.ups.splice(i, k)`, `h.ups.shrink(n)`, `h.ups.reverse()`, `h.ups.length = 0` | the edges are dropped or moved, no read: nothing stops |
 | `h.ups.pop()`, `h.ups.shift()` | the element comes out as a strong `T`: a checked read, also when the result is not used |
 | `const xs: Unowned<N>[]`, a parameter, a return, `Unowned<N>[] \| null`, `Unowned<N>[][]`, `filter`/`slice`/`sort`/`concat` | accepted: an array of Unowned elements counts its own elements wherever it is held |
-| `const p: Unowned<N> = n`, a parameter or return `Unowned<N>` | error `Unowned<T> is the type of a class or struct field` |
-| `h.ups = xs` with `xs: N[]`, or `f(h.ups)` with `f(a: N[])` | error `an array of N holds its elements strongly and an array of Unowned<N> on their Unowned count, so one array cannot stand for the other` |
+| `const p: Unowned<N> = n`, a parameter or return `Unowned<N>`, a `static` field | error `Unowned<T> is the type of a class or struct field` |
+| `Unowned<string>`, `Unowned<S>` with `S` a struct | error `Unowned<T> takes a class type, got 'string': it points at an object without owning it` |
+| `Unowned<Readonly<N>>` as a field or an element | accepted: an edge to a read-only view, read checked like the others |
+| `const x = move h.at` | error `cannot move 'h.at': an Unowned<T> field holds no ownership of its target, so there is nothing to move out — read it without 'move', and assign null to the field when the edge should go` |
+| `h.ups = xs` with `xs: N[]`, or `f(h.ups)` with `f(a: N[])` or `f(a: Readonly<N[]>)` | error `an array of N holds its elements strongly and an array of Unowned<N> on their Unowned count, so one array cannot stand for the other` |
+| `f(xs)` with `xs: N[]` and `f(a: Readonly<Unowned<N>[]>)` | accepted: a read-only parameter of Unowned elements takes a strong array too, and reads it checked |
+| a holder of an edge sent to another thread: `spawn(…, { move: [h] })`, an actor argument `move h`, an actor reply or a spawn result | error `… crosses to another thread, but H holds Unowned<N>: its count belongs to the thread that owns the target, so a value holding an Unowned edge is not sendable` |
+| the same holder lent to an awaited actor call or to a spawn that only reads it | accepted: the worker's read is checked like the owner's, and stops on a target destroyed before the lend |
 | `Map<string, Unowned<N>>`, `Set<Unowned<N>>`, `(Unowned<N> \| string)[]`, `[Unowned<N>, int32] \| null` | error `a union member, a tuple, a function type or a type argument cannot hold one — store the back edge in a struct field and hold the struct, as in 'struct Up { at: Unowned<N> }' and 'Map<string, Up>'` |
 | `struct Up { at: Unowned<N>; }` held as `Map<string, Up>` or `Up \| null` | accepted: the struct field counts the edge and reads it checked, as Swift holds an `unowned` reference in a container |
 
@@ -4976,8 +4982,13 @@ registers it: C kept it for good and the Raiser stopped at exit with `items live
 cycle no root reaches`, as the reference's collector does, while JS reclaimed it. A push into an array its element
 cannot reach, a value struct and a temporary keep the move. A written `move p` keeps no copy in a routine that sends
 to another thread (a call through an actor proxy, a spawn, `new` of an actor), because a moved graph crosses only
-when it is fresh and a kept copy would count a cell the receiver owns: such a cycle still leaks, as before. NIM-REF
-AN-47. Measured 2026-12-09 on rtx, a candidate of `wt/udrc-cyclekeep` (src of `3e0b352c45c7`) against the installed
+when it is fresh and a kept copy would count a cell the receiver owns: such a cycle still leaks, as before. A constructor's
+arguments are judged at the `new`, with the built object as their holder, and a parameter the constructor stores
+into a field of the new object or passes to `super` is no hand-over inside it: so `new Node(make(), make())` moves its
+temporaries (pinned by `src/test/c/ctorOwnership.ms`, not rerun), and `graft(p, p)` with `function graft(x: Pool, sink y: Pool) { x.leaves.push(new Leaf(y)); }` keeps
+`y` and the cycle is collected (run 2026-12-15 with the installed compiler `864310add1fe`, rtx, 1000 calls then
+`collectCycles()`: `graft freed 1000 of 1000` and, through a `super(o)` subclass, `super freed 1000 of 1000` on C,
+danger and the Raiser). NIM-REF AN-47. Measured 2026-12-09 on rtx, a candidate of `wt/udrc-cyclekeep` (src of `3e0b352c45c7`) against the installed
 compiler `e3c1f01c8c6e`, `paper/udrcp/q4/shapes.ms` (each shape run 100 times, then `collectCycles()`, the line is
 `freed N of M`), C: `b.items.push(b)`, `b.items.push(move b)`, `adopt(b)` with a `sink` parameter that pushes itself,
 `link(b, b)`, a three-node chain, `Vec<Bag>.push(b)` and two nodes built from returned values print `freed 0 of 100`,
@@ -5000,8 +5011,21 @@ Measured on candidates of `wt/unified-drc` (rtx, 2026-11-09, C, danger and Raise
 `unownedEdgeGlobalTargetDeclaredAfterHolder` (a global target destroyed before its holder exits cleanly),
 `unownedEdgeInsideCollectedCycle`, `unownedHuskFreedByLastEdge` (a million husks in 2.2 MB; 95 MB with the husk
 free disabled); `src/test/c/unownedEdge.ms` (18 tests, the refusals and the struct that holds an edge in a `Map`
-included); guard `bareWasmUnownedEdges` (wasm32: the dead read traps, 16 384 husks fit 1 MiB). Not measured: threads,
-HCR.
+included); guard `bareWasmUnownedEdges` (wasm32: the dead read traps, 16 384 husks fit 1 MiB). Not measured: HCR.
+
+The rows added to the table on 2026-12-15 were run that day with the installed compiler `864310add1fe` (rtx, C and JS;
+danger and the Raiser where named), one probe program per row: `Unowned<string>` and `Unowned<S>`, a `static` field,
+`move h.at`, `f(h.ups)` into `Readonly<N[]>` and `spawn(…, { move: [h] })` each stop with the error quoted in the
+table on C and JS; `sum(ns)` with `ns: N[]` into `Readonly<Unowned<N>[]>` prints `sum 3` on C and JS, and an
+`Unowned<Readonly<N>>[]` element prints `readonly edge 4`; a spawn that reads `h.at.id` of a lent holder prints
+`worker read 7` on C, danger, JS and the Raiser. Corpus `unownedEdgeReadByWorkersWhileTheParentCountsItsTarget`
+printed `total 700000 parent 350000` and `unownedEdgeDeadBeforeTheLendStopsAWorkerRead` stopped with `Error: an
+Unowned<P> edge was read after its P was destroyed`, both on C and the Raiser (the two do not build on JS, which has no
+blocking wait); the race-freedom of those worker reads under TSan is recorded in
+[CONTRACTS](CONTRACTS.md#approved-contract-transitions), not rerun. A dead read, rerun the same day: C, danger and
+the Raiser stop with `Error: an Unowned<N> edge was read after its N was destroyed`, JS prints `read 7`. The refusals
+of a value crossing to a thread by an actor argument, a reply or a spawn result, and the lend to an awaited actor
+call, are pinned by `src/test/c/unownedEdge.ms` and were not rerun.
 
 An edge made during its target's destroy, measured on a candidate of `wt/unified-drc-destroy` over main `ea6ead2b6394`
 (rtx, 2026-11-13): corpus `unownedEdgeMadeDuringItsTargetsDestroyStopsAChildRead` (the target's own `onDestroy`
@@ -5026,7 +5050,38 @@ on a destroyed target, on C, danger, Raiser and SAN alike (two probe programs of
 `Owned<T>` marks a reference its holder owns: the author's statement that owned edges never close a cycle. Use
 sites stay plain TypeScript: a plain value enters an owned slot, an owned slot reads as a plain `T`, and an object
 may sit in several owned slots (a DAG). `Owned<T>` takes a class, a union of classes or records, or a closure type;
-a `Vec`, a string and a struct are refused.
+a `Vec`, a string and a struct are refused (`Owned<T> takes a class type, got 'string': a Vec or string is already
+unique, and a struct is a value`), and so is a union with a member of another kind (`Owned<T> takes a class type or
+a union of classes, got 'N | string': its member 'string' is not a class`).
+
+A parameter typed `Owned<N>` takes a plain argument, which the caller keeps reading: with `adopt(h: H, x: Owned<N>)`
+pushing `x` into `h.kids`, `adopt(h, p); adopt(h, p);` leaves `p` readable and prints `kids 2 p 3` on C and JS. A
+callback that declares its parameter `Owned<K>` where the callee lends each element is refused:
+`kids.some((k: Owned<K>): boolean => k.v > 1)` stops with `'(k: Owned<K>, …) => boolean' takes 'k' as its owner, but
+the expected '(x: K, i: number) => boolean' passes it lent; declare 'k' the same way in both`; write `(k: K)` or
+`(k)`.
+
+An owned slot has no default value, so `move` out of one follows §Move Semantics: the slot is put back before
+anything reads it or its holder, most simply in the same assignment.
+
+```typescript
+function bump(n: Owned<N>): Owned<N> { n.id += 10; return move n; }
+function keep(n: Owned<N>, other: N): Owned<N> { return move n; }
+function f(n: Owned<N>): Owned<N> { n.kids[0] = bump(move n.kids[0]); return move n; }   // ok: refilled 10
+function g(n: Owned<N>): Owned<N> { n.kids[0] = keep(move n.kids[0], n); return move n; } // error: reads n while its slot is out
+```
+
+`g` stops with `cannot move 'n.kids[…]': type 'Owned<N>' has no default value, so the move would leave the element
+without a value — read it without 'move' …, declare the element nullable ('Owned<N> | null'), put it back in the
+same assignment ('n.kids[…] = f(move n.kids[…])'), or exchange it with …` on `kids: Owned<N>[]`; on
+`kids: Vec<Owned<N>>` the same shape names the read, `cannot use 'n': 'n.kids[…]' was moved out`
+(`src/test/c/ownedEdge.ms`). Corpus `ownedPathLockedUntilRefill` and `ownedSlotRefilledInPlace` pin the accepted
+put-backs (a later statement, each branch, a call that takes the moved value, a slot two holders deep).
+
+The parameter, callback and move examples of this section were run on 2026-12-15 with the installed compiler
+`864310add1fe` (rtx): the refusals on C and JS with the messages quoted, `f` printing `refilled 10` on C, danger, JS
+and the Raiser, and `ownedPathLockedUntilRefill` printing its five pinned lines on C and the first four (all the probe kept) on JS
+and the Raiser.
 
 ```typescript
 class Node {
@@ -5071,7 +5126,49 @@ Measured on candidates of `wt/unified-drc` (rtx, 2026-11-09): `src/test/c/ownedE
 `1167-ownedTreeDrop`, `1168-ownedTreeSum`, `ownedStructElementsDropWithTheirHolder`, `ownedMapValuesDropWithTheirHolder`
 (C, danger, Raiser and SAN),
 `ownedUnionOfRecordsThatOwnTheirHolder`, `ownedTreeWithSubclassesDrops`, `ownedClosureFieldLeavesTheCollector` and the
-other `owned*` programs (C, danger, Raiser), guard `ownedCycleStopsDebugBuild`. Not measured: threads, HCR.
+other `owned*` programs (C, danger, Raiser), guard `ownedCycleStopsDebugBuild`. Not measured: HCR.
+
+Threads: corpus `ownedTreesCrossThreads` builds an owned tree in a worker, moves one into a worker with
+`{ move: [t] }` and gets it back, lends one read-only to two workers, and pushes trees into an actor's `Owned<T>[]`
+field. Rerun 2026-12-15 with the installed compiler `864310add1fe`, it is not reliable on C: on rtx the debug build
+printed `188947 41844 6170` and `36674 2` and then aborted with `M1 owner violation at free: cell … has root entry 0
+outside the running executor's root set (len 0)`; on d87 the whole program printed its four lines in 5 of 5 debug and
+3 of 3 danger runs, while its moved-into-a-worker part alone (the tree with its `next: Owned<T> | null` field, emptied
+by the worker) aborted the same way in 3 of 3 debug runs. The Raiser printed every line. Without the `next` field the
+same move-and-return prints on C debug, danger and the Raiser. Not traced; until it is, an owned tree that crosses a
+thread by move is not a supported claim here.
+
+#### Which edge to use
+
+A field that points at an object is one of four edges. Plain is the default; the other three are chosen for a
+reason the program states.
+
+| Field | Keeps its target alive | Read after the target was destroyed | Its class in the cycle collector | Use it for |
+|---|---|---|---|---|
+| `p: P \| null` | yes | cannot happen | yes, when the edge can close a cycle | anything; a cycle is collected |
+| `kid: Owned<P>` | yes | cannot happen | no, when every cycle passes an owned edge; an owned cycle stops a debug build (above) | edges down a tree or a DAG |
+| `up: Unowned<P> \| null` | no: memory stays as a husk until the last edge goes | stops on C, danger and the Raiser; JS reads it | no | the edge back up an owned tree |
+| `cur: Cursor<P> \| null` | no, and no count at all | not checked (§5a: not a liveness check) | no | a view whose owner provably outlives it; prefer inference |
+
+So a tree written as `kids: Owned<N>[]` with `parent: Unowned<N> | null` leaves the collector and has its back edge
+checked; the same tree with plain fields is correct too, and pays the collector. `Cursor<T>` is the unchecked
+no-count tool: when the target can die before the edge, use `Unowned<T>`, whose read stops instead of reading freed
+memory.
+
+Measured 2026-12-15 with the installed compiler `864310add1fe`: a class `P` with one `back` field emits
+`.isCyclic = MS_TRUE` for `P | null` and `MS_FALSE` for `Cursor<P> | null` and `Unowned<P> | null` (`msc build
+--emit=c`, macOS). A holder with one field of each of the first, third and fourth kinds, each set from a local of
+`link()` that ends there, prints on C, danger and the Raiser (rtx, d87):
+
+```
+destroy cursor
+destroy unowned
+after link, plain plain
+destroy plain
+```
+
+and on JS only `after link, plain plain`, since JS runs no `onDestroy`. The cost of the choice on one tree is in
+`src/bench/drc/baseline.md` (`treeBack` against `treeBackOwned`) and in the table of this section.
 
 ### 6. Nullable Types and `Maybe<T>` (Deep Dive)
 
