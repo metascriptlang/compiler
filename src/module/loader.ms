@@ -35,12 +35,12 @@ import { callStateProgramParser } from "../parser/statements/callbacks";
 import "../parser/statements/core";
 import { Node, NodeKind, ProgramData, ImportDeclData, ExportDeclData, CallExprData, IdentifierData, StringLiteralData } from "../ast/node";
 import { forEachChild } from "../ast/visitor";
-import { writeFile, ensureDir, readDir, removeAll } from "std/fs";
+import { writeFile, ensureDir, readDir, removeAll, exists } from "std/fs";
 import { System, readFile, realpath, cwd } from "../utils/system";
 import { translateHeaderModule, HeaderTranslation, registerCompleteStruct, completeStructKey, registerHeaderIncludes } from "./cimport/emit";
 import { Diagnostic, DiagSeverity } from "./cparse/error";
 import { TargetInfo, targetFor, hostTarget } from "./cparse/target";
-import { resolveRuntimeDir, builtinIncludeDir, isBuiltinStubHeader } from "../utils/path";
+import { resolveRuntimeDir, builtinIncludeDir, isBuiltinStubHeader, setHostRuntimeDir } from "../utils/path";
 import { isAbsolute, dirname, join, normalize } from "std/fs/path";
 import { env, platform } from "std/process";
 import { hashContent } from "../utils/contentHash";
@@ -223,6 +223,11 @@ export function headerModuleSource(path: string, defines: DefineTable, provider:
 		const translated = translateHeaderModule(raw.value, path, search, diags, reads, target, completeKeys, (spelled: string): string => canonicalModulePath(provider.system, spelled));
 		entry = packHeaderEntry(completeKeys, translated, headerDirectives(path, provider) + translated.source);
 		provider.readLog = prevLog;
+		const refused = diags.find((d: Diagnostic): boolean => d.severity == DiagSeverity.Error);
+		if (refused != null && !exists(builtinIncludeDir())) {
+			outErrors.push(createModuleError(`C header ${refused.file}:${refused.line}:${refused.col}: ${refused.message}; the compiler's own C headers are missing: no directory ${builtinIncludeDir()}, which a runtime root carries beside std`, 0, 0, ErrorSeverity.Error));
+			return "";
+		}
 		for (const d of diags) {
 			const sev = d.severity == DiagSeverity.Error ? ErrorSeverity.Error : ErrorSeverity.Warning;
 			outErrors.push(createModuleError(`C header ${d.file}:${d.line}:${d.col}: ${d.message}`, 0, 0, sev));
@@ -813,6 +818,22 @@ test "a C header's diagnostics are its module's errors" {
 	assert errs.length > 0;
 	assert errs[0].message.indexOf("nada.h") >= 0;
 	assert errs[0].message.indexOf("file not found") >= 0;
+}
+
+test "a runtime root without the compiler's C headers is one error that names the directory" {
+	const root = canonicalModulePath(null, "/tmp") + "/msnostubs";
+	ensureDir(root);
+	const read = (): ModuleError[] => {
+		const errs: ModuleError[] = [];
+		headerModuleSource("/tmp/msnostubs/size.h", createDefineTable(), createMapProvider([makeEntry("/tmp/msnostubs/size.h", "#include <stddef.h>\n#include <stdbool.h>\nsize_t sizeOf(void);\n")]), null, errs);
+		return errs;
+	};
+	assert read().length == 0;
+	setHostRuntimeDir(root);
+	const errs = read();
+	setHostRuntimeDir("");
+	assert errs.length == 1, errs.length.toString();
+	assert errs[0].message.includes("'stddef.h' file not found") && errs[0].message.includes(`no directory ${root}/src/module/cparse/include`), errs[0].message;
 }
 
 test "an unreadable C header is an error of the module that imports it" {
