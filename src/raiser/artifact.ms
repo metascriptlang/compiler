@@ -375,6 +375,7 @@ function operandsOf(op: RaiserOpcode): Operand[] {
 		RaiserOpcode.LoadGlobal | RaiserOpcode.StoreGlobal => [Operand.Raw, Operand.Global, Operand.Raw],
 		RaiserOpcode.AddrGlobal => [Operand.Raw, Operand.GlobalBx, Operand.Raw],
 		RaiserOpcode.NewObject => [Operand.Raw, Operand.ClassType, Operand.Raw],
+		RaiserOpcode.NewBlockArray => [Operand.Raw, Operand.Raw, Operand.ClassType],
 		RaiserOpcode.LoadField | RaiserOpcode.LoadFieldRequired | RaiserOpcode.LoadSlot | RaiserOpcode.LoadSlotW | RaiserOpcode.LoadSlotR | RaiserOpcode.LoadSlotWN | RaiserOpcode.AddrField => [Operand.Raw, Operand.Raw, Operand.ConstText],
 		RaiserOpcode.StoreField | RaiserOpcode.StoreSlot | RaiserOpcode.StoreSlotW | RaiserOpcode.StoreSlotR | RaiserOpcode.StoreSlotWN => [Operand.Raw, Operand.ConstText, Operand.Raw],
 		RaiserOpcode.InstanceOf => [Operand.Raw, Operand.Raw, Operand.ConstInt],

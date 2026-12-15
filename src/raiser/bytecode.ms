@@ -261,7 +261,7 @@ export enum RaiserOpcode {
 	LoadAt,           // ABC: R[A] = the scalar of MemKind `slot` at the address in words[B] plus the byte offset C; fatal outside VM memory or through a freed cell
 	StoreAt,          // ABC: the scalar R[C] of MemKind `slot` goes to the address in words[A] plus the byte offset B; fatal outside writable VM memory or through a freed cell
 	MoveD,            // ABC: refs[A] = refs[B] for a Dyn pair, holding the box shell it takes and releasing the one it replaces
-	NewBlockArray,    // ABC: refs[A] = a new empty array whose elements are B-byte blocks in the array's own memory (a block array); read and written only through AddrElem and ArrayOpen addresses
+	NewBlockArray,    // ABC: refs[A] = a new empty array whose elements are B-byte blocks in the array's own memory (a block array), counting the string parts of class type C - 1 of the function in each (C = 0: none); read and written only through AddrElem and ArrayOpen addresses
 	AddrElem,         // ABC: words[A] = the address of element words[C] of the block array refs[B]; fatal outside 0..length or for an array that is no block array
 	ArrayOpen,        // ABC: words[B] = the address of a new zeroed element opened in the block array refs[A] at index words[C] (the length appends); the later elements move up one
 	ArrayCopyBlocks,  // ABC: the block array refs[A] takes the length and the element bytes of the block array refs[B] of the same stride; both stay their own arrays

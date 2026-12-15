@@ -979,11 +979,11 @@ function isNativeTableEntry(body: Type): boolean {
 	return false;
 }
 
-// The bytes one element takes in an array that holds its scalar structs in its own memory (a block array), 0 for any
-// other element: a struct of scalars at its C layout, whose address is the array's memory plus the index times this.
+// The bytes one element takes in an array that holds its structs in its own memory (a block array), 0 for any
+// other element: a struct of scalars and flat strings at its C layout, whose address is the array's memory plus the index times this.
 export function blockElementStride(s: RaiserCompState, t: Type | null): number {
 	if (t == null || (t.kind != TypeKind.Struct && t.kind != TypeKind.Alias && t.kind != TypeKind.Distinct && t.kind != TypeKind.GenericInstance)) return 0;
-	const body = scalarAddressedOf(s, t);
+	const body = addressedStructOf(s, t);
 	if (body == null || isNativeTableEntry(body)) return 0;
 	const size = sizeOfType(s.layouts.target, body);
 	const align = alignOfType(s.layouts.target, body);
@@ -994,7 +994,8 @@ export function newArrayInst(s: RaiserCompState, dest: number, count: number, el
 	const stride = tuple ? 0 : blockElementStride(s, elementType);
 	if (stride > 0) {
 		if (count != 0) throw new Error("internal: a block array is made empty and its elements opened one by one");
-		return raiserABC(RaiserOpcode.NewBlockArray, dest, stride, 0);
+		const counted = scalarAddressedOf(s, elementType) == null ? countedAddressedOf(s, elementType) : null;
+		return raiserABC(RaiserOpcode.NewBlockArray, dest, stride, counted == null ? 0 : structShapeOperand(s, elementType, counted, counted.typeNames, slotClassesOf(s, counted)));
 	}
 	const cls = regClassOf(s, elementType);
 	return slotInst(RaiserOpcode.NewArray, dest, count, 0, arrayClassSlot(cls, isCyclicType(elementType), isUncountedElement(elementType), elemWidthOf(cls, elementType), isUnownedSlot(elementType)));

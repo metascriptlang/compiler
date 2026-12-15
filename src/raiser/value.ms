@@ -1,4 +1,4 @@
-import { SEQ_TYPE_INDEX, seqNew, seqNewView, seqNewViewAs, seqFree, seqDynKind, seqDynBits, seqDynStore, seqPushDyn, seqInsertDyn, seqLen, seqClass, seqWidth, seqCyclic, seqUncounted, seqUnowned, seqSetFlags, seqBase, seqLoad, seqStore, seqPush, seqSetLen, seqRemove, seqInsert, seqReverse, seqViewOffset, seqPointViewInto, seqSetLenUnfilled, seqDataAt, seqNewBlock, seqIsBlock, seqStride, seqElemAddr } from "./vmSeq";
+import { SEQ_TYPE_INDEX, seqNew, seqNewView, seqNewViewAs, seqFree, seqDynKind, seqDynBits, seqDynStore, seqPushDyn, seqInsertDyn, seqLen, seqClass, seqWidth, seqCyclic, seqUncounted, seqUnowned, seqSetFlags, seqBase, seqLoad, seqStore, seqPush, seqSetLen, seqRemove, seqInsert, seqReverse, seqViewOffset, seqPointViewInto, seqSetLenUnfilled, seqDataAt, seqNewBlock, seqIsBlock, seqStride, seqElemAddr, seqBlockType } from "./vmSeq";
 // Raiser VM — Value representation
 // Day-1: flat tagged interface. No NaN-boxing.
 // Bool stored as intVal (0/1) to keep the interface simple.
@@ -764,8 +764,58 @@ export function heapAllocArrayOf(heap: RaiserArrayHeap, elemClass: RaiserRegClas
 }
 
 // A new empty array whose elements are `stride`-byte blocks laid out in the array's own memory.
-export function heapAllocBlockArray(heap: RaiserArrayHeap, stride: int64): int64 {
-	return seqNewBlock(heap.mem, stride, OWNED_BY_RECEIVER_RC as int64) | (RaiserHeapKind.Seq as int64);
+export function heapAllocBlockArray(heap: RaiserArrayHeap, stride: int64, partsType: int64 = 0): int64 {
+	return seqNewBlock(heap.mem, stride, OWNED_BY_RECEIVER_RC as int64, partsType) | (RaiserHeapKind.Seq as int64);
+}
+
+// The byte offsets of the counted string handles inside each element of a block array: empty for an element of scalars.
+export function blockParts(c: int64): int32[] {
+	const type = seqBlockType(c);
+	return type == 0 ? [] : classTypeAt((type - 1) as int32).parts;
+}
+
+// Counts the strings at `parts` of the element at `at`, which another holder of that element now shares.
+export function blockHoldAt(arrHeap: RaiserArrayHeap, objHeap: RaiserObjectHeap, parts: int32[], at: int64): void {
+	for (const part of parts) {
+		const string = ld64(at + (part as int64));
+		if (string != 0) rcIncrefHandle(arrHeap, objHeap, string);
+	}
+}
+
+// Releases the strings at `parts` of the element at `at`, which its holder stops holding.
+export function blockReleaseAt(arrHeap: RaiserArrayHeap, objHeap: RaiserObjectHeap, parts: int32[], at: int64): void {
+	for (const part of parts) {
+		const string = ld64(at + (part as int64));
+		if (string != 0) rcDecrefHandle(arrHeap, objHeap, string);
+	}
+}
+
+export function blockHoldParts(arrHeap: RaiserArrayHeap, objHeap: RaiserObjectHeap, c: int64, start: int64, count: int64): void {
+	const parts = blockParts(c);
+	if (parts.length == 0) return;
+	for (let i = start; i < start + count; i += 1) blockHoldAt(arrHeap, objHeap, parts, seqElemAddr(c, i));
+}
+
+export function blockReleaseParts(arrHeap: RaiserArrayHeap, objHeap: RaiserObjectHeap, c: int64, start: int64, count: int64): void {
+	const parts = blockParts(c);
+	if (parts.length == 0) return;
+	for (let i = start; i < start + count; i += 1) blockReleaseAt(arrHeap, objHeap, parts, seqElemAddr(c, i));
+}
+
+// The string handles the elements of a block array hold, for a walk that counts them.
+export function blockHeldStrings(c: int64): RaiserValue[] {
+	const out: RaiserValue[] = [];
+	const parts = blockParts(c);
+	if (parts.length == 0) return out;
+	const n = seqLen(c) as int64;
+	for (let i: int64 = 0; i < n; i += 1) {
+		const at = seqElemAddr(c, i);
+		for (const part of parts) {
+			const string = ld64(at + (part as int64));
+			if (string != 0) out.push(handleValue(string));
+		}
+	}
+	return out;
 }
 
 export function heapArrayIsBlock(heap: RaiserArrayHeap, handle: int64): boolean {
@@ -884,7 +934,7 @@ export function heapIsDeadToEdges(heap: RaiserArrayHeap, handle: int64): boolean
 // A new empty array in `dst` of the element class, width and flags of the array `source` (or the one it stands on) in `src`.
 export function heapAllocArrayLike(dst: RaiserArrayHeap, src: RaiserArrayHeap, source: int64): int64 {
 	const base = seqCellOf(arrayBaseOf(src, source));
-	if (seqIsBlock(base)) return heapAllocBlockArray(dst, seqStride(base));
+	if (seqIsBlock(base)) return heapAllocBlockArray(dst, seqStride(base), seqBlockType(base));
 	const handle = heapAllocArrayOf(dst, seqClass(base), seqWidth(base));
 	heapArraySetFlags(dst, handle, seqCyclic(base), seqUncounted(base), seqUnowned(base));
 	return handle;
@@ -1232,6 +1282,7 @@ export interface RaiserClassType {
 	tableIndex: int32;   // the entry of this type in the class type table, which a cell's header names; -1 once released
 	holders: int32;   // the leases of the functions whose code names this type: the last one to go releases its entry
 	placement: VmPlacement;   // where each field sits in a cell: its byte offset and the width it is read in, and the cell's size
+	parts: int32[];   // the byte offsets of the counted string handles of a cell, laid by setClassPlacement: what an element of a block array of this struct counts
 }
 
 export const CLOSURE_LAYOUT = "(closure)";
@@ -1262,7 +1313,7 @@ export function createClassType(name: string, depth: int32, display: int64[], fi
 	}
 	const reused = freeClassTypeSlots.length > 0;
 	const tableIndex = reused ? freeClassTypeSlots.pop()! : classTypes.length as int32;
-	const type: RaiserClassType = { name, depth, display, fields, fieldIds: constNameIds(fields), kinds, maybeValues: dynClasses(kinds.length), zeroSlots, zeroWordSlots, zeroRefSlots, dynCount, cyclic, uncounted, destroyFn: -1, plain, ownedCycle: false, tableIndex, holders: 0, placement: packedPlacement(kinds) };
+	const type: RaiserClassType = { name, depth, display, fields, fieldIds: constNameIds(fields), kinds, maybeValues: dynClasses(kinds.length), zeroSlots, zeroWordSlots, zeroRefSlots, dynCount, cyclic, uncounted, destroyFn: -1, plain, ownedCycle: false, tableIndex, holders: 0, placement: packedPlacement(kinds), parts: [] };
 	if (reused) classTypes[tableIndex] = type;
 	else classTypes.push(type);
 	return type;
@@ -1326,6 +1377,12 @@ export function setClassPlacement(t: RaiserClassType, placement: VmPlacement, ma
 	}
 	t.placement = placement;
 	t.maybeValues = maybeValues;
+	const parts: int32[] = [];
+	for (let i = 0; i < t.fields.length; i += 1) {
+		if (placement.extents[i] != 0) for (const at of inlineHeld(t, i)) parts.push(at);
+		else if (t.kinds[i] == RaiserRegClass.Ref && !t.uncounted[i]) parts.push(placement.offsets[i]);
+	}
+	t.parts = parts;
 	let plain = true;
 	for (let i = 0; i < t.fields.length; i += 1) if (t.kinds[i] == RaiserRegClass.Ref || holdsBox(t, i)) plain = false;
 	t.plain = plain;
@@ -1979,6 +2036,8 @@ function rcDestroySeq(arrHeap: RaiserArrayHeap, objHeap: RaiserObjectHeap, handl
 	const base = seqBase(c);
 	if (base != 0) {
 		removeSeqView(arrHeap, base, handle);
+	} else if (seqIsBlock(c)) {
+		blockReleaseParts(arrHeap, objHeap, c, 0, seqLen(c) as int64);
 	} else if (seqUnowned(c)) {
 		heapUnownedElements(arrHeap, objHeap, handle, 0, false);
 	} else if (!seqUncounted(c) && seqClass(c) == RaiserRegClass.Ref) {
@@ -2199,7 +2258,17 @@ function copyShell(srcArr: RaiserArrayHeap, srcObj: RaiserObjectHeap, dstArr: Ra
 function fillArray(srcArr: RaiserArrayHeap, srcObj: RaiserObjectHeap, dstArr: RaiserArrayHeap, dstObj: RaiserObjectHeap, job: RaiserCopyJob, map: RaiserCopyMap): void {
 	const sourceHandle = job.source.intVal;
 	if (seqIsBlock(seqCellOf(sourceHandle))) {
-		heapArrayAppendBlocks(dstArr, job.dst, sourceHandle, 0, seqLen(seqCellOf(sourceHandle)) as int64);
+		const count = seqLen(seqCellOf(sourceHandle)) as int64;
+		heapArrayAppendBlocks(dstArr, job.dst, sourceHandle, 0, count);
+		const parts = blockParts(seqCellOf(job.dst));
+		for (let i: int64 = 0; parts.length > 0 && i < count; i += 1) {
+			const at = seqElemAddr(seqCellOf(job.dst), i);
+			for (const part of parts) {
+				const copied = copyShell(srcArr, srcObj, dstArr, dstObj, handleValue(ld64(at + (part as int64))), map);
+				st64(at + (part as int64), copied.kind == RaiserValueKind.Nil ? 0 : copied.intVal);
+				rcIncref(dstArr, dstObj, copied);
+			}
+		}
 		return;
 	}
 	const held = arrayHeldCount(srcArr, sourceHandle);

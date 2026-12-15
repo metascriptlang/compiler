@@ -251,14 +251,16 @@ function rawKind(width: int32): MemKind {
 }
 
 // The frame block `place` appended to the block array `array`: an element is opened at the end and written at its address.
+// A counted element takes the parts of `place` as they are (the push is a sink), or counts them when `copy` says `place` stays their holder.
 export function emitBlockPushPacked(
-	s: RaiserCompState, layouts: VmLayouts, array: int32, place: RaiserFramePlace,
+	s: RaiserCompState, layouts: VmLayouts, array: int32, place: RaiserFramePlace, copy: boolean = false,
 ): void {
+	if (copy && isCountedBlock(place.valueType)) emitCountedHold(s, layouts, place);
 	const len = allocWord(s);
 	emitInst(s, raiserABC(RaiserOpcode.ArrayLen, len, array, 0));
 	const at = allocWord(s);
 	emitInst(s, raiserABC(RaiserOpcode.ArrayOpen, array, at, len));
-	emitPackedToAddress(s, layouts, at, place);
+	emitPackedToAddress(s, layouts, at, place, true);
 }
 
 export function emitAddressOfBlock(
@@ -329,11 +331,12 @@ function loadPartsAt(
 }
 
 // The frame block `place` copied part by part over the struct at `address`.
+// A counted block is stored only `raw`, by a caller that settles the counts of the old and the new parts itself.
 export function emitPackedToAddress(
-	s: RaiserCompState, layouts: VmLayouts, address: int32, place: RaiserFramePlace,
+	s: RaiserCompState, layouts: VmLayouts, address: int32, place: RaiserFramePlace, raw: boolean = false,
 ): void {
 	validatePlace(s, layouts, place);
-	refuseCounted(place.valueType, "a whole store through an address");
+	if (!raw) refuseCounted(place.valueType, "a whole store through an address");
 	storePartsAt(s, layouts, address, place, place);
 }
 

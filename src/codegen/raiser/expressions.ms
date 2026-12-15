@@ -2544,6 +2544,14 @@ function compileBinaryExpr(s: RaiserCompState, node: Node): int32 {
 			const writes = writesLocals(d.right);
 			const arrReg = keepAcross(s, compileExpr(s, ad.array), writes);
 			const idxReg = keepAcross(s, compileIndex(s, ad.index), writes);
+			if (blockElementAccess(s, d.left) != null && countedStructOf(s, d.left.nodeType) != null) {
+				const parts = countedPartsOf(s, d.left.nodeType!);
+				const source = compileCountedSource(s, d.right, d.left.nodeType!, parts, false);
+				const at = allocWord(s);
+				emitInst(s, raiserABC(RaiserOpcode.AddrElem, at, arrReg, idxReg));
+				storeCountedParts(s, at, null, parts, source, COUNTED_COPY);
+				return forEffect ? arrReg : addressCountedToCell(s, at, d.left.nodeType!, false);
+			}
 			if (blockElementAccess(s, d.left) != null) {
 				const source = compilePackedExpr(s, d.right, d.left.nodeType!);
 				const at = allocWord(s);
@@ -4108,7 +4116,7 @@ function compileArrayLiteral(s: RaiserCompState, node: Node): int32 {
 	if (node.nodeType != null && blockStrideOfArray(s, node.nodeType) > 0) {
 		const array = allocRef(s);
 		emitInst(s, newArrayInst(s, array, 0, literalElement));
-		for (const e of d.elements) emitBlockPushPacked(s, s.layouts, array, compilePackedExpr(s, e, literalElement!));
+		for (const e of d.elements) pushBlockElement(s, array, e, literalElement!);
 		const sized = unwrapRef(node.nodeType);
 		if (sized.kind == TypeKind.SizedArray && sized.typeValue > elemCount) {
 			const total = allocWord(s);
@@ -4158,7 +4166,7 @@ function compileSpreadArrayLiteral(s: RaiserCompState, node: Node): int32 {
 			continue;
 		}
 		if (blockElementStride(s, elementType) > 0) {
-			emitBlockPushPacked(s, s.layouts, dest, compilePackedExpr(s, e, elementType!));
+			pushBlockElement(s, dest, e, elementType!);
 			continue;
 		}
 		const item = compileExpr(s, e);
@@ -4193,7 +4201,7 @@ function appendSpreadSource(s: RaiserCompState, dest: int32, source: Node, eleme
 	if (blocks) {
 		const from = allocWord(s);
 		emitInst(s, raiserABC(RaiserOpcode.AddrElem, from, sourceReg, idx));
-		emitBlockPushPacked(s, s.layouts, dest, emitAddressToPacked(s, s.layouts, from, elementType!));
+		emitBlockPushPacked(s, s.layouts, dest, emitAddressToPacked(s, s.layouts, from, elementType!), true);
 	} else {
 		emitInst(s, raiserABC(RaiserOpcode.LoadIndex, item, sourceReg, idx));
 		emitInst(s, raiserABC(RaiserOpcode.ArrayPush, dest, item, 0));
@@ -4295,6 +4303,21 @@ function blockStrideOfArray(s: RaiserCompState, arrayType: Type | null): number 
 	return blockElementStride(s, getElementType(bare));
 }
 
+// `value` appended to the block array `array`: a struct with strings takes the parts of its source as a sink does, a scalar struct is copied.
+function pushBlockElement(s: RaiserCompState, array: int32, value: Node, element: Type): void {
+	if (countedStructOf(s, element) == null) {
+		emitBlockPushPacked(s, s.layouts, array, compilePackedExpr(s, value, element));
+		return;
+	}
+	const parts = countedPartsOf(s, element);
+	const source = compileCountedSource(s, value, element, parts, true);
+	const len = allocWord(s);
+	emitInst(s, raiserABC(RaiserOpcode.ArrayLen, len, array, 0));
+	const at = allocWord(s);
+	emitInst(s, raiserABC(RaiserOpcode.ArrayOpen, array, at, len));
+	storeCountedParts(s, at, null, parts, source, COUNTED_SINK);
+}
+
 // `a[i]` where `a` holds its scalar structs in its own memory: the element is the struct itself, at an address.
 export function blockElementAccess(s: RaiserCompState, node: Node): ArrayAccessData | null {
 	if (node.kind != NodeKind.ArrayAccess || node.nodeType == null) return null;
@@ -4354,7 +4377,11 @@ function compileArrayAccess(s: RaiserCompState, node: Node): int32 {
 		const bd = d.index.data as BinaryExprData;
 		if (bd.operator == ".." || bd.operator == "...") return compileArraySlice(s, node, d, bd);
 	}
-	if (blockElementAccess(s, node) != null) return emitPackedToLegacy(s, s.layouts, emitAddressToPacked(s, s.layouts, compileBlockElementAddress(s, node), skipModifier(node.nodeType)!)).reg;
+	if (blockElementAccess(s, node) != null) {
+		const address = compileBlockElementAddress(s, node);
+		const elementType = skipModifier(node.nodeType)!;
+		return countedStructOf(s, elementType) != null ? addressCountedToCell(s, address, elementType, false) : emitPackedToLegacy(s, s.layouts, emitAddressToPacked(s, s.layouts, address, elementType)).reg;
+	}
 	const arrReg = compileExpr(s, d.array);
 	const idxReg = compileIndex(s, d.index);
 	if (exprIsString(s, d.array)) {
@@ -4513,9 +4540,10 @@ function compileBlockKernelCall(s: RaiserCompState, node: Node, native: string, 
 		emitLoadConst(s, range + 1, raiserInt(1));
 		const at = allocWord(s);
 		emitInst(s, raiserABC(RaiserOpcode.AddrElem, at, arrReg, range));
-		const held = emitAddressToPacked(s, s.layouts, at, element);
+		const counted = countedStructOf(s, element) != null;
+		const out = counted ? addressCountedToCell(s, at, element!, false) : emitPackedToLegacy(s, s.layouts, emitAddressToPacked(s, s.layouts, at, element!)).reg;
 		emitInst(s, raiserABC(RaiserOpcode.ArraySplice, arrReg, 0, range));
-		emitInst(s, raiserABC(RaiserOpcode.Move, dest, emitPackedToLegacy(s, s.layouts, held).reg, 0));
+		emitInst(s, raiserABC(RaiserOpcode.Move, dest, out, 0));
 		patchJumpTo(s, toEnd, codeLen(s));
 		return dest;
 	}
@@ -4525,11 +4553,11 @@ function compileBlockKernelCall(s: RaiserCompState, node: Node, native: string, 
 		const address = allocWord(s);
 		emitInst(s, raiserABC(RaiserOpcode.AddrElem, address, arrReg, at));
 		const taken = emitAddressToPacked(s, s.layouts, address, element);
-		emitPackedToAddress(s, s.layouts, address, allocPackedValue(s, s.layouts, element));
-		return emitPackedToLegacy(s, s.layouts, taken).reg;
+		emitPackedToAddress(s, s.layouts, address, allocPackedValue(s, s.layouts, element), true);
+		return isCountedBlock(taken.valueType) ? emitCountedBlockToCell(s, s.layouts, taken) : emitPackedToLegacy(s, s.layouts, taken).reg;
 	}
 	if (ARRAY_FILL_NATIVES.includes(native)) {
-		const source = compilePackedExpr(s, d.arguments[0], element);
+		const source = compileBlockArgument(s, d.arguments[0], element, false);
 		emitInst(s, raiserABC(RaiserOpcode.ArrayFill, arrReg, emitAddressOfBlock(s, s.layouts, source), 0));
 		return arrReg;
 	}
@@ -4553,7 +4581,7 @@ function compileBlockKernelCall(s: RaiserCompState, node: Node, native: string, 
 		return arrReg;
 	}
 	if (ARRAY_SPLICE3_NATIVES.includes(native)) {
-		const item = emitAddressOfBlock(s, s.layouts, compilePackedExpr(s, d.arguments[2], element));
+		const item = emitAddressOfBlock(s, s.layouts, compileBlockArgument(s, d.arguments[2], element, false));
 		emitInst(s, raiserABC(RaiserOpcode.ArraySplice3, arrReg, item, compileWordPair(s, d.arguments[0], d.arguments[1])));
 		return arrReg;
 	}
@@ -4677,7 +4705,7 @@ function compileArrayPushCall(s: RaiserCompState, node: Node): int32 {
 	const pushed = blockStrideOfArray(s, md.object.nodeType) > 0 ? getElementType(peelTransparentInstance(unwrapRef(md.object.nodeType!))) : null;
 	for (let i = 0; i < d.arguments.length; i = i + 1) {
 		if (pushed != null) {
-			emitBlockPushPacked(s, s.layouts, arrReg, compilePackedExpr(s, d.arguments[i], pushed));
+			pushBlockElement(s, arrReg, d.arguments[i], pushed);
 			continue;
 		}
 		const valReg = compileExpr(s, d.arguments[i]);

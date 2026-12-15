@@ -8,13 +8,13 @@ import {
 	RaiserArrayHeap, RaiserObjectHeap, createArrayHeap, createStructHeap, heapAllocString, heapStringText, heapAllocArray, heapAllocArrayOf, heapAllocObject, heapAllocBox, heapBoxHandles, heapBoxValue, heapBoxRc,
 	heapArrayPush, rcIncref, rcDecref, objectFieldCount, fieldNameAt, fieldValueAt, arrayHoldsHandles, arrayHeldCount, arrayHeldAt, stringBytesHandles, heapStringHandles, heapSeqHandles, heapObjectCellHandles, raiserInt, objectCellClass, objectCellFieldValue, objectCellRawSlot, stringHandleRc,
 	heapArrayIsView, heapArrayRc, makeHandle, createClassType, objectCellHandle, holdsCount, isObjectCell, seqCellOf, heapObjectSetField, raiserNil,
-	holdsBox, isInlineField, inlineHeld, handleValue, setClassPlacement, rcDecIsLast, rcFreeHandle, rcDecrefHandle, RaiserClassType,
+	holdsBox, isInlineField, inlineHeld, handleValue, setClassPlacement, rcDecIsLast, rcFreeHandle, rcDecrefHandle, RaiserClassType, heapArrayIsBlock, blockHeldStrings, heapAllocBlockArray, blockHoldParts, blockReleaseParts, heapArrayAppendBlocks,
 } from "./value";
 import { MemKind, noMaybeFields } from "./layout";
 import { liveCellBlocks, ld64, st64 } from "./memory";
 import { RaiserRegClass, regClassLetter } from "./bytecode";
 import { objectCellNew, objectCellSetSlot } from "./objectCell";
-import { seqBase, seqClass, seqLen, seqLoad, seqPush, seqDynKind, seqDynBits } from "./vmSeq";
+import { seqBase, seqClass, seqLen, seqLoad, seqPush, seqDynKind, seqDynBits, seqOpen, seqRemove } from "./vmSeq";
 
 interface LedgerTally {
 	strings: HashMap<int64, int32>;
@@ -127,6 +127,8 @@ function itemRefs(arr: RaiserArrayHeap, obj: RaiserObjectHeap, handle: int64, ou
 				}
 			} else if (heapArrayIsView(arr, handle)) {
 				out.push(raiserArray(seqBase(seqCellOf(handle))));
+			} else if (heapArrayIsBlock(arr, handle)) {
+				for (const held of blockHeldStrings(seqCellOf(handle))) out.push(held);
 			} else if (arrayHoldsHandles(arr, handle)) {
 				const held = arrayHeldCount(arr, handle);
 				for (let k = 0; k < held; k += 1) out.push(arrayHeldAt(arr, handle, k));
@@ -212,7 +214,9 @@ export function ledgerAudit(arr: RaiserArrayHeap, obj: RaiserObjectHeap, roots: 
 	for (const bytes of stringBytes) tallyRef(tally, raiserArray(bytes), "string bytes");
 	for (const handle of seqHandles) {
 		if (heapArrayIsView(arr, handle)) continue;
-		if (arrayHoldsHandles(arr, handle)) {
+		if (heapArrayIsBlock(arr, handle)) {
+			for (const held of blockHeldStrings(seqCellOf(handle))) tallyRef(tally, held, `array ${handle}`);
+		} else if (arrayHoldsHandles(arr, handle)) {
 			const held = arrayHeldCount(arr, handle);
 			for (let k = 0; k < held; k += 1) {
 				const refused = heldWordRefusal(known, handle, k, where);
@@ -490,4 +494,31 @@ test "the audit counts the string an inline field holds as one holder of that st
 	assert ledgerAudit(arr, obj, [root, name], "program").includes("counts 1 holders but 2 hold it at program end");
 	rcDecrefHandle(arr, obj, objectCellHandle(cell));
 	assert liveCellBlocks(arr.mem).length == 0;
+}
+
+test "the audit counts each string an element of a block array holds, splice releases the strings of what it removes and the array frees the rest" {
+	const arr = createArrayHeap();
+	const obj = createStructHeap();
+	const element = createClassType("Tag", -1, [], ["name", "n"], [RaiserRegClass.Ref, RaiserRegClass.Word]);
+	setClassPlacement(element, { offsets: [0, 16], mems: [MemKind.I64, MemKind.I64], maybePresent: noMaybeFields(2), extents: [0, 0], held: [], size: 24 }, [RaiserRegClass.Dyn, RaiserRegClass.Dyn]);
+	assert element.parts.length == 1 && element.parts[0] == 0;
+	const handle = heapAllocBlockArray(arr, 24, (element.tableIndex as int64) + 1);
+	const c = seqCellOf(handle);
+	const root = raiserArray(handle);
+	const a = heapAllocString(arr, "alpha");
+	const b = heapAllocString(arr, "beta");
+	st64(seqOpen(arr.mem, c, 0), a.intVal);
+	st64(seqOpen(arr.mem, c, 1), b.intVal);
+	assert ledgerAudit(arr, obj, [root], "program") == "", ledgerAudit(arr, obj, [root], "program");
+	assert ledgerAudit(arr, obj, [root, a], "program").includes("counts 1 holders but 2 hold it at program end");
+	blockHoldParts(arr, obj, c, 0, 2);
+	const copy = heapAllocBlockArray(arr, 24, (element.tableIndex as int64) + 1);
+	heapArrayAppendBlocks(arr, copy, handle, 0, 2);
+	assert ledgerAudit(arr, obj, [root, raiserArray(copy)], "program") == "", ledgerAudit(arr, obj, [root, raiserArray(copy)], "program");
+	blockReleaseParts(arr, obj, seqCellOf(copy), 0, 1);
+	seqRemove(seqCellOf(copy), 0, 1);
+	assert ledgerAudit(arr, obj, [root, raiserArray(copy)], "program") == "";
+	rcDecrefHandle(arr, obj, handle);
+	rcDecrefHandle(arr, obj, copy);
+	assert liveCellBlocks(arr.mem).length == 0, `${liveCellBlocks(arr.mem).length} blocks live`;
 }

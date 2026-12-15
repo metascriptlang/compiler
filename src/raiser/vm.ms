@@ -1,4 +1,4 @@
-import { elemWidthBytes, seqSwapContents, seqPointViewInto, seqCyclic, seqUncounted, seqUnowned, seqClass, seqLen, seqLoad, seqStore, seqPush, seqBase, seqViewOffset, seqCount, seqClassWidth, seqLoadWide, seqPushWideInPlace, seqDataAt, seqWidth, seqIsBlock, seqStride, seqElemAddr, seqOpen, seqRemove } from "./vmSeq";
+import { elemWidthBytes, seqSwapContents, seqPointViewInto, seqCyclic, seqUncounted, seqUnowned, seqClass, seqLen, seqLoad, seqStore, seqPush, seqBase, seqViewOffset, seqCount, seqClassWidth, seqLoadWide, seqPushWideInPlace, seqDataAt, seqWidth, seqIsBlock, seqStride, seqElemAddr, seqOpen, seqRemove, seqBlockType } from "./vmSeq";
 import { ld64, st64, cellTypeIndex, cellAllocSize, isLiveCell, accessRefusal, staleCellAt, VmMemory, createVmMemory, reserveSlots, copyBytes, memLoad, memStore } from "./memory";
 import { MemKind, NOT_MAYBE, CELL_HEADER_SIZE, noMaybeFields } from "./layout";
 import { writeStderr } from "std/io";
@@ -18,7 +18,7 @@ import {
 	raiserFuture, raiserElemAddr, raiserFieldAddrAt, fieldAddrName, heapObjectSetField, heapAllocString, heapStringText, heapStringLive, stringHandleRc, heapBoxLive,
 	rcIncref, rcDecref, holdsCount, rcIncrefHandle, rcDecrefHandle, rcDecIsLast, rcFreeHandle, rcCountOf, copyGraph, copiesAsValue, raiserToBool, constStringText, constStringCount, raiserEqual, heapStringEquals, heapStringLess, heapStringLessEq, heapStringLength, heapStringByteLength, heapStringDataAt, heapAllocStringUnfilled, heapAllocBytes, heapStringSlice, heapStringSliceEquals, heapHandleSliceEquals, heapConcat, heapAppend, heapStringHeldOnce, asciiCharString, heapConcatHandles, heapAppendHandle, heapHandleHeldOnce, heapHandleByteAt, heapHandleCharCodeAt, heapHandleLength, clearArrayHeap, clearObjectHeap, ORC_DEFAULT_THRESHOLD,
 	RaiserFutureCounts, RaiserFutureEdges, createFutureCounts, rcForgetRoot, futureHandle, futureSlot, futureHandleLive, futureCountUp, futureCountDown, CLOSURE_LAYOUT,
-	holdsBox,
+	holdsBox, blockParts, blockHoldAt, blockReleaseAt, blockHoldParts, blockReleaseParts,
 } from "./value";
 import {
 	RaiserModule, RaiserFunction, RaiserUnionPlan, RaiserUnionMember, UnionMemberTest,
@@ -4892,7 +4892,7 @@ function vmStepHeap(vm: RaiserVM, op: RaiserOpcode, ia: int32, ib: int32, ic: in
 			setRegBool(vm, ia, heapStringSliceEquals(getDyn(vm, ib), getDyn(vm, ic).intVal, getDyn(vm, ic + 8).intVal, getDyn(vm, ib + 8)));
 		},
 		RaiserOpcode.NewBlockArray => {
-			setRegRef(vm, ia, RaiserValueKind.Array, heapAllocBlockArray(vm.arrayHeap, ib as int64));
+			setRegRef(vm, ia, RaiserValueKind.Array, heapAllocBlockArray(vm.arrayHeap, ib as int64, ic > 0 ? (func.classTypes[ic - 1].tableIndex as int64) + 1 : 0));
 		},
 		RaiserOpcode.AddrElem => {
 			vmAddrElem(vm, ia, ib, ic);
@@ -5009,9 +5009,12 @@ function vmArrayCopyBlocks(vm: RaiserVM, ia: int32, ib: int32): void {
 	if (from < 0 || into == from) return;
 	const intoCell = seqCellOf(into);
 	if (seqBase(intoCell) != 0) { vmError(vm, "cannot assign over a slice"); return; }
-	if (seqStride(intoCell) != seqStride(seqCellOf(from))) { vmError(vm, "internal: ArrayCopyBlocks between block arrays of different element layouts"); return; }
+	if (seqStride(intoCell) != seqStride(seqCellOf(from)) || seqBlockType(intoCell) != seqBlockType(seqCellOf(from))) { vmError(vm, "internal: ArrayCopyBlocks between block arrays of different element layouts"); return; }
+	blockReleaseParts(vm.arrayHeap, vm.objectHeap, intoCell, 0, seqLen(intoCell) as int64);
 	heapArraySetLen(vm.arrayHeap, into, 0);
-	heapArrayAppendBlocks(vm.arrayHeap, into, from, 0, heapArrayLen(vm.arrayHeap, from) as int64);
+	const count = heapArrayLen(vm.arrayHeap, from) as int64;
+	heapArrayAppendBlocks(vm.arrayHeap, into, from, 0, count);
+	blockHoldParts(vm.arrayHeap, vm.objectHeap, intoCell, 0, count);
 }
 
 function vmArrayOpen(vm: RaiserVM, ia: int32, ib: int32, ic: int32): void {
@@ -5697,6 +5700,16 @@ function vmReleaseContents(vm: RaiserVM, handle: int64): void {
 					objectCellSetSlot(c, i, 0);
 					if (!t.uncounted[i]) vmReleaseChild(vm, child, t.cyclic[i]);
 				}
+			} else if (base == 0 && seqIsBlock(c)) {
+				const parts = blockParts(c);
+				for (let i = seqLen(c) - 1; i >= 0; i -= 1) {
+					const at = seqElemAddr(c, i as int64);
+					for (const part of parts) {
+						const string = ld64(at + (part as int64));
+						st64(at + (part as int64), 0);
+						vmReleaseChild(vm, string, false);
+					}
+				}
 			} else if (base == 0 && seqUnowned(c)) {
 				heapUnownedElements(vm.arrayHeap, vm.objectHeap, handle, 0, false);
 				heapArraySetLen(vm.arrayHeap, handle, 0);
@@ -5828,6 +5841,16 @@ function vmReleaseByPlan(vm: RaiserVM, handle: int64, plans: RaiserCopyPlan[], p
 		const base = seqBase(c);
 		if (base != 0) {
 			vmReleaseChild(vm, base, false);
+		} else if (seqIsBlock(c)) {
+			const parts = blockParts(c);
+			for (let i = seqLen(c) - 1; i >= 0; i -= 1) {
+				const at = seqElemAddr(c, i as int64);
+				for (const part of parts) {
+					const string = ld64(at + (part as int64));
+					st64(at + (part as int64), 0);
+					vmReleaseChild(vm, string, false);
+				}
+			}
 		} else if (seqUnowned(c)) {
 			heapUnownedElements(vm.arrayHeap, vm.objectHeap, handle, 0, false);
 			heapArraySetLen(vm.arrayHeap, handle, 0);
@@ -6163,6 +6186,7 @@ function vmHandleStoreDeref(vm: RaiserVM, func: RaiserFunction, pc: int32, ia: i
 	} else if (ptr.kind == RaiserValueKind.Array && val.kind == RaiserValueKind.Nil) {
 		const handle = vmHeapOperand(vm, ptr, RaiserValueKind.Array, "an array");
 		if (vm.halted || !vmArrayHandleOk(vm, handle)) return;
+		if (heapArrayIsBlock(vm.arrayHeap, handle)) blockReleaseParts(vm.arrayHeap, vm.objectHeap, seqCellOf(handle), 0, heapArrayLen(vm.arrayHeap, handle) as int64);
 		heapArraySetLen(vm.arrayHeap, handle, 0);
 	} else {
 		vmError(vm, `internal: cannot write through a value of kind ${ptr.kind}: it is not a location (in ${func.name} at instruction ${pc})`);
@@ -6321,8 +6345,11 @@ function vmHandleArraySplice(vm: RaiserVM, ia: int32, itemReg: int32, ic: int32)
 	if (block) {
 		const cell = seqCellOf(handle);
 		const source = itemReg >= 0 ? vm.regs.slots[absOf(vm, itemReg)] : 0;
+		const parts = blockParts(cell);
+		if (itemReg >= 0) blockHoldAt(vm.arrayHeap, vm.objectHeap, parts, source);
 		if (start < n && count > 0) {
 			if (count > n - start) count = n - start;
+			blockReleaseParts(vm.arrayHeap, vm.objectHeap, cell, start, count);
 			seqRemove(cell, start as number, count as number);
 		}
 		if (itemReg >= 0) {
@@ -6357,9 +6384,13 @@ function vmHandleArrayFill(vm: RaiserVM, ia: int32, ib: int32): void {
 		const cell = seqCellOf(handle);
 		const stride = seqStride(cell);
 		const n = seqLen(cell) as int64;
+		const parts = blockParts(cell);
 		for (let i: int64 = 0; i < n; i += 1) {
 			const at = seqElemAddr(cell, i);
-			if (at != source) copyBytes(at, source, stride);
+			if (at == source) continue;
+			blockHoldAt(vm.arrayHeap, vm.objectHeap, parts, source);
+			blockReleaseAt(vm.arrayHeap, vm.objectHeap, parts, at);
+			copyBytes(at, source, stride);
 		}
 		return;
 	}
@@ -6392,7 +6423,9 @@ function vmNewArrayLike(vm: RaiserVM, source: int64): int64 {
 
 function vmCopyElements(vm: RaiserVM, from: int64, start: int64, end: int64, into: int64): void {
 	if (heapArrayIsBlock(vm.arrayHeap, from)) {
+		const added = seqLen(seqCellOf(into)) as int64;
 		heapArrayAppendBlocks(vm.arrayHeap, into, from, start, end - start);
+		blockHoldParts(vm.arrayHeap, vm.objectHeap, seqCellOf(into), added, end - start);
 		return;
 	}
 	for (let i = start; i < end; i += 1) {
@@ -6425,7 +6458,7 @@ function vmHandleArrayConcat(vm: RaiserVM, ia: int32, ib: int32, ic: int32): voi
 	if (right < 0) return;
 	const leftClass = heapArrayClass(vm.arrayHeap, left);
 	const rightClass = heapArrayClass(vm.arrayHeap, right);
-	if (heapArrayIsBlock(vm.arrayHeap, left) && (!heapArrayIsBlock(vm.arrayHeap, right) || seqStride(seqCellOf(left)) != seqStride(seqCellOf(right)))) {
+	if (heapArrayIsBlock(vm.arrayHeap, left) && (!heapArrayIsBlock(vm.arrayHeap, right) || seqStride(seqCellOf(left)) != seqStride(seqCellOf(right)) || seqBlockType(seqCellOf(left)) != seqBlockType(seqCellOf(right)))) {
 		vmError(vm, "internal: concat of a block array with an array of another element layout"); return;
 	}
 	if (leftClass != rightClass) {
@@ -6458,6 +6491,11 @@ function vmHandleArraySetLen(vm: RaiserVM, ia: int32, ib: int32, ic: int32): voi
 		for (let i = (lenVal.intVal < 0 ? 0 : lenVal.intVal) as number; i < arrayHeldCount(vm.arrayHeap, handle); i += 1) evicted.push(arrayHeldAt(vm.arrayHeap, handle, i));
 	}
 	if (heapArrayUnowned(vm.arrayHeap, handle)) heapUnownedElements(vm.arrayHeap, vm.objectHeap, handle, (lenVal.intVal < 0 ? 0 : lenVal.intVal) as number, false);
+	if (heapArrayIsBlock(vm.arrayHeap, handle)) {
+		const keep = lenVal.intVal < 0 ? 0 : lenVal.intVal;
+		const len = heapArrayLen(vm.arrayHeap, handle) as int64;
+		if (keep < len) blockReleaseParts(vm.arrayHeap, vm.objectHeap, seqCellOf(handle), keep, len - keep);
+	}
 	heapArraySetLen(vm.arrayHeap, handle, lenVal.intVal);
 	vmEvictAll(vm, evicted, heapArrayCyclic(vm.arrayHeap, handle));
 }

@@ -269,7 +269,7 @@ export function disasmInst(inst: RaiserInstruction): string {
 	if (op == RaiserOpcode.LoadFrame) return `${name} ${ra} ${regText(op, 1, inst.b)} +${inst.c} kind ${inst.slot}`;
 	if (op == RaiserOpcode.StoreFrame) return `${name} ${ra} +${inst.b} ${regText(op, 2, inst.c)} kind ${inst.slot}`;
 	if (op == RaiserOpcode.AddrSlot) return `${name} ${ra} ${regText(op, 1, inst.b)} +${inst.c}`;
-	if (op == RaiserOpcode.NewBlockArray) return `${name} ${ra} stride ${inst.b}`;
+	if (op == RaiserOpcode.NewBlockArray) return inst.c > 0 ? `${name} ${ra} stride ${inst.b} type ${inst.c - 1}` : `${name} ${ra} stride ${inst.b}`;
 	if (op == RaiserOpcode.AddrCell) return `${name} ${ra} ${regText(op, 1, inst.b)}`;
 	if (op == RaiserOpcode.LoadAt) return `${name} ${ra} ${regText(op, 1, inst.b)} +${inst.c} kind ${inst.slot}`;
 	if (op == RaiserOpcode.StoreAt) return `${name} ${ra} +${inst.b} ${regText(op, 2, inst.c)} kind ${inst.slot}`;

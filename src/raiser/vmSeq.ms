@@ -26,6 +26,8 @@ const DYN_SHIFT: int64 = 4;
 // load, store or push of the register classes can reach it; the stride sits above the other meta fields.
 export const BLOCK_CLASS: int64 = 5;
 const STRIDE_SHIFT: int64 = 16;
+const STRIDE_MASK: int64 = 65535;
+const PARTS_SHIFT: int64 = 32;
 
 function widthShift(width: ElemWidth): int64 {
 	return match (width) {
@@ -46,12 +48,13 @@ export function seqNew(mem: VmMemory, cls: RaiserRegClass, width: ElemWidth, cyc
 }
 
 // A block array of `stride`-byte elements; the elements are zero-initialised memory the caller writes through addresses.
-export function seqNewBlock(mem: VmMemory, stride: int64, rc: int64): int64 {
-	if (stride <= 0) throw new Error(`internal: a block array of ${stride}-byte elements`);
+// `partsType` is 1 + the class table index of the element struct whose string parts each element holds, 0 for an element of scalars.
+export function seqNewBlock(mem: VmMemory, stride: int64, rc: int64, partsType: int64 = 0): int64 {
+	if (stride <= 0 || stride > STRIDE_MASK) throw new Error(`internal: a block array of ${stride}-byte elements`);
 	const cell = newCell(mem, SEQ_CELL_SIZE, 8, SEQ_TYPE_INDEX, true);
 	setCellRc(cell, rc);
 	setCellRootIdx(cell, 0);
-	st64(cell + 16, BLOCK_CLASS | (stride << STRIDE_SHIFT));
+	st64(cell + 16, BLOCK_CLASS | (stride << STRIDE_SHIFT) | (partsType << PARTS_SHIFT));
 	return cell;
 }
 
@@ -61,13 +64,18 @@ export function seqIsBlock(c: int64): boolean {
 }
 
 export function seqStride(c: int64): int64 {
-	return ld64(c + 16) >> STRIDE_SHIFT;
+	return (ld64(c + 16) >> STRIDE_SHIFT) & STRIDE_MASK;
+}
+
+// 1 + the class table index of the struct a block array's elements hold string parts of, 0 when they hold none.
+export function seqBlockType(c: int64): int64 {
+	return ld64(c + 16) >> PARTS_SHIFT;
 }
 
 // The bytes `n` elements take: `n` times the stride of a block array, otherwise `n` shifted by the element width.
 @inline
 function bytesOf(meta: int64, n: int64): int64 {
-	return (meta & CLASS_MASK) == BLOCK_CLASS ? n * (meta >> STRIDE_SHIFT) : n << ((meta >> SHIFT_SHIFT) & 7);
+	return (meta & CLASS_MASK) == BLOCK_CLASS ? n * ((meta >> STRIDE_SHIFT) & STRIDE_MASK) : n << ((meta >> SHIFT_SHIFT) & 7);
 }
 
 // The address of element `i` of a block array; the index is the caller's to have checked.
@@ -368,7 +376,7 @@ export function seqViewOffset(view: int64): int64 {
 	const p = ld64(view + 8);
 	if (p == 0) return 0;
 	const meta = ld64(view + 16);
-	return (meta & CLASS_MASK) == BLOCK_CLASS ? (p - ld64(base + 8)) / (meta >> STRIDE_SHIFT) : (p - ld64(base + 8)) >> ((meta >> SHIFT_SHIFT) & 7);
+	return (meta & CLASS_MASK) == BLOCK_CLASS ? (p - ld64(base + 8)) / ((meta >> STRIDE_SHIFT) & STRIDE_MASK) : (p - ld64(base + 8)) >> ((meta >> SHIFT_SHIFT) & 7);
 }
 
 // Points a view at `off` elements into the payload its base has now.
