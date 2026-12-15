@@ -990,12 +990,18 @@ export function blockElementStride(s: RaiserCompState, t: Type | null): number {
 	return size > 0 && size <= 65535 && align >= 1 && align <= 8 && size % align == 0 ? size : 0;
 }
 
+// The class type operand (1-based) that lays out the elements of a block array of `elementType`, 0 when no block array holds them.
+export function blockElementClassOperand(s: RaiserCompState, elementType: Type | null): number {
+	if (blockElementStride(s, elementType) == 0) return 0;
+	const body = addressedStructOf(s, elementType)!;
+	return structShapeOperand(s, elementType, body, body.typeNames, slotClassesOf(s, body));
+}
+
 export function newArrayInst(s: RaiserCompState, dest: number, count: number, elementType: Type | null, tuple: boolean = false): RaiserInstruction {
 	const stride = tuple ? 0 : blockElementStride(s, elementType);
 	if (stride > 0) {
 		if (count != 0) throw new Error("internal: a block array is made empty and its elements opened one by one");
-		const counted = scalarAddressedOf(s, elementType) == null ? countedAddressedOf(s, elementType) : null;
-		return raiserABC(RaiserOpcode.NewBlockArray, dest, stride, counted == null ? 0 : structShapeOperand(s, elementType, counted, counted.typeNames, slotClassesOf(s, counted)));
+		return raiserABC(RaiserOpcode.NewBlockArray, dest, stride, blockElementClassOperand(s, elementType));
 	}
 	const cls = regClassOf(s, elementType);
 	return slotInst(RaiserOpcode.NewArray, dest, count, 0, arrayClassSlot(cls, isCyclicType(elementType), isUncountedElement(elementType), elemWidthOf(cls, elementType), isUnownedSlot(elementType)));

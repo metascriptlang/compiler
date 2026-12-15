@@ -27,10 +27,10 @@ import { declaringSymOf } from "../../checker/visibility";
 import { opName } from "../../raiser/disasm";
 import { raiserRefusal, stdModuleName, hostRoutineKey } from "../../module/tiers";
 import { demandNativeBridge, isNativeExtern } from "./nativeBridge";
-import { emitAggregateAssign, structShapeOperand, emitValueAssign, needsValueAssign, regClassOf, allocFor, joinClass, heldByLocation, layoutOf, slotKindsOf, slotPlacementOf, placedMaybeValues, slotPlaceOf, slotCyclicOf, slotUncountedOf, fieldInst, newArrayInst, blockElementStride, borrowHoldsReference, elemWidthOf, packedSlotShapeOf, placedUnionArm, addressedStructOf, addressedRefTo, addressedPtrTo, emitZeroFill, zeroArrayType, emitOmittedFieldZeros, emitTrapValue, nullIsZeroValue, emitZeroValue, isInlineSlot, inlineSlotOffset, emitCellAddress, emitAddressPlus, countedStructOf } from "./valueCopy";
+import { emitAggregateAssign, structShapeOperand, emitValueAssign, needsValueAssign, regClassOf, allocFor, joinClass, heldByLocation, layoutOf, slotKindsOf, slotPlacementOf, placedMaybeValues, slotPlaceOf, slotCyclicOf, slotUncountedOf, fieldInst, newArrayInst, blockElementStride, blockElementClassOperand, borrowHoldsReference, elemWidthOf, packedSlotShapeOf, placedUnionArm, addressedStructOf, addressedRefTo, addressedPtrTo, emitZeroFill, zeroArrayType, emitOmittedFieldZeros, emitTrapValue, nullIsZeroValue, emitZeroValue, isInlineSlot, inlineSlotOffset, emitCellAddress, emitAddressPlus, countedStructOf } from "./valueCopy";
 import { placedInstanceOf, placedInstances } from "../../checker/instantiate";
 import { nonNullMemberOfNullable } from "../../checker/compat";
-import { typedArrayElement, declaredFieldType, createPrimitive, brandBase, isPlainFunctionPointer, runtimeClassSym, hasGenericParams, classParentOf, widenNumberLiteralType, typeDisplayName, unwrapRefNullUnion, getElementType, unwrapRef, typeofTagOf, isMaybeType, isTagCarriedUnion, distinctBody, nullType, peelTransparentInstance, setRepr, int32Type, createPrimitive, skipModifier, peelToStructOrUnion, numberLiteralSet, isStringLike, literalBase, fieldTypeView, declaredFieldType, isAtomicRef, isDiscriminatedUnion, getDiscriminantName, jsMemberKind, unionMemberDisplay, isAwaitable, storesNothing, typeKey, offsetOfField, isBuiltinKeyType, isReadonlyView } from "../../checker/types";
+import { typedArrayElement, declaredFieldType, createPrimitive, brandBase, isPlainFunctionPointer, runtimeClassSym, hasGenericParams, classParentOf, widenNumberLiteralType, typeDisplayName, unwrapRefNullUnion, getElementType, unwrapRef, typeofTagOf, isMaybeType, isTagCarriedUnion, distinctBody, nullType, peelTransparentInstance, setRepr, int32Type, createPrimitive, skipModifier, peelToStructOrUnion, numberLiteralSet, isStringLike, literalBase, fieldTypeView, declaredFieldType, isAtomicRef, isDiscriminatedUnion, getDiscriminantName, jsMemberKind, unionMemberDisplay, isAwaitable, storesNothing, typeKey, offsetOfField, isBuiltinKeyType, isReadonlyView, awaitedType } from "../../checker/types";
 import { isSlotUnion, storesUnionTag, objectHolderSlots, objectPathHolders } from "../../checker/fit";
 import { SymbolFlag, classDeclNodeOf, hasFlag, makeSymbol } from "../../checker/symbol";
 import { byteViewRefusal, NO_BYTE_MEMORY, pointerOpRefusal, NO_ADDRESS_ARITHMETIC } from "../../checker/byteViews";
@@ -3566,7 +3566,10 @@ function compileCallExprBody(s: RaiserCompState, node: Node): int32 {
 	if (combine >= 0 && d.arguments.length == combineArity) {
 		const dest = callBlock(s, node.nodeType, d.arguments, null);
 		emitCallArgs(s, dest, d.arguments);
-		emitInst(s, raiserABC(RaiserOpcode.FutureCombine, dest, combine, d.arguments.length));
+		const gathered = combine == (RaiserCombine.All as int32) && node.nodeType != null ? awaitedType(node.nodeType) : null;
+		const gatheredArray = gathered != null ? peelTransparentInstance(unwrapRef(gathered)) : null;
+		const elementClass = gatheredArray != null && gatheredArray.kind == TypeKind.Array ? blockElementClassOperand(s, getElementType(gatheredArray)) : 0;
+		emitInst(s, raiserABC(RaiserOpcode.FutureCombine, dest, combine | (elementClass << 8), d.arguments.length));
 		return dest;
 	}
 	if (asyncKind == BuiltinKind.PromiseResolve && d.arguments.length == 1) {

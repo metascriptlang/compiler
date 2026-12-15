@@ -18,7 +18,7 @@ import {
 	raiserFuture, raiserElemAddr, raiserFieldAddrAt, fieldAddrName, heapObjectSetField, heapAllocString, heapStringText, heapStringLive, stringHandleRc, heapBoxLive,
 	rcIncref, rcDecref, holdsCount, rcIncrefHandle, rcDecrefHandle, rcDecIsLast, rcFreeHandle, rcCountOf, copyGraph, copiesAsValue, raiserToBool, constStringText, constStringCount, raiserEqual, heapStringEquals, heapStringLess, heapStringLessEq, heapStringLength, heapStringByteLength, heapStringDataAt, heapAllocStringUnfilled, heapAllocBytes, heapStringSlice, heapStringSliceEquals, heapHandleSliceEquals, heapConcat, heapAppend, heapStringHeldOnce, asciiCharString, heapConcatHandles, heapAppendHandle, heapHandleHeldOnce, heapHandleByteAt, heapHandleCharCodeAt, heapHandleLength, clearArrayHeap, clearObjectHeap, ORC_DEFAULT_THRESHOLD,
 	RaiserFutureCounts, RaiserFutureEdges, createFutureCounts, rcForgetRoot, futureHandle, futureSlot, futureHandleLive, futureCountUp, futureCountDown, CLOSURE_LAYOUT,
-	holdsBox, blockParts, blockHoldAt, blockReleaseAt, blockHoldParts, blockReleaseParts,
+	holdsBox, classTypeAt, blockParts, blockHoldAt, blockReleaseAt, blockHoldParts, blockReleaseParts,
 } from "./value";
 import {
 	RaiserModule, RaiserFunction, RaiserUnionPlan, RaiserUnionMember, UnionMemberTest,
@@ -135,6 +135,7 @@ export interface RaiserFuture {
 	dependents: int64[];
 	inputs: int64[];
 	combine: int32;
+	elementType: int64;   // 1 + the class table index of the struct whose values `Promise.all` gathers into a block array, 0 for any other result
 	// The callbacks of `.then` registered on this future, run as strands once it settles.
 	thens: RaiserThen[];
 }
@@ -1135,7 +1136,7 @@ function futureAt(vm: RaiserVM, handle: int64): RaiserFuture {
 
 function blankFuture(counts: RaiserFutureCounts, valueArrayHeap: RaiserArrayHeap = createArrayHeap(), valueObjectHeap: RaiserObjectHeap = createStructHeap()): RaiserFuture {
 	valueArrayHeap.futures = counts;
-	return { finished: false, failed: false, errorMsg: "", errorObserved: false, value: raiserNil(), error: raiserNil(), valueArrayHeap, valueObjectHeap, waiters: [] as number[], record: -1, dependents: [] as int64[], inputs: [] as int64[], combine: -1, thens: [] as RaiserThen[] };
+	return { finished: false, failed: false, errorMsg: "", errorObserved: false, value: raiserNil(), error: raiserNil(), valueArrayHeap, valueObjectHeap, waiters: [] as number[], record: -1, dependents: [] as int64[], inputs: [] as int64[], combine: -1, elementType: 0, thens: [] as RaiserThen[] };
 }
 
 // A future starts with the one reference its creator holds, as msFutureCreate's does; a slot a released future
@@ -1469,9 +1470,40 @@ function futureFailFrom(vm: RaiserVM, handle: int64, source: RaiserFuture): void
 	futureSettled(vm, handle);
 }
 
+// Promise.all of struct values whose array a program reads at element addresses: the values are laid in a block array, the strings each holds counted.
+function futureCompleteBlocks(vm: RaiserVM, handle: int64): void {
+	const f = futureAt(vm, handle);
+	const element = classTypeAt(f.elementType - 1);
+	const stride = element.placement.size as int64;
+	const arr = heapAllocBlockArray(f.valueArrayHeap, stride, f.elementType);
+	const c = seqCellOf(arr);
+	for (let i = 0; i < f.inputs.length; i += 1) {
+		const earlier = f.inputs.indexOf(f.inputs[i]);
+		const at = seqOpen(f.valueArrayHeap.mem, c, i);
+		if (earlier < i) {
+			copyBytes(at, seqElemAddr(c, earlier as int64), stride);
+			blockHoldAt(f.valueArrayHeap, f.valueObjectHeap, element.parts, at);
+			continue;
+		}
+		const input = futureAt(vm, f.inputs[i]);
+		const item = futureCarry(input.valueArrayHeap, input.valueObjectHeap, f.valueArrayHeap, f.valueObjectHeap, input.value);
+		if (item.kind != RaiserValueKind.Object || !isObjectCell(item.intVal)) throw new Error(`internal: a Promise.all of ${element.name} values received a value that is no cell of that struct`);
+		copyBytes(at, seqCellOf(item.intVal), stride);
+		blockHoldAt(f.valueArrayHeap, f.valueObjectHeap, element.parts, at);
+		rcIncref(f.valueArrayHeap, f.valueObjectHeap, item);
+		rcDecrefHandle(f.valueArrayHeap, f.valueObjectHeap, item.intVal);
+	}
+	f.value = raiserArray(arr);
+	futureSettled(vm, handle);
+}
+
 function futureCompleteAll(vm: RaiserVM, handle: int64): void {
 	const f = futureAt(vm, handle);
 	f.finished = true;
+	if (f.elementType > 0) {
+		futureCompleteBlocks(vm, handle);
+		return;
+	}
 	const arr = heapAllocArray(f.valueArrayHeap);
 	for (let i = 0; i < f.inputs.length; i += 1) {
 		let item = raiserNil();
@@ -1637,7 +1669,10 @@ function vmHandleFutureCombine(vm: RaiserVM, ia: int32, ib: int32, ic: int32): v
 	if (arr < 0) return;
 	const handle = newFuture(vm);
 	const f = futureAt(vm, handle);
-	f.combine = ib;
+	f.combine = ib & 255;
+	const elementClass = ib >> 8;
+	f.elementType = elementClass > 0 ? (func.classTypes[elementClass - 1].tableIndex as int64) + 1 : 0;
+	ib = ib & 255;
 	if (ib == RaiserCombine.Any as int32) {
 		const rejection = getDyn(vm, func.blocks[ic + 4] as int32);
 		f.errorMsg = vmExceptionText(vm, rejection);
