@@ -662,6 +662,7 @@ function externKeys(formal: Type | null, actual: Type | null, viaRef: boolean, o
 }
 
 function arrayRepr(t: Type): Type | null {
+	if (t.kind == TypeKind.Ref && t.typeReturn != null && t.typeReturn.kind == TypeKind.Array) return t.typeReturn;
 	const repr = valueCopyRepr(t);
 	if (repr != null && repr.kind == TypeKind.GenericInstance && repr.typeReturn != null && repr.typeReturn.kind == TypeKind.Array) return repr.typeReturn;
 	return repr;
