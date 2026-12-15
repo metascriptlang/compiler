@@ -1,6 +1,10 @@
 // Sync a locally built msc and its support trees to ~/.metascript/ so downstream
 // projects pick them up via $PATH.
 //
+// Each sync is one directory, versions/<commit>/ with bin/msc, std, runtime, src and vendor, staged and renamed into
+// place whole; bin/msc is a link to the current one. A build keeps the version it started with, so a sync never waits
+// for one. A sync removes the versions no msc runs from, except the new one and the one it replaces.
+//
 // Run from a clean worktree of main, with the msc you just built:
 //   ./msc run --target=raiser tools/syncLocalBinary.ms [check] [no-binary | web]
 // check prints what would change; no-binary syncs the support trees only;
@@ -11,8 +15,7 @@
 // A hold refuses every sync until released, expired, or its pid (bash's $$) has exited.
 // Env: MSC_INSTALL_DIR overrides the destination; MSC_SYNC_BREAK_HOLD=<owner> breaks a hold.
 import { argv, cwd, env, execFileResult, exit, platform } from "std/process";
-import { chmod, copyFile, ensureDir, exists, fileSize, isDir, modifiedTime, readDir, readFile, readFileBytes, realpath, removeAll, rename, writeFile } from "std/fs";
-import { rawString } from "std/core/buffer/bytes";
+import { chmod, copyFile, ensureDir, exists, isDir, modifiedTime, readDir, readFile, realpath, removeAll, rename, symlink, writeFile } from "std/fs";
 
 const windows = platform == "windows";
 
@@ -50,6 +53,8 @@ const SRC = scriptRoot();
 const home = env.get("HOME") != "" ? env.get("HOME") : env.get("USERPROFILE");
 const DEST = slashes(env.get("MSC_INSTALL_DIR") != "" ? env.get("MSC_INSTALL_DIR") : `${home}/.metascript`);
 const EXE = windows ? ".exe" : "";
+const VERSIONS = `${DEST}/versions`;
+const INSTALLED = `${DEST}/bin/msc${EXE}`;
 
 const VENDOR_LIBS = ["miniz"];
 
@@ -166,40 +171,16 @@ if (held != null) {
 	}
 }
 
-// A build running on the installed msc reads std and runtime as it goes: replacing them under it compiled its C against
-// headers of another commit (alloium-ur's iOS build, 2026-12-16, `conflicting types for 'msActorJobEnvIdle'`). So the sync
-// waits for every such build to end, as for a hold; a session that runs builds for longer takes a hold instead.
-const RUNNING_ON_DEST = `dest=$(realpath "$1/bin/msc" 2>/dev/null) || exit 0
-for p in $(pgrep -x msc); do
-  if [ -r /proc/$p/exe ]; then e=$(readlink /proc/$p/exe); else e=$(lsof -a -p $p -d txt -Fn 2>/dev/null | sed -n 's/^n//p' | head -1); fi
-  [ "$e" = "$dest" ] || continue
-  c=$(ps -o command= -p $p) || continue
-  case " $c " in *syncLocalBinary.ms*) continue ;; *" lsp "*|*" --watch"*|*" --hcr"*) echo "long $p $c" ;; *) echo "build $p $c" ;; esac
-done`;
+const RUNNING_MSC = `for p in $(pgrep -x msc); do
+  if [ -r /proc/$p/exe ]; then readlink /proc/$p/exe; else lsof -a -p $p -d txt -Fn 2>/dev/null | sed -n 's/^n//p' | head -1; fi
+done; true`;
 
-function runningOnDest(kind: string): string[] {
-	const r = execFileResult("bash", ["-c", RUNNING_ON_DEST, "_", DEST]);
-	if (!r.started || r.exitCode != 0) die(`cannot list the processes running ${DEST}/bin/msc: ${r.errorOutput}`);
-	return r.output.split("\n").filter((line: string): boolean => line.startsWith(`${kind} `)).map((line: string): string => line.slice(kind.length + 1));
-}
-
-if (windows) {
-	console.log(`note: builds running on ${DEST}/bin/msc are not checked on Windows`);
-} else {
-	for (const line of runningOnDest("long")) console.log(`note: ${line} keeps running on the old std and runtime until it restarts`);
-	let building = runningOnDest("build");
-	if (building.length > 0 && check) console.log(`note: a sync now would wait for these builds on ${DEST}/bin/msc:\n${building.join("\n")}`);
-	if (building.length > 0 && !check) {
-		console.log(`waiting for these builds on ${DEST}/bin/msc to end before replacing std and runtime under them:\n${building.join("\n")}`);
-		let waited: number = 0;
-		while (building.length > 0) {
-			if (waited >= 3600) die(`builds still run on ${DEST}/bin/msc after 60 min:\n${building.join("\n")}\nask their sessions, or let them take a hold`);
-			execFileResult("sleep", ["10"]);
-			waited = waited + 10;
-			building = runningOnDest("build");
-		}
-		console.log(`the builds ended after ${waited} s`);
-	}
+function runningMsc(): string[] {
+	const r = windows
+		? execFileResult("powershell", ["-NoProfile", "-Command", "(Get-Process msc -ErrorAction SilentlyContinue).Path; exit 0"])
+		: execFileResult("bash", ["-c", RUNNING_MSC]);
+	if (!r.started || r.exitCode != 0) die(`cannot list the running msc processes: ${r.errorOutput}`);
+	return r.output.split("\n").map((line: string): string => slashes(line.trim())).filter((line: string): boolean => line != "");
 }
 
 function gitIn(dir: string, args: string[]): string {
@@ -293,25 +274,6 @@ function foreignBuildRoot(built: string): string {
 	return "";
 }
 
-let changes = 0;
-
-function sameFile(a: string, b: string): boolean {
-	if (!exists(b) || fileSize(a) != fileSize(b)) return false;
-	const x = readFileBytes(a);
-	const y = readFileBytes(b);
-	return x.ok && y.ok && rawString(x.value) == rawString(y.value);
-}
-
-function put(from: string, to: string): void {
-	if (sameFile(from, to)) return;
-	changes = changes + 1;
-	if (check) {
-		console.log(`  would copy ${to}`);
-		return;
-	}
-	if (!copyFile(from, to).ok) die(`cannot copy ${from} -> ${to}`);
-}
-
 function wanted(roots: string[], path: string): boolean {
 	for (const root of roots) {
 		if (path == root || path.startsWith(`${root}/`) || root.startsWith(`${path}/`)) return true;
@@ -319,42 +281,14 @@ function wanted(roots: string[], path: string): boolean {
 	return false;
 }
 
-// The destination becomes an exact copy of the source without its `.git`: entries missing
-// from the source or outside `roots` are deleted, as `rsync -a --delete` did.
-function mirror(from: string, to: string, roots: string[]): void {
-	if (!check) ensureDir(to);
-	const keep: string[] = [];
+function copyWanted(from: string, to: string, roots: string[]): void {
+	if (!ensureDir(to).ok) die(`cannot create ${to}`);
 	for (const e of readDir(from)) {
 		const name = e.endsWith("/") ? e.slice(0, e.length - 1) : e;
 		if (name == ".git" || !wanted(roots, `${from}/${name}`)) continue;
-		keep.push(name);
-		if (isDir(`${from}/${name}`)) {
-			mirror(`${from}/${name}`, `${to}/${name}`, roots);
-		} else {
-			put(`${from}/${name}`, `${to}/${name}`);
-		}
+		if (isDir(`${from}/${name}`)) copyWanted(`${from}/${name}`, `${to}/${name}`, roots);
+		else if (!copyFile(`${from}/${name}`, `${to}/${name}`).ok) die(`cannot copy ${from}/${name} -> ${to}/${name}`);
 	}
-	if (!exists(to)) return;
-	for (const e of readDir(to)) {
-		const name = e.endsWith("/") ? e.slice(0, e.length - 1) : e;
-		if (keep.includes(name)) continue;
-		changes = changes + 1;
-		if (check) {
-			console.log(`  would delete ${to}/${name}`);
-		} else if (!removeAll(`${to}/${name}`).ok) {
-			die(`cannot delete ${to}/${name}`);
-		}
-	}
-}
-
-function syncRoots(rel: string, roots: string[]): void {
-	changes = 0;
-	mirror(`${SRC}/${rel}`, `${DEST}/${rel}`, roots);
-	console.log(check ? `${rel}/: ${changes} file(s) would change` : `synced ${rel}/ → ${DEST}/${rel}/ (${changes} changed)`);
-}
-
-function syncTree(rel: string): void {
-	syncRoots(rel, [`${SRC}/${rel}`]);
 }
 
 function embedImportClosure(): string[] {
@@ -396,51 +330,77 @@ if (web) {
 	exit(0);
 }
 
-const srcRoots = embedImportClosure();
-srcRoots.push(`${SRC}/src/module/cparse/include`);
-
-if (!check) {
-	ensureDir(`${DEST}/bin`);
+function commitOf(key: string): string {
+	for (const line of (try readFile(`${DEST}/BUILD`) catch "").split("\n")) {
+		if (line.startsWith(`${key} `)) return line.split(" ")[1];
+	}
+	return "";
 }
 
-if (syncBinary) {
+const HEAD = git(["log", "-1", "--format=%h"]);
+const current = exists(INSTALLED) ? slashes(realpath(INSTALLED)) : "";
+if (!syncBinary && (current == "" || commitOf("binary") == "")) die(`no-binary keeps the installed msc, and ${DEST} has none with its commit in BUILD`);
+const NAME = syncBinary || commitOf("binary") == HEAD ? HEAD : `${commitOf("binary")}+${HEAD}`;
+const VERSION = `${VERSIONS}/${NAME}`;
+
+function builtHere(): string {
 	const built = builder();
-	const installed = `${DEST}/bin/msc${EXE}`;
 	const foreign = foreignBuildRoot(built);
-	if (foreign != "") {
-		const fix = `rebuild it from this checkout: cd ${SRC} && ./msc build src/index.ms --danger --cc=clang --output=msc`;
-		if (check) {
-			console.log(`note: a sync now would refuse: ${foreign}\n${fix}`);
-		} else {
-			die(`${foreign}\n${fix}`);
-		}
+	if (foreign == "") return built;
+	const fix = `rebuild it from this checkout: cd ${SRC} && ./msc build src/index.ms --danger --cc=clang --output=msc`;
+	if (!check) die(`${foreign}\n${fix}`);
+	console.log(`note: a sync now would refuse: ${foreign}\n${fix}`);
+	return built;
+}
+
+function publishVersion(): void {
+	const binary = syncBinary ? builtHere() : current;
+	if (exists(VERSION)) {
+		console.log(`versions/${NAME}: already installed and kept as it is; to install another build of it, remove ${VERSION} first`);
+		return;
 	}
 	if (check) {
-		console.log(`would: copy ${built} → ${installed}`);
-	} else {
-		const backup = `${installed}.bak-${modifiedTime(installed)}`;
-		if (exists(installed) && !rename(installed, backup).ok) die(`cannot move ${installed} aside to ${backup}`);
-		if (!copyFile(built, installed).ok) {
-			if (exists(backup)) rename(backup, installed);
-			die(`cannot install ${installed}`);
-		}
-		if (!windows) chmod(installed, 493);
-		// A second, extension-less binary beside msc.exe shadows it in POSIX shells.
-		if (windows && exists(`${DEST}/bin/msc`)) removeAll(`${DEST}/bin/msc`);
-		console.log(`synced binary → ${installed}`);
+		console.log(`would: install ${binary} with std, runtime, src and vendor → ${VERSION}`);
+		return;
 	}
+	const stage = `${VERSIONS}/.stage-${NAME}`;
+	removeAll(stage);
+	if (!ensureDir(`${stage}/bin`).ok) die(`cannot create ${stage}/bin`);
+	if (!copyFile(binary, `${stage}/bin/msc${EXE}`).ok) die(`cannot copy ${binary} to ${stage}/bin`);
+	if (!windows) chmod(`${stage}/bin/msc${EXE}`, 493);
+	copyWanted(`${SRC}/src`, `${stage}/src`, embedImportClosure().concat([`${SRC}/src/module/cparse/include`]));
+	for (const tree of ["std", "runtime"]) copyWanted(`${SRC}/${tree}`, `${stage}/${tree}`, [`${SRC}/${tree}`]);
+	for (const lib of VENDOR_LIBS) {
+		const dir = `${SRC}/vendor/${lib}`;
+		if (!isDir(dir) || readDir(dir).length == 0) die(`${dir} is missing or empty; a version without it cannot build what includes it`);
+		copyWanted(dir, `${stage}/vendor/${lib}`, [dir]);
+	}
+	const refused = publishOntoAbsent(stage, VERSION);
+	if (refused != "") die(`cannot publish ${stage} as ${VERSION}: ${refused}`);
+	console.log(`installed ${VERSION}`);
 }
 
-syncRoots("src", srcRoots);
-syncTree("std");
-syncTree("runtime");
-const vendorRoots: string[] = [];
-for (const lib of VENDOR_LIBS) {
-	const dir = `${SRC}/vendor/${lib}`;
-	if (!isDir(dir) || readDir(dir).length == 0) die(`${dir} is missing or empty; syncing it would delete the installed copy`);
-	vendorRoots.push(dir);
+function switchTo(version: string): void {
+	const next = `${DEST}/bin/.msc.next${EXE}`;
+	ensureDir(`${DEST}/bin`);
+	removeAll(next);
+	const linked = symlink(`../versions/${version}/bin/msc${EXE}`, next);
+	if (!linked.ok) die(`cannot link ${next}: ${linked.error.message}`);
+	const moved = rename(next, INSTALLED);
+	if (!moved.ok) die(`cannot point ${INSTALLED} at versions/${version}: ${moved.error.message}`);
+	console.log(`${INSTALLED} → versions/${version}`);
 }
-syncRoots("vendor", vendorRoots);
+
+function removeUnusedVersions(): void {
+	const used = runningMsc().concat([current, `${VERSION}/`]);
+	const root = slashes(realpath(VERSIONS));
+	for (const e of readDir(VERSIONS)) {
+		const name = e.endsWith("/") ? e.slice(0, e.length - 1) : e;
+		if (used.some((path: string): boolean => path.startsWith(`${root}/${name}/`) || path.startsWith(`${VERSIONS}/${name}/`))) continue;
+		if (!removeAll(`${VERSIONS}/${name}`).ok) die(`cannot remove ${VERSIONS}/${name}`);
+		console.log(`removed versions/${name}: no msc runs from it`);
+	}
+}
 
 function bundleIdentity(root: string): string {
 	const text = readFile(`${root}/IDENTITY`);
@@ -453,15 +413,15 @@ function probeBundle(bundle: string, scratch: string): string {
 	if (!writeFile(`${dir}/probe.ms`, "console.log(42);\n").ok) die(`cannot write ${dir}/probe.ms`);
 	const previous = env.get("MSC_NATIVE_TOOLCHAIN");
 	env.set("MSC_NATIVE_TOOLCHAIN", `${bundle}/absent`);
-	const absent = execFileResult(`${DEST}/bin/msc${EXE}`, ["build", "--no-color", "probe.ms"], dir);
+	const absent = execFileResult(`${VERSION}/bin/msc${EXE}`, ["build", "--no-color", "probe.ms"], dir);
 	env.set("MSC_NATIVE_TOOLCHAIN", bundle);
-	const run = execFileResult(`${DEST}/bin/msc${EXE}`, ["run", "--no-color", "probe.ms"], dir);
+	const run = execFileResult(`${VERSION}/bin/msc${EXE}`, ["run", "--no-color", "probe.ms"], dir);
 	if (previous != "") env.set("MSC_NATIVE_TOOLCHAIN", previous);
 	else env.delete("MSC_NATIVE_TOOLCHAIN");
 	removeAll(dir);
-	if (!absent.started) return `cannot run ${DEST}/bin/msc${EXE}`;
-	if (absent.exitCode == 0 || !`${absent.output}${absent.errorOutput}`.includes(`native toolchain: missing bundle ${bundle}/absent`)) return `${DEST}/bin/msc${EXE} does not select the prepared bundle it is given; sync a binary that does`;
-	if (!run.started || run.exitCode != 0 || run.output.trim().split("\n").pop() != "42") return `${DEST}/bin/msc${EXE} refused ${bundle}:\n${run.output}${run.errorOutput}`;
+	if (!absent.started) return `cannot run ${VERSION}/bin/msc${EXE}`;
+	if (absent.exitCode == 0 || !`${absent.output}${absent.errorOutput}`.includes(`native toolchain: missing bundle ${bundle}/absent`)) return `${VERSION}/bin/msc${EXE} does not select the prepared bundle it is given; sync a binary that does`;
+	if (!run.started || run.exitCode != 0 || run.output.trim().split("\n").pop() != "42") return `${VERSION}/bin/msc${EXE} refused ${bundle}:\n${run.output}${run.errorOutput}`;
 	return "";
 }
 
@@ -502,7 +462,7 @@ function syncToolchain(): void {
 	const identity = bundleIdentity(from);
 	if (identity == "") die(`${from} has no IDENTITY; assemble it with tools/managedToolchain/assembleBundle.ms`);
 	const to = `${DEST}/toolchains/${identity}`;
-	const msc = check && syncBinary ? builder() : `${DEST}/bin/msc${EXE}`;
+	const msc = exists(VERSION) ? `${VERSION}/bin/msc${EXE}` : syncBinary ? builder() : current;
 	if (windows) {
 		if (!check) die(`publishing ${from} is not supported on Windows yet`);
 		console.log(`note: publishing ${from} is not supported on Windows yet`);
@@ -563,12 +523,17 @@ function recordBuild(key: string): void {
 	writeFile(path, `${text}${key} ${stamp}\n`);
 }
 
+publishVersion();
 syncToolchain();
 
-if (!check) {
+if (check) {
+	console.log(`would: point ${INSTALLED} at versions/${NAME}`);
+} else {
+	switchTo(NAME);
 	if (syncBinary) recordBuild("binary");
 	recordBuild("support");
-	const version = execFileResult(`${DEST}/bin/msc${EXE}`, ["--version"]);
+	removeUnusedVersions();
+	const version = execFileResult(INSTALLED, ["--version"]);
 	console.log("");
 	console.log(version.output.trim());
 	const build = readFile(`${DEST}/BUILD`);
