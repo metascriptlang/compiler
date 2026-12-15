@@ -2,6 +2,8 @@
 // definition, a module that imports the struct names it by that name, and the field list is the declaration's.
 // Refused at the declaration: a generic struct, an extern struct, a class, a local struct, and two
 // declarations of one C name. The layout consumer is corpus exportedStruct (a C file reads the same struct).
+// An `@exportName` function returning a struct has the by-value prototype its C callers declare; its runtime consumer
+// is corpus exportedFunctionReturnsStructByValue.
 
 import { compileToC, compileToJS, compileProjectToC, MapEntry } from "../helpers";
 
@@ -67,4 +69,34 @@ test "C: an exported struct's lifted hooks are named from its module identity, n
 	let defs = 0;
 	for (const line of c.value.split("\n")) if (line.contains("pinSelectorDestroy(") && !line.startsWith(" ") && line.endsWith("{")) defs += 1;
 	assert defs == 1, c.value;
+}
+
+const PAIR = "@exportName(\"pinPair\") export struct Pair { kind: int32; big: int64; }\n@exportName(\"pinMakePair\") export function makePair(kind: int32): Pair { return { kind: kind, big: 9 }; }\n";
+
+test "C: an @exportName function returns its struct by value, the prototype its C callers declare" {
+	const c = compileToC(PAIR + "@exportName(\"pinMakeTiny\") function makeTiny(k: int32): Tiny { return { kind: k }; }\nstruct Tiny { kind: int32; }\nconsole.log(makePair(4).kind + makeTiny(5).kind);\n");
+	assert c.ok, c.ok ? "" : c.error;
+	assert c.value.contains("pinPair pinMakePair(int32_t kind_p0)"), c.value;
+	assert c.value.contains("pinMakeTiny(int32_t k_p0)"), c.value;
+	assert !c.value.contains("pinMakePair(pinPair* __result") && !c.value.contains("* __result, int32_t k_p0"), c.value;
+}
+
+test "C: a struct return keeps the result slot on a function without @exportName and on an exported array" {
+	const c = compileToC(PAIR + "function inner(kind: int32): Pair { return { kind: kind, big: 1 }; }\n@exportName(\"pinQuad\") function quad(): int32[4] { return [1, 2, 3, 4]; }\nconsole.log(inner(2).kind + makePair(3).kind + quad()[1]);\n");
+	assert c.ok, c.ok ? "" : c.error;
+	assert c.value.contains("(pinPair* __result, int32_t kind_p0)"), c.value;
+	assert c.value.contains("void pinQuad("), c.value;
+}
+
+test "C: an @exportName function returning a struct does not convert to a function value" {
+	const rows = [
+		`function apply(f: (k: int32) => Pair): int64 { return f(1).big; }\nconsole.log(apply(makePair));\n`,
+		`const h = makePair;\nconsole.log(h(1).big);\n`,
+		`function pick(f: ((k: int32) => Pair) | null): int64 { return f !== null ? f(2).big : 0; }\nconsole.log(pick(makePair));\n`,
+		`const fs: ((k: int32) => Pair)[] = [makePair];\nconsole.log(fs[0](3).big);\n`,
+		`extern function corpusTake(f: CFunction<(k: int32) => Pair>): void;\ncorpusTake(makePair);\n`,
+	];
+	for (const row of rows) assert refusal(PAIR + row).contains("an @exportName function returns 'Pair' by value as its C callers declare it"), row + refusal(PAIR + row);
+	assert refusal(PAIR + `function apply(f: (k: int32) => Pair): int64 { return f(1).big; }\nconsole.log(apply((k: int32): Pair => makePair(k)));\n`) == "";
+	assert refusal(`@exportName(\"pinTwice\") function twice(n: int32): int32 { return n * 2; }\nfunction apply(f: (n: int32) => int32): int32 { return f(3); }\nconsole.log(apply(twice));\n`) == "";
 }
