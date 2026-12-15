@@ -13,7 +13,7 @@ import { isAssignOp } from "../ast/operators";
 import { isRoutineNode, isScopeBoundary } from "../ast/shape";
 import { moduleCycleOf } from "../module/graph";
 import { receiverOf, returnsView, routineBody, viewCallSources, isViewCall, aliasTarget, boundRoutine, isImmortalModuleConst, moduleSourceOf, moduleStateCause, EffectWalk, effectWalk, mayStoreIntoReceiver, runsVisibleBody, calledRoutine, unpackDecl, installResultReach, noteSourceCut, EffectCause, cause, through, LentUse, installLentUse, foreignTakesNothing, calledRoutineType, isExternalRoutine, declaredAtModuleLevel, bodiesChecked, judgeEffectsAs } from "./effects";
-import { hasGenericParams, valueCopyRepr, isAwaitable, isOwnedRef, ownsNoStorage, typeVisitAdd, viewStructChangesInPlace, isPrimitiveKind, isViewType, isViewStruct, findViewType, nestedViewType, nestedViewShown, ownedAlternativeOf, holdsViewSkippingClear, TypeVisitSet, isReadonlyView, isStructType, typeDisplayName, isLockedRef, isAtomicRef, typeCarriesRef, withoutReadonlyView, withoutNullMember, isSendableFunction } from "./types";
+import { hasGenericParams, skipModifier, valueCopyRepr, isAwaitable, isOwnedRef, ownsNoStorage, typeVisitAdd, viewStructChangesInPlace, isPrimitiveKind, isViewType, isViewStruct, findViewType, nestedViewType, nestedViewShown, ownedAlternativeOf, holdsViewSkippingClear, TypeVisitSet, isReadonlyView, isStructType, typeDisplayName, isLockedRef, isAtomicRef, typeCarriesRef, withoutReadonlyView, withoutNullMember, isSendableFunction } from "./types";
 import { hasFlag, SymbolFlag, RoutineFlag, routineFlagSet } from "./symbol";
 import { CheckerContext, DispatchRegistry, addError, dispatchEntryFor, dispatchOverridesFor } from "./context";
 import { isAddressTaking, checkPointerEscapesIn } from "./pointerAddress";
@@ -348,10 +348,17 @@ function refOrPtrIn(t: Type | null, seen: TypeVisitSet): boolean {
 	};
 }
 
+const CELL_ANY: int32 = 0;
+const CELL_SHARED: int32 = 1;
+const CELL_VALUE: int32 = 2;
+
 interface HandleKey {
 	any: boolean;
 	text: boolean;
 	elem: Type | null;
+	cell: int32;
+	place: string;
+	inPlace: boolean;
 }
 
 interface ParamResize {
@@ -362,9 +369,11 @@ interface ParamResize {
 
 interface ResizeSummary {
 	unknown: boolean;
+	opaque: boolean;
 	keys: HandleKey[];
 	outside: HandleKey[];
 	viaParams: ParamResize[];
+	paramCalls: Symbol[];
 	writes: boolean;
 	leavesRunning: boolean;
 }
@@ -379,6 +388,8 @@ export function resetResizeSummaries(): void {
 	resizeOpen = new HashMap<Symbol, ResizeSummary>();
 	resizeStack = [];
 	resizeCyclic = false;
+	lendScansOpen = [];
+	forgetRoutineValues();
 	pendingDone = new HashMap<Node, PendingLend[]>();
 	pendingOpen = new HashMap<Node, PendingLend[]>();
 	pendingStack = [];
@@ -475,28 +486,32 @@ export function swapResizeSummaries(next: ResizeSummariesState | null): ResizeSu
 }
 
 function noResize(): ResizeSummary {
-	return { unknown: false, keys: [], outside: [], viaParams: [], writes: false, leavesRunning: false };
+	return { unknown: false, opaque: false, keys: [], outside: [], viaParams: [], paramCalls: [], writes: false, leavesRunning: false };
 }
 
 function anyResize(): ResizeSummary {
-	return { unknown: true, keys: [], outside: [], viaParams: [], writes: true, leavesRunning: false };
+	return { unknown: true, opaque: true, keys: [], outside: [], viaParams: [], paramCalls: [], writes: true, leavesRunning: false };
 }
 
 function exchanges(): ResizeSummary {
-	return { unknown: false, keys: [], outside: [], viaParams: [], writes: true, leavesRunning: false };
+	return { unknown: false, opaque: false, keys: [], outside: [], viaParams: [], paramCalls: [], writes: true, leavesRunning: false };
 }
 
 function anyKey(): HandleKey {
-	return { any: true, text: false, elem: null };
+	return { any: true, text: false, elem: null, cell: CELL_ANY, place: "", inPlace: true };
 }
 
 function textKey(): HandleKey {
-	return { any: false, text: true, elem: null };
+	return { any: false, text: true, elem: null, cell: CELL_ANY, place: "", inPlace: true };
 }
 
 function arrayKey(elem: Type | null): HandleKey {
 	if (elem == null || elem.kind == TypeKind.GenericParam || elem.kind == TypeKind.Unknown) return anyKey();
-	return { any: false, text: false, elem };
+	return { any: false, text: false, elem, cell: CELL_ANY, place: "", inPlace: true };
+}
+
+function placedKey(k: HandleKey, cell: int32, place: string, inPlace: boolean): HandleKey {
+	return { any: k.any, text: k.text, elem: k.elem, cell, place, inPlace };
 }
 
 function keyMatches(a: HandleKey, b: HandleKey): boolean {
@@ -513,7 +528,8 @@ function matchesAnyKey(k: HandleKey, keys: HandleKey[]): boolean {
 }
 
 function sameKey(x: HandleKey, k: HandleKey): boolean {
-	return x.any == k.any && x.text == k.text && (x.elem == k.elem || (x.elem != null && k.elem != null && sameUpToDistinct(x.elem, k.elem)));
+	return x.any == k.any && x.text == k.text && x.cell == k.cell && x.place == k.place && x.inPlace == k.inPlace
+		&& (x.elem == k.elem || (x.elem != null && k.elem != null && sameUpToDistinct(x.elem, k.elem)));
 }
 
 function addKey(out: HandleKey[], k: HandleKey): void {
@@ -692,7 +708,7 @@ function valueCallSummary(call: Node): ResizeSummary {
 	const callee = peelConv((call.data as CallExprData).callee);
 	const sym = call.resolvedSym != null ? call.resolvedSym : (callee != null && callee.kind == NodeKind.Identifier ? callee.resolvedSym : null);
 	const answeredByItsMaker = isRoutineValue(callee) || (sym != null && (sym.symbolKind == SymbolKind.Parameter || boundRoutine(sym) != null));
-	return { unknown: true, keys: [], outside: [], viaParams: [], writes: true, leavesRunning: !answeredByItsMaker && handsOverPointer(call) };
+	return { unknown: true, opaque: true, keys: [], outside: [], viaParams: [], paramCalls: [], writes: true, leavesRunning: !answeredByItsMaker && handsOverPointer(call) };
 }
 
 function dispatchedSummary(dispatchRegistry: DispatchRegistry, sym: Symbol): ResizeSummary {
@@ -701,7 +717,7 @@ function dispatchedSummary(dispatchRegistry: DispatchRegistry, sym: Symbol): Res
 	for (const o of dispatchOverridesFor(dispatchRegistry, entry.classSym, entry.methodName)) {
 		if (leftRunningBy(dispatchRegistry, o.sym)) leavesRunning = true;
 	}
-	return { unknown: true, keys: [], outside: [], viaParams: [], writes: true, leavesRunning };
+	return { unknown: true, opaque: true, keys: [], outside: [], viaParams: [], paramCalls: [], writes: true, leavesRunning };
 }
 
 function joinsPromises(sym: Symbol): boolean {
@@ -743,6 +759,46 @@ export function calleeMayResize(dispatchRegistry: DispatchRegistry, call: Node, 
 	return false;
 }
 
+function lendMeets(k: HandleKey, elem: Type | null, shared: boolean, place: string): boolean {
+	if (k.any) return true;
+	if (k.text || !keyMatches(arrayKey(elem), k)) return false;
+	if (shared) return k.inPlace && k.cell != CELL_VALUE;
+	if (k.cell == CELL_SHARED) return false;
+	return k.place == "" || place == "" || k.place == place;
+}
+
+function runMovesLent(run: ResizeSummary, elem: Type | null, shared: boolean, place: string): boolean {
+	if (run.opaque || run.paramCalls.length > 0) return true;
+	return run.outside.some((k: HandleKey): boolean => lendMeets(k, elem, shared, place))
+		|| run.viaParams.some((r: ParamResize): boolean => lendMeets(r.key, elem, shared, place));
+}
+
+// A call may move the buffer of a view's source: for a shared array, by resizing an array of its element type in
+// place; for a value array, by resizing or replacing the value array at its place.
+export function calleeMayMoveLent(dispatchRegistry: DispatchRegistry, call: Node, elem: Type | null, shared: boolean, place: string): boolean {
+	const local = calledLocalRoutine(call);
+	const s = local != null ? routineValueSummary(dispatchRegistry, local, true) : calleeSummary(dispatchRegistry, call);
+	if (s == null || s.opaque) return true;
+	if (s.outside.some((k: HandleKey): boolean => lendMeets(k, elem, shared, place))) return true;
+	for (const r of s.viaParams) {
+		const actual = actualFor(call, r);
+		if (actual != null && madeByTheCall(actual, [])) continue;
+		if (lendMeets(actual != null ? keyAtActual(r.key, actual) : r.key, elem, shared, place)) return true;
+	}
+	for (const p of s.paramCalls) {
+		const actual = actualFor(call, { param: p, at: -1, key: anyKey() });
+		if (actual != null && !mayRun(actual)) continue;
+		const run = routineValueSummary(dispatchRegistry, actual);
+		if (run == null || runMovesLent(run, elem, shared, place)) return true;
+	}
+	return false;
+}
+
+export function lendPlace(root: Symbol | null, field: string): string {
+	if (field != "") return "F:" + field;
+	return root != null && hasFlag(root, SymbolFlag.Global) ? globalPlace(root) : "";
+}
+
 function passedTo(call: Node): Node[] {
 	const recv = receiverOf(call);
 	const passed: Node[] = call.flags.has(NodeFlag.ExtCall) && recv != null ? [recv] : [];
@@ -757,20 +813,22 @@ function actualFor(call: Node, r: ParamResize): Node | null {
 		return r.at < passed.length ? passed[r.at] : null;
 	}
 	const sym = call.resolvedSym;
-	const params = sym != null && sym.declNode != null ? sym.declNode.paramSyms : null;
+	const local = calledLocalRoutine(call);
+	const decl = local != null ? boundRoutine(local.resolvedSym) : sym != null ? sym.declNode : null;
+	const params = decl != null ? decl.paramSyms : null;
 	if (params == null) return null;
 	const at = params.indexOf(r.param);
 	if (at < 0) return null;
 	const args = (call.data as CallExprData).arguments;
-	const decl = sym!.declNode!;
-	const receiverFirst = call.flags.has(NodeFlag.ExtCall) || decl.kind == NodeKind.MethodDecl || decl.kind == NodeKind.ConstructorDecl;
+	const receiverFirst = call.flags.has(NodeFlag.ExtCall) || decl!.kind == NodeKind.MethodDecl || decl!.kind == NodeKind.ConstructorDecl;
 	if (receiverFirst && at == 0) return receiverOf(call);
 	const i = receiverFirst ? at - 1 : at;
 	return i < args.length ? args[i] : null;
 }
 
 function madeByTheCall(actual: Node, fresh: Symbol[]): boolean {
-	const a = peelConv(actual);
+	let a = peelConv(actual);
+	while (a != null && (a.kind == NodeKind.HiddenDeref || a.kind == NodeKind.HiddenAddr)) a = peelConv((a.data as { expr: Node }).expr);
 	if (a == null) return false;
 	if (a.kind == NodeKind.ArrayLiteral || a.kind == NodeKind.NewExpr) return true;
 	return a.kind == NodeKind.Identifier && a.resolvedSym != null && fresh.includes(a.resolvedSym);
@@ -822,11 +880,9 @@ function addViaArgument(s: ResizeSummary, at: int32, k: HandleKey): void {
 	s.viaParams.push({ param: null, at, key: k });
 }
 
-function joinCallSummary(s: ResizeSummary, c: ResizeSummary, call: Node, fresh: Symbol[], stable: Symbol[]): void {
-	if (c.unknown) {
-		s.unknown = true;
-		return;
-	}
+function joinCallSummary(dispatchRegistry: DispatchRegistry, s: ResizeSummary, c: ResizeSummary, call: Node, fresh: Symbol[], stable: Symbol[]): void {
+	if (c.unknown) s.unknown = true;
+	if (c.opaque) s.opaque = true;
 	for (const k of c.outside) { addOutside(s, k); }
 	for (const r of c.viaParams) {
 		const actual = actualFor(call, r);
@@ -837,9 +893,96 @@ function joinCallSummary(s: ResizeSummary, c: ResizeSummary, call: Node, fresh: 
 		if (madeByTheCall(actual, fresh)) continue;
 		const p = paramRoot(actual, stable);
 		if (p != null) addViaParam(s, p, r.key);
-		else addOutside(s, r.key);
+		else addOutside(s, keyAtActual(r.key, actual));
+	}
+	for (const p of c.paramCalls) {
+		const actual = actualFor(call, { param: p, at: -1, key: anyKey() });
+		const own = actual != null ? paramRoot(actual, stable) : null;
+		if (own != null) addParamCall(s, own);
+		else if (actual == null || mayRun(actual)) joinRoutineValue(dispatchRegistry, s, actual);
 	}
 	if (c.writes) s.writes = true;
+}
+
+function addParamCall(s: ResizeSummary, p: Symbol): void {
+	if (!s.paramCalls.includes(p)) s.paramCalls.push(p);
+}
+
+function cellOf(t: Type | null): int32 {
+	const held = skipModifier(t);
+	if (held != null && held.kind == TypeKind.Ref) return CELL_SHARED;
+	return held != null && (held.kind == TypeKind.Array || held.kind == TypeKind.GenericInstance) ? CELL_VALUE : CELL_ANY;
+}
+
+function globalPlace(sym: Symbol): string {
+	return `G:${sym.modulePath}:${sym.name}`;
+}
+
+function arrayPlace(n: Node | null): string {
+	let e = peelConv(n);
+	while (e != null && (e.kind == NodeKind.HiddenDeref || e.kind == NodeKind.HiddenAddr)) e = peelConv((e.data as { expr: Node }).expr);
+	if (e == null) return "";
+	if (e.kind == NodeKind.Identifier && e.resolvedSym != null && hasFlag(e.resolvedSym, SymbolFlag.Global)) return globalPlace(e.resolvedSym);
+	if (e.kind == NodeKind.MemberExpr) return "F:" + (e.data as MemberExprData).property;
+	return "";
+}
+
+function cellAt(n: Node): int32 {
+	const e = peelConv(n);
+	if (e != null && e.kind == NodeKind.HiddenDeref) {
+		const inner = skipModifier((e.data as { expr: Node }).expr.nodeType);
+		if (inner != null && (inner.kind == TypeKind.Ref || inner.kind == TypeKind.Ptr)) return inner.kind == TypeKind.Ref ? CELL_SHARED : CELL_ANY;
+	}
+	return cellOf(n.nodeType);
+}
+
+function keyAtActual(k: HandleKey, actual: Node): HandleKey {
+	if (k.any || k.text) return k;
+	const cell = k.cell != CELL_ANY ? k.cell : cellAt(actual);
+	return placedKey(k, cell, cell == CELL_VALUE ? arrayPlace(actual) : "", k.inPlace);
+}
+
+let lendScansOpen: Node[] = [];
+let routineValuesDone = new HashMap<Node, ResizeSummary>();
+let routineValuesByParamDone = new HashMap<Node, ResizeSummary>();
+
+function routineValueSummary(dispatchRegistry: DispatchRegistry, value: Node | null, byParam: boolean = false): ResizeSummary | null {
+	const v = peelConv(value);
+	if (v == null) return null;
+	if (v.kind == NodeKind.Identifier && v.resolvedSym != null && v.resolvedSym.symbolKind == SymbolKind.Function && routineBody(v.resolvedSym.declNode) != null
+		&& !isDispatched(dispatchRegistry, v.resolvedSym)) return summaryOf(dispatchRegistry, v.resolvedSym);
+	const made = madeRoutine(v);
+	if (made == null || lendScansOpen.includes(made)) return null;
+	const memo = byParam ? routineValuesByParamDone : routineValuesDone;
+	const known = memo.get(made);
+	if (known != null) return known;
+	lendScansOpen.push(made);
+	const s = noResize();
+	const body = routineBody(made);
+	const fresh: Symbol[] = [];
+	freshLocals(dispatchRegistry, body, fresh);
+	const declared: Symbol[] = [];
+	declaredIn(made, declared);
+	scanResizes(dispatchRegistry, body, s, fresh, declared, NOT_JOINED, byParam ? stableParams(made, body) : NO_PARAMS);
+	lendScansOpen.pop();
+	if (lendScansOpen.length == 0) memo.set(made, s);
+	return s;
+}
+
+function forgetRoutineValues(): void {
+	routineValuesDone = new HashMap<Node, ResizeSummary>();
+	routineValuesByParamDone = new HashMap<Node, ResizeSummary>();
+}
+
+function joinRoutineValue(dispatchRegistry: DispatchRegistry, s: ResizeSummary, value: Node | null): void {
+	const run = routineValueSummary(dispatchRegistry, value);
+	if (run == null || run.opaque || run.paramCalls.length > 0) {
+		s.opaque = true;
+		return;
+	}
+	for (const k of run.outside) { addOutside(s, k); }
+	for (const r of run.viaParams) { addOutside(s, r.key); }
+	if (run.writes) s.writes = true;
 }
 
 function constructorOf(newNode: Node): Node | null {
@@ -872,6 +1015,7 @@ function newSummary(dispatchRegistry: DispatchRegistry, node: Node): ResizeSumma
 }
 
 function joinSummary(s: ResizeSummary, c: ResizeSummary): void {
+	if (c.opaque || c.paramCalls.length > 0) s.opaque = true;
 	if (c.unknown) {
 		s.unknown = true;
 		return;
@@ -1148,7 +1292,7 @@ const NOT_JOINED: Node[] = [];
 const NO_PARAMS: Symbol[] = [];
 
 function scanResizes(dispatchRegistry: DispatchRegistry, node: Node | null, s: ResizeSummary, fresh: Symbol[], declared: Symbol[], joined: Node[] = NOT_JOINED, stable: Symbol[] = NO_PARAMS): void {
-	if (node == null || (s.unknown && s.leavesRunning)) return;
+	if (node == null || (s.opaque && s.leavesRunning)) return;
 	let joins = joined;
 	match (node.kind) {
 		NodeKind.AwaitExpr => { joins = joinedBy(node); },
@@ -1165,7 +1309,18 @@ function scanResizes(dispatchRegistry: DispatchRegistry, node: Node | null, s: R
 					addResizedKey(s, recv, stable);
 				}
 			} else if (!spawnsInlineThunk(node)) {
-				joinCallSummary(s, calleeSummary(dispatchRegistry, node), node, fresh, stable);
+				const viaParam = calledParam(node, stable);
+				const local = viaParam == null ? calledLocalRoutine(node) : null;
+				if (viaParam != null || local != null) {
+					s.unknown = true;
+					s.writes = true;
+					const run = local != null ? routineValueSummary(dispatchRegistry, local, true) : null;
+					if (viaParam != null) addParamCall(s, viaParam);
+					else if (run == null) s.opaque = true;
+					else joinCallSummary(dispatchRegistry, s, run, node, fresh, stable);
+				} else {
+					joinCallSummary(dispatchRegistry, s, calleeSummary(dispatchRegistry, node), node, fresh, stable);
+				}
 			}
 		},
 		NodeKind.NewExpr => {
@@ -1188,11 +1343,40 @@ function scanResizes(dispatchRegistry: DispatchRegistry, node: Node | null, s: R
 		},
 		_ => {},
 	};
-	if (s.unknown && s.leavesRunning) return;
+	if (s.opaque && s.leavesRunning) return;
 	forEachChild(node, (child: Node): void => {
 		if (leavesItsMaker(node, child) && writesWhatItCaptures(dispatchRegistry, peelConv(child))) s.leavesRunning = true;
 		scanResizes(dispatchRegistry, child, s, fresh, declared, joins, stable);
 	});
+}
+
+function calledParam(call: Node, stable: Symbol[]): Symbol | null {
+	if (call.resolvedSym != null && call.resolvedSym.symbolKind != SymbolKind.Parameter) return null;
+	const callee = peelConv((call.data as CallExprData).callee);
+	const sym = callee != null && callee.kind == NodeKind.Identifier ? callee.resolvedSym : null;
+	return sym != null && sym.symbolKind == SymbolKind.Parameter && stable.includes(sym) ? sym : null;
+}
+
+function calledLocalRoutine(call: Node): Node | null {
+	const callee = peelConv((call.data as CallExprData).callee);
+	const sym = callee != null && callee.kind == NodeKind.Identifier ? callee.resolvedSym : null;
+	return sym != null && sym.symbolKind == SymbolKind.Variable && boundRoutine(sym) != null ? callee : null;
+}
+
+function mayRun(actual: Node): boolean {
+	const a = peelConv(actual)!;
+	return match (a.kind) {
+		NodeKind.ObjectLiteral | NodeKind.ArrayLiteral | NodeKind.NumberLiteral | NodeKind.StringLiteral | NodeKind.BooleanLiteral
+			| NodeKind.NullLiteral | NodeKind.NewExpr => false,
+		_ => mayRunAsRoutine(a.nodeType),
+	};
+}
+
+function mayRunAsRoutine(t: Type | null): boolean {
+	const v = skipModifier(t);
+	if (v == null) return true;
+	if (v.kind == TypeKind.Union) return v.typeChildren.some((m: Type): boolean => mayRunAsRoutine(m));
+	return v.kind == TypeKind.Function || v.kind == TypeKind.Unknown || v.kind == TypeKind.GenericParam;
 }
 
 function addResizedKey(s: ResizeSummary, recv: Node, stable: Symbol[]): void {
@@ -1201,27 +1385,32 @@ function addResizedKey(s: ResizeSummary, recv: Node, stable: Symbol[]): void {
 	const k = held != null && held.kind == TypeKind.Array ? arrayKey(held.typeReturn) : textKey();
 	const p = paramRoot(recv, stable);
 	if (p != null) addViaParam(s, p, k);
-	else addOutside(s, k);
+	else addOutside(s, keyAtActual(k, recv));
 }
 
 function replacedKeys(target: Node | null, s: ResizeSummary, declared: Symbol[]): void {
 	if (target == null) return;
 	const sym = target.kind == NodeKind.Identifier ? target.resolvedSym : null;
 	const byRef = sym != null && sym.symbolType != null && sym.symbolType.kind == TypeKind.Var;
+	const place = cellAt(target) == CELL_VALUE ? arrayPlace(target) : "";
 	if (target.kind == NodeKind.MemberExpr || target.kind == NodeKind.ArrayAccess || byRef) {
-		for (const k of keysOf(target.nodeType, true)) { addOutside(s, k); }
+		for (const k of keysOf(target.nodeType, true)) { addOutside(s, replacedKey(k, place)); }
 		return;
 	}
 	const t = target.nodeType;
 	if (sym == null || t == null || t.kind == TypeKind.Ref || declared.includes(sym)) return;
 	for (const k of keysOf(t, true)) {
-		if (!k.text) addOutside(s, k);
+		if (!k.text) addOutside(s, replacedKey(k, place));
 	}
 }
 
+function replacedKey(k: HandleKey, place: string): HandleKey {
+	return k.any || k.text ? k : placedKey(k, CELL_ANY, place, false);
+}
+
 function sameSummary(a: ResizeSummary, b: ResizeSummary): boolean {
-	if (a.unknown != b.unknown || a.writes != b.writes || a.leavesRunning != b.leavesRunning || a.keys.length != b.keys.length
-		|| a.outside.length != b.outside.length || a.viaParams.length != b.viaParams.length) return false;
+	if (a.unknown != b.unknown || a.opaque != b.opaque || a.writes != b.writes || a.leavesRunning != b.leavesRunning || a.keys.length != b.keys.length
+		|| a.outside.length != b.outside.length || a.viaParams.length != b.viaParams.length || a.paramCalls.length != b.paramCalls.length) return false;
 	for (const k of a.keys) {
 		if (!matchesAnyKey(k, b.keys)) return false;
 	}
@@ -1258,6 +1447,7 @@ function summaryOf(dispatchRegistry: DispatchRegistry, sym: Symbol): ResizeSumma
 	let changed = resizeCyclic;
 	while (changed) {
 		changed = false;
+		forgetRoutineValues();
 		const pending: Symbol[] = [];
 		for (const k of resizeOpen.keys()) { pending.push(k); }
 		for (const k of pending) {

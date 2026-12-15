@@ -1,4 +1,5 @@
-import { compileToCWithStd, compileProjectToJSWithStd } from "../helpers";
+import { compileToCWithStd, compileProjectToJSWithStd, checkProjectDiagnostics, MapEntry } from "../helpers";
+import { Backend } from "../../module/resolver";
 
 const HEAD = "class Foo { field: int32 = 1; }\nclass Counter { length: int32 = 0; }\nstruct S { n: int32; name: string; }\nstruct R { items: int32[]; k: int32; }\nclass Bag { items: S[] = []; count: int32 = 0; }\n"
 	+ "struct World { pets: S[]; k: int32; }\nstruct L { tags: Vec<int32>; n: int32; }\n"
@@ -459,4 +460,78 @@ test "a view argument stays legal beside a later argument that reads its own arr
 test "a view argument is refused beside a later argument whose call grows its array with a std array method" {
 	const why = bothRefuse("function look(s: Readonly<Span<float64>>, n: number): number { return s[0] + n; }\nlet g: float64[] = [1, 2];\nfunction pushed(): number { g.push(3); return 1; }\nlook(g, pushed());", "as a Readonly<Span> to 'look'");
 	assert why == "", why;
+}
+
+function checkVerdicts(source: string): string {
+	const entries: MapEntry[] = [{ entryPath: "test/wview.ms", entrySource: source }];
+	return checkProjectDiagnostics(entries, "test/wview.ms").join("\n") + "\n--- js\n" + checkProjectDiagnostics(entries, "test/wview.ms", Backend.JS).join("\n");
+}
+
+function checkRefusesOnBoth(source: string, needle: string): string {
+	const both = checkVerdicts(source).split("\n--- js\n");
+	return both[0].includes(needle) && both[1].includes(needle) ? "" : source + "\n" + both.join("\n--- js\n") + "\n";
+}
+
+test "msc check refuses a writable view argument whose source the call may move, on C and JS, with the build's message" {
+	const loop = "for (let i = 0; i < 64; i++)";
+	const viaRef = (g: string, call: string): string => "let gi: int32[] = [1, 2, 3];\n" + g + `\nfunction f(ref a: int32[]): void { ${call}; }\nf(gi);`;
+	const refused = [
+		"let g: int32[] = [1];\nfunction f(s: Span<int32>): void { for (let i = 0; i < 64; i++) g.push(0); s[0] = 9; }\nf(g);",
+		"let v: Vec<int32> = [1, 2];\nfunction f(s: Span<int32>): void { v = [7, 8]; s[0] = 9; }\nf(v);",
+		"function f(xs: Span<float64>, cb: (k: int32) => void): void { xs[0] = xs[0] * 2; cb(9); }\nlet reals: Vec<float64> = [1.5, 2, 3, 4];\nf(reals[0..2], (k: int32): void => { if (k == 0) reals.pop(); });",
+		"let other: int32[] = [1];\nfunction f(s: Span<int32>): void { other.push(0); s[0] = 9; }\nfunction main(): void { const xs: int32[] = other; const s: Span<int32> = xs; f(s); }\nmain();",
+		`let g: int32[] = [1];\nfunction growG(): void { ${loop} g.push(0); }\nfunction f(s: Span<int32>): void { growG(); s[0] = 9; }\nf(g);`,
+		`class Box { a: int32[] = [1]; }\nconst box = new Box();\nfunction f(s: Span<int32>): void { ${loop} box.a.push(0); s[0] = 9; }\nf(box.a);`,
+		`function f(a: int32[], s: Span<int32>): void { ${loop} a.push(0); s[0] = 9; }\nconst ys: int32[] = [1];\nf(ys, ys);`,
+		"function f(ref n: int32, xs: Span<int32>): int32 { n = 5; return xs[0]; }\nlet arr: Vec<int32> = [1, 2, 9];\nf(arr[0], arr);",
+		"let kept: (n: int32) => void = (n: int32): void => {};\nfunction f(xs: Span<int32>): void { xs[0] = xs[0] + 1; kept(xs[0]); }\nlet ns: Vec<int32> = [1, 2];\nf(ns);",
+		"function f(s: Span<int32>, h: int32[]): void { for (let i = 0; i < 64; i++) h.push(0); s[0] = 9; }\nfunction main(): void { let a: int32[] = [1]; f(a, a); console.log(a[0]); }\nmain();",
+		"class Box { a: Vec<int32> = [1]; }\nconst box = new Box();\nfunction f(s: Span<int32>): void { box.a = [3]; s[0] = 9; }\nf(box.a);",
+		"let g: int32[] = [1];\nfunction f(s: Span<int32>): void { g.splice(0, 1); s[0] = 9; }\nf(g);",
+		"let g: Vec<int32> = [1];\nfunction f(s: Span<int32>): void { g.push(1); s[0] = 9; }\nf(g);",
+		"let g: int32[] = [1];\nfunction f(xs: Span<int32>): void { const c: int32[] = [...xs]; for (const x of c) g.push(x); xs[0] = 9; }\nf(g);",
+		"let g: int32[] = [1];\nfunction f(xs: Span<int32>): void { let c: int32[] = [...xs]; c = g; c.length = 64; xs[0] = 9; }\nf(g);",
+		viaRef("function g(s: Span<int32>): void { gi.length = 1; s[0] = 9; }", "g(a)"),
+		viaRef("function g(s: Span<int32>): void { for (let i = 0; i < 64; i++) gi.push(0); s[0] = 9; }", "g(a[1..3])"),
+		viaRef("function g(s: Span<int32>, ref b: int32[]): void { b.push(0); s[0] = 9; }", "g(a, a)"),
+		"let g: int32[] = [1];\nfunction f(s: Span<int32>): void { const grow = (): void => { g.push(0); }; grow(); s[0] = 9; }\nf(g);",
+		"let g: int32[] = [1];\nfunction f(s: Span<int32>, cb: () => void): void { cb(); s[0] = 9; }\nf(g, (): void => { g.push(0); });",
+	];
+	let failures = "";
+	for (const source of refused) failures = failures + checkRefusesOnBoth(source, "as a writable Span to ");
+	assert failures == "", failures;
+}
+
+test "msc check and the build accept a writable view argument whose source the call cannot move, on C and JS" {
+	const call = "\nfunction main(): void { let xs: int32[] = [1, 2]; console.log(f(xs)); }\nmain();";
+	const accepted = [
+		"function f(xs: Span<int32>): int32 { const c: int32[] = [...xs]; return c.length; }" + call,
+		"function f(xs: Span<int32>): int32 { const c: int32[] = [0, ...xs]; c.length = 1; return c.length; }" + call,
+		"function f(xs: Span<int32>): int32 { let c: int32[] = []; for (const x of xs) c.push(x); return c.length; }" + call,
+		"let g: int32[] = [1, 2];\nfunction f(s: Span<int32>): void { g = [7, 8]; s[0] = 9; }\nf(g[0..1]);",
+		"struct Item { tags: int32[]; }\nlet items: Item[] = [{ tags: [1] }];\nfunction g(s: Span<int32>, o: Span<Item>): void { o[0] = { tags: [7] }; s[0] = 9; }\nfunction f(ref t: int32[]): void { g(t, items); }\nf(items[0].tags);",
+		"let v: Vec<int32> = [1, 2];\nfunction f(s: Span<int32>): void { v[1] = 5; s[0] = 9; }\nf(v);",
+		"let v: Vec<int32> = [1, 2];\nlet w: Vec<int32> = [1, 2];\nfunction f(s: Span<int32>): void { w.push(5); s[0] = 9; }\nf(v);",
+		"struct B { a: Vec<int32>; b: Vec<int32>; }\nlet x: B = { a: [1], b: [2] };\nfunction f(s: Span<int32>): void { x.b.push(5); s[0] = 9; }\nf(x.a);",
+		"let v: Vec<int32> = [1, 2];\nlet g: int32[] = [1, 2];\nfunction f(s: Span<int32>): void { g.push(5); s[0] = 9; }\nf(v);",
+		"function f(s: Span<int32>, cb: () => void): void { cb(); s[0] = 9; }\nfunction main(): void { let a: int32[] = [1]; f(a, (): void => {}); console.log(a[0]); }\nmain();",
+		"let g: Vec<int32> = [1];\nfunction f(s: Span<int32>): void { g.push(1); s[0] = 9; }\nfunction main(): void { let a: Vec<int32> = [1]; f(a); console.log(a[0]); }\nmain();",
+		"let g: float64[] = [1];\nlet h: int32[] = [1];\nfunction f(s: Span<int32>): void { g.push(2); s[0] = 9; }\nf(h);",
+		"let g: int32[] = [1];\nfunction f(s: Span<int32>): int32 { let n: int32 = 0; const at = (): int32 => n; s[0] = 9; n = 2; return at(); }\nf(g);",
+	];
+	let failures = "";
+	for (const source of accepted) {
+		const checked = checkVerdicts(source);
+		const c = compileToCWithStd(source);
+		const js = compileProjectToJSWithStd([{ entryPath: "test/wview.ms", entrySource: source }], "test/wview.ms");
+		if (checked != "\n--- js\n" || !c.ok || js.startsWith("ERROR:")) failures = failures + source + "\n" + checked + "\n" + (c.ok ? js : c.error) + "\n";
+	}
+	assert failures == "", failures;
+}
+
+test "msc check accepts a writable view whose callee calls a callback parameter the call fills with a plain value" {
+	const source = "let g: int32[] = [1];\nfunction fold(s: Span<int32>, fn: int32 | ((v: Span<int32>) => int32)): int32 { if (typeof fn === \"function\") return fn(s); return fn; }\nfold(g, 5);\nfold(g, (v: Span<int32>): int32 => v[0]);";
+	const checked = checkVerdicts(source);
+	assert checked == "\n--- js\n", checked;
+	assert checkRefusesOnBoth(source.split("fold(g, 5);").join("fold(g, (v: Span<int32>): int32 => { g.push(1); return v[0]; });"), "as a writable Span to 'fold'") == "";
 }

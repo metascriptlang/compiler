@@ -8,10 +8,10 @@ import { CheckerContext, addOnce } from "./context";
 import { receiverOf, calledRoutineType, routineBody } from "./effects";
 import { hasFlag, SymbolFlag } from "./symbol";
 import { skipModifier, valueCopyRepr, isReadonlyView } from "./types";
-import { carriesPointer, formalAt, calleeMayResize, resizesReceiver } from "./varPartitions";
+import { carriesPointer, formalAt, calleeMayResize, resizesReceiver, calleeMayMoveLent, calleeMayWrite, lendPlace } from "./varPartitions";
 import {
 	Place, PlaceScope, RootKind, Overlap, BufferSlot, PlaceStep, StepKind, IndexKind,
-	placeOf, placesOf, sourcesOf, structuralOverlap, bufferOf, pathText,
+	placeOf, placesOf, sourcesOf, structuralOverlap, bufferOf, pathText, pathBase,
 } from "./places";
 
 export interface Passed {
@@ -206,6 +206,35 @@ function checkView(ctx: CheckerContext, scope: PlaceScope, call: Node, passed: P
 		addOnce(ctx, `cannot pass '${pathText(passed[ri].node)}' as a ${kind} to ${calleeName(call)}: a later argument ${change}, which moves the array the view reads — do that before the call, into a local`, passed[ri].node);
 		return;
 	}
+	if (!isReadonlyView(skipModifier(passed[ri].formal))) checkWritableLend(ctx, scope, call, passed, ri, rp!, b);
+}
+
+function writtenBesideByAddress(ctx: CheckerContext, scope: PlaceScope, call: Node, passed: Passed[], ri: int32, rp: Place): boolean {
+	for (let ai = 0; ai < passed.length; ai += 1) {
+		if (ai != ri && isRefFormal(passed[ai].formal) && touches(scope, rp, passed[ai].node) != null) return calleeMayWrite(ctx.dispatchRegistry, call);
+	}
+	return false;
+}
+
+function viewedText(arg: Node): string {
+	let at: Node = arg;
+	while (true) {
+		const base = at.kind == NodeKind.ArrayAccess ? (isViewFormal(at.nodeType) ? pathBase(at) : null)
+			: at.kind == NodeKind.Identifier || at.kind == NodeKind.MemberExpr ? null : pathBase(at);
+		if (base == null) return pathText(at);
+		at = base;
+	}
+	return pathText(at);
+}
+
+// NIM-REF CK-140, applied to the unnamed view: a call that may move the buffer a writable view argument reads would
+// leave the stores made through the view in the buffer it left, where C keeps them in a copy and JS in the live array.
+function checkWritableLend(ctx: CheckerContext, scope: PlaceScope, call: Node, passed: Passed[], ri: int32, rp: Place, b: BufferSlot): void {
+	if (b.view || (!b.cell && !othersResize(scope, rp, b, passed, ri))) return;
+	const place = b.cell ? "" : lendPlace(b.atRoot ? rp.root : null, b.field);
+	if (!calleeMayMoveLent(ctx.dispatchRegistry, call, b.elem, b.cell, place) && (b.cell || !writtenBesideByAddress(ctx, scope, call, passed, ri, rp))) return;
+	const g = calleeName(call);
+	addOnce(ctx, `cannot pass '${viewedText(passed[ri].node)}' as a writable Span to ${g}: ${g} may resize or replace the array it views another way, which would lose the writes made through it — take the array by 'ref', or declare the parameter Readonly<Span> if ${g} only reads it`, passed[ri].node);
 }
 
 function elementOf(p: Place, elem: Type | null): Place {

@@ -650,6 +650,9 @@ export interface BufferSlot {
 	elem: Type | null;
 	shared: boolean;
 	view: boolean;
+	cell: boolean;
+	field: string;
+	atRoot: boolean;
 }
 
 function arrayHeld(t: Type | null): Type | null {
@@ -676,7 +679,9 @@ export function bufferOf(p: Place): BufferSlot | null {
 		const holder = arrayHeld(sideType(p, k - 1));
 		if (holder != null && (holder.kind == TypeKind.SizedArray || holder.kind == TypeKind.Tuple)) continue;
 		if (!growable(holder)) return null;
-		return { elem: holder!.typeReturn, shared: reachedByOthers(p, k), view: holder!.kind == TypeKind.Span };
+		const side = held(sideType(p, k - 1));
+		const field = k > 0 && p.steps[k - 1].kind == StepKind.Field ? p.steps[k - 1].field : "";
+		return { elem: holder!.typeReturn, shared: reachedByOthers(p, k), view: holder!.kind == TypeKind.Span, cell: side != null && side.kind == TypeKind.Ref || (k > 0 && p.steps[k - 1].kind == StepKind.Deref), field, atRoot: k == 0 };
 	}
 	return null;
 }
