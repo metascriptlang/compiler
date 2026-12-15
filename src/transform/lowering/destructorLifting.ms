@@ -901,6 +901,13 @@ function valueCellOp(hook: string, xf: Node, yf: Node, empties: boolean, lctx: L
 	};
 }
 
+// A user onMove copies out of its source, so the source's elements stay in its array cell and the cell is released with the
+// source's own destroy (the one that frees a move temp), as a hooked struct field is; releasing it here would leave that destroy
+// indexing a nil array.
+function sourceKeepsItsCell(hook: string, held: Type, lctx: LiftCtx): boolean {
+	return lctx.raiserBackend && hook == "sink" && sinkRunsUserOnMove(held);
+}
+
 function releaseArrayCell(hook: string, xf: Node, yf: Node, lctx: LiftCtx, buf: NodeBuf, loc: SourceLocation): void {
 	if (!lctx.raiserBackend) return;
 	if (hook == "destroy") genCall("msArrayDestroy", "destroy", clonePath(xf, loc), clonePath(xf, loc), buf, loc);
@@ -940,7 +947,7 @@ function fillBody(hook: string, x: Node, y: Node, fieldName: string, fieldType: 
 			const visited2: NameSet = createNameSet();
 			fillBody(hook, xf, yf, "_" + ti.toString(), fieldType.typeChildren[ti], lctx, buf, visited2, loc, ti);
 		}
-		releaseArrayCell(hook, xf, yf, lctx, buf, loc);
+		if (!sourceKeepsItsCell(hook, fieldType, lctx)) releaseArrayCell(hook, xf, yf, lctx, buf, loc);
 		return;
 	}
 
@@ -963,7 +970,7 @@ function fillBody(hook: string, x: Node, y: Node, fieldName: string, fieldType: 
 			} else {
 				defaultOp(hook, xf, yf, buf, loc);
 			}
-			releaseArrayCell(hook, xf, yf, lctx, buf, loc);
+			if (!sourceKeepsItsCell(hook, fieldType, lctx)) releaseArrayCell(hook, xf, yf, lctx, buf, loc);
 		},
 		TypeKind.Struct => {
 			// Anon structs from `{...}` type annotations have empty typeName (created
