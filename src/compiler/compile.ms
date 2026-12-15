@@ -100,7 +100,8 @@ import { registerStdUnitStamps } from "../checker/stdUnit";
 import { registerPreludeStampFn, preludePackKey } from "../checker/preludePack";
 import { modulePassIdentity } from "../checker/prelude";
 import { ResolverConfig, createDefaultConfig, Backend } from "../module/resolver";
-import { readLockfile, entryName } from "./package/lockfile";
+import { readLockfile, entryName, Lockfile } from "./package/lockfile";
+import { wantersOf, PROJECT } from "./package/graph";
 import { SourceKind } from "./package/version";
 import { registrySrcPath, gitSrcPath, cacheRoot } from "./package/cache";
 import { BuildSession, CompileArena, BuildStatus, DirectiveHit, LowerClaims, RaiserUnitMemo, DispatchFamilyRead, createBuildSession, startSessionBuild, startSessionlessBuild, enterNameRoot, instancesFingerprint, instanceIsKeyable, hcrTypeLayouts, sameClaims, beginLoweringGeneration, readsGeneration } from "./buildSession";
@@ -158,6 +159,13 @@ registerStdUnitStamps(compilerStamp);
 
 // Build ResolverConfig from CLI target + optional build.ms resolve section.
 
+interface DepDeclaration {
+	name: string;
+	spec: string;
+	root: string;
+	declarer: string;
+}
+
 function addFileDepRoots(
 	system: Readonly<System> | null,
 	deps: DepsSection,
@@ -165,6 +173,8 @@ function addFileDepRoots(
 	roots: DepsSection,
 	depth: int32,
 	manifests: string[] | null,
+	declarer: string,
+	declared: DepDeclaration[],
 ): void {
 	if (depth > 20) return; // prevent runaway on deep non-cyclic trees
 	let i = 0;
@@ -174,6 +184,7 @@ function addFileDepRoots(
 		if (ver.length > 5 && ver.slice(0, 5) == "file:") {
 			const relPath = ver.slice(5, ver.length);
 			const absPath = isAbsolute(relPath) ? relPath : join(baseDir, relPath);
+			declared.push({ name, spec: ver, root: absPath, declarer });
 			let alreadyVisited = false;
 			for (const v of roots.values) { if (v == absPath) alreadyVisited = true; }
 			if (!alreadyVisited) {
@@ -185,8 +196,8 @@ function addFileDepRoots(
 				if (exists(depBuildMs)) {
 					const depCfg = loadBuildConfig(depBuildMs, false, system);
 					if (depCfg.valid) {
-						addFileDepRoots(system, depCfg.deps, absPath, roots, depth + 1, manifests);
-						addFileDepRoots(system, depCfg.devDeps, absPath, roots, depth + 1, manifests);
+						addFileDepRoots(system, depCfg.deps, absPath, roots, depth + 1, manifests, name, declared);
+						addFileDepRoots(system, depCfg.devDeps, absPath, roots, depth + 1, manifests, name, declared);
 					}
 				}
 			}
@@ -195,22 +206,72 @@ function addFileDepRoots(
 	}
 }
 
-export function fileDepRoots(system: Readonly<System> | null, projectRoot: string, manifests: string[] | null = null): DepsSection {
+function fileDepWalk(system: Readonly<System> | null, projectRoot: string, manifests: string[] | null, declared: DepDeclaration[]): DepsSection {
 	const roots = defaultDepsSection();
 	if (projectRoot != "") {
 		const manifest = join(projectRoot, "build.ms");
 		if (manifests != null) manifests.push(manifest);
 		const cfg = loadBuildConfig(manifest, false, system);
 		if (cfg.valid) {
-			addFileDepRoots(system, cfg.deps, projectRoot, roots, 0, manifests);
-			addFileDepRoots(system, cfg.devDeps, projectRoot, roots, 0, manifests);
+			addFileDepRoots(system, cfg.deps, projectRoot, roots, 0, manifests, PROJECT, declared);
+			addFileDepRoots(system, cfg.devDeps, projectRoot, roots, 0, manifests, PROJECT, declared);
 		}
 	}
 	return roots;
 }
 
-export function depRoots(system: Readonly<System> | null, projectRoot: string, manifests: string[] | null = null): DepsSection {
-	const roots = fileDepRoots(system, projectRoot, manifests);
+export function fileDepRoots(system: Readonly<System> | null, projectRoot: string, manifests: string[] | null = null): DepsSection {
+	return fileDepWalk(system, projectRoot, manifests, []);
+}
+
+function projectNamesLocked(system: Readonly<System> | null, projectRoot: string, name: string): boolean {
+	const cfg = loadBuildConfig(join(projectRoot, "build.ms"), false, system);
+	if (!cfg.valid) return false;
+	for (const section of [cfg.deps, cfg.devDeps]) {
+		const at = section.keys.indexOf(name);
+		if (at >= 0 && !section.values[at].startsWith("file:")) return true;
+	}
+	return false;
+}
+
+function lockDeclarers(system: Readonly<System> | null, projectRoot: string, lock: Lockfile, name: string): string[] {
+	const declarers: string[] = projectNamesLocked(system, projectRoot, name) ? [PROJECT] : [];
+	for (const want of wantersOf(lock, [], name)) if (!declarers.includes(want.dependent)) declarers.push(want.dependent);
+	return declarers;
+}
+
+function rootConflicts(system: Readonly<System> | null, declared: DepDeclaration[]): string[] {
+	const problems: string[] = [];
+	const reported: string[] = [];
+	for (const first of declared) {
+		if (reported.includes(first.name)) continue;
+		const roots: string[] = [];
+		const texts: string[] = [];
+		const declarers: string[][] = [];
+		for (const d of declared) {
+			if (d.name != first.name) continue;
+			const root = canonicalModulePath(system, d.root);
+			const at = roots.indexOf(root);
+			if (at < 0) {
+				roots.push(root);
+				texts.push(d.spec.startsWith("file:") ? `${d.spec} (${d.root})` : d.spec);
+				declarers.push([d.declarer]);
+			} else if (!declarers[at].includes(d.declarer)) {
+				declarers[at].push(d.declarer);
+			}
+		}
+		if (roots.length < 2) continue;
+		reported.push(first.name);
+		const wanted: string[] = [];
+		for (let i = 0; i < texts.length; i++) wanted.push(`${texts[i]} wanted by ${declarers[i].join(", ")}`);
+		problems.push(`${first.name} has two roots in the graph: ${wanted.join("; ")}. A package name resolves to one directory for the whole build, so the graph needs one root of ${first.name}`);
+	}
+	return problems;
+}
+
+export function depRoots(system: Readonly<System> | null, projectRoot: string, manifests: string[] | null = null, conflicts: string[] | null = null): DepsSection {
+	const declared: DepDeclaration[] = [];
+	const roots = fileDepWalk(system, projectRoot, manifests, declared);
 	const lockPath = projectRoot != "" ? join(projectRoot, "msc.lock") : "msc.lock";
 	if (manifests != null) manifests.push(lockPath);
 	const lock = readLockfile(lockPath);
@@ -218,17 +279,24 @@ export function depRoots(system: Readonly<System> | null, projectRoot: string, m
 		for (const entry of lock.value.entries) {
 			const name = entryName(entry.key);
 			let srcPath = "";
+			let spec = "";
 			if (entry.source == SourceKind.Git && entry.url != "" && entry.commit != "") {
 				srcPath = gitSrcPath(entry.url, entry.commit);
+				spec = `git:${entry.url}@${entry.commit}`;
 			} else if (entry.version != "") {
 				srcPath = registrySrcPath(name, entry.version);
+				spec = `${name}@${entry.version}`;
 			}
 			if (srcPath != "") {
 				roots.keys.push(name);
 				roots.values.push(srcPath);
+				if (conflicts != null && declared.some((d: DepDeclaration): boolean => d.name == name)) {
+					for (const declarer of lockDeclarers(system, projectRoot, lock.value, name)) declared.push({ name, spec, root: srcPath, declarer });
+				}
 			}
 		}
 	}
+	if (conflicts != null) for (const problem of rootConflicts(system, declared)) conflicts.push(problem);
 	return roots;
 }
 
@@ -241,6 +309,7 @@ export function buildResolverConfig(
 	target: Target,
 	opts: CliOptions,
 	manifests: string[] | null = null,
+	conflicts: string[] | null = null,
 ): ResolverConfig {
 	const resolve = opts.resolve;
 	const backend = match (target) {
@@ -261,7 +330,14 @@ export function buildResolverConfig(
 		config.aliasKeys = [...resolve.aliasKeys];
 		config.aliasValues = [...resolve.aliasValues];
 	}
-	const roots = depRoots(opts.system, opts.projectRoot, manifests);
+	const found: string[] = [];
+	const roots = depRoots(opts.system, opts.projectRoot, manifests, found);
+	if (conflicts != null) {
+		for (const problem of found) conflicts.push(problem);
+	} else if (found.length > 0) {
+		for (const problem of found) printError(problem);
+		stopBuild(opts);
+	}
 	let ri = 0;
 	while (ri < roots.keys.length) {
 		config.aliasKeys.push(roots.keys[ri]);

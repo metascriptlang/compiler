@@ -98,7 +98,9 @@ function selectProject(state: LspServerState, root: string): string {
 	let db = state.dbs.get(root);
 	if (db == null) {
 		db = createTransAmDb();
-		dbSetResolverConfig(db, buildResolverConfig(opts.target, opts));
+		const conflicts: string[] = [];
+		dbSetResolverConfig(db, buildResolverConfig(opts.target, opts, null, conflicts));
+		for (const problem of conflicts) lspLog("build.ms: " + problem);
 		if (state.initialized) dbEnsurePrelude(db);
 		db.cancelCtx.inputPending = state.inputPending;
 		state.dbs.set(root, db);

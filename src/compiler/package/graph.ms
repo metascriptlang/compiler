@@ -12,7 +12,7 @@ export interface PackageWant {
 	dependent: string;
 }
 
-const PROJECT = "the project";
+export const PROJECT = "the project";
 
 export function wantsOfSection(section: DepsSection, dependent: string): PackageWant[] {
 	const wants: PackageWant[] = [];
@@ -55,7 +55,7 @@ function wantMatches(entry: LockEntry, want: PackageWant): boolean {
 	return entry.source == SourceKind.Git && spec.value.url == entry.url && (spec.value.ref == entry.gitRef || spec.value.ref == entry.commit);
 }
 
-function wantersOf(lock: Lockfile, root: PackageWant[], name: string): PackageWant[] {
+export function wantersOf(lock: Lockfile, root: PackageWant[], name: string): PackageWant[] {
 	const found: PackageWant[] = [];
 	for (const w of root) if (w.name == name) found.push(w);
 	for (const entry of lock.entries) {
