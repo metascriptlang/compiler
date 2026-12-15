@@ -18,16 +18,15 @@
 // @stdout: early 200 1
 // @stdout: early 200 1
 // @exit: 0
-// note: a cyclic value returned inside a try whose finally awaits leaves the frame's counts before the reply is disowned and completed, so the actor roots no cell of it when the reply crosses (ULTRALOCK V3, V6; old compiler: `M1 owner violation at free`). The return sits in the try, in the catch, and in a nested try, each with an awaiting finally, and before any await in the try. The actor stays alive until the program ends, because stopping it first clears its roots and hides the violation. The builders await an author async function, not `Promise.resolve`: a reply `move` must prove its root the sole owner of a fresh graph (ULTRALOCK V2), and the checker charges a builder that awaits the std native `Promise.resolve` as a side effect (NIM-REF AN-2). `got` moves into `o` rather than being copied, since a copy left in `got` is a live alias of the moved body
+// note: a cyclic value returned inside a try whose finally awaits leaves the frame's counts before the reply is disowned and completed, so the actor roots no cell of it when the reply crosses (ULTRALOCK V3, V6; old compiler: `M1 owner violation at free`). The return sits in the try, in the catch, and in a nested try, each with an awaiting finally, and before any await in the try. The actor stays alive until the program ends, because stopping it first clears its roots and hides the violation. `got` moves into `o` rather than being copied, since a copy left in `got` is a live alias of the moved body
 class Node { next: Node | null = null; n: int32 = 1; }
 struct Answer { status: int32; body: Node; }
 struct Outer { tag: int32; inner: Answer; }
-async function tick(): Promise<void> { }
 async function build(): Promise<Answer> {
 	const a = new Node();
 	a.next = new Node();
 	a.next.next = a;
-	await tick();
+	await Promise.resolve(0);
 	return { status: 200, body: a };
 }
 function cycle(): Node {
@@ -39,7 +38,7 @@ function cycle(): Node {
 async function buildPlain(): Promise<Answer> {
 	const a = new Node();
 	a.next = new Node();
-	await tick();
+	await Promise.resolve(0);
 	return { status: 200, body: a };
 }
 actor Reader {
