@@ -679,7 +679,8 @@ console.log(visited.has("ada"));
 ```
 
 `Map.get` returns `V | null`; narrow the result before use instead of inventing a default that
-hides absence. Direct Map iteration visits keys; use an explicit value/pair API for other shapes.
+hides absence. Direct Map iteration visits `[key, value]` entries, as in TypeScript; use `keys()` or
+`values()` for one side.
 Collection helpers that build arrays, iterator state or strings can allocate; `keys()`/`values()`
 are not free views. Do not resize a sequence while traversing it or mutate a map/set while iterating.
 Use a second collection or a separate update phase when mutation would invalidate the traversal.
