@@ -12,6 +12,18 @@ The compiler is self-hosted (written in `.ms`) — each generation is built by t
 previous one, and it parses target source with its own parser. Primary backend is **C** (full
 DRC); **JS** is secondary (no analyzer needed). Erlang is postponed.
 
+`msc check` stops after phase 2, and so does the LSP. `msc check --full` runs the build's own
+driver for its `--target` up to codegen: on C phases 3–4 and DCE with its refusals, on JS the
+per-module transforms; it emits and compiles nothing, and on C needs the prepared toolchain as the
+build does. A refusal made there shows without a build: on 2026-12-16 a `yield` inside an expression
+passed `msc check` and gave `error: a yield or await inside an expression is not supported on the C
+backend yet; …` under `check --full`, as under `build --emit=c`, while `check --full --target=js`
+printed `OK no errors in 52 module(s) up to codegen` (`src/test/c/checkFull.ms`). Cost, measured the
+same day on rtx under other jobs' load, plain and `--full` interleaved: `src/index.ms` (728 modules)
+27–71 s against 81–88 s, a hello world 0.5–2.6 s against 5.0–6.3 s (0.2–1.8 s with `--target=js`).
+Not reached: refusals made in codegen, and the wasm half of a JS program with `@wasm` functions
+(its boundary refusals are reached, its own C build is not).
+
 ---
 
 ## Phase 1 — Parse + Module Loading (`src/lexer`, `src/parser`, `src/ast`, `src/module`)
