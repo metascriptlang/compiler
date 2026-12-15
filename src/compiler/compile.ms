@@ -7333,12 +7333,13 @@ resetLiftedOps();
 	const tD = performance.now();
 	const fD = flowStart();
 
-	// Emscripten: a wait from sync code suspends the wasm stack only through a sleep or a
-	// pending timer (spawn runs inline here), so JSPI is linked exactly when one of those
-	// runtime entries is reachable; a JSPI build does not load where the browser lacks JSPI.
+	// Emscripten: a wait from sync code suspends the wasm stack only through a sleep, a pending
+	// timer or an operation the browser still owes (spawn runs inline here), so JSPI is linked
+	// exactly when one of those runtime entries is reachable; a JSPI build does not load where
+	// the browser lacks JSPI.
 	if (opts.targetOs == "emcc" && !opts.wasmHalf && aliveSet.computed) {
 		let suspends = false;
-		for (const entry of ["msSleepMs", "msSleepAsync", "msSetTimeout", "msSetInterval"]) {
+		for (const entry of ["msSleepMs", "msSleepAsync", "msSetTimeout", "msSetInterval", "msIoOpsAdd"]) {
 			if (aliveSetImportsC(aliveSet, entry)) suspends = true;
 		}
 		if (suspends) {

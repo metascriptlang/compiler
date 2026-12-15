@@ -317,9 +317,19 @@ function poll(timeoutMs: int32): void {
 	runOnce(timeoutMs);
 }
 
+// Operations the host still owes a completion for (an emcc browser WebSocket or fetch), counted as the
+// native loop counts its io operations, so an await or the exit drain keeps waiting for them.
+let ioOpsOwed: int32 = 0;
+
+@exportName("msIoOpsAdd")
+function ioOpsAdd(delta: int32): void {
+	getDispatcher();
+	ioOpsOwed += delta;
+}
+
 @exportName("msNothingCanSettle")
 function nothingCanSettle(): boolean {
-	return !runOnce(0);
+	return !runOnce(0) && ioOpsOwed == 0;
 }
 
 @exportName("msWaitForReady")

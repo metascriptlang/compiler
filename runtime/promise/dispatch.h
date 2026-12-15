@@ -153,6 +153,8 @@ bool msRunOnce(int timeoutMs);
 bool msMainLoopIdle(void);
 void msSettleWorkerIo(void);
 bool msNothingCanSettle(void);
+/* Operations a completion is still owed for, which keep an await and the exit drain waiting */
+void msIoOpsAdd(int32_t delta);
 int32_t msGetWakePipeFd(void);
 void msPoll(int timeoutMs);
 void* msWaitFor(void* fut);
