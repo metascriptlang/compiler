@@ -6,8 +6,9 @@ import { encodeRaiserChunk, encodeRaiserProgram } from "../../raiser/chunk";
 import { mkdirExclusive, ensureDir, removeAll, writeFile } from "std/fs";
 import { tmpDir } from "std/os";
 
+// Each text writes a variable of its own, so what the routine's callers read of it changes with the word.
 function shared(word: string): string {
-	return `export function word(): string {\n\treturn "${word}";\n}\n`;
+	return `let ${word}Given: int32 = 0;\n\nexport function word(): string {\n\t${word}Given = 1;\n\treturn "${word}";\n}\n`;
 }
 
 function side(name: string, n: int32): string {
