@@ -170,13 +170,19 @@ provision_vendor() {
   [ -e "$w/vendor/mbedtls/tf-psa-crypto" ]
 }
 
+tree_key() {
+  local t
+  t=$({ git ls-tree "$1" src/ | grep -v "$(printf '\tsrc/test')\$"; git ls-tree "$1" std runtime; } 2>/dev/null)
+  [ -z "$t" ] || printf '%s\n' "$t" | git hash-object --stdin
+}
+
 refresh_main_builder() {
   local w=$1 src="$1/msc" dest="$MAIN/msc" key wk tmp prev
   [ -e "$w/msc.exe" ] && src="$w/msc.exe"
   [ ! -e "$MAIN/msc.exe" ] || dest="$MAIN/msc.exe"
   tmp="$dest.new" prev="${dest%.exe}.prev"
   key=$(cat "$w/msc.key" 2>/dev/null)
-  wk=$(cd "$w" && bash tools/gate.sh --tree-key HEAD 2>/dev/null)
+  wk=$(cd "$w" && tree_key HEAD)
   if [ -z "$key" ] || [ "$key" != "$wk" ]; then say "land: main builder not refreshed, $w/msc is not the candidate for the landed tree"; return 0; fi
   if [ "$(cat "${dest%.exe}.key" 2>/dev/null)" = "$key" ]; then say "land: main builder already current"; return 0; fi
   if cp "$src" "$tmp" 2>/dev/null && { [ ! -e "$dest" ] || { rm -f "$prev"; mv "$dest" "$prev" 2>/dev/null; }; } \
@@ -195,7 +201,7 @@ refresh_main_builder() {
 
 pick_builder() {
   local w=$1 c wk
-  wk=$(cd "$w" && bash tools/gate.sh --tree-key HEAD 2>/dev/null)
+  wk=$(cd "$w" && tree_key HEAD)
   for c in ${MSC_BUILDER:-} "$MAIN/msc" "$(command -v msc 2>/dev/null)"; do
     [ -n "$c" ] && [ -x "$c" ] || continue
     rm -f "$w/msc" "$w/msc.exe" "$w/msc.key"
@@ -637,7 +643,7 @@ $(printf '%s\n' "$clash" | sed 's/^/  /')"
     mac_gate_allowed "$w" "$old" "$new" "$name"
     rm -f "$verdict"
     # the local gate is the Mac's (macOS-only lines); niced, so the edit loops and land checks it shares the Mac with keep their cores
-    (cd "$w" && GATE_PATCH_GREEN_ON="$remote" nice -n 10 tools/gate.sh --base "$old") >&2 || die "land: the gate is not green"
+    (cd "$w" && nice -n 10 ${MSC_LAND_GATE:-./msc run tools/gate.ms run} --base="$old") >&2 || die "land: the gate is not green"
     for cmd in "${also[@]+"${also[@]}"}"; do
       say "gate: $cmd"
       (cd "$w" && bash -c "$cmd") >&2 || die "land: gate '$cmd' failed"
@@ -645,7 +651,7 @@ $(printf '%s\n' "$clash" | sed 's/^/  /')"
     commit_pruned_known "$w"
     [ "${#also[@]}" -gt 0 ] || printf '%s %s %s\n' "$new" "$old" "$(date +%Y-%m-%dT%H:%M:%S)" >"$verdict"
   else
-    say "land: --no-gate, tools/gate.sh did not run"
+    say "land: --no-gate, tools/gate.ms did not run"
     for cmd in "${also[@]+"${also[@]}"}"; do
       say "gate: $cmd"
       (cd "$w" && bash -c "$cmd") >&2 || die "land: gate '$cmd' failed"

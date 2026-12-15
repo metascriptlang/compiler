@@ -41,7 +41,7 @@ trap 'stop_runner; if [ "$FAIL" -eq 0 ]; then rm -rf "$T"; else printf "landQueu
 setup() {
   stop_runner
   rm -rf "$T/ws" "$T/ctl" "$T/fakebin" "$T/decoy" "$T/decoy-wt"; mkdir -p "$T/ws/.wt" "$T/ctl" "$T/fakebin"
-  export MSC_LAND_MAC=1 LQ_TEST=$T/ctl MSC_LAND_QUEUE=$T/ws/queue MSC_WT_TOOL=$WT MSC_REMOTE_VERDICTS=$T/ws/verdicts
+  export MSC_LAND_MAC=1 MSC_LAND_GATE=tools/fakeGate.sh LQ_TEST=$T/ctl MSC_LAND_QUEUE=$T/ws/queue MSC_WT_TOOL=$WT MSC_REMOTE_VERDICTS=$T/ws/verdicts
   export MSC_LAND_QUEUE_IDLE=${IDLE:-2} MSC_LAND_QUEUE_POLL=1 MSC_LAND_QUEUE_WAIT_POLL=1
   unset MSC_WT_ROOT WT_CARD_ROOT WT_WORKTREE_ROOT WT_BASE CLAUDE_PROJECT_DIR GATE_PAR MSCORPUS_BUILD_JOBS
   R=$T/ws/repo
@@ -49,9 +49,8 @@ setup() {
   git -C "$R" config user.email t@t; git -C "$R" config user.name t
   mkdir -p "$R/tools"
   cp "$ADAPTER" "$R/tools/wt.sh"; cp "$RUNNER" "$R/tools/landQueue.sh"
-  cat >"$R/tools/gate.sh" <<'EOF'
+  cat >"$R/tools/fakeGate.sh" <<'EOF'
 #!/usr/bin/env bash
-[ "$1" = --tree-key ] && exit 0
 name=$(git symbolic-ref --short HEAD)
 printf '%s head=%s files=%s par=%s jobs=%s\n' "$name" "$(git rev-parse --short HEAD)" "$(git ls-tree --name-only HEAD | grep -v '^tools$' | paste -sd, -)" "${GATE_PAR:-}" "${MSCORPUS_BUILD_JOBS:-}" >>"$LQ_TEST/gates.log"
 v=$(cat verdict 2>/dev/null || echo green)
@@ -65,7 +64,7 @@ case "$v" in
   hold) touch "$LQ_TEST/holding.${name#wt/}"; while [ ! -e "$LQ_TEST/release" ]; do sleep 0.2; done; exit 0 ;;
 esac
 EOF
-  chmod +x "$R/tools/gate.sh"
+  chmod +x "$R/tools/fakeGate.sh"
   echo base >"$R/base.txt"
   git -C "$R" add -A; git -C "$R" commit -qm init
 }

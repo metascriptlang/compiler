@@ -166,7 +166,7 @@ if (driving) {
 	const known = ["--full", "--release", "--record", "--local", "--reuse", "--dry-run"];
 	const strange = flags.filter((f: string): boolean => !known.includes(f) && !["base", "lanes", "with", "programs"].some((name: string): boolean => f.startsWith(`--${name}=`)));
 	if (params.length > 1 || strange.length > 0) {
-		console.error(`usage: gate run [--base <rev>] [--lanes a,b | --full | --release | --record [--local] | --with a,b] [--programs x,y] [--reuse] [--dry-run]; tools/gate.sh runs the rest (${strange.concat(params.slice(1)).join(" ")})`);
+		console.error(`usage: gate run [--base <rev>] [--lanes a,b | --full | --release | --record [--local] | --with a,b] [--programs x,y] [--reuse] [--dry-run]; not understood: ${strange.concat(params.slice(1)).join(" ")}`);
 		exit(2);
 	}
 }

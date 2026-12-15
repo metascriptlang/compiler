@@ -213,8 +213,20 @@ function keyedToHead(built: string): boolean {
 	const keyFile = `${SRC}/msc.key`;
 	if (!exists(keyFile) || modifiedTime(keyFile) < modifiedTime(built)) return false;
 	const key = readFile(keyFile);
-	const head = execFileResult("bash", [`${SRC}/tools/gate.sh`, "--tree-key", "HEAD"], SRC);
-	return key.ok && key.value.trim() != "" && head.started && head.exitCode == 0 && head.output.trim() == key.value.trim();
+	const head = treeKeyAt("HEAD");
+	return key.ok && key.value.trim() != "" && head != "" && head == key.value.trim();
+}
+
+function treeKeyAt(rev: string): string {
+	const rows = gitIn(SRC, ["ls-tree", rev, "src/"]).split("\n").filter((row: string): boolean => row != "" && !row.endsWith("\tsrc/test"))
+		.concat(gitIn(SRC, ["ls-tree", rev, "std", "runtime"]).split("\n").filter((row: string): boolean => row != ""));
+	if (rows.length == 0) return "";
+	const held = `${SRC}/out/sync-tree.rows`;
+	ensureDir(`${SRC}/out`);
+	if (!writeFile(held, `${rows.join("\n")}\n`).ok) return "";
+	const key = gitIn(SRC, ["hash-object", held]);
+	removeAll(held);
+	return key;
 }
 
 function foreignBuildRoot(built: string): string {
