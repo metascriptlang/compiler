@@ -1,11 +1,12 @@
-// The held-spawn list and the await-slot settle are std/core/promise/spawn.cms, not runtime/promise/thread.h: the std
-// module's C defines their C-ABI names and the kept header only declares them.
+// The held-spawn list, the await-slot settle and the spawn submits are std/core/promise/spawn.cms, not
+// runtime/promise/thread.h: the std module's C defines their C-ABI names and the kept header only declares them.
 // Runtime behaviour: corpus `spawnArrayJoinsAtEveryExit`, `421-spawnSleepTimer`, `425-spawnMoveListAsync`.
 
 import { execFileResult, cwd, env } from "std/process";
 import { writeFile, ensureDir, removeAll, readFile, readDir } from "std/fs";
 
-const PORTED = ["msAwaitSlotSettle", "msSpawnHeldCreate", "msSpawnHeldKeep", "msSpawnHeldSubmit", "msSpawnIntoHeldSubmit", "msSpawnHeldSettle"];
+const PORTED = ["msAwaitSlotSettle", "msSpawnHeldCreate", "msSpawnHeldKeep", "msSpawnHeldSubmit", "msSpawnIntoHeldSubmit", "msSpawnHeldSettle",
+	"msSpawn", "msSpawnInto", "msSpawnTaskSubmit", "msSpawnSlotSubmit"];
 
 const PROGRAM = "function work(n: int32): int32 { return n * 2; }\n"
 	+ "async function main(): Promise<void> {\n\tconst rs = [spawn(() => work(4)), spawn(() => work(5))];\n\tconsole.log(`${await Promise.all(rs)}`);\n}\n"
