@@ -1135,6 +1135,20 @@ function compileStoreChecks(): void {
 	const both = execFileCapture("sh", ["-c", `"$0" build ran --colors=off -Dentry=a.ms --global-cache-dir="$1" > one.log 2>&1 & "$0" build ran --colors=off -Dentry=a.ms --global-cache-dir="$1" > two.log 2>&1 & wait`, compiler, store], dir);
 	const reusedBy = ["one.log", "two.log"].filter((log: string): boolean => (try readFile(`${dir}/${log}`) catch "").split("\n").some((line: string): boolean => line.startsWith("reused: ") && line.substring(8).split(", ").includes("app")));
 	record("two builders of one compile node at once compile it once and the other reuses it", "1", both.ok ? `${reusedBy.length}` : `sh failed: ${both.error.output}${both.error.errorOutput}`);
+	const portableStore = `--global-cache-dir=${dir}/portableStore`;
+	const portableTree = (name: string): string => {
+		const tree = `${dir}/${name}`;
+		ensureDir(tree);
+		put(`${tree}/main.ms`, 'console.log("portable");\n');
+		put(`${tree}/build.ms`, 'import { executable, path } from "std/build";\nexport const portable = executable({ entry: path("main.ms"), trimpath: true });\n');
+		return tree;
+	};
+	const firstTree = portableTree("portableFirst");
+	const firstBuild = run(firstTree, ["build", "--colors=off", portableStore, "portable"]);
+	removeAll(firstTree);
+	const secondBuild = run(portableTree("portableSecond"), ["build", "--colors=off", portableStore, "portable"]);
+	record("a trimpath executable is reused by another tree after the tree that built it is deleted", "built|reused",
+		`${firstBuild.startsWith("exit ") ? firstBuild : "built"}|${secondBuild.split("\n").some((line: string): boolean => line.startsWith("reused: ") && line.substring(8).split(", ").includes("portable")) ? "reused" : secondBuild}`);
 }
 
 function testArtifactChecks(): void {
