@@ -1,4 +1,4 @@
-import { Arg, LazyPath, systemCommand } from "std/build";
+import { Arg, executable, LazyPath, systemCommand } from "std/build";
 import { portableToolchainTest, toolNode } from "../gate/lanes";
 import { candidate, laneNode, wanted } from "./laneGraph";
 import { repoGlob as glob, repoPath as path, sources } from "./paths";
@@ -15,7 +15,7 @@ const inScratch = '"$@" "$(mktemp -u "${TMPDIR:-/tmp}/msc-tools.XXXXXX")"';
 export function addToolChecks(): void {
 	for (const script of glob("tools/**/*.sh")) tool(`${script.sub}: bash -n`, ["bash", "-n", script], [script]);
 	tool("tools/gate.sh: self-test", ["bash", "tools/gate.sh", "--self-test"], [path("tools/gate.sh")]);
-	tool("tools/landQueueTest.sh: self-test", ["bash", "tools/landQueueTest.sh"], [path("tools/wt.sh"), path("tools/landQueue.sh"), path("tools/landQueueTest.sh"), path("tools/landWait.ms")]);
+	tool("tools/landQueueTest.sh: self-test", ["bash", "tools/landQueueTest.sh", executable({ entry: path("tools/landWait.ms") })], [path("tools/wt.sh"), path("tools/landQueue.sh"), path("tools/landQueueTest.sh")]);
 	tool("tools/releaseToolchainTest.sh: self-test", ["bash", "tools/releaseToolchainTest.sh"], [path("tools/release.sh"), path("tools/releaseToolchainTest.sh")]);
 
 	const toolSources = glob("tools/**/*.ms");

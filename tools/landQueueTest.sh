@@ -5,9 +5,9 @@ RUNNER=$SRC/landQueue.sh
 ADAPTER=$SRC/wt.sh
 WT=${MSC_WT_TOOL:-$HOME/nerdtools/claude/tools/wt.sh}
 [ -f "$WT" ] || { printf 'landQueueTest: the shared entrypoint %s is missing; set MSC_WT_TOOL\n' "$WT"; exit 1; }
+WAITER=${1:-}
+[ -x "$WAITER" ] || { printf 'landQueueTest: pass the built tools/landWait.ms; the build graph does: msc build -Dlanes=tools.tools_landQueueTest.sh.self-test lanes\n'; exit 1; }
 T=$(mktemp -d "${TMPDIR:-/tmp}/landQueueTest.XXXXXX") || exit 1
-WAITER=$T/landWait
-msc build "$SRC/landWait.ms" --output="$WAITER" >"$T/waiter.log" 2>&1 || { printf 'landQueueTest: tools/landWait.ms does not build\n'; cat "$T/waiter.log"; exit 1; }
 PASS=0 FAIL=0
 ok() { PASS=$((PASS + 1)); printf 'PASS %s\n' "$1"; }
 bad() {
