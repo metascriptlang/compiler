@@ -11,6 +11,7 @@ import {
 	createDefineTable,
 	applyDefineSwitch,
 	initDefines,
+	cpuOfBackend,
 	memoryModeOnTarget,
 	cpuPointerBytes,
 	defineSymbol,
@@ -391,6 +392,7 @@ export function applyBuildTarget(opts: CliOptions, name: string): Result<void, s
 export function seedOptionDefines(opts: CliOptions): void {
 	const backendName = opts.target == Target.JS ? "js" : (opts.target == Target.Raiser ? "raiser" : "c");
 	initDefines(opts.defines, backendName, opts.targetOs, buildCpu(opts.targetOs, opts.cpuTarget), memoryModeOnTarget(opts.targetOs, opts.gcMode), opts.mode);
+	opts.targetInfo = resolveTargetSizes(opts.targetOs, cpuOfBackend(backendName, opts.cpuTarget));
 	if (backendName == "js" && runsUnderNode(opts.command)) defineSymbol(opts.defines, "nodejs", "true");
 	if (opts.wasmHalf) defineSymbol(opts.defines, "wasmHalf", "true");
 	if (backendName == "c") {
@@ -973,6 +975,17 @@ test "float width follows the target cpu too" {
 	assert resolveTargetSizes("wasm", "").floatSize == 8;
 	assert resolveTargetSizes("bare", "avr").floatSize == 4;
 	assert resolveTargetSizes("bare", "msp430").floatSize == 4;
+}
+
+test "a JS build's pointer width comes from the js cpu, whichever cpu or os is asked" {
+	for (const args of [["build", "--target=js", "a.ms"], ["build", "--target=js", "--cpu=arm64", "a.ms"], ["build", "--target=js", "--os=wasm", "a.ms"]]) {
+		const opts = parseForTest(args);
+		seedOptionDefines(opts);
+		assert opts.targetInfo.ptrSize == 4 && opts.targetInfo.cpu == "js" && isDefined(opts.defines, "cpu32"), args.join(" ");
+	}
+	const c = parseForTest(["build", "a.ms"]);
+	seedOptionDefines(c);
+	assert c.targetInfo.ptrSize == 8 && isDefined(c.defines, "cpu64");
 }
 
 test "an explicit cpu outranks the os-implied one" {
