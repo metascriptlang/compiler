@@ -1021,7 +1021,7 @@ function releaseConsumedHoistedTemp(sym: Symbol | null, dctx: DrcContext): boole
 		if (stmt.flags.has(NodeFlag.CannotRaise)) {
 			at -= 1;
 		} else if (buildsFieldOf(stmt, sym)) {
-			collectReadSyms(((stmt.data as ExprStmtData).expr.data as BinaryExprData).right, feeds);
+			for (const read of dctx.fieldBuildReads.get(stmt) ?? []) { if (!feeds.includes(read)) feeds.push(read); }
 			at -= 1;
 		} else if (stmt.kind == NodeKind.VariableDecl && stmt.resolvedSym != null && stmt.resolvedSym != sym && feeds.includes(stmt.resolvedSym)) {
 			collectReadSyms((stmt.data as VariableDeclData).initializer, feeds);
@@ -1044,12 +1044,27 @@ function collectReadSyms(n: Node | null, out: Symbol[]): void {
 	forEachChild(n, (child: Node): void => { collectReadSyms(child, out); });
 }
 
-function buildsFieldOf(stmt: Node, sym: Symbol): boolean {
-	if (stmt.kind != NodeKind.ExprStmt) return false;
+function fieldBuild(stmt: Node): BinaryExprData | null {
+	if (stmt.kind != NodeKind.ExprStmt) return null;
 	const e = (stmt.data as ExprStmtData).expr;
-	if (e.kind != NodeKind.BinaryExpr || !e.flags.has(NodeFlag.FirstWrite)) return false;
-	const target = (e.data as BinaryExprData).left;
-	return target.kind != NodeKind.Identifier && getRootSym(target) == sym;
+	if (e.kind != NodeKind.BinaryExpr || !e.flags.has(NodeFlag.FirstWrite)) return null;
+	const d = e.data as BinaryExprData;
+	return d.left.kind != NodeKind.Identifier ? d : null;
+}
+
+function buildsFieldOf(stmt: Node, sym: Symbol): boolean {
+	const d = fieldBuild(stmt);
+	return d != null && getRootSym(d.left) == sym;
+}
+
+// The reads a field-building statement makes as the transform wrote it: processing the statement
+// rewrites its value to read the temps it hoists, whose declarations are not in the statement list.
+function recordFieldBuildReads(stmt: Node, dctx: DrcContext): void {
+	const d = fieldBuild(stmt);
+	if (d == null) return;
+	const reads: Symbol[] = [];
+	collectReadSyms(d.right, reads);
+	dctx.fieldBuildReads.set(stmt, reads);
 }
 
 function storedOverByEachLoopTest(sym: Symbol, dctx: DrcContext): boolean {
@@ -2075,6 +2090,7 @@ function processStmtList(stmts: Node[], dctx: DrcContext, loc: SourceLocation): 
 		const savedIdx = dctx.currentStmtIdx;
 		dctx.currentStmtIdx = i;
 
+		recordFieldBuildReads(stmts[i], dctx);
 		const processed = processStmt(stmts[i], i, stmts, dctx, loc);
 
 		// Flush pre-statements and post-statements from current scope.
@@ -2092,6 +2108,7 @@ function processStmtList(stmts: Node[], dctx: DrcContext, loc: SourceLocation): 
 		dctx.currentStmtIdx = savedIdx;
 	}
 	dctx.currentStmtList = savedList;
+	for (const stmt of stmts) { if (fieldBuild(stmt) != null) dctx.fieldBuildReads.delete(stmt); }
 	return buf;
 }
 

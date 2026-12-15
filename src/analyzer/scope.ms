@@ -68,6 +68,7 @@ export interface DrcContext {
 	                                // decision under it is errFailedMove (reference parity)
 	capturedNodes: Node[];
 	capturedSyms: Symbol[];
+	fieldBuildReads: HashMap<Node, Symbol[]>;
 	rcMemo: HashMap<Type, RcInfo>;
 	skipAwaitableCapture: boolean;  // set ONLY while walking a non-RC binding/cond initializer:
 	                                // ensureDestruction must not capture a future there (the
@@ -108,6 +109,7 @@ export function createDrcContext(ctx: TransformContext, tables: WriteSummaries):
 		parkedInitDepth: 0,
 		capturedNodes: [],
 		capturedSyms: [],
+		fieldBuildReads: new HashMap<Node, Symbol[]>(),
 		rcMemo,
 		globalsToDestroy: [],
 		resultIsCursor: false,
