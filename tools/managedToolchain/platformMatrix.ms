@@ -58,7 +58,7 @@ const CONSUMERS: Consumer[] = [
 	{ name: "cppGnuName", source: "cppCompanion.ms", flags: "--passL=-lstdc++", kind: "exe", expect: "matrix-cpp 48", code: 0, report: "" },
 	{ name: "objcCompanion", source: "objcCompanion.ms", flags: "", kind: "exe", expect: "matrix-objc 8", code: 0, report: "" },
 	{ name: "objcRelease", source: "objcCompanion.ms", flags: "--release", kind: "exe", expect: "matrix-objc 8", code: 0, report: "" },
-	{ name: "sharedLibrary", source: "sharedLibrary.ms", flags: "--app=lib", kind: "lib", expect: "matrix-lib 42", code: 0, report: "" },
+	{ name: "sharedLibrary", source: "sharedLibrary.ms", flags: "--app=lib", kind: "lib", expect: "matrix-lib 42\nmatrix-loader 42", code: 0, report: "" },
 	{ name: "debugLine", source: "debugLine.ms", flags: "", kind: "debug", expect: "matrix-debug 41", code: 0, report: "" },
 	{ name: "helloRelease", source: "hello.ms", flags: "--release", kind: "exe", expect: HELLO, code: 3, report: "" },
 	{ name: "cryptoRelease", source: "crypto.ms", flags: "--release", kind: "exe", expect: CRYPTO, code: 0, report: "" },
@@ -80,7 +80,7 @@ const CONSUMERS: Consumer[] = [
 const BUILD_LIMIT_MS = 1500000;
 const RUN_LIMIT_MS = 120000;
 const WASI_RUNNER = "const {WASI}=require('node:wasi');const fs=require('fs');const w=new WASI({version:'preview1',args:['x'],env:{},returnOnExit:true});WebAssembly.instantiate(fs.readFileSync(process.argv[1]),w.getImportObject()).then(m=>{process.exitCode=w.start(m.instance);});";
-const LIB_LOADER = "import ctypes,sys;l=ctypes.CDLL(sys.argv[1]);print('matrix-lib',l.matrixLibraryValue())";
+const LIB_LOADER = "import ctypes,sys;l=ctypes.CDLL(sys.argv[1]);print('matrix-loader',l.matrixLibraryValue())";
 
 function capture(file: string, args: string[], limitMs: int32): Captured {
 	const started = performance.now();
