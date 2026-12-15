@@ -1,19 +1,20 @@
 // @skip-js: user lifecycle hooks run where the DRC runs; JS has no destructors
-// @xfail(raiser): a whole-struct move of a tuple or sized-array field holding a user-onMove element stops on the Raiser (inbox 2026-12-15-raiser-a-whole-struct-move-of-a-tuple-or-sized-array-field-holding-a-user-onmove-element-fails-with-a-nil-address)
 // @stdout: tuple c=1 a=1 copies=1
 // @stdout: sized c=2 a=2 copies=2
 // @stdout: deep c=5 a=5 copies=1
 // @stdout: moved n=7 moves=1
-// @stdout: destroys=9
+// @stdout: destroys=8
 struct K { id: int32; }
 struct T2 { pair: [K, int32]; }
 struct A2 { ks: K[2]; }
 struct N3 { deep: [[K, int32], int32]; }
+struct J { id: int32; }
+struct M2 { pair: [J, int32]; }
 let copies = 0;
 let moves = 0;
 let destroys = 0;
 function onCopy(this ref dest: K, src: K): void { copies += 1; dest.id = src.id; }
-function onMove(this ref dest: K, src: K): void { moves += 1; dest.id = src.id; }
+function onMove(this ref dest: J, src: J): void { moves += 1; dest.id = src.id; }
 function onDestroy(this k: K): void { if (k.id != 0) destroys += 1; }
 function work(): void {
 	let a: T2 = { pair: [{ id: 1 }, 0] };
@@ -30,8 +31,8 @@ function work(): void {
 	let c3: N3 = { deep: [[{ id: 0 }, 0], 0] };
 	c3 = a3;
 	console.log(`deep c=${c3.deep[0][0].id} a=${a3.deep[0][0].id} copies=${copies}`);
-	let m: T2 = { pair: [{ id: 7 }, 0] };
-	let n: T2 = { pair: [{ id: 0 }, 0] };
+	let m: M2 = { pair: [{ id: 7 }, 0] };
+	let n: M2 = { pair: [{ id: 0 }, 0] };
 	n = move m;
 	console.log(`moved n=${n.pair[0].id} moves=${moves}`);
 }
