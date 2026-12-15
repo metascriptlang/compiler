@@ -29,10 +29,10 @@ addGateLanes();
 addCorpusLanes();
 export const reruns = makeReruns();
 addSolanaLanes();
-addToolChecks();
+const gateTool = executable({ entry: path("tools/gate.ms"), optimize });
+addToolChecks(gateTool);
 validateLaneSelection();
 
-const gateTool = executable({ entry: path("tools/gate.ms"), optimize });
 export const gate = systemCommand(
 	[gateTool, lanes.getDirectory(), path("src/test/known-red.json")],
 	{ expectExitCode: 0, description: "the verdict over the lane logs" },

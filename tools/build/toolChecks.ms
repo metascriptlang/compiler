@@ -1,4 +1,4 @@
-import { Arg, executable, LazyPath, systemCommand } from "std/build";
+import { Arg, Executable, executable, LazyPath, systemCommand } from "std/build";
 import { portableToolchainTest, toolNode } from "../gate/lanes";
 import { candidate, laneNode, wanted } from "./laneGraph";
 import { repoGlob as glob, repoPath as path, sources } from "./paths";
@@ -12,7 +12,7 @@ function tool(label: string, command: Arg[], inputs: LazyPath[]): LazyPath[] {
 
 const inScratch = '"$@" "$(mktemp -u "${TMPDIR:-/tmp}/msc-tools.XXXXXX")"';
 
-export function addToolChecks(): void {
+export function addToolChecks(gateTool: Executable): void {
 	for (const script of glob("tools/**/*.sh")) tool(`${script.sub}: bash -n`, ["bash", "-n", script], [script]);
 	tool("tools/gate.sh: self-test", ["bash", "tools/gate.sh", "--self-test"], [path("tools/gate.sh")]);
 	tool("tools/landQueueTest.sh: self-test", ["bash", "tools/landQueueTest.sh", executable({ entry: path("tools/landWait.ms") })], [path("tools/wt.sh"), path("tools/landQueue.sh"), path("tools/landQueueTest.sh")]);
@@ -44,7 +44,7 @@ export function addToolChecks(): void {
 			toolSources.concat([path("build.ms"), path("src/test/corpus/run.ms")]),
 		);
 	}
-	tool("tools/gateTest.ms: run", [candidate, "run", "tools/gateTest.ms", candidate], toolSources);
+	tool("tools/gateTest.ms: run", [candidate, "run", "tools/gateTest.ms", candidate, gateTool, executable({ entry: path("tools/gate/fakeRerunBuilder.ms") })], toolSources);
 	const bundlerFixtures = path("src/test/js/declarationBundlers");
 	for (const source of glob("src/test/js/declarationBundlers/**/*.ms")) {
 		tool(`${source.sub}: check`, [candidate, "check", "--target=js", source], [bundlerFixtures]);

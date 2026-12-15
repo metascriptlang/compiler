@@ -17,7 +17,13 @@ interface CaseResult {
 }
 
 const params = argv.slice(1).filter((a: string): boolean => !a.startsWith("--"));
-const compiler = resolve(params.length > 0 ? params[0] : "msc", cwd());
+if (params.length != 3) {
+	console.log("usage: tools/gateTest.ms <compiler> <built tools/gate.ms> <built tools/gate/fakeRerunBuilder.ms>; the graph hands all three to the node `tools/gateTest.ms: run`");
+	exit(2);
+}
+const compiler = resolve(params[0], cwd());
+const tool = resolve(params[1], cwd());
+const fakeBuilderBin = resolve(params[2], cwd());
 
 function makeRoot(): string {
 	let n = performance.now() as int64;
@@ -30,13 +36,6 @@ function makeRoot(): string {
 const shell = platform == "windows" ? findOnPath("bash") : "bash";
 const root = makeRoot();
 const results: CaseResult[] = [];
-const tool = `${root}/gate`;
-const built = execFileCapture(compiler, ["build", "tools/gate.ms", `--output=${tool}`], cwd());
-if (!built.ok) {
-	const diagnostic = (built.error.output + built.error.errorOutput).trim();
-	console.log(`FAIL  tools/gate.ms builds  expected=built actual=${diagnostic || built.error.message}`);
-	exit(1);
-}
 
 function put(path: string, content: string): void {
 	ensureDir(path.substring(0, path.lastIndexOf("/")));
@@ -305,28 +304,6 @@ function inRepo(program: string, args: string[]): string {
 ensureDir(`${root}/repo`);
 const commit = "git -c user.name=gate -c user.email=gate@test commit -q";
 inRepo("bash", ["-c", `git init -q -b main . && ${commit} --allow-empty -m base && git checkout -q -b slice && echo x >edited.ms && git add edited.ms && ${commit} -m slice && echo y >untracked.ms`]);
-const fakeBuilderBin = `${root}/fakeBuilder${platform == "windows" ? ".exe" : ""}`;
-const fakeBuilderSrc = [
-	'import { argv } from "std/process";',
-	'import { ensureDir, readFile, writeFile } from "std/fs";',
-	'writeFile("../repo.args", argv.slice(1).join("\\n") + "\\n");',
-	'const rcFile = readFile("../fakeBuilder.rc");',
-	'const mainRc = (rcFile.ok ? rcFile.value : "0").trim();',
-	'ensureDir("out/reruns");',
-	'ensureDir("out/gate-main/out/reruns");',
-	'writeFile("out/reruns/main.log", "\\nSECS=1\\nRC=" + mainRc + "\\nEND\\n");',
-	'for (let run = 1; run <= 3; run++) {',
-	'    const c = "FAIL hookOrder: the ledger differs\\n\\nSECS=1\\nRC=1\\nEND\\n";',
-	'    writeFile("out/reruns/guard." + run + ".log", c);',
-	'    writeFile("out/gate-main/out/reruns/guard." + run + ".log", c);',
-	'}',
-].join("\n");
-put(`${root}/fakeBuilderSrc.ms`, fakeBuilderSrc);
-const builtFakeBuilder = execFileCapture(compiler, ["build", `${root}/fakeBuilderSrc.ms`, `--output=${fakeBuilderBin}`], cwd());
-if (!builtFakeBuilder.ok) {
-	console.log(`FAIL  fakeBuilder fixture builds  expected=built actual=${(builtFakeBuilder.error.output + builtFakeBuilder.error.errorOutput).trim()}`);
-	exit(1);
-}
 put(`${root}/repo.lanes/guard.log`, log(["FAIL hookOrder: the ledger differs", "FAIL edited: x", "FAIL untracked: y"], 1));
 put(`${root}/repo.json`, "{}");
 record("with a builder the tool runs the plan on both sides, from the merge base, and judges the logs it left",
