@@ -1,6 +1,6 @@
 // std/net links on --os=emcc and each awaited socket call rejects with an error naming the platform
-// INVARIANT: emcc links no io engine (MS_IO_HAS_ENGINE 0), so std/net's awaited calls, reached directly or
-// through the fetch and WebSocket clients, link without it and reject by name instead of reaching it.
+// INVARIANT: emcc links no io engine (MS_IO_HAS_ENGINE 0), so std/net's awaited calls link without it and reject
+// by name instead of reaching it; the WebSocket client goes through the browser's WebSocket, not std/net.
 // RED MEANS an awaited std/net call reaches the io engine on emcc (undefined msGetIoEngine at link).
 // It prints GUARD-SKIP without emcc or node on PATH.
 
@@ -42,5 +42,5 @@ const expected = [
 ].join("\n");
 if (direct != expected) fail(`std/net printed\n${direct}\nexpected\n${expected}`);
 const clients = emccOutput("emccStdNetClients");
-if (clients != "fetch connect to 127.0.0.1:9 failed\nwebsocket connect to 127.0.0.1:9 failed") fail(`the fetch and WebSocket clients printed\n${clients}`);
+if (clients != "websocket connect to ws://127.0.0.1:9/ failed") fail(`the WebSocket client printed\n${clients}`);
 console.log("GUARD-OK");

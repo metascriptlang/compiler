@@ -1,0 +1,23 @@
+import { createHeaders, setHeader, getHeader } from "std/core/fetch";
+import { text } from "std/http/client";
+
+const base = "http://127.0.0.1:ECHO_PORT";
+const headers = createHeaders();
+setHeader(headers, "Authorization", "Bearer t0k");
+setHeader(headers, "Content-Type", "text/plain");
+const got = await fetch(`${base}/echo`, { method: "POST", body: "ping", headers: headers, timeout: 5000, maxRedirects: 0 });
+if (got.ok) console.log(`status=${got.value.status} x-echo=${getHeader(got.value.headers, "x-echo")} body=${text(got.value)}`);
+else console.log(`fetch failed: ${got.error.message}`);
+const missing = await fetch(`${base}/missing`);
+if (missing.ok) console.log(`status=${missing.value.status}`);
+const moved = await fetch(`${base}/redirect`, { method: "GET", body: "", timeout: 5000, maxRedirects: 0 });
+console.log(moved.ok ? `redirect status=${moved.value.status}` : `redirect refused: ${moved.error.message}`);
+const followed = await fetch(`${base}/redirect`);
+if (followed.ok) console.log(`followed status=${followed.value.status} body=${text(followed.value)}`);
+const bad = createHeaders();
+setHeader(bad, "Host", "example.com");
+const forbidden = await fetch(`${base}/echo`, { method: "GET", body: "", headers: bad, timeout: 5000, maxRedirects: 5 });
+console.log(forbidden.ok ? "host header sent" : `host refused: ${forbidden.error.message}`);
+const nobody = await fetch("http://127.0.0.1:9/");
+console.log(nobody.ok ? "fetched nobody" : `nobody: ${nobody.error.message}`);
+console.log("END");
