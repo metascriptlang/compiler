@@ -496,6 +496,10 @@ test "msc check refuses a writable view argument whose source the call may move,
 		viaRef("function g(s: Span<int32>, ref b: int32[]): void { b.push(0); s[0] = 9; }", "g(a, a)"),
 		"let g: int32[] = [1];\nfunction f(s: Span<int32>): void { const grow = (): void => { g.push(0); }; grow(); s[0] = 9; }\nf(g);",
 		"let g: int32[] = [1];\nfunction f(s: Span<int32>, cb: () => void): void { cb(); s[0] = 9; }\nf(g, (): void => { g.push(0); });",
+		"let g: int32[] = [1];\nclass Grower { constructor(n: int32) { g.push(n); } }\nfunction f(s: Span<int32>): void { new Grower(2); s[0] = 9; }\nf(g);",
+		"let g: int32[] = [1];\nclass Base { constructor(n: int32) { g.push(n); } }\nclass Child extends Base { constructor(n: int32) { super(n); } }\nfunction f(s: Span<int32>): void { new Child(2); s[0] = 9; }\nf(g);",
+		"let v: Vec<int32> = [1];\nlet rows: Vec<int32>[] = [[1]];\nfunction f(s: Span<int32>): void { v = [2]; rows[0] = [3]; s[0] = 9; }\nf(v);",
+		"let g: int32[] = [1];\nclass A { grow(): void {} }\nclass B extends A { grow(): void { g.push(1); } }\nfunction f(s: Span<int32>, a: A): void { a.grow(); s[0] = 9; }\nf(g, new B());",
 	];
 	let failures = "";
 	for (const source of refused) failures = failures + checkRefusesOnBoth(source, "as a writable Span to ");
@@ -518,6 +522,10 @@ test "msc check and the build accept a writable view argument whose source the c
 		"let g: Vec<int32> = [1];\nfunction f(s: Span<int32>): void { g.push(1); s[0] = 9; }\nfunction main(): void { let a: Vec<int32> = [1]; f(a); console.log(a[0]); }\nmain();",
 		"let g: float64[] = [1];\nlet h: int32[] = [1];\nfunction f(s: Span<int32>): void { g.push(2); s[0] = 9; }\nf(h);",
 		"let g: int32[] = [1];\nfunction f(s: Span<int32>): int32 { let n: int32 = 0; const at = (): int32 => n; s[0] = 9; n = 2; return at(); }\nf(g);",
+		"let rows: Vec<int32>[] = [[1]];\nlet v: Vec<int32> = [1];\nfunction f(s: Span<int32>): void { rows[0] = [2]; s[0] = 9; }\nf(v);",
+		"let other: string[] = [];\nclass Base { constructor(n: int32) { other.push(\"b\"); } }\nclass Box extends Base { items: int32[] = []; constructor(n: int32) { super(n); this.items = [n]; } }\nlet g: int32[] = [1];\nfunction f(s: Span<int32>): void { const b = new Box(2); if (b.items.length > 5) return; s[0] = 9; }\nf(g);",
+		"class Cfg { rows: int32[] = []; }\nclass Holder { cfg: Cfg | null = null; }\nfunction make(): Holder { return new Holder(); }\nlet g: int32[] = [1];\nfunction f(s: Span<int32>, c: Cfg): void { const h = make(); h.cfg = c; s[0] = 9; }\nf(g, new Cfg());",
+		"let other: string[] = [];\nclass A { grow(): void {} }\nclass B extends A { grow(): void { other.push(\"b\"); } }\nlet g: int32[] = [1];\nfunction f(s: Span<int32>, a: A): void { a.grow(); s[0] = 9; }\nf(g, new B());",
 	];
 	let failures = "";
 	for (const source of accepted) {
@@ -534,4 +542,15 @@ test "msc check accepts a writable view whose callee calls a callback parameter 
 	const checked = checkVerdicts(source);
 	assert checked == "\n--- js\n", checked;
 	assert checkRefusesOnBoth(source.split("fold(g, 5);").join("fold(g, (v: Span<int32>): int32 => { g.push(1); return v[0]; });"), "as a writable Span to 'fold'") == "";
+}
+
+test "msc check accepts a writable view whose callee hands it on to an extern taking a Span, on C" {
+	const source = "let g: float64[] = [2, 1];\nfunction f(s: Span<float64>): void { s.sortBy((a: float64, b: float64): number => a - b); s[0] = 9; }\nf(g);";
+	const checked = checkProjectDiagnostics([{ entryPath: "test/wview.ms", entrySource: source }], "test/wview.ms").join("\n");
+	assert checked == "", checked;
+}
+
+test "msc check accepts a writable view whose callee throws an Error subclass built from text" {
+	const source = "class Fault extends Error { constructor(m: string) { super(m); } }\nlet g: int32[] = [1];\nfunction f(s: Span<int32>): void { if (s.length > 9) throw new Fault(\"x\"); s[0] = 9; }\nf(g);";
+	assert checkVerdicts(source) == "\n--- js\n", checkVerdicts(source);
 }
