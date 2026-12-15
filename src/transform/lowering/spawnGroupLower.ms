@@ -33,7 +33,7 @@ import { RoutineFlag, routineFlagSet } from "../../checker/symbol";
 import { walkExpandBlocksHooked } from "../walker";
 import { cloneIdent, makeCall, makeExprStmt, makeNumber, makeNull, makeObjectLiteral, runtimeRef } from "../util";
 import { awaitedType, createPromise, createPtr, voidType } from "../../checker/types";
-import { getSpawnInfo, makeTempDecl, emitAwaitGroupWait, armGroupDeadline, throwIfTimedOut, readGroupSlot, VOID_PTR_TYPE } from "./awaitLower";
+import { getSpawnInfo, awaitWrittenWhole, makeTempDecl, emitAwaitGroupWait, armGroupDeadline, throwIfTimedOut, readGroupSlot, VOID_PTR_TYPE } from "./awaitLower";
 import { injectCancelSafePoints } from "./cancelSafePoints";
 import { lendFuture } from "./promiseLower";
 import { boxReturns, boxForType, disownResult, ownTaskResult, disownMovedCaptures, spawnThunk, mayHoldCycleRoot, callingThunk, needsBoxing } from "./spawnLower";
@@ -254,6 +254,18 @@ function expandStmt(stmt: Node, ctx: TransformContext): Node[] {
 				const slots = awaitedSpawnSlots(ad.awaitArg);
 				if (slots.length > 0) {
 					const expansion = expandSpawnGroup(slots, stmt.location, ctx, _isAsync);
+					return expansion.stmts;
+				}
+			}
+			const assigned = awaitWrittenWhole(d.expr);
+			if (assigned != null) {
+				const slots = awaitedSpawnSlots((assigned.right.data as AwaitExprData).awaitArg);
+				if (slots.length > 0) {
+					const expansion = expandSpawnGroup(slots, stmt.location, ctx, _isAsync);
+					if (expansion.resultExpr == null) return expansion.stmts;
+					if (expansion.resultExpr.nodeType == null) expansion.resultExpr.nodeType = assigned.right.nodeType;
+					assigned.right = expansion.resultExpr;
+					expansion.stmts.push(stmt);
 					return expansion.stmts;
 				}
 			}

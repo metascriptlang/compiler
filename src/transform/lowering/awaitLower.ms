@@ -492,7 +492,7 @@ function expandSingleAwait(awaitArg: Node, loc: SourceLocation, ctx: TransformCo
 // AwaitExpr. Returns expanded stmts + replacement node, or null if the slot
 // holds no await. Caller sets the replacement back on the stmt's
 // data field and appends the stmt. (P9 DRY — 3 match arms share this pattern.)
-function awaitWrittenWhole(e: Node | null): BinaryExprData | null {
+export function awaitWrittenWhole(e: Node | null): BinaryExprData | null {
 	if (e == null || e.kind != NodeKind.BinaryExpr) return null;
 	const d = e.data as BinaryExprData;
 	return d.operator == "=" && d.right.kind == NodeKind.AwaitExpr ? d : null;
