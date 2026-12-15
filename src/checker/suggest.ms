@@ -2617,48 +2617,27 @@ function sgCollectHintsInNode(
 	ctx: CheckerContext, node: Node, startLine: int32, endLine: int32, hints: SgInlayHint[]
 ): void {
 	if (node == null) return;
-	const loc = node.location;
-	// Skip nodes outside range
-	if (loc.line > endLine) return;
-
-	// Variable declarations: type hint if no annotation + walk initializer
-	if (node.kind == NodeKind.VariableDecl) {
-		sgCollectVarTypeHint(ctx, node, startLine, endLine, hints);
-		sgCollectArraySizeHint(node, startLine, endLine, hints);
-		const vd = node.data as VariableDeclData;
-		if (vd.initializer != null) {
-			sgCollectHintsInNode(ctx, vd.initializer, startLine, endLine, hints);
-		}
-		return;
-	}
-
-	// Function declarations: return type hint + exception hint + walk body
-	if (node.kind == NodeKind.FunctionDecl) {
-		sgCollectReturnTypeHint(ctx, node, startLine, endLine, hints);
-		sgCollectExceptionHints(ctx, node, startLine, endLine, hints);
-		const fd = node.data as FunctionDeclData;
-		if (fd.fnBody != null) {
-			sgCollectHintsInNode(ctx, fd.fnBody, startLine, endLine, hints);
-		}
-		return;
-	}
-
-	// Try expressions: exception hint showing error type
-	if (node.kind == NodeKind.TryExpr) {
-		sgCollectExceptionHints(ctx, node, startLine, endLine, hints);
-		return;
-	}
-
-	// Call expressions: parameter name hints
-	if (node.kind == NodeKind.CallExpr) {
-		sgCollectCallParamHints(ctx, node, startLine, endLine, hints);
-		return;
-	}
-
-	// Generic fallback: recurse into all children
+	if (node.location.line > endLine) return;
+	if (!node.flags.has(NodeFlag.FromTemplate)) sgCollectOwnHints(ctx, node, startLine, endLine, hints);
 	forEachChild(node, (child: Node): void => {
 		sgCollectHintsInNode(ctx, child, startLine, endLine, hints);
 	});
+}
+
+function sgCollectOwnHints(
+	ctx: CheckerContext, node: Node, startLine: int32, endLine: int32, hints: SgInlayHint[]
+): void {
+	if (node.kind == NodeKind.VariableDecl) {
+		sgCollectVarTypeHint(ctx, node, startLine, endLine, hints);
+		sgCollectArraySizeHint(node, startLine, endLine, hints);
+	} else if (node.kind == NodeKind.FunctionDecl) {
+		sgCollectReturnTypeHint(ctx, node, startLine, endLine, hints);
+		sgCollectExceptionHints(ctx, node, startLine, endLine, hints);
+	} else if (node.kind == NodeKind.TryExpr) {
+		sgCollectExceptionHints(ctx, node, startLine, endLine, hints);
+	} else if (node.kind == NodeKind.CallExpr && !node.flags.has(NodeFlag.ProtocolCall)) {
+		sgCollectCallParamHints(ctx, node, startLine, endLine, hints);
+	}
 }
 
 function sgCollectVarTypeHint(
@@ -2833,11 +2812,6 @@ function sgCollectCallParamHints(
 			hints.push(hint);
 		}
 	}
-
-	// Also walk into argument expressions for nested calls
-	for (let j = 0; j < cd.arguments.length; j = j + 1) {
-		sgCollectHintsInNode(ctx, cd.arguments[j], startLine, endLine, hints);
-	}
 }
 
 // Several expression node kinds anchor their location at an internal operator
@@ -2855,6 +2829,9 @@ function sgCollectCallParamHints(
 function sgLeftmostLocation(node: Node): SourceLocation {
 	if (node.kind == NodeKind.CallExpr) {
 		const cd = node.data as CallExprData;
+		if (node.flags.has(NodeFlag.ProtocolCall) && cd.callee != null && cd.callee.kind == NodeKind.Identifier && cd.arguments.length > 0) {
+			return sgLeftmostLocation(cd.arguments[0]);
+		}
 		if (cd.callee != null) return sgLeftmostLocation(cd.callee);
 	}
 	if (node.kind == NodeKind.MemberExpr) {
@@ -4325,6 +4302,41 @@ function symbolDetails(src: string): string {
 test "a nested function's return hint and its calls' parameter hints come from its own symbol" {
 	const rows = hintRows("function outer(): int32 {\n\tfunction inner(n: int32) { return n + 1; }\n\tconst r = inner(2);\n\treturn r;\n}\n");
 	assert rows == "2:16 : (n: int32) => int32, 3:9 : int32, 3:18 n:", rows;
+}
+
+test "a call a macro built has no hints of its own, and the call the author passed into it keeps theirs" {
+	const pr = parseSource("function add(a: int32, b: int32): int32 { return a + b; }\nconst r = add(add(1, 2), 3);\n", createDefineTable());
+	if (!pr.ok) { assert false; return; }
+	const ctx = checkProgram(pr.value);
+	const built = ((pr.value.data as ProgramData).programStmts[1].data as VariableDeclData).initializer!;
+	built.flags = built.flags.incl(NodeFlag.FromTemplate);
+	const rows: string[] = [];
+	for (const h of sgCollectInlayHints(ctx, pr.value, 1, 20)) rows.push(`${h.line}:${h.col} ${h.label}`);
+	assert rows.join(", ") == "2:8 : int32, 2:19 a:, 2:22 b:", rows.join(", ");
+}
+
+test "a declaration a macro built has no type hint" {
+	const pr = parseSource("const r = 1;\n", createDefineTable());
+	if (!pr.ok) { assert false; return; }
+	const ctx = checkProgram(pr.value);
+	const built = (pr.value.data as ProgramData).programStmts[0];
+	built.flags = built.flags.incl(NodeFlag.FromTemplate);
+	assert sgCollectInlayHints(ctx, pr.value, 1, 20).length == 0;
+}
+
+test "a call under try keeps its parameter hints" {
+	const rows = hintRows("function d(top: int32, bottom: int32): Result<int32, string> { return Result.ok(top); }\nfunction run(): Result<int32, string> {\n\tconst v = try d(6, 3);\n\treturn Result.ok(v);\n}\n");
+	assert rows.indexOf("3:18 top:, 3:21 bottom:") >= 0, rows;
+}
+
+test "a call inside a method call's arguments keeps its parameter hints" {
+	const rows = hintRows("function sum(top: int32, bottom: int32): int32 { return top + bottom; }\nclass Box { keep(value: int32): int32 { return value; } }\nconst k = new Box().keep(sum(6, 3));\n");
+	assert rows.indexOf("3:30 top:, 3:33 bottom:") >= 0, rows;
+}
+
+test "a converter call the checker inserted has no parameter hints" {
+	const rows = hintRows("class Wrap { n: int32 = 7; }\nclass Holder { wrap: Wrap = new Wrap(); }\nconverter wrapCode(wrap: Wrap): int32 { return wrap.n; }\nfunction take(code: int32): int32 { return code; }\nconst holder = new Holder();\nconst r = take(holder.wrap);\n");
+	assert rows == "6:8 : int32, 6:16 code:", rows;
 }
 
 test "a call to an overload takes the parameter hints of the overload it resolved to" {
