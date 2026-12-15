@@ -29,9 +29,10 @@ import { orcRegisterCandidate, orcUnregister, orcCollect } from "./orc";
 import { ledgerAudit } from "./ledger";
 import { RaiserCopyKind, RaiserCopyPlan, copyTypedValue, elementPlanAt } from "./valueCopy";
 import { parseIntStr } from "../utils/string";
-import { HostCapability, HostEntry, HostRoutines, declaredOnlyMessage, activeHostRoutines, createHostRoutines, setActiveHostRoutines, hostRoutinesStamp, hostRoutinesSandboxed, addHostRoutine, storeHostIn, placeHostEntryInPlace, lookupHostIn, setHostEntryInPlace, inPlaceHostName, hostEntryAllowedInRestrictedMode, noteComptimeHostCall, hostEntryAllowedInSandbox, hostEntrySpawnsChild, registerHostFn, _resetHostRegistryForTests, takeHostRaise, hostRaiseIsFatal, raiseFromHost } from "./hostRegistry";
+import { HostCapability, HostEntry, HostRoutines, declaredOnlyMessage, activeHostRoutines, createHostRoutines, setActiveHostRoutines, hostRoutinesStamp, hostRoutinesSandboxed, addHostRoutine, storeHostIn, placeHostEntryInPlace, lookupHostIn, setHostEntryInPlace, inPlaceHostName, hostEntryAllowedInRestrictedMode, hostEntryAllowedInSandbox, hostEntrySpawnsChild, registerHostFn, _resetHostRegistryForTests, takeHostRaise, hostRaiseIsFatal, raiseFromHost } from "./hostRegistry";
 import { RaiserHostFn, RaiserHostValue, RaiserPrintSink, boxString, unboxFloat, copyToVm } from "./marshal";
 import { int64Bits } from "../utils/stdBackport";
+import { noteComptimeHostCall } from "./hostRegistry";
 
 extern function msHiXorLo(a: uint64, b: uint64): uint64;
 
