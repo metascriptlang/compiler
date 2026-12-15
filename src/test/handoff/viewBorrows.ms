@@ -500,6 +500,7 @@ test "msc check refuses a writable view argument whose source the call may move,
 		"let g: int32[] = [1];\nclass Base { constructor(n: int32) { g.push(n); } }\nclass Child extends Base { constructor(n: int32) { super(n); } }\nfunction f(s: Span<int32>): void { new Child(2); s[0] = 9; }\nf(g);",
 		"let v: Vec<int32> = [1];\nlet rows: Vec<int32>[] = [[1]];\nfunction f(s: Span<int32>): void { v = [2]; rows[0] = [3]; s[0] = 9; }\nf(v);",
 		"let g: int32[] = [1];\nclass A { grow(): void {} }\nclass B extends A { grow(): void { g.push(1); } }\nfunction f(s: Span<int32>, a: A): void { a.grow(); s[0] = 9; }\nf(g, new B());",
+		"let g: int32[] = [1, 2];\nfunction f(xs: Span<int32>): int32 { g.splice(0, 1); xs[0] = 9; return g.length; }\nf(g);",
 	];
 	let failures = "";
 	for (const source of refused) failures = failures + checkRefusesOnBoth(source, "as a writable Span to ");
@@ -526,6 +527,8 @@ test "msc check and the build accept a writable view argument whose source the c
 		"let other: string[] = [];\nclass Base { constructor(n: int32) { other.push(\"b\"); } }\nclass Box extends Base { items: int32[] = []; constructor(n: int32) { super(n); this.items = [n]; } }\nlet g: int32[] = [1];\nfunction f(s: Span<int32>): void { const b = new Box(2); if (b.items.length > 5) return; s[0] = 9; }\nf(g);",
 		"class Cfg { rows: int32[] = []; }\nclass Holder { cfg: Cfg | null = null; }\nfunction make(): Holder { return new Holder(); }\nlet g: int32[] = [1];\nfunction f(s: Span<int32>, c: Cfg): void { const h = make(); h.cfg = c; s[0] = 9; }\nf(g, new Cfg());",
 		"let other: string[] = [];\nclass A { grow(): void {} }\nclass B extends A { grow(): void { other.push(\"b\"); } }\nlet g: int32[] = [1];\nfunction f(s: Span<int32>, a: A): void { a.grow(); s[0] = 9; }\nf(g, new B());",
+		"function f(xs: Span<int32>): int32 { const c: int32[] = [3, 1]; c.splice(0, 1); xs[0] = 9; return c.length; }" + call,
+		"function f(xs: Span<int32>): int32 { const c = [...xs]; c.splice(0, 1); xs[0] = 7; return c.length; }" + call,
 	];
 	let failures = "";
 	for (const source of accepted) {
