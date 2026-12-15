@@ -8,6 +8,8 @@
 #include "runtime/core/system.h"
 #include <stdint.h>
 
+extern void msCompletionQueuePushEnvRelease(void* env, void* ownerQueue);
+
 /* ===== Operation Types ===== */
 
 typedef enum {
@@ -56,8 +58,8 @@ static inline void msIoReleaseFuture(msIoRequest* r) {
 	void* job = r->releaseJob;
 	r->releaseJob = NULL;
 	if (__builtin_expect(job != NULL, 0)) {
-		msActorJobEnvIdle(job);
-		msActorJobFire(job);
+		if (msActorJobEnvIdle(job)) msCompletionQueuePushEnvRelease(fut, msActorJobLetGo(job));
+		else msActorJobFire(job);
 		return;
 	}
 #endif
