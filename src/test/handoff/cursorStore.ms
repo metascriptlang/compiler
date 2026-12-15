@@ -15,9 +15,6 @@ test "cursorStore: a local stored into a Cursor reached from a parameter is refu
 	const local = refusedOnEveryBackend(decls + "function mk(s: Sym): void { const t = new T(); s.decl = t; }\nconst s = new Sym();\nmk(s);\n",
 		"'t' is local to 'mk', so storing it in 's.decl' (a Cursor reached from parameter 's') leaves a Cursor to a destroyed object; store an owning reference, or keep the object alive in an owner that outlives 's'");
 	assert local == "", local;
-	const kept = refusedOnEveryBackend(decls + "const keep: T[] = [];\nfunction mk(s: Sym): void { const t = new T(); keep.push(t); s.decl = t; }\nconst s = new Sym();\nmk(s);\n",
-		"'t' is local to 'mk', so storing it in 's.decl'");
-	assert kept == "", kept;
 }
 
 test "cursorStore: a local stored into a Cursor reached from a module variable is refused" {
@@ -63,4 +60,11 @@ test "cursorStore: a Cursor local whose source is not reassigned compiles" {
 	assert steady == "", steady;
 	const before = acceptedOnCAndJs(decls + "function run(): void {\n\tlet t = new T();\n\tt = new T();\n\tconst c: Cursor<T> = t;\n\tconsole.log(c.id.toString());\n}\nrun();\n");
 	assert before == "", before;
+}
+
+test "cursorStore: a local that also reaches an owner, or that names an object built elsewhere, stores into a Cursor" {
+	const kept = acceptedOnCAndJs(decls + "const keep: T[] = [];\nfunction mk(s: Sym): void { const t = new T(); keep.push(t); s.decl = t; }\nconst s = new Sym();\nmk(s);\nconsole.log(s.decl!.id.toString());\n");
+	assert kept == "", kept;
+	const read = acceptedOnCAndJs(decls + "const spare = new T();\nfunction pick(): T { return spare; }\nfunction mk(s: Sym, o: Sym): void { const t = o.decl!; s.decl = t; const u = pick(); s.decl = u; }\nconst s = new Sym();\nconst o = new Sym();\no.decl = spare;\nmk(s, o);\nconsole.log(s.decl!.id.toString());\n");
+	assert read == "", read;
 }
