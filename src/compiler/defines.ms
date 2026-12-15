@@ -13,6 +13,8 @@
 // which is what the reference is expressing. Haxe's dash rule is adopted verbatim: a `-d:a-b`
 // key reaches the source as `a_b`, since `a-b` lexes as subtraction.
 
+import { arch } from "std/process";
+
 export interface DefineTable {
 	symbols: HashMap<string, string>;
 	names: string[];
@@ -104,9 +106,10 @@ export function isDefined(t: DefineTable, name: string): boolean {
 // wins. MetaScript parses argv in one pass, so
 // the seeding runs after it and skips any name the user already set — same
 // precedence, reached from the other side.
-export function initDefines(t: DefineTable, backendName: string, targetOs: string, cpu: string, gcMode: string, mode: number): void {
+export function initDefines(t: DefineTable, backendName: string, targetOs: string, machineCpu: string, gcMode: string, mode: number): void {
 	const os = targetOs == "darwin" ? "macos" : targetOs;
 	const modeName = mode == 2 ? "danger" : (mode == 1 ? "release" : "debug");
+	const cpu = cpuOfBackend(backendName, machineCpu);
 
 	seed(t, "msc", "true");
 	seed(t, backendName, "true");
@@ -126,6 +129,13 @@ export function initDefines(t: DefineTable, backendName: string, targetOs: strin
 // the runtime of --mm=none (type info, instanceof, checked conversions, the hosted error model).
 export function memoryModeOnTarget(os: string, gcMode: string): string {
 	return gcMode == "manual" && os != "bare" && os != "solana" ? "none" : gcMode;
+}
+
+// A JS build names no machine CPU, so no arch flag holds on it (NIM-REF CK-114).
+const JS_CPU = "js";
+
+export function cpuOfBackend(backendName: string, machineCpu: string): string {
+	return backendName == "js" ? JS_CPU : machineCpu;
 }
 
 function seed(t: DefineTable, name: string, value: string): void {
@@ -202,6 +212,12 @@ export function retargetBackend(t: DefineTable, backendName: string): DefineTabl
 	if (previous != "") undefSymbol(out, previous);
 	defineSymbol(out, backendName, "true");
 	defineSymbol(out, "backend", backendName);
+	const cpu = backendName == "js" ? JS_CPU : (previous == "js" && backendName == "c" ? arch : "");
+	if (cpu != "") {
+		undefSymbol(out, definedValue(out, "cpu"));
+		defineSymbol(out, cpu, "true");
+		defineSymbol(out, "cpu", cpu);
+	}
 	return out;
 }
 
@@ -213,6 +229,31 @@ test "a retargeted table answers the new backend flag and keeps the other define
 	assert isDefined(raiser, "raiser") && !isDefined(raiser, "c");
 	assert definedValue(raiser, "backend") == "raiser" && definedValue(raiser, "os") == "linux" && definedValue(raiser, "user") == "7";
 	assert isDefined(t, "c") && !isDefined(t, "raiser");
+}
+
+test "a JS build names no machine cpu, so no arch flag holds, while C on the same machine keeps it" {
+	for (const cpu of ["arm64", "aarch64", "amd64", "x86_64"]) {
+		const js = createDefineTable();
+		initDefines(js, "js", "macos", cpu, "drc", 0);
+		assert definedValue(js, "cpu") == "js" && isDefined(js, "js"), cpu;
+		assert !isDefined(js, "arm64") && !isDefined(js, "aarch64") && !isDefined(js, "amd64") && !isDefined(js, "x86_64"), cpu;
+		const c = createDefineTable();
+		initDefines(c, "c", "macos", cpu, "drc", 0);
+		assert definedValue(c, "cpu") == cpu && isDefined(c, cpu), cpu;
+	}
+}
+
+test "retargeting to JS drops the machine cpu, and from JS to C takes this machine's" {
+	const c = createDefineTable();
+	initDefines(c, "c", "linux", "amd64", "drc", 0);
+	const js = retargetBackend(c, "js");
+	assert definedValue(js, "cpu") == "js" && isDefined(js, "js") && !isDefined(js, "amd64") && !isDefined(js, "x86_64");
+	const raiser = retargetBackend(js, "raiser");
+	assert definedValue(raiser, "cpu") == "js" && !isDefined(raiser, "js") && !isDefined(raiser, "amd64");
+	const back = retargetBackend(js, "c");
+	assert definedValue(back, "cpu") == arch && isDefined(back, arch) && !isDefined(back, "js");
+	const kept = retargetBackend(c, "raiser");
+	assert definedValue(kept, "cpu") == "amd64" && isDefined(kept, "amd64");
 }
 
 test "defines given in another order have one identity, and another value has another" {
@@ -288,8 +329,7 @@ test "initDefines seeds backend, os, cpu, mm and mode" {
 	assert isDefined(t, "debug");
 	assert definedValue(t, "backend") == "js";
 	assert definedValue(t, "os") == "macos";
-	assert isDefined(t, "arm64");
-	assert definedValue(t, "cpu") == "arm64";
+	assert definedValue(t, "cpu") == "js";
 	assert definedValue(t, "mm") == "manual";
 	assert definedValue(t, "mode") == "debug";
 }
