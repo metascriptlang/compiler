@@ -3,7 +3,7 @@ import { CModuleOutput } from "../codegen/c/index";
 import { forEachChild } from "../ast/visitor";
 import { CheckSession, createCheckSession } from "../checker/orchestrator";
 import { swapInstantiationState, InstantiationState, instanceArgsOf } from "../checker/instantiate";
-import { swapRaises, RaisesState, KeptRaiseWalk } from "../checker/raises";
+import { KeptRaiseWalk } from "../checker/raisesState";
 import { swapResizeSummaries, ResizeSummariesState } from "../checker/varPartitions";
 import { swapCapturedAssignments, CapturedAssignmentsState } from "../checker/flow";
 import { swapDuVariantRegistry, DuVariantRegistry, swapHeldTypes, TypeHold, swapWellKnownTypes, clearHeldNoteLog } from "../checker/types";
@@ -235,6 +235,7 @@ export class BuildSession {
 	raiserBuilds: int32;
 	raiserBodies: HashMap<RaiserChunk, HeldBody>;
 	raiseWalks: HashMap<Node, KeptRaiseWalk>; // per kept tree after analysis: what the raise inference's walk of it added, taken again while the tree is kept
+	checkSettledRaises: boolean;
 	setAside: BuildState | null;
 	nameRoot: string; // the project root its builds spelled module names from, "" before the first
 }
@@ -271,6 +272,7 @@ export function createBuildSession(keep: boolean, routines: HostRoutines = creat
 		raiserBuilds: 0,
 		raiserBodies: new HashMap<RaiserChunk, HeldBody>(),
 		raiseWalks: new HashMap<Node, KeptRaiseWalk>(),
+		checkSettledRaises: false,
 		setAside: null,
 		nameRoot: "",
 	};
@@ -278,7 +280,6 @@ export function createBuildSession(keep: boolean, routines: HostRoutines = creat
 
 export class BuildState {
 	instantiation: InstantiationState;
-	raises: RaisesState;
 	resizes: ResizeSummariesState;
 	assignments: CapturedAssignmentsState;
 	duVariants: DuVariantRegistry;
@@ -300,7 +301,6 @@ export class BuildState {
 export function swapBuildState(next: BuildState | null): BuildState {
 	return {
 		instantiation: swapInstantiationState(next != null ? next.instantiation : null),
-		raises: swapRaises(next != null ? next.raises : null),
 		resizes: swapResizeSummaries(next != null ? next.resizes : null),
 		assignments: swapCapturedAssignments(next != null ? next.assignments : null),
 		duVariants: swapDuVariantRegistry(next != null ? next.duVariants : null),

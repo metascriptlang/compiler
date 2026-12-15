@@ -584,7 +584,7 @@ export function compileClassConstructor(
 
 	// Execute constructor body
 	if (ctorBody != null) {
-		if (bodyIsErrorBlind(ctorBody)) compileStmt(s, ctorBody);
+		if (bodyIsErrorBlind(s.funcMap.dispatchRegistry, ctorBody)) compileStmt(s, ctorBody);
 		else compileBodyReleasingOnRaise(s, ctorBody, thisReg);
 	}
 

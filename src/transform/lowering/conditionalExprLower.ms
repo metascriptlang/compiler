@@ -40,6 +40,7 @@ import { lowerLogicalAssign } from "../coercion/nullishCoalesce";
 import { cloneNodeKeepSem } from "../../monomorphize/clone";
 import { setFlag, SymbolFlag } from "../../checker/symbol";
 import { callMayRaise, newMayRaise } from "../../checker/raises";
+import { DispatchRegistry } from "../../checker/context";
 import { expandingInsideTry, mapExprChildren, mapChildren, hasEffect, walkExpandBlocksHooked } from "../walker";
 import { makeIf, makeBlock, makeExprStmt, makeVarDecl, makeAssign, makeIdentResolved, makeTypedIdentResolved, makeNull, makeReturn, makeUnary, syntheticToken, makeMember, makeArrayAccess, makeNumber, makeObjectLiteral, makeString, makeCallResolved, compilerFuncSym, makeBinary, makeHiddenStdConv, makeCall, runtimeRef, isValueLayoutType, resultPlaceholder, takeOverDecl } from "../util";
 import { firstStmtKindAfter, stmtCountAfter, firstExprKindAfter, parseInput, getStmts } from "../testUtil";
@@ -159,7 +160,7 @@ function hoistTernaries(expr: Node, hoisted: Node[], ctx: TransformContext): Nod
 		hoisted.push(makeExprStmt(shallowCopy(expr), expr.location));
 		return expr;
 	}
-	if (callsToStatements > 0 && callMayRaiseValue(expr)) return bindToStatement(expr, "call", hoisted, ctx);
+	if (callsToStatements > 0 && callMayRaiseValue(ctx.checkerCtx.dispatchRegistry, expr)) return bindToStatement(expr, "call", hoisted, ctx);
 	return expr;
 }
 
@@ -215,10 +216,10 @@ function hoistTargetCalls(target: Node, hoisted: Node[], ctx: TransformContext):
 	return ctx.jsBackend ? hoistTernaries(target, hoisted, ctx) : hoistRaisingCalls(target, hoisted, ctx);
 }
 
-function callMayRaiseValue(n: Node): boolean {
+function callMayRaiseValue(registry: DispatchRegistry, n: Node): boolean {
 	if (n.nodeType != null && (n.nodeType.kind == TypeKind.Void || n.nodeType.kind == TypeKind.Never)) return false;
-	if (n.kind == NodeKind.NewExpr) return newMayRaise(n);
-	return n.kind == NodeKind.CallExpr && callMayRaise(n);
+	if (n.kind == NodeKind.NewExpr) return newMayRaise(registry, n);
+	return n.kind == NodeKind.CallExpr && callMayRaise(registry, n);
 }
 
 function shallowCopy(expr: Node): Node {
@@ -253,8 +254,8 @@ function bindToStatement(expr: Node, prefix: string, hoisted: Node[], ctx: Trans
 	return expr;
 }
 
-function holdsRaisingCall(n: Node): boolean {
-	return anyDescendant(n, raisingCallVerdict);
+function holdsRaisingCall(registry: DispatchRegistry, n: Node): boolean {
+	return anyDescendant(n, (c: Node): Visit => raisingCallVerdict(registry, c));
 }
 
 function runsUserDestroy(type: Type | null, open: Type[]): boolean {
@@ -286,9 +287,9 @@ function isDynamicArrayOfHookedValues(lit: Node): boolean {
 // element at a time: each call result is pushed as soon as it exists, so no call temporary is moved from
 // and destroyed on zeros. Numbers and counted refs destroy as a no-op there and keep the sized-once literal.
 function hoistLiteral(lit: Node, hoisted: Node[], ctx: TransformContext): Node {
-	if (functionDepth > 0 && !ctx.jsBackend && !ctx.raiserBackend && aggregateInitType(lit) != null && holdsRaisingCall(lit)) return buildLiteralInPlace(lit, hoisted, ctx);
+	if (functionDepth > 0 && !ctx.jsBackend && !ctx.raiserBackend && aggregateInitType(lit) != null && holdsRaisingCall(ctx.checkerCtx.dispatchRegistry, lit)) return buildLiteralInPlace(lit, hoisted, ctx);
 	callsToStatements += 1;
-	if (isLowerableSpreadLiteral(lit) || (isDynamicArrayOfHookedValues(lit) && holdsRaisingCall(lit))) {
+	if (isLowerableSpreadLiteral(lit) || (isDynamicArrayOfHookedValues(lit) && holdsRaisingCall(ctx.checkerCtx.dispatchRegistry, lit))) {
 		hoistSpreadLiteralInOrder(lit, hoisted, ctx);
 		callsToStatements -= 1;
 		return lit;
@@ -811,9 +812,9 @@ function isCompoundStmt(n: Node): boolean {
 		|| n.kind == NodeKind.ForOfStmt || n.kind == NodeKind.DoWhileStmt;
 }
 
-function raisingCallVerdict(n: Node): Visit {
+function raisingCallVerdict(registry: DispatchRegistry, n: Node): Visit {
 	if (isFuncBoundary(n)) return Visit.Skip;
-	return callMayRaiseValue(n) ? Visit.Hit : Visit.Descend;
+	return callMayRaiseValue(registry, n) ? Visit.Hit : Visit.Descend;
 }
 
 function isScalarResult(t: Type | null): boolean {
@@ -827,37 +828,37 @@ function ownedTempVerdict(n: Node): Visit {
 	return makesValue && !isScalarResult(n.nodeType) ? Visit.Hit : Visit.Descend;
 }
 
-function loopTestHoldsTempAcrossRaise(test: Node): boolean {
-	return anyDescendant(test, raisingCallVerdict) && anyDescendant(test, ownedTempVerdict);
+function loopTestHoldsTempAcrossRaise(registry: DispatchRegistry, test: Node): boolean {
+	return holdsRaisingCall(registry, test) && anyDescendant(test, ownedTempVerdict);
 }
 
-function loopTestRaises(stmt: Node): boolean {
-	if (stmt.kind == NodeKind.WhileStmt) return loopTestHoldsTempAcrossRaise((stmt.data as WhileStmtData).whileCondition);
-	if (stmt.kind == NodeKind.DoWhileStmt) return loopTestHoldsTempAcrossRaise((stmt.data as DoWhileStmtData).doCondition);
+function loopTestRaises(registry: DispatchRegistry, stmt: Node): boolean {
+	if (stmt.kind == NodeKind.WhileStmt) return loopTestHoldsTempAcrossRaise(registry, (stmt.data as WhileStmtData).whileCondition);
+	if (stmt.kind == NodeKind.DoWhileStmt) return loopTestHoldsTempAcrossRaise(registry, (stmt.data as DoWhileStmtData).doCondition);
 	return false;
 }
 
-function ownExpressionsNeedPass(stmt: Node): boolean {
-	if (loopTestRaises(stmt)) return true;
+function ownExpressionsNeedPass(registry: DispatchRegistry, stmt: Node): boolean {
+	if (loopTestRaises(registry, stmt)) return true;
 	let found = false;
 	forEachChild(stmt, (child: Node): void => {
 		if (found || isCompoundStmt(child)) return;
-		found = expressionNeedsPass(child, false, false);
+		found = expressionNeedsPass(registry, child, false, false);
 	});
 	return found;
 }
 
-function expressionNeedsPass(n: Node, inCall: boolean, inLiteral: boolean): boolean {
+function expressionNeedsPass(registry: DispatchRegistry, n: Node, inCall: boolean, inLiteral: boolean): boolean {
 	if (n.kind == NodeKind.ConditionalExpr || n.kind == NodeKind.SpreadExpr || tdzFlagOf(n) != null) return true;
 	if (isFuncBoundary(n)) return false;
 	if (inCall && n.kind == NodeKind.BinaryExpr && (n.data as BinaryExprData).operator == "=") return true;
-	if ((inLiteral || inCall) && callMayRaiseValue(n)) return true;
+	if ((inLiteral || inCall) && callMayRaiseValue(registry, n)) return true;
 	if (n.kind == NodeKind.ArrayAccess && handleReadPrecedesCall(n)) return true;
 	const call = inCall || n.kind == NodeKind.CallExpr || n.kind == NodeKind.NewExpr;
 	const literal = inLiteral || n.kind == NodeKind.ArrayLiteral || n.kind == NodeKind.ObjectLiteral;
 	let found = false;
 	forEachChild(n, (child: Node): void => {
-		if (!found) found = expressionNeedsPass(child, call, literal);
+		if (!found) found = expressionNeedsPass(registry, child, call, literal);
 	});
 	return found;
 }
@@ -881,7 +882,7 @@ function isStringAppendOverCall(stmt: Node): boolean {
 }
 
 function expandConditionalStmt(stmt: Node, ctx: TransformContext): Node[] {
-	if (ctx.raiserBackend && !ownExpressionsNeedPass(stmt) && !isStringAppendOverCall(stmt)) return [stmt];
+	if (ctx.raiserBackend && !ownExpressionsNeedPass(ctx.checkerCtx.dispatchRegistry, stmt) && !isStringAppendOverCall(stmt)) return [stmt];
 // On JS, ternaries and short-circuits are native and need no statement
 	// rewrite — UNLESS one holds a positional `new`, which cannot stay in a JS
 	// expression after newExprLower refused it, a guarded impure array op
@@ -1190,7 +1191,7 @@ function expandDoWhileCond(stmt: Node, ctx: TransformContext): Node[] {
 
 function expandIfCond(stmt: Node, ctx: TransformContext): Node[] {
 	const d = stmt.data as IfStmtData;
-	wrapElseIfWhen(d, (alt: Node): boolean => condLowersToStatements((alt.data as IfStmtData).condition));
+	wrapElseIfWhen(d, (alt: Node): boolean => condLowersToStatements(ctx.checkerCtx.dispatchRegistry, (alt.data as IfStmtData).condition));
 	const pre: Node[] = [];
 	d.condition = hoistRaisingCalls(d.condition, pre, ctx);
 	if (pre.length == 0) return [stmt];
@@ -1207,10 +1208,10 @@ function expandSwitchDisc(stmt: Node, ctx: TransformContext): Node[] {
 	return pre;
 }
 
-function condLowersVerdict(n: Node): Visit {
+function condLowersVerdict(registry: DispatchRegistry, n: Node): Visit {
 	if (isFuncBoundary(n)) return Visit.Skip;
 	if (tdzFlagOf(n) != null) return Visit.Hit;
-	if (n.kind == NodeKind.ConditionalExpr || n.kind == NodeKind.UpdateExpr || callMayRaiseValue(n)
+	if (n.kind == NodeKind.ConditionalExpr || n.kind == NodeKind.UpdateExpr || callMayRaiseValue(registry, n)
 		|| n.kind == NodeKind.ArrayLiteral || n.kind == NodeKind.ObjectLiteral) return Visit.Hit;
 	if (n.kind == NodeKind.BinaryExpr) {
 		const op = (n.data as BinaryExprData).operator;
@@ -1219,8 +1220,8 @@ function condLowersVerdict(n: Node): Visit {
 	return Visit.Descend;
 }
 
-function condLowersToStatements(n: Node): boolean {
-	return anyDescendant(n, condLowersVerdict);
+function condLowersToStatements(registry: DispatchRegistry, n: Node): boolean {
+	return anyDescendant(n, (c: Node): Visit => condLowersVerdict(registry, c));
 }
 
 // ===== Entry Point =====

@@ -1,10 +1,11 @@
 import { Node, NodeFlag, NodeKind, Symbol, SymbolKind, Type, TypeKind, CallingConvention, ProgramData, ExportDeclData, DecoratedDeclData, FunctionDeclData, BinaryExprData, CallExprData, MemberExprData, ObjectLiteralData, ArrayLiteralData } from "../ast/node";
 import { Visit, anyDescendant, forEachChild } from "../ast/visitor";
 import { RoutineFlag, hasFlag, routineFlagSet, SymbolFlag } from "../checker/symbol";
-import { dispatchEntryFor, dispatchOverrideTable } from "../checker/context";
+import { DispatchRegistry, dispatchEntryFor, dispatchOverrideTable } from "../checker/context";
 import { calledRoutine, calledRoutineType } from "../checker/effects";
 import { forEachNodeRunBeforeAnyExit } from "../checker/everyExit";
-import { callMayRaise, newMayRaise, scopedKey, unitRowKey, UnitKeys, unitKeyed, freshUnitKeys } from "../checker/raises";
+import { callMayRaise, newMayRaise, scopedKey, unitRowKey, unitKeyed, freshUnitKeys } from "../checker/raises";
+import { UnitKeys } from "../checker/raisesState";
 import { boundElement, createSink, getElementType, isUncountedElement } from "../checker/types";
 import { TransformContext } from "../transform/context";
 import { classifyType } from "./classify";
@@ -177,9 +178,9 @@ function noteSinkSite(n: Node, params: Symbol[], hits: boolean[], ctx: Transform
 	}
 }
 
-function loweredCallMayRaise(call: Node): boolean {
-	if (call.kind == NodeKind.NewExpr) return newMayRaise(call);
-	return !call.flags.has(NodeFlag.IntCheck) && callMayRaise(call);
+function loweredCallMayRaise(registry: DispatchRegistry, call: Node): boolean {
+	if (call.kind == NodeKind.NewExpr) return newMayRaise(registry, call);
+	return !call.flags.has(NodeFlag.IntCheck) && callMayRaise(registry, call);
 }
 
 function movable(t: Type, ctx: TransformContext): boolean {
@@ -426,7 +427,7 @@ export function inferSinkParams(trees: Node[], ctxs: TransformContext[], stood: 
 		}
 		const calleeKeys: string[] = [];
 		if (rows != null) captureCalleeKeys(calleeKeys);
-		forEachNodeRunBeforeAnyExit([body], loweredCallMayRaise, (n: Node): void => noteSinkSite(n, params, hits, r.ctx, rows));
+		forEachNodeRunBeforeAnyExit([body], (call: Node): boolean => loweredCallMayRaise(r.ctx.checkerCtx.dispatchRegistry, call), (n: Node): void => noteSinkSite(n, params, hits, r.ctx, rows));
 		captureCalleeKeys(null);
 		const takes: boolean[] = [];
 		for (let i = 0; i < formals.length; i += 1) {

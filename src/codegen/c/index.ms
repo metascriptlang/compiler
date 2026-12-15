@@ -77,7 +77,7 @@ function prepareEmissionTypes(node: Node, ctx: CheckerContext): void {
 export function prepareCModuleEmission(program: Node, ctx: CheckerContext, modulePath: string, aliveSet: AliveSet, facts: CEmissionFacts): void {
 	if (program == null || program.kind != NodeKind.Program) return;
 	prepareEmissionTypes(program, ctx);
-	markErrorBlindFinallies(program);
+	markErrorBlindFinallies(ctx.dispatchRegistry, program);
 	const g = createCGen(ctx, modulePath, aliveSet, facts);
 	g.preparationFacts = facts;
 	g.preparingDeclarations = true;
@@ -92,7 +92,7 @@ export function prepareCModuleEmission(program: Node, ctx: CheckerContext, modul
 export function prepareTreeForEmission(program: Node, ctx: CheckerContext): void {
 	if (program == null || program.kind != NodeKind.Program) return;
 	prepareEmissionTypes(program, ctx);
-	markErrorBlindFinallies(program);
+	markErrorBlindFinallies(ctx.dispatchRegistry, program);
 }
 
 export function replayCModuleEmission(aliveSet: AliveSet, facts: CEmissionFacts, writes: string[], ctx: CheckerContext): void {

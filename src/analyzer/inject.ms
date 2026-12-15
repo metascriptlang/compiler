@@ -2185,7 +2185,7 @@ function processStmt(stmt: Node, idx: number, stmts: Node[], dctx: DrcContext, l
 			| NodeKind.StructDecl | NodeKind.TypeAliasDecl | NodeKind.ActorDecl | NodeKind.UnreachableStmt => stmt,
 		_ => { throw new Error("internal: processStmt has no arm for " + NodeKind[stmt.kind]); },
 	};
-	if (liftedOpsMayRaise()) setNeedsTryIfOpRaises(result, dctx);
+	if (liftedOpsMayRaise(dctx.ctx.checkerCtx.dispatchRegistry)) setNeedsTryIfOpRaises(result, dctx);
 	return result;
 }
 
@@ -2193,7 +2193,7 @@ function setNeedsTryIfOpRaises(node: Node, dctx: DrcContext): boolean {
 	if (node == null || isNestedRoutineDecl(node)) return false;
 	if (node.kind == NodeKind.CallExpr) {
 		const sym = (node.data as CallExprData).callee.resolvedSym;
-		if (sym != null && liftedOpMayRaise(sym)) {
+		if (sym != null && liftedOpMayRaise(dctx.ctx.checkerCtx.dispatchRegistry, sym)) {
 			setNeedsTryAll(dctx);
 			return true;
 		}

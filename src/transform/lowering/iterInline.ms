@@ -17,7 +17,7 @@ import { isRoutineOrTestNode } from "../../ast/shape";
 import { isAssignOp } from "../../ast/operators";
 import { hasFlag, hasSymbolKey, symbolKey, overloadRoutine } from "../../checker/symbol";
 import { placedInstanceOf, placedInstances, declaresUserHook } from "../../checker/instantiate";
-import { GcMode, dispatchEntryFor, dispatchOverridesFor } from "../../checker/context";
+import { DispatchRegistry, GcMode, dispatchEntryFor, dispatchOverridesFor } from "../../checker/context";
 import { methodToFunctionDecl } from "./methodToFunction";
 import { ctorInitStatements } from "./ctorLower";
 import { lowerMovedFieldInitTruthiness } from "../coercion/stringTruthiness";
@@ -1016,7 +1016,7 @@ function inlinable(decl: Node, target: CallTarget, fromCaller: boolean, st: Inli
 	}
 	const n = target.args.length;
 	if (decl.paramSyms.length != n || fd.params.length != n) return false;
-	if (bodyRefusal(fd.fnBody, false, false) != "") return false;
+	if (bodyRefusal(st.ctx.checkerCtx.dispatchRegistry, fd.fnBody, false, false) != "") return false;
 	return st.localNames.size == 0 || !capturesLocalName(decl, st.localNames);
 }
 
@@ -1061,7 +1061,7 @@ function patternHasDefaults(pattern: Node | null): boolean {
 	return false;
 }
 
-function bodyRefusal(node: Node, noYield: boolean, inFn: boolean): string {
+function bodyRefusal(registry: DispatchRegistry, node: Node, noYield: boolean, inFn: boolean): string {
 	match (node.kind) {
 		NodeKind.YieldExpr => {
 			if (inFn) return "";
@@ -1074,7 +1074,7 @@ function bodyRefusal(node: Node, noYield: boolean, inFn: boolean): string {
 				if (y.isDelegate) return "yield*";
 				if (y.yieldArg == null) return "bare yield";
 				if (noYield) return "yield in a finally or a try/catch";
-				return bodyRefusal(y.yieldArg, noYield, inFn);
+				return bodyRefusal(registry, y.yieldArg, noYield, inFn);
 			}
 		},
 		NodeKind.Identifier => {
@@ -1091,24 +1091,24 @@ function bodyRefusal(node: Node, noYield: boolean, inFn: boolean): string {
 		},
 		NodeKind.TryCatchStmt => {
 			const t = node.data as TryCatchStmtData;
-			if (!inFn && t.finallyBody != null && holdsYield(node) && !bodyIsErrorBlind(t.finallyBody)) {
+			if (!inFn && t.finallyBody != null && holdsYield(node) && !bodyIsErrorBlind(registry, t.finallyBody)) {
 				return "finally that may raise around a yield";
 			}
-			const inTry = bodyRefusal(t.tryBody, noYield || t.hasCatchClause, inFn);
+			const inTry = bodyRefusal(registry, t.tryBody, noYield || t.hasCatchClause, inFn);
 			if (inTry != "") return inTry;
 			if (t.hasCatchClause) {
-				const inCatch = bodyRefusal(t.catchBody, noYield, inFn);
+				const inCatch = bodyRefusal(registry, t.catchBody, noYield, inFn);
 				if (inCatch != "") return inCatch;
 			}
 			if (t.finallyBody == null) return "";
-			return bodyRefusal(t.finallyBody, true, inFn);
+			return bodyRefusal(registry, t.finallyBody, true, inFn);
 		},
 		_ => {},
 	};
 	const nested = node.kind == NodeKind.ArrowFunction || node.kind == NodeKind.FunctionExpr;
 	let found = "";
 	forEachChild(node, (child: Node): void => {
-		if (found == "") found = bodyRefusal(child, noYield, inFn || nested);
+		if (found == "") found = bodyRefusal(registry, child, noYield, inFn || nested);
 	});
 	return found;
 }

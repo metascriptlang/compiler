@@ -10,7 +10,6 @@ import { mkdirExclusive, ensureDir, removeAll, writeFile, readFile } from "std/f
 import { tmpDir } from "std/os";
 import { BUILD_STOPPED } from "../../compiler/io";
 import { flowsEnable, flowRowsText } from "../../compiler/flows";
-import { checkSettledRaises } from "../../checker/raises";
 
 const FIXTURES = "src/test/hcr/fixtures";
 
@@ -860,11 +859,11 @@ function raiseNamesOutside(session: BuildSession, gens: CompileArena[]): int32[]
 // holds says so. Each step's chunks are then held against a fresh compile of the same sources.
 function walkSteps(files: string[][], entryAt: string, edits: string[][][]): string {
 	const dir = freshDir("walks");
-	checkSettledRaises(true);
 	try {
 		writeProject(dir, files);
 		const entry = `${dir}/${entryAt}`;
 		const session = createBuildSession(true);
+		session.checkSettledRaises = true;
 		let before = compileRaiserChunks(entry, newCliOptions(), session);
 		const gens: CompileArena[] = [session.lowering!];
 		const steps: string[] = [];
@@ -890,7 +889,6 @@ function walkSteps(files: string[][], entryAt: string, edits: string[][][]): str
 		}
 		return steps.join(" | ");
 	} finally {
-		checkSettledRaises(false);
 		removeAll(dir);
 	}
 }

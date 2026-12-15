@@ -67,7 +67,8 @@ import { checkClaimRows } from "../codegen/c/claimRows";
 import { genTestDispatcher } from "../codegen/c/test";
 import { registerCoreParsers } from "../parser/statements/core";
 import { computeAliveSet, reachRowModulesExtracted, StoredReach, HeldDecls, topDeclRows, topDeclSyms } from "../checker/reachability";
-import { inferRaises, raiseRowUnitsCollected, StoodRaises, UnitKeys, captureStoodRaiseReads, raiseProducts, markStoodUnit, captureRaiseMarks, raiseMarks, keepRaiseRowsB, standingCallFlags, checkStoodTree, KeptRaiseWalk, raiseUnitsLeftMarked, lateRowKey } from "../checker/raises";
+import { inferRaises, raiseRowUnitsCollected, captureStoodRaiseReads, raiseProducts, markStoodUnit, captureRaiseMarks, raiseMarks, keepRaiseRowsB, standingCallFlags, checkStoodTree, raiseUnitsLeftMarked, lateRowKey } from "../checker/raises";
+import { KeptRaiseWalk, StoodRaises, UnitKeys } from "../checker/raisesState";
 import { collectFreestandingAsync, collectWritableModuleBindings, emptyTopLevelMessage, freestandingAsyncLoc, refusesAsync, topLevelCallsAnything, writableModuleBindingMessage, FREESTANDING_ASYNC_MSG } from "../checker/freestanding";
 import { refuseSyncAwaitOnJs } from "../checker/syncAwait";
 import { refusePointerOpsOnJs } from "../checker/byteViews";
@@ -5908,11 +5909,11 @@ resetLiftedOps();
 		const ctxs = staged.map((st: { at: int32, job: A2Job, tree: Node }): TransformContext => st.job.nativeCtx!);
 		const fRaisesA = flowStart();
 		const raisedReads: string[] = [];
-		if (verifyStood) captureStoodRaiseReads(raisedReads);
+		if (verifyStood) captureStoodRaiseReads(graph.dispatchRegistry, raisedReads);
 		inferRaises(trees, graph.dispatchRegistry, false, reloadable, unitPaths, "raises", null, [], anyStood ? stood.map((u: StoodUnit | null): StoodRaises | null => u == null ? null : u.raises) : []);
-		captureStoodRaiseReads(null);
+		captureStoodRaiseReads(graph.dispatchRegistry, null);
 		flowStop("a.raises", fRaisesA);
-		const raisedFromRows = verifyStood ? raiseProducts() : [];
+		const raisedFromRows = verifyStood ? raiseProducts(graph.dispatchRegistry) : [];
 		const fSinks = flowStart();
 		const sinkUndo = verifyStood ? new SinkUndo() : null;
 		const formalsFromRows: string[] = [];
@@ -5940,7 +5941,7 @@ resetLiftedOps();
 			muteUnitFacts(true);
 			undoSinks(sinkUndo!);
 			inferRaises(trees, graph.dispatchRegistry, false, reloadable, unitPaths);
-			sameStoodProducts("raise", raisedFromRows, raiseProducts());
+			sameStoodProducts("raise", raisedFromRows, raiseProducts(graph.dispatchRegistry));
 			sameStoodReads("raise", ["raises"], raisedReads, stood, unitPaths);
 			const walked = new SinkUndo();
 			const formalsWalked: string[] = [];
@@ -6013,7 +6014,7 @@ resetLiftedOps();
 		if (reuse != null) reuse.loaded.get(path)!.tree = open.root;
 		loweredByPath.set(path, open.root);
 		const slots = processedAt.get(path) ?? [];
-		if (stoodInB.has(path)) markStoodUnit(open.root, slots[0]);
+		if (stoodInB.has(path)) markStoodUnit(graph.dispatchRegistry, open.root, slots[0]);
 		for (const at of slots) {
 			processed[at].program = open.root;
 			if (at < transformedPrograms.length && transformedPaths[at] == path) transformedPrograms[at] = open.root;
@@ -6098,7 +6099,7 @@ resetLiftedOps();
 		if (stoodAt >= 0 && stood[stoodAt] != null) {
 			if (!verifyStood) dropStoodHooks(st.tree, stoodAt as int32);
 			else if (rwLoaded.get(modPath)!.open!.decodedFor == "analysed") throw new Error(`internal: ${modPath} stood in the passes and was decoded after the oracle`);
-			markStoodUnit(st.tree, stoodAt as int32, verifyStood);
+			markStoodUnit(graph.dispatchRegistry, st.tree, stoodAt as int32, verifyStood);
 			noteGreen("green.stood.analysed", 1);
 		}
 		noteBodiesBeforeAnalysis(modPath, st.tree);
@@ -6252,7 +6253,7 @@ resetLiftedOps();
 	const unitRows = stageAWrites ? new HashSet<string>() : null;
 	if (unitRows != null) for (const st of staged) if (!(reuse != null && loweredAReuseOn() && !loweredAProbeVerifyOn() && reuse.loaded.has(checkedMods[st.at].modPath))) unitRows.add(checkedMods[st.at].modPath);
 	const unitTreesWanted = emittedMode() != "" && !session.keep && !opts.isHcr && unitsMode == "rw" && reuse != null;
-	captureRaiseMarks(unitTreesWanted);
+	captureRaiseMarks(graph.dispatchRegistry, unitTreesWanted);
 	const rowsOracle = loweredAProbeVerifyOn() && reuse != null && loweredAReuseOn() && unitBuild && emittedMode() != "" && !session.keep;
 	if (deferAnalysed || rowsOracle) {
 		const fLate = flowStart();
@@ -6290,7 +6291,7 @@ resetLiftedOps();
 		stood.keys = keys;
 		return stood;
 	};
-	keepRaiseRowsB(unitTreesWanted);
+	keepRaiseRowsB(graph.dispatchRegistry, unitTreesWanted);
 	let stoodB: (StoodRaises | null)[] = [];
 	if (!opts.isHcr && analysedDeferred.size > 0) {
 		stoodB = transformedPaths.map((path: string): StoodRaises | null => analysedDeferred.has(path) ? standB(path) : null);
@@ -6306,13 +6307,13 @@ resetLiftedOps();
 		muteUnitFacts(true);
 		inferRaises(transformedPrograms, graph.dispatchRegistry, false, reloadableB, transformedPaths, "raisesB", unitRows, viewsB, oracleB);
 		muteUnitFacts(false);
-		const productsFromRows = raiseProducts();
-		const marksFromRows = raiseMarks();
-		const flagsFromRows = standingCallFlags();
-		captureRaiseMarks(unitTreesWanted);
+		const productsFromRows = raiseProducts(graph.dispatchRegistry);
+		const marksFromRows = raiseMarks(graph.dispatchRegistry);
+		const flagsFromRows = standingCallFlags(graph.dispatchRegistry);
+		captureRaiseMarks(graph.dispatchRegistry, unitTreesWanted);
 		inferRaises(transformedPrograms, graph.dispatchRegistry, false, reloadableB, transformedPaths, "raisesB", unitRows, viewsB);
-		sameStoodProducts("raise (after analysis)", productsFromRows, raiseProducts());
-		const marksWalked = raiseMarks();
+		sameStoodProducts("raise (after analysis)", productsFromRows, raiseProducts(graph.dispatchRegistry));
+		const marksWalked = raiseMarks(graph.dispatchRegistry);
 		for (let i = 0; i < oracleB.length; i += 1) {
 			if (oracleB[i] == null || i >= marksFromRows.length || i >= marksWalked.length) continue;
 			const rows = marksFromRows[i].substring(0, marksFromRows[i].indexOf("|"));
@@ -6320,14 +6321,14 @@ resetLiftedOps();
 			if (rows != walked) throw new Error(`internal: the pass after analysis flags the calls of ${transformedPaths[i]} from its stored rows as '${rows.substring(0, 60)}', the walk of its tree as '${walked.substring(0, 60)}'`);
 		}
 		if (flagsFromRows == null) throw new Error(`internal: the pass after analysis stood reused modules by their rows and kept no call flags`);
-		for (let i = 0; i < oracleB.length; i += 1) if (oracleB[i] != null && transformedPrograms[i] != null) checkStoodTree(transformedPrograms[i], i as int32, flagsFromRows);
+		for (let i = 0; i < oracleB.length; i += 1) if (oracleB[i] != null && transformedPrograms[i] != null) checkStoodTree(graph.dispatchRegistry, transformedPrograms[i], i as int32, flagsFromRows);
 	} else if (opts.isHcr) inferRaises(transformedPrograms, graph.dispatchRegistry, false, transformedPaths.map((path: string): boolean => (unitBuild ? boundaryUnits : hcrModulePaths).includes(path)), [], "raises", null, [], [], session.keep ? session.raiseWalks : null);
 	else inferRaises(transformedPrograms, graph.dispatchRegistry, false, reloadableB, transformedPaths, "raisesB", unitRows, viewsB, stoodB, session.keep ? session.raiseWalks : null);
-	keepRaiseRowsB(false);
+	keepRaiseRowsB(graph.dispatchRegistry, false);
 	for (let i = 0; i < stoodB.length; i += 1) if (stoodB[i] != null) stoodInB.add(transformedPaths[i]);
 	const unitTrees = new HashMap<string, string>();
 	if (unitTreesWanted) {
-		const marks = raiseMarks();
+		const marks = raiseMarks(graph.dispatchRegistry);
 		if (marks.length != transformedPaths.length) throw new Error(`internal: the pass after analysis left raise marks for ${marks.length} of ${transformedPaths.length} modules`);
 		for (let i = 0; i < transformedPaths.length; i += 1) {
 			const path = transformedPaths[i];
@@ -6336,7 +6337,7 @@ resetLiftedOps();
 			if (unit != null) unitTrees.set(path, `${unit}|${lowerDigest(marks[i].substring(0, marks[i].indexOf("|")))}`);
 		}
 	}
-	captureRaiseMarks(false);
+	captureRaiseMarks(graph.dispatchRegistry, false);
 	if (greenCountOn()) {
 		const stagedPaths = staged.map((st: { at: int32, job: A2Job, tree: Node }): string => st.job.modPath);
 		const walkedPaths = stagedPaths.filter((path: string): boolean => !anyStood || stood[unitPaths.indexOf(path)] == null);
@@ -6529,7 +6530,7 @@ resetLiftedOps();
 		}
 		for (const demand of aliveSet.typeInfos) if (reuse!.loaded.has(demand.owner)) noteGreen("green.alive.typeInfo", 1);
 	}
-	if (reuse != null && loweredAReuseOn() && opts.showTime) console.log(`    analysed-reuse reach rows: extracted for ${reachRowModulesExtracted()} of ${checkedMods.length} modules, raise rows collected for ${raiseRowUnitsCollected()}`);
+	if (reuse != null && loweredAReuseOn() && opts.showTime) console.log(`    analysed-reuse reach rows: extracted for ${reachRowModulesExtracted()} of ${checkedMods.length} modules, raise rows collected for ${raiseRowUnitsCollected(graph.dispatchRegistry)}`);
 	refuseRuntimeCompileTimeReach(aliveSet);
 	for (const sym of uninitialized) {
 		if (!aliveSetHasDecl(aliveSet, sym, sym.name)) continue;
@@ -9073,12 +9074,12 @@ function lowerRaiserUnitsOnce(graph: ModuleGraph, opts: CliOptions, exportRoutin
 				else clearRaiseVerdicts(memo.calls);
 			}
 		}
-		if (opts.viaChunks) inferRaises(lowered, graph.dispatchRegistry, true, unitPaths.map((path: string): boolean => reloadable.includes(path) && chunkReloadsApart(path)), [], "raises", null, [], [], walks, true);
-		else if (!opts.isHcr) inferRaises(lowered, graph.dispatchRegistry, true, [], [], "raises", null, [], [], walks, true);
+		if (opts.viaChunks) inferRaises(lowered, graph.dispatchRegistry, true, unitPaths.map((path: string): boolean => reloadable.includes(path) && chunkReloadsApart(path)), [], "raises", null, [], [], walks, true, reuse != null && reuse.session.checkSettledRaises);
+		else if (!opts.isHcr) inferRaises(lowered, graph.dispatchRegistry, true, [], [], "raises", null, [], [], walks, true, reuse != null && reuse.session.checkSettledRaises);
 		if (reuse != null) for (let i = 0; i < unitPaths.length; i += 1) if (reuse.clean[i]) reuse.memos[i]!.raiseWalk = walks!.get(reuse.memos[i]!.unanalyzed) ?? null;
 		flowStop("r.raises", fRaises);
 		if (reuse != null) {
-			const leftMarked = raiseUnitsLeftMarked();
+			const leftMarked = raiseUnitsLeftMarked(graph.dispatchRegistry);
 			for (let i = 0; i < unitPaths.length; i += 1) {
 				if (reuse.clean[i]) {
 					if (i < leftMarked.length && leftMarked[i]) continue;
