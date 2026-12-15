@@ -789,7 +789,7 @@ function replayMatchesCold(tag: string, dir: string, fixture: string, restored: 
 }
 
 // The metamorphic edit cases of src/test/ic: every warm watch build against a cold build of the same sources.
-const IC_SLICES = 12;
+const IC_SLICES = 36;
 function icOracle(slice: int32): void {
 	const tag = `hcrIcOracle${slice}`;
 	env.set("MSC", MSC);
@@ -3244,7 +3244,7 @@ const CASE_SECONDS = new Map<string, number>([
 	["hcrWatchGenericLayout", 112], ["hcrRunKeys", 111], ["hcrMacroHelper", 108], ["hcrNewInstance", 101], ["hcrIndirect", 100],
 ]);
 function caseSeconds(name: string): number {
-	if (name.startsWith("hcrIcOracle")) return IC_ORACLE && GREEN_ELSEWHERE == "" ? 1100 : 0;
+	if (name.startsWith("hcrIcOracle")) return IC_ORACLE && GREEN_ELSEWHERE == "" ? 350 : 0;
 	return CASE_SECONDS.has(name) ? CASE_SECONDS.get(name)! : 64;
 }
 const longestFirst: number[] = [];
