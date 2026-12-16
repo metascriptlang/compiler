@@ -1099,13 +1099,11 @@ function deps(w: WriteEffects, p: Partitions, dest: Symbol | null, src: Node): v
 	}
 }
 
-function writeThroughPath(p: Partitions, target: Node, intoValueRootsOnly: boolean): Symbol[] {
+function writeThroughPath(p: Partitions, target: Node): Symbol[] {
 	const roots: Symbol[] = [];
 	allRoots(p, target, roots);
 	if (target.kind != NodeKind.Identifier) {
-		for (const r of roots) {
-			if (!intoValueRootsOnly || !isHeapHandle(r)) potentialMutation(p, r);
-		}
+		for (const r of roots) potentialMutation(p, r);
 	}
 	return roots;
 }
@@ -1136,7 +1134,7 @@ function trav(w: WriteEffects, p: Partitions, node: Node | null): void {
 				trav(w, p, d.right);
 				p.inAsgnSource -= 1;
 
-				const lhsRoots = writeThroughPath(p, d.left, false);
+				const lhsRoots = writeThroughPath(p, d.left);
 				if (d.left.kind == NodeKind.Identifier || !holdsOnlyReadonlyViews(d.left.nodeType)) connectStore(p, lhsRoots, d.left.nodeType, d.right);
 				recordWrite(p, node);
 
@@ -1145,14 +1143,14 @@ function trav(w: WriteEffects, p: Partitions, node: Node | null): void {
 				if (lhs != null) deps(w, p, lhs, d.right);
 			} else {
 				trav(w, p, d.right);
-				if (isAssignOp(d.operator)) writeThroughPath(p, d.left, true);
+				if (isAssignOp(d.operator)) writeThroughPath(p, d.left);
 				recordWrite(p, node);
 			}
 		},
 		NodeKind.UpdateExpr => {
 			const target = (node.data as UpdateExprData).updateArg;
 			trav(w, p, target);
-			writeThroughPath(p, target, true);
+			writeThroughPath(p, target);
 		},
 
 		NodeKind.Identifier => {
@@ -1164,7 +1162,7 @@ function trav(w: WriteEffects, p: Partitions, node: Node | null): void {
 			trav(w, p, d.callee);
 			for (const arg of d.arguments) { trav(w, p, arg); }
 			const checkedTarget = checkedScalarTarget(node);
-			if (checkedTarget != null) writeThroughPath(p, checkedTarget, true);
+			if (checkedTarget != null) writeThroughPath(p, checkedTarget);
 			if (readsUnownedEdge(node)) return;
 
 			const keptRoots: Symbol[] = [];
@@ -1904,9 +1902,11 @@ test "a value local that is only read stays a cursor" {
 	assert isCursorNamed(body, "c");
 }
 
-test "a class handle whose field a compound assignment writes stays a cursor" {
+test "a class handle whose field a write changes owns its object, whichever operator writes it" {
 	const body = inferredNamed("class C { n: int32 = 0; }\nfunction take(n: int32): void {}\nfunction f(o: C): void { const q = o; q.n += 5; take(q.n); }", "f");
-	assert isCursorNamed(body, "q");
+	assert !isCursorNamed(body, "q");
+	const plain = inferredNamed("class C { n: int32 = 0; }\nfunction take(n: int32): void {}\nfunction f(o: C): void { const q = o; q.n = 5; take(q.n); }", "f");
+	assert !isCursorNamed(plain, "q");
 }
 
 test "a callee that stores a whole element of another value struct type keeps the cursor" {

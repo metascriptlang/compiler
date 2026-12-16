@@ -29,6 +29,7 @@ import { spanSources } from "../transform/lowering/spanLower";
 import { replaceInExpr } from "../transform/walker";
 import { cloneNodeKeepSem } from "../monomorphize/clone";
 import { cstringSource } from "../transform/native/cstringConvLower";
+import { checkedScalarTarget } from "../transform/native/intCheckInject";
 import { recordBodyRead, recordDeclRead } from "../checker/bodyReads";
 import { lowerDigest, lowerNodeDigest, sinkFormalsText, lowerReadsOn, lowerRowsOn, lowerSymKey, lowerTypeKey, recordLowerRead, recordUnitFacts } from "../compiler/transam/lowerReads";
 
@@ -1289,6 +1290,8 @@ function walkBody(w: WriteEffects, s: WriteSummary, body: Node | null, params: S
 			NodeKind.CallExpr => {
 				const args = (n.data as CallExprData).arguments;
 				for (const t of edgeReadsOf(n)) addEdgeRead(s, t);
+				const checkedTarget = checkedScalarTarget(n);
+				if (checkedTarget != null) targets.push(checkedTarget);
 				if (isLifecycleOp(w, n)) {
 					targets.push(args[0]);
 				} else {
@@ -1697,6 +1700,7 @@ function collectDefs(w: WriteEffects, d: LocalDefs, n: Node, nested: boolean): v
 		},
 		NodeKind.CallExpr => {
 			const args = (n.data as CallExprData).arguments;
+			spoilLocal(d, checkedScalarTarget(n));
 			if (isLifecycleOp(w, n) && args.length > 0 && args[0] != null && args[0].kind == NodeKind.HiddenAddr) {
 				if (args.length > 1 && args[1] != null) addDef(d, (args[0].data as HiddenDerefData).expr, args[1]);
 				for (let i = 1; i < args.length; i += 1) {
@@ -2472,6 +2476,7 @@ function callWriteParts(w: WriteEffects, call: Node, defs: LocalDefs | null, byS
 	const s = newSummary(SummaryKind.Routine, null, []);
 	const parts = [s];
 	if (call.kind == NodeKind.CallExpr && isLifecycleOp(w, call)) return parts;
+	writeTarget(w, s, checkedScalarTarget(call), null, false, null);
 	if (call.kind == NodeKind.CallExpr && !(bySummary && writesArgumentsBySummary(w, call))) addressWrites(w, s, call, null, false);
 	const callees = call.kind == NodeKind.NewExpr ? constructionsOf(w, call) : calleesOf(w, call, s, null, null, null, defs);
 	for (const a of call.kind == NodeKind.NewExpr ? (call.data as NewExprData).newArguments : (call.data as CallExprData).arguments) {

@@ -20,6 +20,7 @@ import { SymbolFlag, hasFlag, setFlag, isCursorSym, makeSymbol } from "../checke
 import { noneType, peelToStructOrUnion, isDiscriminatedUnion, getDiscriminantName, findSharedUnitDiscriminant, findSharedEnumDiscriminant, unwrapRefNullUnion, isMaybeType, unwrapMaybeType, isTagCarriedUnion, matchUnionBehindInstance, instantiatedUnionBehind, isCountedRef, isLiteralSet, createRef, createArray } from "../checker/types";
 import { makeHiddenDeref } from "../transform/util";
 import { getBody, makeTestSym, attachSymAll } from "./testSupport";
+import { checkedScalarTarget } from "../transform/native/intCheckInject";
 
 // ===== AliasKind =====
 
@@ -158,6 +159,8 @@ function writtenPlace(n: Node): Node | null {
 	if (n.kind == NodeKind.UpdateExpr) return (n.data as UpdateExprData).updateArg;
 	if (n.kind == NodeKind.OutExpr) return (n.data as OutExprData).outArg;
 	if (n.kind == NodeKind.HiddenAddr) return (n.data as HiddenDerefData).expr;
+	const checkedTarget = checkedScalarTarget(n);
+	if (checkedTarget != null) return checkedTarget;
 	return isWasMovedCall(n) ? (n.data as CallExprData).arguments[0] : null;
 }
 
