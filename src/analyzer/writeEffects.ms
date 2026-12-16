@@ -140,7 +140,6 @@ export interface WriteSummaries {
 	programWrittenFields: HashMap<string, (Type | null)[]> | null;
 	needsProgramFacts: boolean;
 	writeRows: WriteRows | null;
-	declRows: DeclRows | null;
 	factViews: HashMap<string, HashSet<string>>;
 	published: HashMap<string, UnitFacts>;
 	unitGlobals: HashMap<string, Symbol[]>;
@@ -170,12 +169,6 @@ export class StoragePath {
 	types: (Type | null)[];
 }
 
-// What every unit's decl rows say together: a declaration's digest by its unit, kind and key (a hook's copies share a key across units, a class and its constructor within one), and the units that gave rows.
-class DeclRows {
-	digests: HashMap<string, string>;
-	units: HashSet<string>;
-}
-
 export function createWriteSummaries(routineDecls: RoutineDecls, reloadableUnits: string[], dispatchRegistry: DispatchRegistry): WriteSummaries {
 	return {
 		routineDecls, reloadableUnits, dispatchRegistry,
@@ -185,7 +178,7 @@ export function createWriteSummaries(routineDecls: RoutineDecls, reloadableUnits
 		slotHolders: [], slotHolderIds: new HashMap<Type, int32>(), freesNothingGlobals: new HashSet<string>(), globalSlotTypes: new HashMap<string, Type>(), calleeFormals: new HashMap<Symbol, string>(), calleeFormalsDiffer: new HashSet<Symbol>(), ownMemo: new HashMap<Type, HashMap<Type, int32>>(), deathSeenMemo: new HashMap<Type, int32>(), heldMemo: new HashMap<Type, Type[]>(), unitClosures: new HashMap<string, HashSet<string>>(), stack: [], nextIndex: 0,
 		contracts: new HashMap<Symbol, CallbackContract>(), cloneContracts: new HashMap<Symbol, CallbackContract>(), unitContracts: new HashMap<string, CallbackContract[]>(), pendingClones: new HashMap<string, PendingClones>(),
 		reusedClones: new HashMap<Symbol, Symbol>(), reusedCloneDisambs: new HashMap<string, int32>(), lending: { callbacks: [], contract: null, held: null }, valueCells: false, jsArrayResizes: false,
-		envStores: new HashMap<string, HashMap<Type, HashMap<string, Node[]>>>(), literalFrames: new HashMap<Node, LocalDefs>(), unloweredWritesAnything: false, programEdgeReads: null, programWrittenFields: null, needsProgramFacts: false, writeRows: null, declRows: null,
+		envStores: new HashMap<string, HashMap<Type, HashMap<string, Node[]>>>(), literalFrames: new HashMap<Node, LocalDefs>(), unloweredWritesAnything: false, programEdgeReads: null, programWrittenFields: null, needsProgramFacts: false, writeRows: null,
 		factViews: new HashMap<string, HashSet<string>>(), published: new HashMap<string, UnitFacts>(), unitGlobals: new HashMap<string, Symbol[]>(), publishedValues: new HashMap<string, string>(), settledUnits: [], declKeys: new HashMap<string, Symbol>(), typeKeys: new HashMap<string, Symbol>(), unkeyedSyms: [], unkeyedTypes: [],
 	};
 }
@@ -313,41 +306,6 @@ export function noteUnitDeclSymbols(tables: WriteSummaries, unit: string, routin
 
 const OWNER_KINDS: readonly SymbolKind[] = [SymbolKind.Class, SymbolKind.Actor, SymbolKind.Interface, SymbolKind.Struct, SymbolKind.Enum];
 
-// A unit's decl rows, `D kind key digest` for each routine or class its tree declares once the contract clones are in it: the digest a reader of the routine's body records.
-// Under the reads oracle each body read is checked against the digest the rows settle for its key.
-export function noteProgramDecls(tables: WriteSummaries, trees: Node[], unitPaths: string[]): void {
-	if (!lowerRowsOn() || unitPaths.length != trees.length) return;
-	const settled: DeclRows = { digests: new HashMap<string, string>(), units: new HashSet<string>() };
-	for (let unit = 0; unit < trees.length; unit += 1) {
-		const list: string[] = [];
-		for (const decl of unitDecls(trees[unit])) list.push(`D\t${decl.kind as number}\t${lowerSymKey(decl.resolvedSym)}\t${lowerNodeDigest(decl)}`);
-		list.sort();
-		let at = 0;
-		for (let i = 0; i < list.length; i += 1) if (i == 0 || list[i] != list[i - 1]) list[at++] = list[i];
-		list.length = at;
-		recordUnitFacts("decls", unitPaths[unit], list);
-		settled.units.add(unitPaths[unit]);
-		for (const row of list) {
-			const f = row.split("\t");
-			const at = `${unitPaths[unit]}\t${f[1]}\t${f[2]}`;
-			const known = settled.digests.get(at);
-			if (known != null && known != f[3]) throw new Error(`internal: decl rows of ${unitPaths[unit]} give '${f[2]}' as ${known} and as ${f[3]}`);
-			settled.digests.set(at, f[3]);
-		}
-	}
-	if (lowerOracleOn()) tables.declRows = settled;
-}
-
-function checkDeclRow(w: WriteEffects, sym: Symbol, decl: Node | null): void {
-	const rows = w.tables.declRows;
-	if (rows == null || !w.tables.routineDecls.decls.has(sym)) return;
-	const key = lowerSymKey(sym);
-	const kind = decl!.kind as number;
-	const fromRows = rows.digests.get(`${bodyUnit(w, sym)}\t${kind}\t${key}`) ?? "absent";
-	const trees = lowerNodeDigest(decl);
-	if (fromRows != trees) throw new Error(`internal: decl rows settle '${key}' as ${fromRows}, its trees as ${trees}`);
-}
-
 function unitOf(w: WriteEffects, s: WriteSummary): string {
 	if (s.kind == SummaryKind.Hooks) return s.hooksUnit;
 	return s.sym != null ? (w.tables.routineDecls.routineUnits.get(s.sym!) ?? w.unit) : w.unit;
@@ -457,7 +415,6 @@ function routineDecl(w: WriteEffects, sym: Symbol): Node | null {
 	readBodyOf(w, bodyUnit(w, sym));
 	const decl = w.tables.routineDecls.decls.get(sym) ?? unpackDecl(sym.declNode);
 	if (lowerReadsOn()) recordLowerRead(bodyUnit(w, sym), "writeBody", lowerSymKey(sym), lowerNodeDigest(decl));
-	checkDeclRow(w, sym, decl);
 	return decl;
 }
 
