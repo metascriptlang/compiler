@@ -1208,6 +1208,19 @@ function shortensGenericSlot(actual: Type, formal: Type, formalParams: Type[], a
 	return actualParams.length < formalParams.length && runtimeMinArity(actual) <= actualParams.length;
 }
 
+export function fitsByArity(source: Type | null, slot: Type | null): boolean {
+	const target = functionSlotOf(slot);
+	if (source == null || target == null || source.kind != TypeKind.Function || target.kind != TypeKind.Function) return false;
+	return arityAdapts(source, target) || shortensGenericSlot(source, target, runtimeParams(target), runtimeParams(source));
+}
+
+function callbackArityDiffers(a: Type | null, b: Type | null): boolean {
+	const fnA = functionSlotOf(a);
+	const fnB = functionSlotOf(b);
+	if (fnA == null || fnB == null || fnA.kind != TypeKind.Function || fnB.kind != TypeKind.Function) return false;
+	return runtimeParams(fnA).length != runtimeParams(fnB).length;
+}
+
 function adaptedRelation(formal: Type, actual: Type, formalParams: Type[], actualParams: Type[]): TypeRelation {
 	let shared = formalParams.length < actualParams.length ? formalParams.length : actualParams.length;
 	if (takesVarargs(actualParams)) shared = actualParams.length - 1 < shared ? actualParams.length - 1 : shared;
@@ -2649,6 +2662,10 @@ export function complexDisambiguation(typeA: Type, typeB: Type): number {
 	let i = 0;
 	const len = typeA.typeChildren.length;
 	while (i < len && i < typeB.typeChildren.length) {
+		if (callbackArityDiffers(typeA.typeChildren[i], typeB.typeChildren[i])) {
+			i = i + 1;
+			continue;
+		}
 		const gA = sumGeneric(typeA.typeChildren[i]);
 		const gB = sumGeneric(typeB.typeChildren[i]);
 		if (gA > gB) {
