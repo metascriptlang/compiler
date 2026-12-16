@@ -686,6 +686,37 @@ export function bufferOf(p: Place): BufferSlot | null {
 	return null;
 }
 
+// The first element of every array of `elem` that the value of type `t` at `p` holds or reaches, as a place.
+export function arrayPlacesUnder(p: Place, t: Type | null, elem: Type): Place[] {
+	const out: Place[] = [];
+	collectArrayPlaces(p, p.steps, t, elem, [], out);
+	return out;
+}
+
+function collectArrayPlaces(p: Place, steps: PlaceStep[], t: Type | null, elem: Type, inside: Type[], out: Place[]): void {
+	const h = held(t);
+	if (h == null || inside.includes(h)) return;
+	const nested = inside.concat([h]);
+	match (h.kind) {
+		TypeKind.Ref => collectArrayPlaces(p, steps.concat([step(StepKind.Deref, h.typeReturn)]), h.typeReturn, elem, nested, out),
+		TypeKind.Array | TypeKind.Span | TypeKind.SizedArray => {
+			if (h.typeReturn == null) return;
+			const at = steps.concat([step(StepKind.Index, h.typeReturn)]);
+			if (sameType(h.typeReturn, elem)) out.push({ root: p.root, rootKind: p.rootKind, steps: at, aliasSteps: p.aliasSteps, written: p.written });
+			collectArrayPlaces(p, at, h.typeReturn, elem, nested, out);
+		},
+		TypeKind.Struct => {
+			for (let i = 0; i < h.typeNames.length; i += 1) {
+				const s = step(StepKind.Field, h.typeChildren[i]);
+				s.field = h.typeNames[i];
+				collectArrayPlaces(p, steps.concat([s]), h.typeChildren[i], elem, nested, out);
+			}
+		},
+		TypeKind.Tuple | TypeKind.Union => { for (const member of h.typeChildren) collectArrayPlaces(p, steps, member, elem, nested, out); },
+		_ => {},
+	};
+}
+
 export function pathBase(n: Node): Node | null {
 	return match (n.kind) {
 		NodeKind.MemberExpr => (n.data as MemberExprData).object,

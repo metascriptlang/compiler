@@ -160,3 +160,35 @@ test "refExclusive: a Borrow of an element of an array the callee can reach and 
 		assert errors == "", item.name + ": " + errors;
 	}
 }
+
+test "refExclusive: a struct a call returns holding a view is refused where the callee may move the array it reads" {
+	const shapes = "struct W { s: Readonly<Span<int32>>; n: int32; }\nstruct QV { items: Vec<int32>; n: int32; }\nstruct QA { items: int32[]; n: int32; }\nclass HV { items: Vec<int32> = [1]; }\n"
+		+ "function ofV(q: QV): W { return { s: q.items, n: q.n }; }\nfunction ofA(q: QA): W { return { s: q.items, n: q.n }; }\nfunction ofH(q: HV): W { return { s: q.items, n: 1 }; }\nfunction ofVec(v: Vec<int32>): W { return { s: v, n: 1 }; }\n";
+	const refused = [
+		{ name: "a Vec field replaced", body: "function f(ref a: QV, w: W): int32 { a.items = [5]; return w.s[0]; }\nexport function run(): void { let q: QV = { items: [1], n: 1 }; f(q, ofV(q)); }" },
+		{ name: "a Vec field grown", body: "function f(ref a: QV, w: W): int32 { a.items.push(5); return w.s[0]; }\nexport function run(): void { let q: QV = { items: [1], n: 1 }; f(q, ofV(q)); }" },
+		{ name: "the whole struct replaced", body: "function f(ref a: QV, w: W): int32 { a = { items: [5], n: 2 }; return w.s[0]; }\nexport function run(): void { let q: QV = { items: [1], n: 1 }; f(q, ofV(q)); }" },
+		{ name: "a shared array field grown", body: "function f(ref a: QA, w: W): int32 { a.items.push(5); return w.s[0]; }\nexport function run(): void { let q: QA = { items: [1], n: 1 }; f(q, ofA(q)); }" },
+		{ name: "a Vec field of an object replaced", body: "function f(a: HV, w: W): int32 { a.items = [5]; return w.s[0]; }\nexport function run(): void { const q = new HV(); f(q, ofH(q)); }" },
+		{ name: "a module Vec replaced", body: "let g: Vec<int32> = [1];\nfunction f(w: W): int32 { g = [5]; return w.s[0]; }\nexport function run(): void { f(ofVec(g)); }" },
+	];
+	for (const item of refused) {
+		const why = refusedTwice(shapes + item.body, "may resize or replace while the view reads it");
+		assert why == "", item.name + ": " + why;
+	}
+	const kept = [
+		{ name: "another field written", body: "function f(ref a: QV, w: W): int32 { a.n = 5; return w.s[0]; }\nexport function run(): void { let q: QV = { items: [1], n: 1 }; f(q, ofV(q)); }" },
+		{ name: "a callee that writes nothing", body: "function f(w: W): int32 { return w.s[0]; }\nexport function run(): void { let q: QV = { items: [1], n: 1 }; f(ofV(q)); }" },
+		{ name: "a shared array field replaced", body: "function f(ref a: QA, w: W): int32 { a.items = [5]; return w.s[0]; }\nexport function run(): void { let q: QA = { items: [1], n: 1 }; f(q, ofA(q)); }" },
+	];
+	for (const item of kept) {
+		const errors = errorsOnBothBackends(shapes + item.body);
+		assert errors == "", item.name + ": " + errors;
+	}
+}
+
+test "refExclusive: a writable view in a struct literal is refused where its writes would land in a kept copy" {
+	const why = refusedTwice("struct W { s: Span<int32>; n: int32; }\nstruct QV { items: Vec<int32>; n: int32; }\nfunction f(ref a: QV, w: W): void { a.items = [1, 2]; w.s[1] = 55; }\nexport function run(): void { let q: QV = { items: [7, 8], n: 1 }; f(q, { s: q.items, n: 1 }); }",
+		"as a writable Span to 'f'");
+	assert why == "", why;
+}

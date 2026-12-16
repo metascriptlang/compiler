@@ -1,17 +1,18 @@
 import {
-	Node, NodeKind, NodeFlag, Symbol, Type, TypeKind,
-	MemberExprData, CallExprData, NewExprData, MoveExprData, BinaryExprData,
+	Node, NodeKind, NodeFlag, Symbol, SymbolKind, Type, TypeKind,
+	MemberExprData, CallExprData, NewExprData, MoveExprData, BinaryExprData, ConditionalExprData, ObjectLiteralData, HiddenStdConvData,
 } from "../ast/node";
 import { forEachChild } from "../ast/visitor";
 import { isAssignOp } from "../ast/operators";
 import { CheckerContext, addOnce } from "./context";
-import { receiverOf, calledRoutineType, routineBody } from "./effects";
+import { receiverOf, calledRoutineType, routineBody, viewCallSources } from "./effects";
+import { recordBodyRead } from "./bodyReads";
 import { hasFlag, SymbolFlag } from "./symbol";
-import { skipModifier, valueCopyRepr, isReadonlyView } from "./types";
+import { skipModifier, valueCopyRepr, isReadonlyView, isViewType, declaredFieldType } from "./types";
 import { carriesPointer, formalAt, calleeMayResize, resizesReceiver, calleeMayMoveLent, calleeMayWrite, lendPlace, partitionsWalk } from "./varPartitions";
 import {
 	Place, PlaceScope, RootKind, Overlap, BufferSlot, PlaceStep, StepKind, IndexKind,
-	placeOf, placesOf, sourcesOf, structuralOverlap, bufferOf, pathText, pathBase,
+	placeOf, placesOf, sourcesOf, structuralOverlap, bufferOf, pathText, pathBase, arrayPlacesUnder,
 } from "./places";
 
 export interface Passed {
@@ -37,7 +38,26 @@ function isBorrowFormal(t: Type | null): boolean {
 	return t != null && t.kind == TypeKind.Borrow;
 }
 
+function unconverted(n: Node | null): Node | null {
+	let at = n;
+	while (at != null && (at.kind == NodeKind.HiddenStdConv || at.kind == NodeKind.HiddenSubConv)) at = (at.data as HiddenStdConvData).convExpr;
+	return at;
+}
+
+function holdsViewInStruct(t: Type | null): boolean {
+	const at = skipModifier(t);
+	return at != null && (at.kind == TypeKind.Struct || at.kind == TypeKind.GenericInstance || at.kind == TypeKind.Tuple) && isViewType(at);
+}
+
+// A value built or returned at the argument itself: a named one is a view local, which the borrow check follows.
+function isUnnamedViewHolder(arg: Node | null): boolean {
+	const at = unconverted(arg);
+	return at != null && (at.kind == NodeKind.CallExpr || at.kind == NodeKind.ObjectLiteral || at.kind == NodeKind.ConditionalExpr) && holdsViewInStruct(at.nodeType);
+}
+
 export function needsExclusivityCheck(call: Node): boolean {
+	const args = call.kind == NodeKind.NewExpr ? (call.data as NewExprData).newArguments : (call.data as CallExprData).arguments;
+	if (args.some(isUnnamedViewHolder)) return true;
 	const fnType = call.kind == NodeKind.NewExpr ? constructorType(call) : calledRoutineType(call);
 	if (fnType == null) return false;
 	for (const formal of fnType.typeChildren) {
@@ -221,14 +241,47 @@ function checkView(ctx: CheckerContext, scope: PlaceScope, call: Node, passed: P
 		addOnce(ctx, `cannot pass '${pathText(passed[ri].node)}' as a ${kind} to ${calleeName(call)}: a later argument ${change}, which moves the array the view reads — do that before the call, into a local`, passed[ri].node);
 		return;
 	}
-	if (!isReadonlyView(skipModifier(passed[ri].formal))) checkWritableLend(ctx, scope, call, passed, ri, rp!, b);
+	if (!isReadonlyView(skipModifier(passed[ri].formal))) checkWritableLend(ctx, scope, call, passed, ri, rp!, b, passed[ri].node);
 }
 
 function writtenBesideByAddress(ctx: CheckerContext, scope: PlaceScope, call: Node, passed: Passed[], ri: int32, rp: Place): boolean {
 	for (let ai = 0; ai < passed.length; ai += 1) {
-		if (ai != ri && isRefFormal(passed[ai].formal) && touches(scope, rp, passed[ai].node) != null) return calleeMayWrite(partitionsWalk(ctx), call);
+		if (ai == ri || !isRefFormal(passed[ai].formal)) continue;
+		const lent = touches(scope, rp, passed[ai].node);
+		if (lent != null && !leavesFieldAlone(call, ai, rp, lent)) return calleeMayWrite(partitionsWalk(ctx), call);
 	}
 	return false;
+}
+
+// The callee names its `ref` parameter only to reach fields other than the one on the way to `rp`.
+function leavesFieldAlone(call: Node, at: int32, rp: Place, lent: Place): boolean {
+	const callee = call.resolvedSym;
+	if (callee == null || callee.symbolKind != SymbolKind.Function || callee.declNode == null || call.kind != NodeKind.CallExpr) return false;
+	const params = callee.declNode.paramSyms;
+	const body = routineBody(callee.declNode);
+	const next = rp.steps.length > lent.steps.length ? rp.steps[lent.steps.length] : null;
+	if (params == null || body == null || at >= params.length || next == null || next.kind != StepKind.Field) return false;
+	recordBodyRead(callee.modulePath);
+	const param = params[at];
+	let alone = true;
+	const visit = (n: Node): void => {
+		if (!alone) return;
+		if (n.kind == NodeKind.Identifier && n.resolvedSym == param) {
+			alone = false;
+			return;
+		}
+		const object = n.kind == NodeKind.MemberExpr ? unaddressed((n.data as MemberExprData).object) : null;
+		if (object != null && object.kind == NodeKind.Identifier && object.resolvedSym == param && (n.data as MemberExprData).property != next!.field) return;
+		forEachChild(n, visit);
+	};
+	visit(body);
+	return alone;
+}
+
+function unaddressed(n: Node): Node {
+	let at = n;
+	while (at.kind == NodeKind.HiddenDeref || at.kind == NodeKind.HiddenAddr) at = (at.data as { expr: Node }).expr;
+	return at;
 }
 
 function viewedText(arg: Node): string {
@@ -244,12 +297,76 @@ function viewedText(arg: Node): string {
 
 // NIM-REF CK-140, applied to the unnamed view: a call that may move the buffer a writable view argument reads would
 // leave the stores made through the view in the buffer it left, where C keeps them in a copy and JS in the live array.
-function checkWritableLend(ctx: CheckerContext, scope: PlaceScope, call: Node, passed: Passed[], ri: int32, rp: Place, b: BufferSlot): void {
-	if (b.view || (!b.cell && !othersResize(scope, rp, b, passed, ri))) return;
-	const place = b.cell ? "" : lendPlace(b.atRoot ? rp.root : null, b.field);
-	if (!calleeMayMoveLent(partitionsWalk(ctx), call, b.elem, b.cell, place) && (b.cell || !writtenBesideByAddress(ctx, scope, call, passed, ri, rp))) return;
+function checkWritableLend(ctx: CheckerContext, scope: PlaceScope, call: Node, passed: Passed[], ri: int32, rp: Place, b: BufferSlot, lent: Node): void {
+	if (!mayMoveLentBuffer(ctx, scope, call, passed, ri, rp, b)) return;
 	const g = calleeName(call);
-	addOnce(ctx, `cannot pass '${viewedText(passed[ri].node)}' as a writable Span to ${g}: ${g} may resize or replace the array it views another way, which would lose the writes made through it — take the array by 'ref', or declare the parameter Readonly<Span> if ${g} only reads it`, passed[ri].node);
+	addOnce(ctx, `cannot pass '${viewedText(lent)}' as a writable Span to ${g}: ${g} may resize or replace the array it views another way, which would lose the writes made through it — take the array by 'ref', or declare the parameter Readonly<Span> if ${g} only reads it`, lent);
+}
+
+function mayMoveLentBuffer(ctx: CheckerContext, scope: PlaceScope, call: Node, passed: Passed[], ri: int32, rp: Place, b: BufferSlot): boolean {
+	if (b.view || (!b.cell && !othersResize(scope, rp, b, passed, ri))) return false;
+	const place = b.cell ? "" : lendPlace(b.atRoot ? rp.root : null, b.field);
+	return calleeMayMoveLent(partitionsWalk(ctx), call, b.elem, b.cell, place) || (!b.cell && writtenBesideByAddress(ctx, scope, call, passed, ri, rp));
+}
+
+function viewedElements(t: Type | null, seen: Type[], out: Type[]): void {
+	const at = skipModifier(t);
+	if (at == null || seen.includes(at)) return;
+	seen.push(at);
+	if (at.kind == TypeKind.Span) {
+		if (at.typeReturn != null) out.push(at.typeReturn);
+		return;
+	}
+	if (at.kind == TypeKind.GenericInstance) viewedElements(at.typeReturn ?? at.typeExtra, seen, out);
+	for (const member of at.typeChildren) viewedElements(member, seen, out);
+}
+
+// NIM-REF CK-140, applied to the unnamed value that holds a view: a literal's readonly views are cut again from the
+// copy the call keeps, but a view inside what a call returned stays in the buffer it was cut from.
+function checkHeldViews(ctx: CheckerContext, scope: PlaceScope, call: Node, passed: Passed[], ri: int32, holder: Node | null): void {
+	const at = unconverted(holder);
+	if (at == null || !holdsViewInStruct(at.nodeType)) return;
+	match (at.kind) {
+		NodeKind.ConditionalExpr => {
+			checkHeldViews(ctx, scope, call, passed, ri, (at.data as ConditionalExprData).ternaryConsequent);
+			checkHeldViews(ctx, scope, call, passed, ri, (at.data as ConditionalExprData).ternaryAlternate);
+		},
+		NodeKind.ObjectLiteral => {
+			const d = at.data as ObjectLiteralData;
+			for (let i = 0; i < d.properties.length; i += 1) {
+				const field = declaredFieldType(at.nodeType, d.keys[i]);
+				if (!isViewFormal(field)) checkHeldViews(ctx, scope, call, passed, ri, d.properties[i]);
+				else if (!isReadonlyView(skipModifier(field))) {
+					const rp = elementOfView(scope, { node: d.properties[i], formal: field });
+					const b = rp != null ? bufferOf(rp) : null;
+					if (b != null) checkWritableLend(ctx, scope, call, passed, ri, rp!, b, d.properties[i]);
+				}
+			}
+		},
+		NodeKind.CallExpr => {
+			const elements: Type[] = [];
+			viewedElements(at.nodeType, [], elements);
+			const sources: Node[] = [];
+			viewCallSources(at, sources);
+			for (const source of sources) {
+				const p = placeOf(scope, source);
+				if (p == null || p.root == null) {
+					checkHeldViews(ctx, scope, call, passed, ri, source);
+					continue;
+				}
+				for (const elem of elements) {
+					for (const rp of arrayPlacesUnder(p, source.nodeType, elem)) {
+						const b = bufferOf(rp);
+						if (b == null || !mayMoveLentBuffer(ctx, scope, call, passed, ri, rp, b)) continue;
+						const g = calleeName(call);
+						addOnce(ctx, `cannot pass what ${calleeName(at)} returns to ${g}: it holds a view of an array of '${pathText(source)}', which ${g} may resize or replace while the view reads it — take the view after the change, or copy what it reads`, at);
+						return;
+					}
+				}
+			}
+		},
+		_ => {},
+	};
 }
 
 function elementOf(p: Place, elem: Type | null): Place {
@@ -287,6 +404,7 @@ function checkBorrow(ctx: CheckerContext, scope: PlaceScope, call: Node, passed:
 export function checkCallExclusivity(ctx: CheckerContext, scope: PlaceScope, call: Node): void {
 	const passed = passedOf(call);
 	for (let i = 0; i < passed.length; i += 1) {
+		checkHeldViews(ctx, scope, call, passed, i, passed[i].node);
 		if (call.kind == NodeKind.NewExpr) {
 			if (isViewFormal(passed[i].formal)) checkView(ctx, scope, call, passed, i);
 			continue;
