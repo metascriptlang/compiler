@@ -45,11 +45,12 @@ import { calledRoutineType, isViewCall, returnsView, runsVisibleBody } from "../
 import { canFormAcycle, holderInGraphOf } from "../transform/cycles";
 import { ctorKeepsParam, ctorParamsKnown } from "../checker/ctorSunkParams";
 import { cloneNodeKeepSem } from "../monomorphize/clone";
-import { APPEND_SLOT, mayWrite, LocalDefs, holderType, borrowedArgsToCopy, assertKeptWritableViewsRefused, viewArgOf, addressedHoldersToKeep, addressedHolderSite, argsByAddress, borrowedReferenceRead, calleeToCopy, viewSources, spanLocalDefinition, borrowedReceiverToCopy, unownedReceiverToCopy, storageBelowCall, readsUnownedEdge, deathSeenBeforeScopeEnd, callerDefsOf, cloneForCall, createRoutineDecls, createWriteSummaries, enterRoutineLending, leaveRoutineLending } from "./writeEffects";
+import { APPEND_SLOT, mayWrite, LocalDefs, holderType, borrowedArgsToCopy, assertKeptWritableViewsRefused, viewArgOf, builtViewFields, viewLiteralOf, viewFieldsOf, addressedHoldersToKeep, addressedHolderSite, argsByAddress, borrowedReferenceRead, calleeToCopy, viewSources, spanLocalDefinition, borrowedReceiverToCopy, unownedReceiverToCopy, storageBelowCall, readsUnownedEdge, deathSeenBeforeScopeEnd, callerDefsOf, cloneForCall, createRoutineDecls, createWriteSummaries, enterRoutineLending, leaveRoutineLending } from "./writeEffects";
 import { cstringSource } from "../transform/native/cstringConvLower";
 import { liftedOpMayRaise, liftedOpsMayRaise } from "../checker/raises";
 import { cloneIfPure, cloneTargetIfPure } from "../transform/place";
-import { arraySpanLiteral, respanOver } from "../transform/lowering/spanLower";
+import { arraySpanLiteral, respanOver, viewFieldValue } from "../transform/lowering/spanLower";
+import { replaceInExpr } from "../transform/walker";
 import { isLastReadCfgNodeCached, clearCfgCache, createCfgCache } from "./cfg";
 import { checkSource, checkProgram } from "../checker/checkPass";
 import { parseSource } from "../parser/statements/validation";
@@ -653,6 +654,27 @@ function keptWindowOf(view: Node, dctx: DrcContext, call: Node): Node | null {
 // A view reads the buffer of the array or string it was cut from, and a copy of a string or a value array
 // is a new buffer, so the call gets a view cut from the copy, which lives to the end of the scope.
 function rebaseViewOnKeptSource(view: Node, dctx: DrcContext, call: Node): Node {
+	const built = builtViewFields(dctx.callerDefs, view);
+	if (built.length > 0) {
+		const copy = copyValueView(view, dctx);
+		for (const write of built) {
+			const d = write.data as BinaryExprData;
+			const kept = keepArgumentAlive(cloneNodeKeepSem(d.right), dctx, call);
+			const field = replaceInExpr(cloneNodeKeepSem(d.left), (n: Node): Node => n.kind == NodeKind.Identifier && n.resolvedSym === skipConvDfa(view).resolvedSym ? copy : n);
+			addPre(dctx, makeExprStmt(makeAssign(field, kept, write.location), write.location));
+		}
+		return copy;
+	}
+	const held = viewLiteralOf(view, dctx.callerDefs);
+	if (held != null) {
+		const literal = cloneNodeKeepSem(held);
+		const fields = (literal.data as ObjectLiteralData).properties;
+		for (const at of viewFieldsOf(literal)) {
+			const field = viewFieldValue(literal, at)!;
+			if (viewSources(dctx.writes, field, dctx.callerDefs).length > 0) fields[at] = field === fields[at] ? keepArgumentAlive(field, dctx, call) : keepWholeViewAlive(fields[at], dctx, call);
+		}
+		return copyValueView(literal, dctx);
+	}
 	const below = storageBelowCall(dctx.writes, view, dctx.callerDefs);
 	if (below != null) {
 		for (const storage of below) keepArgumentAlive(storage, dctx, call);
@@ -693,14 +715,19 @@ function keepHolderAlive(arg: Node, dctx: DrcContext, call: Node): void {
 	}
 }
 
-function hoistedViewSources(arg: Node, dctx: DrcContext): Node[] {
-	if (arg.kind != NodeKind.Identifier || arg.resolvedSym == null) return [];
-	for (const stmt of currentScope(dctx).preStmts) {
-		if (stmt.kind != NodeKind.VariableDecl || stmt.resolvedSym !== arg.resolvedSym) continue;
-		const init = (stmt.data as VariableDeclData).initializer;
-		return init == null ? [] : viewSources(dctx.writes, init, dctx.callerDefs);
-	}
-	return [];
+// An argument already bound to a temporary of this statement has its view cut again before that binding.
+function rebaseHoistedView(arg: Node, dctx: DrcContext, call: Node): boolean {
+	if (arg.kind != NodeKind.Identifier || arg.resolvedSym == null) return false;
+	const pre = currentScope(dctx).preStmts;
+	const at = pre.findIndex((stmt: Node): boolean => stmt.kind == NodeKind.VariableDecl && stmt.resolvedSym === arg.resolvedSym);
+	if (at < 0) return false;
+	const decl = pre[at].data as VariableDeclData;
+	if (decl.initializer == null || viewSources(dctx.writes, decl.initializer, dctx.callerDefs).length == 0) return false;
+	const bound = pre.slice(at);
+	pre.splice(at, pre.length - at);
+	decl.initializer = keepArgumentAlive(decl.initializer, dctx, call);
+	for (const stmt of bound) pre.push(stmt);
+	return true;
 }
 
 function keepArgumentAlive(arg: Node, dctx: DrcContext, call: Node): Node {
@@ -709,15 +736,7 @@ function keepArgumentAlive(arg: Node, dctx: DrcContext, call: Node): Node {
 		(arg.data as HiddenDerefData).expr = keepArgumentAlive(read, dctx, call);
 		return arg;
 	}
-	const hoisted = hoistedViewSources(arg, dctx);
-	if (hoisted.length > 0) {
-		for (const storage of hoisted) {
-			const source = cloneTargetIfPure(storage);
-			if (source == null) throw new Error("internal: the source of the hoisted view argument at " + storage.location.line + ":" + storage.location.column + " is not a pure path");
-			keepArgumentAlive(source, dctx, call);
-		}
-		return arg;
-	}
+	if (rebaseHoistedView(arg, dctx, call)) return arg;
 	if (viewSources(dctx.writes, arg, dctx.callerDefs).length > 0) return rebaseViewOnKeptSource(arg, dctx, call);
 	const source = cstringSource(arg);
 	if (source != null) {

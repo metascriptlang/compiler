@@ -16,7 +16,7 @@ import { lookupInstanceHook, pickBodyCtx } from "../checker/instantiate";
 import { isMutatingArrayMethod } from "../checker/paramMutationAnalysis";
 import { containsPointer } from "../checker/varPartitions";
 import { pathText } from "../checker/places";
-import { skipConvDfa } from "./alias";
+import { skipConvDfa, getRootSym } from "./alias";
 import { RcInfo, RcKind, noRcInfo } from "./classify";
 import { returnsBorrow } from "../codegen/c/types";
 import { makeNumber, makeString } from "../checker/literalNodes";
@@ -25,7 +25,7 @@ import { isAssignable, sameType } from "../checker/compat";
 import { generatedRef, isRuntimeProcSym, makeAssign, makeBlock, makeCall, makeCallResolved, makeExprStmt, makeFnDecl, makeIdentResolved, makeHiddenStdConv, makeMember, makeReturn, makeArrayAccess } from "../transform/util";
 import { cloneTargetIfPure } from "../transform/place";
 import { isOpenClass } from "../transform/cycles";
-import { spanSources } from "../transform/lowering/spanLower";
+import { spanSources, viewFieldValue } from "../transform/lowering/spanLower";
 import { replaceInExpr } from "../transform/walker";
 import { cloneNodeKeepSem } from "../monomorphize/clone";
 import { cstringSource } from "../transform/native/cstringConvLower";
@@ -1653,6 +1653,7 @@ export class LocalDefs {
 	index: HashMap<Symbol, int32>;
 	sources: Node[][];
 	spoiled: HashSet<Symbol>;
+	builtFields: HashMap<Symbol, Node[]>;
 	outer: LocalDefs | null;
 }
 
@@ -1669,6 +1670,25 @@ function addDef(d: LocalDefs, target: Node | null, source: Node): void {
 		d.index.set(sym!, k);
 	}
 	d.sources[k].push(source);
+}
+
+// A literal built in place is an empty literal whose fields its first writes fill.
+function noteBuiltField(d: LocalDefs, write: Node, target: Node): void {
+	if (!write.flags.has(NodeFlag.FirstWrite) || target.kind != NodeKind.MemberExpr || !isViewType(target.nodeType)) return;
+	const root = getRootSym(target);
+	if (!isLocal(root)) return;
+	const known = d.builtFields.get(root!);
+	if (known != null) known.push(write);
+	else d.builtFields.set(root!, [write]);
+}
+
+// The writes that fill the view fields of the literal `view` names, when that literal was built in place.
+export function builtViewFields(defs: LocalDefs | null, view: Node): Node[] {
+	const at = skipConvDfa(view);
+	if (defs == null || at.kind != NodeKind.Identifier || at.resolvedSym == null) return [];
+	const def = oneDefinitionOf(defs, at.resolvedSym);
+	if (def == null || def.kind != NodeKind.ObjectLiteral || (def.data as ObjectLiteralData).keys.length > 0) return [];
+	return defs.builtFields.get(at.resolvedSym) ?? [];
 }
 
 function spoilLocal(d: LocalDefs, n: Node | null): void {
@@ -1695,8 +1715,10 @@ function collectDefs(w: WriteEffects, d: LocalDefs, n: Node, nested: boolean): v
 		},
 		NodeKind.BinaryExpr => {
 			const bd = n.data as BinaryExprData;
-			if (bd.operator == "=") addDef(d, bd.left, bd.right);
-			else if (isAssignOp(bd.operator)) spoilLocal(d, bd.left);
+			if (bd.operator == "=") {
+				addDef(d, bd.left, bd.right);
+				noteBuiltField(d, n, bd.left);
+			} else if (isAssignOp(bd.operator)) spoilLocal(d, bd.left);
 		},
 		NodeKind.CallExpr => {
 			const args = (n.data as CallExprData).arguments;
@@ -1751,7 +1773,7 @@ function isFreshExpr(w: WriteEffects, s: WriteSummary, e: Node | null, fresh: Ha
 // A local is fresh when every value it is given is an object allocated during this call:
 // a construction, a literal, a call that returns a new object, or another fresh local.
 function localDefs(w: WriteEffects, body: Node): LocalDefs {
-	const d: LocalDefs = { syms: [], index: new HashMap<Symbol, int32>(), sources: [], spoiled: new HashSet<Symbol>(), outer: null };
+	const d: LocalDefs = { syms: [], index: new HashMap<Symbol, int32>(), sources: [], spoiled: new HashSet<Symbol>(), builtFields: new HashMap<Symbol, Node[]>(), outer: null };
 	collectDefs(w, d, body, false);
 	return d;
 }
@@ -2900,12 +2922,33 @@ export function pathSlots(w: WriteEffects, n: Node, out: string[]): Symbol | nul
 	};
 }
 
+// The struct literal that builds a view holder, where it is written or in the one local it was bound to.
+export function viewLiteralOf(view: Node, defs: LocalDefs | null): Node | null {
+	let at = skipConvDfa(view);
+	if (!carriesViewInValue(at.nodeType)) return null;
+	if (at.kind == NodeKind.Identifier) at = oneDefinitionOf(defs, at.resolvedSym) ?? at;
+	return at.kind == NodeKind.ObjectLiteral && (at.data as ObjectLiteralData).keys.length > 0 ? at : null;
+}
+
+export function viewFieldsOf(literal: Node): int32[] {
+	const out: int32[] = [];
+	for (let i: int32 = 0; i < (literal.data as ObjectLiteralData).properties.length; i += 1) {
+		const value = viewFieldValue(literal, i);
+		if (value != null && isViewType(value.nodeType)) out.push(i);
+	}
+	return out;
+}
+
 // The counted arrays and strings a view argument was cut from, as paths inside it. A span local is read
 // through its one definition. A view a call returns reads storage below what the call is handed, which
 // keeping a struct copy or an object handle does not keep when the call is bound to a temporary first or
 // is handed an object, so its sources are the paths the callee reads there.
 export function viewSources(w: WriteEffects, arg: Node | null, defs: LocalDefs | null): Node[] {
 	if (arg == null || arg.nodeType == null) return [];
+	const built = builtViewFields(defs, arg);
+	if (built.length > 0) return built.flatMap((write: Node): Node[] => viewSources(w, (write.data as BinaryExprData).right, defs));
+	const literal = viewLiteralOf(arg, defs);
+	if (literal != null) return viewFieldsOf(literal).flatMap((at: int32): Node[] => viewSources(w, viewFieldValue(literal, at), defs));
 	return storageBelowCall(w, arg, defs) ?? spanSources(arg, spanLocalDefinition(defs));
 }
 

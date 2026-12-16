@@ -382,6 +382,16 @@ export function spanSources(span: Node, definitionOf: ((local: Node) => Node | n
 	return out;
 }
 
+// Field `i` of a literal as the view its struct declares: an array or string written there with no conversion is
+// a view of the whole of it.
+export function viewFieldValue(literal: Node, i: int32): Node | null {
+	const ol = literal.data as ObjectLiteralData;
+	const value = ol.properties[i];
+	const declared = declaredFieldType(literal.nodeType, ol.keys[i]);
+	if (value == null || value.nodeType == null || declared == null || skipModifier(declared)?.kind != TypeKind.Span || isSpanTyped(value) || !isCountedStorage(value.nodeType)) return value;
+	return makeHiddenStdConv(value, declared, value.location);
+}
+
 function collectSpanSources(span: Node, definitionOf: ((local: Node) => Node | null) | null, out: Node[], depth: int32): void {
 	if (depth > SPAN_CHAIN_LIMIT) throw new Error("internal: the span at " + span.location.line + ":" + span.location.column + " is cut from spans nested more than " + SPAN_CHAIN_LIMIT + " deep");
 	let s = skipConvDfa(span);
@@ -402,7 +412,8 @@ function collectSpanSources(span: Node, definitionOf: ((local: Node) => Node | n
 		const ol = s.data as ObjectLiteralData;
 		if (!isSpanTyped(s)) {
 			if (!isViewType(s.nodeType)) return;
-			for (const field of ol.properties) {
+			for (let i = 0; i < ol.properties.length; i += 1) {
+				const field = viewFieldValue(s, i);
 				if (field != null && isViewType(field.nodeType)) collectSpanSources(field, definitionOf, out, depth + 1);
 			}
 			return;
