@@ -10,7 +10,7 @@ Self-hosted compiler for the MetaScript language, written in MetaScript (.ms fil
 
 **Before choosing or running verification, read [`src/test/CLAUDE.md`](src/test/CLAUDE.md) §Running** for the diff-to-check matrix, required backend cells and recipes. It owns test selection; [`docs/TESTING.md`](docs/TESTING.md) owns corpus/directive traps. Full suites and lanes belong to landing/release, not the edit loop.
 
-Every build/runner is heavy regardless of duration: use the workspace §Shared machines policy, including `run-remote.sh --mac` for macOS-only tests, not a blanket local `MAC_ONLY=1`. Build the candidate and all checks using it in one remote call. The edit-loop candidate command is `msc build src/index.ms --danger --lto=off --output=msc`; light `msc check` and editor-plugin installation remain local.
+Every build/runner is heavy regardless of duration: use the workspace §Shared machines policy, including `run-remote.sh --mac` for macOS-only tests, not a blanket local `MAC_ONLY=1`. Build the candidate and all checks using it in one remote call. The edit-loop candidate command is `msc build install --prefix=.`, which installs it at `./msc`; light `msc check` and editor-plugin installation remain local.
 
 Before a flow A/B, read [`docs/BUILD-PERF.md`](docs/BUILD-PERF.md) §Measuring by flow. Build a control only for an A/B that needs one; probe the cheapest triggering consumer and never gate control/probe binaries. Before delivery, read the header of `tools/syncLocalBinary.ms` for the command and full/check/no-binary/web modes and obey §Git Rules. After grammar/highlight edits, install with `bash tools/editor-plugin/build.sh --install`.
 

@@ -41,16 +41,16 @@ Every build/runner, however short, follows workspace `CLAUDE.md` §Shared machin
 
 ```bash
 ~/metascript/.gate-host/run-remote.sh --cores 8 --job "<session>: <what>" -- bash -c \
-  'msc build src/index.ms --danger --lto=off --output=msc && ./msc test <owner-file> --tests-in-dir --release --lto=off && MSC=$PWD/msc MSCORPUS_ONLY=<names> msc run src/test/corpus/run.ms'
+  'msc build install --prefix=. && ./msc test <owner-file> --tests-in-dir --release --lto=off && MSC=$PWD/msc MSCORPUS_ONLY=<names> msc run src/test/corpus/run.ms'
 ```
 
-`msc` on the host's `PATH` is the last synced build (`~/.metascript/BUILD`), not the slice's merge base. When the slice changes `std/meta` or anything else the compiler imports from std, build with a builder at the tree root, because the host's `msc` loads its own std: `cp "$(command -v msc)" builder && ./builder build src/index.ms --danger --lto=off --output=msc`. Light work stays on the Mac: edits, reads, `./msc check src/index.ms`, emitting one small program.
+The candidate is the graph's `msc` step (`--danger --lto=off --trimpath`, `tools/build/compiler.ms`) installed at `./msc`, because a later call on the same host with the same compiler source takes it from the host's store instead of building it again: on d87 2026-12-16 the first job built it in 296 s and a second job in another directory took it in 7 s, where the hand build `--output=msc` took 327 s. `msc` on the host's `PATH` is the last synced build (`~/.metascript/BUILD`), not the slice's merge base. When the slice changes `std/meta` or anything else the compiler imports from std, build with a builder at the tree root, because the host's `msc` loads its own std: `cp "$(command -v msc)" builder && ./builder build install --prefix=.`. Light work stays on the Mac: edits, reads, `./msc check src/index.ms`, emitting one small program.
 
 Every run belongs to one of three flows, chosen by when it runs:
 
 | flow | when | what runs | wall |
 |---|---|---|---|
-| **edit loop** | while a slice is in work, including before each commit (one candidate job covers the commits split from its tree, repo `CLAUDE.md` §Commits); ends at ready | `./msc check src/index.ms`, then one check per changed contract, red on the old compiler and green on the candidate; last, once on the tip to submit, the ready check | candidate build 2–2.5 min on 8 cores, then under 60 s per check; ready check 10–20 min on Linux |
+| **edit loop** | while a slice is in work, including before each commit (one candidate job covers the commits split from its tree, repo `CLAUDE.md` §Commits); ends at ready | `./msc check src/index.ms`, then one check per changed contract, red on the old compiler and green on the candidate; last, once on the tip to submit, the ready check | candidate build 2–5 min the first time a host builds that compiler source, seconds when it is unchanged; then under 60 s per check; ready check 10–20 min on Linux |
 | **land gate** | once per slice, submitted the moment it is finished and ready (workspace `CLAUDE.md` §Worktrees and landing) | `tools/gate.ms run` through the gate queue: the core lanes the diff picks, plus the lanes and corpus programs the owner names at submit, compared with `known-red.json`; `--full` at a release or when a change is suspect | `~/metascript/.gate-host/README.md` §The gate; waited on with `gate-queue wait` in the background |
 | **release ladder** | cutting a release (`docs/GIT-FLOW.md`); landing on `main` and syncing the binary are not releases | `tools/gate.ms run --release` plus the fixpoint check | hours |
 
