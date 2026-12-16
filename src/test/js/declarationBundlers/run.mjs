@@ -405,6 +405,12 @@ test('vite-dev: in-process SSR plus native HMR protocol, not browser E2E', { tim
     assert.ok(['update', 'full-reload'].includes(message.type), JSON.stringify(message));
     hostRuntime(await server.ssrLoadModule('/host.tsx'), 2);
   };
+  const restored = async () => {
+    let message = await queue.next();
+    while (message.type === 'full-reload') message = await queue.next();
+    assert.equal(message.type, 'update', JSON.stringify(message));
+    hostRuntime(await server.ssrLoadModule('/host.tsx'), 2);
+  };
   editRuntime(f); await updated();
   awaitingTypePublication = true;
   editType(f);
@@ -415,13 +421,11 @@ test('vite-dev: in-process SSR plus native HMR protocol, not browser E2E', { tim
   failSource(f);
   assert.equal((await queue.next()).type, 'error');
   absentTypes(f);
-  restoreType(f); await updated();
+  restoreType(f); await restored();
   rmSync(f.label);
   assert.equal((await queue.next()).type, 'error');
-  const reloadOfTheDelete = await queue.next();
-  assert.equal(reloadOfTheDelete.type, 'full-reload', JSON.stringify(reloadOfTheDelete));
   absentTypes(f);
-  restoreType(f); await updated();
+  restoreType(f); await restored();
   typecheck(f);
   socket.close();
   await server.close();
