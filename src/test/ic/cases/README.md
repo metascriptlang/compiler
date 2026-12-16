@@ -20,7 +20,6 @@ sources at every step. The format follows the reference compiler's metamorphic I
   leaving its seal untouched; `artifactPayloadIntegrity.txt` pins the checksum miss and healed hit
   under the same cold-byte/diagnostic oracle.
 - `env: NAME=VALUE` sets a variable for this step and the steps after it; the kept watch session sets it from its replay file (`env NAME=VALUE`) before that build, and a step may change only it. `define: NAME=VALUE` does the same for a define (`--define`; `define NAME=VALUE` in the replay file).
-- `lowered-mode: <mode>` runs this step of the `lowered` replay under that `MSC_LOWER_UNITS_MODE` (default `rw`); `lowered-missed: <text>` declares that the `lowered:` line of the build with units names that miss; the step is then compared with the cold build like any other.
 - `lowered-loaded: <a.ms b.ms>` pins which of the case's own modules the `lowered` replay loads from the units of the steps
   before instead of lowering them (sorted, space separated; empty for none). Std modules are not listed.
 - `alive-from-rows: <a.ms b.ms>`, on a step with `analysed-reused`, pins which of the case's own modules the alive set

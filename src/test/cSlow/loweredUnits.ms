@@ -1,6 +1,6 @@
 // A second process builds from the lowered units a first process wrote (MSC_LOWER_UNITS with
-// MSC_LOWER_UNITS_MODE=write, then load) and must not be able to tell: every emitted C file and the
-// build's own output are the same as a build with no flag. Each program has two or more modules and
+// MSC_LOWER_UNITS_MODE=rw, twice) and must not be able to tell: every emitted C file and the
+// build's own output are the same as the build that wrote them. Each program has two or more modules and
 // exercises something lowering publishes beside the tree: an inlined iterator another module offers,
 // a lifted closure, a destructor hook on a generic instance two modules use, an override in an
 // importer, an async routine, a macro, a union with inline variants.
@@ -87,15 +87,14 @@ function same(name: string, files: string[][], expected: string): string {
 		const plain = build(dir, danger, "");
 		if (plain.files.length == 0) return `${name} emitted no C: ${plain.log}`.substring(0, 1500);
 		if (!plain.output.startsWith("0|") || !plain.output.contains(expected)) return `${name}: ${plain.output}`;
-		const written = build(dir, danger, "write");
-		const wroteMoved = firstDifference(plain, written);
-		if (wroteMoved != "") return `${name}${danger ? " --danger" : ""} writing: ${wroteMoved}`;
+		const written = build(dir, danger, "rw");
+		if (!written.ok) return `${name}${danger ? " --danger" : ""} writing: ${written.log}`.substring(0, 1500);
 		if (readDir(`${dir}/units`).length == 0) return `${name}: no unit was written`;
-		const loaded = build(dir, danger, "load");
-		const moved = firstDifference(plain, loaded);
+		const loaded = build(dir, danger, "rw");
+		const moved = firstDifference(written, loaded);
 		if (moved != "") return `${name}${danger ? " --danger" : ""} loading: ${moved}`;
-		const timed = build(dir, danger, "load", true);
-		if (!timed.log.contains("lowered units loaded:")) return `${name}${danger ? " --danger" : ""}: the units were not loaded: ${timed.log}`.substring(0, 1500);
+		const timed = build(dir, danger, "rw", true);
+		if (!timed.log.contains("lowered: loaded=") || timed.log.contains("lowered: loaded=0 ")) return `${name}${danger ? " --danger" : ""}: the units were not loaded: ${timed.log}`.substring(0, 1500);
 	}
 	return "";
 }

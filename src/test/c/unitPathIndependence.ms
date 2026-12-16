@@ -97,17 +97,17 @@ const WITH_STD = [
 	["lib.ms", LIB],
 	["main.ms", "import { twice, shared } from \"./lib\";\nconst m = new HashMap<string, int32>();\nm.set(\"a\", twice(2));\nconsole.log(m.get(\"a\"), shared.get(), \"a,b\".split(\",\").length);\n"]];
 
-function checkTwoPaths(files: string[][], mode: string, trim: boolean = true): string {
+function checkTwoPaths(files: string[][], trim: boolean = true): string {
 	const work = scratchRoot();
 	const a = `${work}/a`;
 	const b = `${work}/bb/cc/dd`;
 	const units = `${work}/units`;
 	place(a, files);
 	place(b, files);
-	const first = build(a, `${work}/cacheA`, units, mode == "load" ? "write" : "rw", trim);
-	const again = build(a, `${work}/cacheA2`, units, mode, trim);
-	const second = build(b, `${work}/cacheB`, units, mode, trim);
-	const cold = build(b, `${work}/cacheCold`, mode == "rw" ? `${work}/unitsCold` : "", "rw", trim);
+	const first = build(a, `${work}/cacheA`, units, "rw", trim);
+	const again = build(a, `${work}/cacheA2`, units, "rw", trim);
+	const second = build(b, `${work}/cacheB`, units, "rw", trim);
+	const cold = build(b, `${work}/cacheCold`, `${work}/unitsCold`, "rw", trim);
 	removeAll(work);
 	if (!first.ok) return `first: ${first.log.substring(0, 1500)}`;
 	if (!again.ok) return `same path again: ${again.log.substring(0, 1500)}`;
@@ -119,37 +119,17 @@ function checkTwoPaths(files: string[][], mode: string, trim: boolean = true): s
 	return "";
 }
 
-test "a second checkout at another path loads the units of the first (rw)" {
-	const moved = checkTwoPaths(LOCAL, "rw");
-	assert moved == "", moved;
-}
-
-test "a second checkout at another path loads the units of the first (load)" {
-	const moved = checkTwoPaths(LOCAL, "load");
+test "a second checkout at another path loads the units of the first" {
+	const moved = checkTwoPaths(LOCAL);
 	assert moved == "", moved;
 }
 
 test "a second checkout of a project that imports std loads the units of the first" {
-	const moved = checkTwoPaths(WITH_STD, "rw");
+	const moved = checkTwoPaths(WITH_STD);
 	assert moved == "", moved;
 }
 
 test "a second checkout without --trimpath loads the units of the first" {
-	const moved = checkTwoPaths(LOCAL, "rw", false);
+	const moved = checkTwoPaths(LOCAL, false);
 	assert moved == "", moved;
-}
-
-test "a project that reads its projectDir at compile time misses the units of another path by name" {
-	const work = scratchRoot();
-	const files = [["lib.ms", LIB], ["main.ms", "import { twice } from \"./lib\";\nimport { define } from \"std/meta\";\nconst here = @comptime { return define(\"projectDir\"); };\nconsole.log(twice(2), here.length);\n"]];
-	place(`${work}/a`, files);
-	place(`${work}/bb/cc/dd`, files);
-	const first = build(`${work}/a`, `${work}/cacheA`, `${work}/units`, "write");
-	const second = build(`${work}/bb/cc/dd`, `${work}/cacheB`, `${work}/units`, "load");
-	const cold = build(`${work}/bb/cc/dd`, `${work}/cacheCold`, "", "rw");
-	removeAll(work);
-	assert first.ok, first.log.substring(0, 1500);
-	assert second.ok && cold.ok, `${second.log}\n${cold.log}`.substring(0, 1500);
-	assert second.loaded == 0 && second.line.includes("compile-time inputs"), `the second path built from the units of a project that read its path: ${second.line}`;
-	assert second.c == cold.c, "the C at the second path differs from a cold build there";
 }

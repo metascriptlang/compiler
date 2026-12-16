@@ -133,12 +133,8 @@ function unitKeyDifference(unitsMode: string): string {
 	return only.length == 0 ? "" : `${only.length} of ${plain.units.length} units differ, e.g. ${only.slice(0, 2).join(" ")}`;
 }
 
-test "the stage-A unit key is the same with and without the oracle" {
+test "the stage-A unit key of an rw build is the same with and without the oracle" {
 	assert unitKeyDifference("rw") == "", unitKeyDifference("rw");
-}
-
-test "the stage-A unit key of a write-mode build is the same with and without the oracle" {
-	assert unitKeyDifference("write") == "", unitKeyDifference("write");
 }
 
 const REF_LIB = ["lib.ms", `export struct B { levels: Vec<int32>; }

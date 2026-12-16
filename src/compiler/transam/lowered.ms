@@ -1324,7 +1324,7 @@ export function loweredUnitsDir(): string {
 export function loweredUnitsMode(): string {
 	const mode = env.get("MSC_LOWER_UNITS_MODE");
 	if (loweredUnitsDir() == "") return "";
-	if (mode != "write" && mode != "load" && mode != "rw") throw new Error(`internal: MSC_LOWER_UNITS_MODE is '${mode}', expected write, load or rw`);
+	if (mode != "rw") throw new Error(`internal: MSC_LOWER_UNITS_MODE is '${mode}', the only mode is rw`);
 	return mode;
 }
 
@@ -1359,43 +1359,6 @@ export function unitModuleKey(modPath: string): string {
 
 export function loweredSourceDigest(rawSource: string): string {
 	return sha256Hex(rawSource.asBytes());
-}
-
-function unitFile(dir: string, modPath: string): string {
-	return `${dir}/${hashContent(unitModuleKey(modPath))}.lu`;
-}
-
-export class LoweredToWrite {
-	modPath: string = "";
-	tree: Node = null as unknown as Node;
-	ctx: CheckerContext = null as unknown as CheckerContext;
-	rawSource: string = "";
-	pub: LoweredPub = new LoweredPub();
-}
-
-export function writeLoweredUnits(dir: string, mods: LoweredToWrite[], config: string, compiler: string): string {
-	const made = ensureDir(dir);
-	if (!made.ok) throw new Error(`internal: the lowered unit directory ${dir} cannot be made`);
-	const reg = new LoweredHomes();
-	let bytes = 0;
-	const t0 = performance.now();
-	for (const m of mods) {
-		const guard = new LoweredGuard();
-		guard.source = loweredSourceDigest(m.rawSource);
-		guard.config = config;
-		guard.compiler = compiler;
-		const text = encodeLowered(m.modPath, m.tree, m.ctx, reg, m.pub, guard);
-		if (!publishRows(unitFile(dir, m.modPath), text)) throw new Error(`internal: the lowered unit of ${m.modPath} cannot be written`);
-		bytes += text.length;
-	}
-	return `lowered units written: ${mods.length} modules, ${bytes} bytes, ${Math.round(performance.now() - t0)}ms`;
-}
-
-export class LoweredToLoad {
-	modPath: string = "";
-	program: Node = null as unknown as Node;
-	ctx: CheckerContext = null as unknown as CheckerContext;
-	rawSource: string = "";
 }
 
 export class LoadedLowered {
@@ -1495,25 +1458,6 @@ export class OpenUnit {
 	pendingRewritten: HashSet<Symbol> | null = null;
 }
 
-function headerMiss(text: string, modPath: string, expected: LoweredGuard, into: ProbedUnits): boolean {
-	const want = [LOWERED_MAGIC, `K\t${escapeP(unitModuleKey(modPath))}`, `G\tsource\t${expected.source}`, `G\tconfig\t${escapeP(expected.config)}`, `G\tcompiler\t${escapeP(expected.compiler)}`];
-	const which = ["format", "module path", "module source", "config", "compiler"];
-	let at = 0;
-	for (let k = 0; k < want.length; k += 1) {
-		const stop = text.indexOf("\n", at);
-		const line = stop < 0 ? text.substring(at) : text.substring(at, stop);
-		if (line != want[k]) {
-			into.reason = which[k];
-			return true;
-		}
-		at = stop < 0 ? text.length : stop;
-		if (k + 1 < want.length) at += 1;
-	}
-	into.texts.push(text);
-	into.headerEnds.push(at as int32);
-	return false;
-}
-
 function homeChecked(reg: LoweredHomes, modPath: string, program: Node): Symbol[] {
 	const w = new RowWriter();
 	w.ownPath = modPath;
@@ -1558,42 +1502,6 @@ export function ownSymbolsDiffer(modPath: string, tree: Node, own: Symbol[]): st
 	for (const key of a.typesByName.keys()) if (b.typesByName.get(key) != a.typesByName.get(key)) return `type ${key}: ${b.typesByName.has(key) ? "the unit holds another type" : "the walk reaches it, the unit does not"}`;
 	for (const key of b.typesByName.keys()) if (!a.typesByName.has(key)) return `type ${key}: the unit holds it, the walk does not reach it`;
 	return "";
-}
-
-export class ProbedUnits {
-	reason: string = "";
-	culprit: string = "";
-	texts: string[] = [];
-	headerEnds: int32[] = [];
-}
-
-export function probeLoweredUnits(dir: string, mods: LoweredToLoad[], config: string, compiler: string): ProbedUnits {
-	const out = new ProbedUnits();
-	for (const m of mods) {
-		out.culprit = m.modPath;
-		const path = unitFile(dir, m.modPath);
-		if (!exists(path)) {
-			out.reason = "no unit";
-			return out;
-		}
-		const file = readFile(path);
-		if (!file.ok) {
-			out.reason = "unreadable";
-			return out;
-		}
-		const sealed = checkedRowPayload(file.value);
-		if (sealed == null) {
-			out.reason = "payload checksum";
-			return out;
-		}
-		const expected = new LoweredGuard();
-		expected.source = loweredSourceDigest(m.rawSource);
-		expected.config = config;
-		expected.compiler = compiler;
-		if (headerMiss(sealed, m.modPath, expected, out)) return out;
-	}
-	out.culprit = "";
-	return out;
 }
 
 function parseUnit(text: string, headerEnd: int32, modPath: string, ctx: CheckerContext, reg: LoweredHomes, stageT: boolean, full: boolean = false, defer: boolean = false, nodeDir: string = ""): OpenUnit {
@@ -2316,34 +2224,11 @@ export function openUnitPub(p: OpenUnit): LoadedLowered {
 	return unitPub(p);
 }
 
-function finishUnit(p: OpenUnit, reg: LoweredHomes): LoadedLowered {
-	linkUnit(p, reg);
-	applyUnit(p);
-	return unitPub(p);
-}
-
-export function loadLoweredUnits(probed: ProbedUnits, mods: LoweredToLoad[]): LoadedLowered[] {
-	if (probed.reason != "" || probed.texts.length != mods.length) throw new Error(`internal: lowered units loaded after their probe found ${probed.reason != "" ? probed.reason : `${probed.texts.length} units for ${mods.length} modules`}`);
-	const reg = new LoweredHomes();
-	for (const m of mods) homeChecked(reg, m.modPath, m.program);
-	const open: OpenUnit[] = [];
-	for (let i = 0; i < mods.length; i += 1) open.push(parseUnit(probed.texts[i], probed.headerEnds[i], mods[i].modPath, mods[i].ctx, reg, false));
-	const out: LoadedLowered[] = [];
-	for (const p of open) out.push(finishUnit(p, reg));
-	return out;
-}
-
 const CENSUS_TABLES = ["held notes", "hook scans", "maybe types", "du variants", "checked defaults", "stored defaults", "routine flags", "routine flag texts", "dispatch registry", "instance hooks", "constructor variants", "local generics", "forward tables", "link state"];
 
 export function loweredCensus(registry: DispatchRegistry): int32[] {
 	const defaults = defaultsMark();
 	return [heldNoteMark(), hookScanMark(registry.instantiation), maybeMark(), duVariantMark(), defaults.checked, defaults.stored, routineFlagMark(), routineFlagTextMark(), dispatchRegistryVersion(registry), hookChangeMark(registry.instantiation), ctorVariantRoutines().length as int32, localGenericCount(registry.instantiation), forwardTablesPending(), (linkFlags().size + linkObjects().size) as int32];
-}
-
-export function loweredCensusMoved(before: int32[], after: int32[]): string[] {
-	const moved: string[] = [];
-	for (let i = 0; i < CENSUS_TABLES.length; i += 1) if (before[i] != after[i]) moved.push(`${CENSUS_TABLES[i]} ${before[i]}->${after[i]}`);
-	return moved;
 }
 
 // A unit carries the union variants, held-slot notes and routine flag texts its head and tail registered, so those three tables are not a reason to refuse one.
@@ -2375,16 +2260,6 @@ export function applyLoweredCtxTexts(ctx: CheckerContext, added: string[]): void
 	ctx.includeDirectives = ctx.includeDirectives + added[0];
 	ctx.compileDirectives = ctx.compileDirectives + added[1];
 	ctx.compilerFlags = ctx.compilerFlags + added[2];
-}
-
-const CTX_WATCHED = ["jsImportRegistry", "generatedInstances", "pendingLocalTypeDecls", "liftedLocalTypeDecls", "runtimeConverters", "outOfTree", "procInstCache", "typeInstCache", "macroConverters", "instantiationSites", "disambTable", "localTypeNames", "interf", "importSet", "usedImports", "adoptedDecls", "boundIdents", "expansionFriends", "converterTargetTypes", "flowNodes", "staticBlockPending"];
-
-export function loweredCtxWatch(ctx: CheckerContext): int32[] {
-	return [ctx.jsImportRegistry.length as int32, ctx.generatedInstances.length as int32, ctx.pendingLocalTypeDecls.length as int32, ctx.liftedLocalTypeDecls.length as int32, ctx.runtimeConverters.length as int32, ctx.outOfTree.length as int32, ctx.procInstCache.size as int32, ctx.typeInstCache.size as int32, ctx.macroConverters.length as int32, ctx.instantiationSites.length as int32, ctx.disambTable.size as int32, ctx.localTypeNames.size as int32, ctx.interf.length as int32, ctx.importSet.size as int32, ctx.usedImports.size as int32, ctx.adoptedDecls.size as int32, ctx.boundIdents.size as int32, ctx.expansionFriends.size as int32, ctx.converterTargetTypes.size as int32, ctx.flowNodes.length as int32, ctx.staticBlockPending.length as int32];
-}
-
-export function loweredCtxMoved(before: int32[], after: int32[], into: HashMap<string, int32>): void {
-	for (let i = 0; i < CTX_WATCHED.length; i += 1) if (before[i] != after[i]) into.set(CTX_WATCHED[i], (into.get(CTX_WATCHED[i]) ?? 0) + 1);
 }
 
 // Stage T: a module's tree as its transform tail leaves it, read back before any analysis runs.

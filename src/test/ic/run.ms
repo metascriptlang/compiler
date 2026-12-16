@@ -144,7 +144,7 @@ function parseAttrs(text: string): HashMap<string, string> {
 	return attrs;
 }
 
-const KNOWN_ATTRS = ["expect", "noop", "body-edit", "iface-edit", "modules", "rechecked", "lowered", "rebuilt", "fails", "segments-restored", "segments-evict", "segments-flip-bool", "lowered-loaded", "env", "define", "lowered-mode", "lowered-missed", "analysed-reused", "analysed-red", "analysed-restart", "analysed-unverified", "break-read", "emitted-reused", "analysed-settled", "alive-from-rows", "emitted-objects", "emitted-tree-free", "analysed-decoded", "elision-walked", "parsed", "vmonly-walked", "core-emitted", "raises-walked", "analysed-raises-stood"];
+const KNOWN_ATTRS = ["expect", "noop", "body-edit", "iface-edit", "modules", "rechecked", "lowered", "rebuilt", "fails", "segments-restored", "segments-evict", "segments-flip-bool", "lowered-loaded", "env", "define", "analysed-reused", "analysed-red", "analysed-restart", "analysed-unverified", "break-read", "emitted-reused", "analysed-settled", "alive-from-rows", "emitted-objects", "emitted-tree-free", "analysed-decoded", "elision-walked", "parsed", "vmonly-walked", "core-emitted", "raises-walked", "analysed-raises-stood"];
 
 interface IcCase {
 	steps: IcStep[];
@@ -1256,7 +1256,7 @@ function runLoweredCase(name: string, steps: IcStep[], danger: boolean, totals: 
 		applyStepEnv(step);
 		removeAll(`${work}/out`);
 		env.set("MSC_LOWER_UNITS", `${dir}/units`);
-		env.set("MSC_LOWER_UNITS_MODE", step.attrs.has("lowered-mode") ? step.attrs.get("lowered-mode")! : "rw");
+		env.set("MSC_LOWER_UNITS_MODE", "rw");
 		env.set("MSC_LOWER_UNITS_LIST", "1");
 		env.set("MSC_LOWER_EMITTED", "1");
 		env.set("MSC_LOWER_EMITTED_REUSE", "1");
@@ -1314,8 +1314,6 @@ function runLoweredCase(name: string, steps: IcStep[], danger: boolean, totals: 
 			own.sort();
 			if (own.join(" ") != expectedLoaded) reasons.push(`${where}: loaded [${own.join(" ")}] of the project's modules, declared [${expectedLoaded}]; ${lineWith(both(warm), "lowered: loaded=")}\n${both(warm).split("\n").filter((l: string): boolean => l.startsWith(`lowered unit: transformed ${work}/`)).join("\n")}`);
 		}
-		const missed = step.attrs.get("lowered-missed");
-		if (missed != null && !lineWith(both(warm), "lowered: loaded=").includes(missed)) reasons.push(`${where}: the build with units names no miss '${missed}': ${lineWith(both(warm), "lowered: loaded=")}`);
 		const expectedReused = step.attrs.get("emitted-reused");
 		if (expectedReused != null) {
 			const reused: string[] = [];

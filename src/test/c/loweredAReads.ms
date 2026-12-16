@@ -33,7 +33,7 @@ function build(dir: string, mode: string): Built {
 	removeAll(`${dir}/reads`);
 	if (mode != "") {
 		env.set("MSC_LOWER_UNITS", `${dir}/units`);
-		env.set("MSC_LOWER_UNITS_MODE", "write");
+		env.set("MSC_LOWER_UNITS_MODE", "rw");
 	}
 	if (mode == "a") env.set("MSC_LOWER_A", "1");
 	if (mode == "oracle") {

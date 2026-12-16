@@ -35,7 +35,7 @@ import { emitReadsOn } from "../codegen/c/context";
 import { RwState, RwCapture, RwVerdict, rwOpen, unitKeyText, rwPlan, rwProbeAll, rwLoad, rwEncode, rwFlush, rwLine, rwCount, rwGuard, rwSensitive } from "./transam/loweredRw";
 import { moduleFlagMark, moduleFlagsSince, replayModuleFlag } from "../transform/lowering/moduleTdz";
 import { inferSinkParams, StoodSinks, SinkUndo, undoSinks } from "../analyzer/sinkInference";
-import { LoweredHomes, LoweredGuard, LoweredPub, LoweredToWrite, LoweredToLoad, ProbedUnits, probeLoweredUnits, loweredSourceDigest, unitOwnSymbols, deferredTopSymbols, materializeStageT, homeCheckedModule, homeCheckerOps, stageTApply, loweredRoundTripOn, loweredRoundTripLine, stageLowered, readStagedLowered, loweredUnitsMode, loweredUnitsDir, writeLoweredUnits, loadLoweredUnits, loweredCensus, loweredCensusMoved, loweredCensusTables, loweredCtxTexts, loweredCtxAdded, applyLoweredCtxTexts, loweredCtxWatch, loweredCtxMoved, noteMinter, applyOpenUnit, materializeAnalysed, onNodeSectionMiss, nodesRestarted, OpenUnit, AnalysisDelta, markAnalysisStart, openAnalysisWindow, closeAnalysisWindow, movedRows, TAIL_COUNT, TAIL_OPS, TAIL_MINTS, TAIL_DU, TAIL_HELD, TAIL_TEXTS, TAIL_TEMP, TAIL_AN_OPS, TAIL_AN_MINTS, TAIL_AN_DU, TAIL_AN_HELD, TAIL_AN_TEXTS } from "./transam/lowered";
+import { LoweredHomes, LoweredGuard, LoweredPub, loweredSourceDigest, unitOwnSymbols, deferredTopSymbols, materializeStageT, homeCheckedModule, homeCheckerOps, stageTApply, loweredRoundTripOn, loweredRoundTripLine, stageLowered, readStagedLowered, loweredUnitsMode, loweredUnitsDir, loweredCensus, loweredCensusTables, loweredCtxTexts, loweredCtxAdded, applyLoweredCtxTexts, noteMinter, applyOpenUnit, materializeAnalysed, onNodeSectionMiss, nodesRestarted, OpenUnit, AnalysisDelta, markAnalysisStart, openAnalysisWindow, closeAnalysisWindow, movedRows, TAIL_COUNT, TAIL_OPS, TAIL_MINTS, TAIL_DU, TAIL_HELD, TAIL_TEXTS, TAIL_TEMP, TAIL_AN_OPS, TAIL_AN_MINTS, TAIL_AN_DU, TAIL_AN_HELD, TAIL_AN_TEXTS } from "./transam/lowered";
 import { ContractClaim, routineOfKey, noteUnitDeclSymbols, noteUnitDeclNodes, StoodTypes, programFactKeys, WriteSummaries, contractClaims, createRoutineDecls, createWriteSummaries, noteProgramEdgeReads, noteProgramWrittenFields, noteUnitDecls, restoreContracts, restoreFacts, storedFactsDiffer, factClaims, unitGlobalsOf, unitGlobalFreesOf, reuseClones, settleUnitFacts, unitFactsText, WriteEffects, settledReadsOf, settledReadNow, SETTLED_READ_KINDS, TURN_READ_KINDS, turnReadHolds } from "../analyzer/writeEffects";
 import { DrcContext } from "../analyzer/scope";
 import { generateJSBundleModule, generateJSModule, hasTopLevelAwait, bundleModuleEvaluator, JsModuleResult } from "../codegen/js/jsgen";
@@ -138,7 +138,7 @@ import { compileC, compileCFile, trimRootList, withoutPreprocessorArgs, objectCo
 import { defineIdentity, definedValue, createDefineTable, initDefines, applyDefineSwitch, isDefined, isOptionDefine } from "./defines";
 import { resolveCC, requirePreparedToolchain } from "./toolchain";
 import { linkFlags as globalLinkFlags, linkObjects as globalLinkObjects } from "../utils/linkState";
-import { initCache, registerLinkedFiles, writeCompileTimeInputs, compileTimeInputsRefusal, buildStartMark, stableOFileFp, fullCompileCmd, isCompileCached, objectStoreKey, nativeStoreSource, moduleStoreSource, restoreNativeObject, restoreModuleObject, publishToStore, computeFingerprint, publishNativeObject, nativeDepFile, registerNativeDependencies, projectCacheChanged, projectRecordCurrent, writeProjectCache, emccSidecars, writeProjectDepFile, writeBuildDepFile, stableCFileFp, isCCodeCached, objectMissSummary, writeCSource, writeCompileFingerprintFp, moduleCompileFp, moduleCompileFpOf, moduleStoreSourceOf, moduleObjectFp, moduleDepFile, publishModuleObject, headerSearch, invalidateCompileCache, isLinkCached, writeLinkCache, linkStoreKey, restoreLinked, publishLinked, cacheDir, headerModuleKey, lookupHeaderModule, storeHeaderModule, toolchainStamp, compilerStamp, objectStamp, stdTreeStamp, writePchManifest, pchManifestCurrent, setToolchainHeaderRoot } from "./cache";
+import { initCache, registerLinkedFiles, buildStartMark, stableOFileFp, fullCompileCmd, isCompileCached, objectStoreKey, nativeStoreSource, moduleStoreSource, restoreNativeObject, restoreModuleObject, publishToStore, computeFingerprint, publishNativeObject, nativeDepFile, registerNativeDependencies, projectCacheChanged, projectRecordCurrent, writeProjectCache, emccSidecars, writeProjectDepFile, writeBuildDepFile, stableCFileFp, isCCodeCached, objectMissSummary, writeCSource, writeCompileFingerprintFp, moduleCompileFp, moduleCompileFpOf, moduleStoreSourceOf, moduleObjectFp, moduleDepFile, publishModuleObject, headerSearch, invalidateCompileCache, isLinkCached, writeLinkCache, linkStoreKey, restoreLinked, publishLinked, cacheDir, headerModuleKey, lookupHeaderModule, storeHeaderModule, toolchainStamp, compilerStamp, objectStamp, stdTreeStamp, writePchManifest, pchManifestCurrent, setToolchainHeaderRoot } from "./cache";
 import { stampMemoRoot } from "../utils/cachePaths";
 import { writeTmp } from "../utils/stampDirs";
 import { hashContent } from "../utils/contentHash";
@@ -5436,41 +5436,13 @@ resetLiftedOps();
 	}
 	const loweredByPath = new HashMap<string, Node>();
 	const staged: { at: int32, job: A2Job, tree: Node }[] = [];
-	let unitsMode = loweredUnitsMode();
+	const unitsMode = loweredUnitsMode();
 	if (unitsMode != "" && (session.keep || opts.isHcr)) throw new Error("internal: MSC_LOWER_UNITS does not support --watch or --hcr");
 	onNodeSectionMiss((modPath: string, why: string): void => rebuildWithEagerNodes(modPath, why, session.keep || opts.isHcr));
-	const loadMods: LoweredToLoad[] = [];
-	let loadProbe = new ProbedUnits();
-	if (unitsMode == "load") {
-		const tProbe = performance.now();
-		for (const at of lowerOrder) {
-			const cm = checkedMods[at];
-			const m = new LoweredToLoad();
-			m.modPath = cm.modPath;
-			m.program = cm.program;
-			m.ctx = cm.ctx;
-			m.rawSource = findModule(graph, cm.modPath)!.rawSource;
-			loadMods.push(m);
-		}
-		const inputsWhy = compileTimeInputsRefusal(loweredUnitsDir());
-		if (inputsWhy == "") loadProbe = probeLoweredUnits(loweredUnitsDir(), loadMods, loweredConfigText(opts), compilerStamp());
-		const miss = inputsWhy != "" ? `compile-time inputs: ${inputsWhy}` : loadProbe.reason != "" ? `${loadProbe.reason} in the unit of ${loadProbe.culprit}` : "";
-		if (miss != "") {
-			const line = rwOpen(loweredUnitsDir(), "", "");
-			line.transformed = loadMods.length as int32;
-			line.reasons.set(miss, loadMods.length as int32);
-			line.loadMs = performance.now() - tProbe;
-			if (opts.showTime) console.log(`    ${rwLine(line)}`);
-			if (env.get("MSC_LOWER_UNITS_LIST") == "1") for (const m of loadMods) console.log(`lowered unit: transformed ${m.modPath} (${miss})`);
-			unitsMode = "";
-		}
-	}
 	const aMode = session.keep || opts.isHcr ? "" : loweredAMode();
 	recordProducedReads(aMode != "");
 	recordSeenReads(loweredAProbeOn());
-	const censusBefore = unitsMode == "write" ? loweredCensus(graph.dispatchRegistry) : [];
-	const stageAWrites = aMode != "" && (unitsMode == "rw" || unitsMode == "write");
-	const loadJobs: { at: int32, job: A2Job }[] = [];
+	const stageAWrites = aMode != "" && unitsMode == "rw";
 	let rw: RwState | null = null;
 	const rwCaptures = new HashMap<string, RwCapture>();
 	const rwLoaded = new HashMap<string, RwVerdict>();
@@ -5598,8 +5570,6 @@ resetLiftedOps();
 		closures.set(path, made);
 		return made;
 	};
-	const ctxBefore: int32[][] = [];
-	if (unitsMode == "write") for (const cm of checkedMods) ctxBefore.push(loweredCtxWatch(cm.ctx));
 	const runTail = (st: { at: int32, job: A2Job, tree: Node }): void => {
 		const tailCm = checkedMods[st.at];
 		const tailPath = tailCm.modPath;
@@ -5731,10 +5701,6 @@ resetLiftedOps();
 		};
 		job.delta.on = capturing;
 		liftTables.unitClosures.set(modPath, job.opClosure);
-		if (unitsMode == "load") {
-			loadJobs.push({ at, job });
-			continue;
-		}
 		if (session.keep) {
 			enterModuleOps(modPath, job.opView);
 			const earlier = session.lowerClaims.get(modPath);
@@ -5816,7 +5782,7 @@ resetLiftedOps();
 				rwCaptures.set(modPath, cap);
 				mintJournalOpen();
 			}
-			if (capturing || unitsMode == "write") ctxBeforeHead.set(modPath, loweredCtxTexts(ctx));
+			if (capturing) ctxBeforeHead.set(modPath, loweredCtxTexts(ctx));
 			flowStop("a.rw.capture", fCap);
 			transformHeadA2(program, ctx, job);
 			leaveModuleOps();
@@ -5865,34 +5831,6 @@ resetLiftedOps();
 			if (env.get("MSC_LOWER_UNITS_LIST") == "1") for (const line of rw.listing) console.log(line);
 		}
 	}
-	if (unitsMode == "load") {
-		const tLoad = performance.now();
-		const loaded = loadLoweredUnits(loadProbe, loadMods);
-		if (opts.showTime) {
-			const line = rwOpen(loweredUnitsDir(), "", "");
-			line.loaded = loaded.length as int32;
-			line.loadMs = performance.now() - tLoad;
-			console.log(`    lowered units loaded: ${loaded.length} modules in ${Math.round(line.loadMs)}ms`);
-			console.log(`    ${rwLine(line)}`);
-		}
-		for (let k = 0; k < loadJobs.length; k += 1) {
-			const cm = checkedMods[loadJobs[k].at];
-			const modPath = cm.modPath;
-			const pub = loaded[k].pub;
-			enterModuleOps(modPath, loadJobs[k].job.opView);
-			replayOps(pub.ops);
-			leaveModuleOps();
-			replayOffers(modPath, pub.offers);
-			for (const shown of pub.diagnostics) renderModuleError(opts, modPath, cm.source, shown);
-			for (let h = 0; h + 1 < pub.asyncHits.length; h += 2) fsAsyncHits.push({ modPath, source: cm.source, line: pub.asyncHits[h], column: pub.asyncHits[h + 1] });
-			bindCompilerFuncs(cm.ctx.compilerFuncs, cm.ctx.table.identCache);
-			applyLoweredCtxTexts(cm.ctx, pub.ctxTexts);
-			cm.ctx.gcMode = gcModeOf(opts.gcMode);
-			cm.ctx.targetOs = opts.targetOs;
-			cm.ctx.targetInfo = opts.targetInfo;
-			loweredByPath.set(modPath, loaded[k].tree);
-		}
-	}
 
 	const fUnitDecls = flowStart();
 	const decodeLoaded = (st: { at: int32, job: A2Job, tree: Node }, why: string, pastBarrier: boolean): void => {
@@ -5913,8 +5851,8 @@ resetLiftedOps();
 	}
 	flowStop("a.unitDecls", fUnitDecls);
 	writeTables.needsProgramFacts = unitBuild && gcModeOf(opts.gcMode) == GcMode.Drc;
-	if (lowerReadsOn() && unitsMode != "load" && !session.keep) beginBodyDigests(aMode == "check");
-	const passesWalked = unitsMode != "load" && !session.keep && !opts.isHcr && gcModeOf(opts.gcMode) == GcMode.Drc;
+	if (lowerReadsOn() && !session.keep) beginBodyDigests(aMode == "check");
+	const passesWalked = !session.keep && !opts.isHcr && gcModeOf(opts.gcMode) == GcMode.Drc;
 	const trees = staged.map((st: { at: int32, job: A2Job, tree: Node }): Node => st.tree);
 	const unitPaths = staged.map((st: { at: int32, job: A2Job, tree: Node }): string => st.job.modPath);
 	const fStood = flowStart();
@@ -5929,7 +5867,7 @@ resetLiftedOps();
 	flowStop("a.stood", fStood);
 	let hooksWalked = false;
 	const fHooks = flowStart();
-	if (unitsMode != "load" && !session.keep) {
+	if (!session.keep) {
 		hooksWalked = true;
 		const stoodHooks: (StoodHooks | null)[] = anyStood ? stood.map((u: StoodUnit | null): StoodHooks | null => u == null ? null : u.hooks) : [];
 		const hookOwners = noteHookDecls(trees, unitPaths, stoodHooks);
@@ -6182,36 +6120,6 @@ resetLiftedOps();
 	if (reuse != null && env.get("MSC_LOWER_UNITS_LIST") == "1") for (const path of writeTables.settledUnits) console.log(`analysed reuse: settled ${path}`);
 
 	if (loweredHomes != null) readStagedLowered(loweredHomes, loweredByPath);
-	if (unitsMode == "write") {
-		const toWrite: LoweredToWrite[] = [];
-		for (const st of staged) {
-			const cm = checkedMods[st.at];
-			const w = new LoweredToWrite();
-			w.modPath = cm.modPath;
-			w.tree = loweredByPath.get(cm.modPath)!;
-			w.ctx = cm.ctx;
-			w.rawSource = findModule(graph, cm.modPath)!.rawSource;
-			w.pub.ops = st.job.claims.ops;
-			w.pub.diagnostics = st.job.diagnostics;
-			w.pub.offers = publishedOffers(cm.modPath);
-			w.pub.ctxTexts = loweredCtxAdded(ctxBeforeHead.get(cm.modPath)!, cm.ctx);
-			for (const h of fsAsyncHits) if (h.modPath == cm.modPath) {
-				w.pub.asyncHits.push(h.line);
-				w.pub.asyncHits.push(h.column);
-			}
-			toWrite.push(w);
-		}
-		const ctxMoved = new HashMap<string, int32>();
-		for (let k = 0; k < checkedMods.length; k += 1) loweredCtxMoved(ctxBefore[k], loweredCtxWatch(checkedMods[k].ctx), ctxMoved);
-		const moved = loweredCensusMoved(censusBefore, loweredCensus(graph.dispatchRegistry));
-		for (const name of ctxMoved.keys()) moved.push(`ctx.${name} in ${ctxMoved.get(name)!} modules`);
-		const writtenLine = writeLoweredUnits(loweredUnitsDir(), toWrite, loweredConfigText(opts), compilerStamp());
-		writeCompileTimeInputs(loweredUnitsDir());
-		if (opts.showTime) {
-			console.log(`    lowered census moved: ${moved.length == 0 ? "nothing" : moved.join("; ")}`);
-			console.log(`    ${writtenLine}`);
-		}
-	}
 	for (const cm of checkedMods) {
 		const ctx = cm.ctx;
 		const modPath = cm.modPath;
@@ -6398,7 +6306,7 @@ resetLiftedOps();
 		writeKeys.set(cm.modPath, key);
 		return key;
 	};
-	if (emittedMode() != "" && !session.keep && !opts.isHcr && (unitsMode == "rw" || unitsMode == "write")) {
+	if (emittedMode() != "" && !session.keep && !opts.isHcr && unitsMode == "rw") {
 		for (const st of staged) {
 			const cm = checkedMods[st.at];
 			const key = writeKeyOf(cm, st.job.opClosure);

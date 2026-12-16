@@ -133,7 +133,7 @@ function checkStore(b: Built): string {
 }
 
 test "after a write build every module has a record equal to its C file, with the flags the dispatcher used" {
-	const why = checkStore(build("write", "write", false));
+	const why = checkStore(build("rw", "rw", false));
 	assert why == "", why;
 }
 
@@ -148,7 +148,7 @@ function readsOfModule(b: Built, suffix: string): string {
 }
 
 test "a record built without the oracle holds the emission reads and says they were recorded" {
-	const plain = build("reads", "write", false);
+	const plain = build("reads", "rw", false);
 	assert checkStore(plain) == "", checkStore(plain);
 	const recs = records(plain);
 	for (const r of recs) {
@@ -159,7 +159,7 @@ test "a record built without the oracle holds the emission reads and says they w
 	assert recs.some((r: EmittedRecord): boolean => r.reads.some((row: string): boolean => row.startsWith("sym\t"))), "no record holds a read of another module's symbol";
 	const lib = readsOfModule(plain, "/lib.ms");
 	assert lib != "", "the library's record holds no read";
-	const again = build("reads", "write", false);
+	const again = build("reads", "rw", false);
 	assert readsOfModule(again, "/lib.ms") == lib, "a second build records other reads for the same module";
 	const rw = build("reads", "rw", false);
 	assert readsOfModule(rw, "/lib.ms").split("\n").some((row: string): boolean => row.startsWith("config\t")), "a rw build records no config read";
@@ -192,7 +192,7 @@ test "a record carries its emission reads, flags, key and text through the store
 }
 
 test "a cut-short record, an altered one and one of another compiler, config, source or key are counted misses with a reason" {
-	const b = build("refuse", "write", false);
+	const b = build("refuse", "rw", false);
 	assert checkStore(b) == "", checkStore(b);
 	const units = `${b.dir}/units`;
 	const file = b.files[0];

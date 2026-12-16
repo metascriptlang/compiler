@@ -94,7 +94,7 @@ function project(name: string, files: string[][]): string {
 function checked(dir: string): string {
 	const plain = build(dir, "");
 	if (!plain.ok) return `plain build failed: ${plain.log}`.substring(0, 1500);
-	for (const mode of ["write", "rw"]) {
+	for (const mode of ["rw"]) {
 		const a = build(dir, mode);
 		const moved = firstDifference(plain, a);
 		if (moved != "") return `${mode}: ${moved}`;
@@ -134,7 +134,7 @@ let hookBuilt: Built | null = null;
 function hookWritten(): Built {
 	if (hookBuilt == null) {
 		hookDir = project("hookWritten", HOOK_FILES);
-		hookBuilt = build(hookDir, "write");
+		hookBuilt = build(hookDir, "rw");
 	}
 	return hookBuilt!;
 }
@@ -228,7 +228,7 @@ test "a stage-A unit that is missing, foreign, cut short or altered is a reason"
 	const dir = project("probe", [
 		["lib.ms", "export function twice(n: int32): int32 { return n * 2; }\n"],
 		["main.ms", "import { twice } from \"./lib\";\nconsole.log(twice(4));\n"]]);
-	const built = build(dir, "write");
+	const built = build(dir, "rw");
 	assert built.ok, built.log;
 	const names = unitFiles(dir, ".a");
 	assert names.length >= 2, `${names.length} units`;

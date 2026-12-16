@@ -47,11 +47,11 @@ function unitsThenSegments(name: string, files: string[][]): string {
 	const dir = project(name, files);
 	const control = build(dir, "control", []);
 	if (control.startsWith("failed")) return `${lines(files)} control: ${control}`;
-	const written = build(dir, "write", [["MSC_LOWER_UNITS", `${dir}/units`], ["MSC_LOWER_UNITS_MODE", "write"]]);
+	const written = build(dir, "rw", [["MSC_LOWER_UNITS", `${dir}/units`], ["MSC_LOWER_UNITS_MODE", "rw"]]);
 	if (written.startsWith("failed")) return `${lines(files)} write: ${written}`;
 	const first = build(dir, "segCold", [["MSC_SEGMENTS", "1"]]);
 	if (first.startsWith("failed")) return `${lines(files)} segments written: ${first}`;
-	const loaded = build(dir, "segLoad", [["MSC_SEGMENTS", "1"], ["MSC_LOWER_UNITS", `${dir}/units`], ["MSC_LOWER_UNITS_MODE", "load"]]);
+	const loaded = build(dir, "segLoad", [["MSC_SEGMENTS", "1"], ["MSC_LOWER_UNITS", `${dir}/units`], ["MSC_LOWER_UNITS_MODE", "rw"]]);
 	if (loaded.startsWith("failed")) return `${lines(files)} units loaded over restored segments: ${loaded}`;
 	if (!loaded.includes("segments: restored=")) return "the segments were not restored";
 	if (!loaded.includes("lowered units loaded")) return "the units were not loaded";

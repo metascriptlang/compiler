@@ -18,7 +18,7 @@ function build(dir: string, files: string[][]): Probed {
 	ensureDir(dir);
 	for (const f of files) writeFile(`${dir}/${f[0]}`, f[1]);
 	env.set("MSC_LOWER_UNITS", `${dir}/units`);
-	env.set("MSC_LOWER_UNITS_MODE", "write");
+	env.set("MSC_LOWER_UNITS_MODE", "rw");
 	env.set("MSC_LOWER_EMITTED", "1");
 	env.set("MSC_LOWER_EMITTED_PROBE", "1");
 	const r = execFileResult(msc, ["build", `${dir}/main.ms`, "--emit=c", "--output=prog"], dir);

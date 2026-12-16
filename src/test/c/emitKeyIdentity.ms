@@ -27,7 +27,7 @@ function build(name: string, files: string[][], census: boolean): Built {
 	ensureDir(dir);
 	for (const f of files) writeFile(`${dir}/${f[0]}`, f[1]);
 	env.set("MSC_LOWER_UNITS", `${dir}/units`);
-	env.set("MSC_LOWER_UNITS_MODE", "write");
+	env.set("MSC_LOWER_UNITS_MODE", "rw");
 	env.set("MSC_LOWER_EMITTED", "1");
 	if (census) env.set("MSC_LOWER_EMITTED_PROBE", "census");
 	const r = execFileResult(msc, ["build", `${dir}/main.ms`, "--emit=c", "--output=prog"], dir);

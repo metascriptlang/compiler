@@ -81,10 +81,10 @@ function scenario(name: string, entryFile: string, files: string[][]): Scenario 
 	const entry = entryFile != "" ? entryFile : `${dir}/main.ms`;
 	const s = new Scenario();
 	s.control = build(dir, entry, "control", false, "", "");
-	s.planWrite = build(dir, entry, "planWrite", false, `${dir}/plan`, "write");
-	s.segmentWrite = build(dir, entry, "segmentWrite", true, `${dir}/segments`, "write");
-	s.planUnitsUnderSegments = build(dir, entry, "planUnitsUnderSegments", true, `${dir}/plan`, "load");
-	s.segmentUnitsUnderPlan = build(dir, entry, "segmentUnitsUnderPlan", false, `${dir}/segments`, "load");
+	s.planWrite = build(dir, entry, "planWrite", false, `${dir}/plan`, "rw");
+	s.segmentWrite = build(dir, entry, "segmentWrite", true, `${dir}/segments`, "rw");
+	s.planUnitsUnderSegments = build(dir, entry, "planUnitsUnderSegments", true, `${dir}/plan`, "rw");
+	s.segmentUnitsUnderPlan = build(dir, entry, "segmentUnitsUnderPlan", false, `${dir}/segments`, "rw");
 	return s;
 }
 

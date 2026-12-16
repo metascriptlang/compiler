@@ -86,10 +86,10 @@ function scenario(name: string, a: string, b: string): Scenario {
 	const s = new Scenario();
 	s.dir = dir;
 	s.cold = build(dir, "cold", false, "", "");
-	s.plainWrite = build(dir, "plainWrite", false, `${dir}/plain`, "write");
-	s.plainLoad = build(dir, "plainLoad", false, `${dir}/plain`, "load");
-	s.segmentWrite = build(dir, "segmentWrite", true, `${dir}/segments`, "write");
-	s.plainUnitsUnderSegments = build(dir, "plainUnitsUnderSegments", true, `${dir}/plain`, "load");
+	s.plainWrite = build(dir, "plainWrite", false, `${dir}/plain`, "rw");
+	s.plainLoad = build(dir, "plainLoad", false, `${dir}/plain`, "rw");
+	s.segmentWrite = build(dir, "segmentWrite", true, `${dir}/segments`, "rw");
+	s.plainUnitsUnderSegments = build(dir, "plainUnitsUnderSegments", true, `${dir}/plain`, "rw");
 	return s;
 }
 

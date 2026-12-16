@@ -24,7 +24,6 @@ import { CliOptions } from "./options";
 import { stepStoreRoot, storedOutput, storeScratch, storePublish, collectStepStore } from "./build/store";
 import { getCompilerName, compilerInvocation, objectCompileKey, objectCompileArgsKey, objectCompileArgs, objectSearchDirs, buildPch, installedBundleClang, prefixMapsByToken } from "./cc";
 import { hashContent, hashBytesContent, collectFilesSorted } from "../utils/contentHash";
-import { buildModuleNameRoots, rootedModuleKey } from "../codegen/c/names";
 import { headerQueries, type HeaderQueries } from "./headerQueries";
 import { splitCcFlags, quoteCcArg } from "../utils/commandLine";
 import { VERSION } from "./usage";
@@ -517,32 +516,6 @@ export function registerCompileTimeProcess(): void {
 export function registerCompileTimeCapture(key: string, run: () => string): string {
 	_compileTimeProcessRan = true;
 	return runCompileTimeCapture(key, run);
-}
-
-/** Every compile-time input this build registered, as lines: env name=value hash, file read content hash or absence, and a process run. */
-function compileTimeInputsText(): string {
-	const lines: string[] = [];
-	for (const name of _compileTimeEnvReads) lines.push(envEntry(name));
-	for (const entry of _compileTimeDefineReads) lines.push(entry);
-	for (const path of _compileTimePresentReads) lines.push(`$file:${rootedModuleKey(buildModuleNameRoots(), path)}=${hashFile(path)}`);
-	for (const path of _compileTimeAbsentReads) if (readOnlyAbsent(path)) lines.push(`$absent:${rootedModuleKey(buildModuleNameRoots(), path)}`);
-	lines.sort();
-	if (_compileTimeProcessRan) lines.push("$process");
-	return lines.join("\n") + "\n";
-}
-
-const COMPILE_TIME_INPUTS_FILE = "compileTimeInputs.txt";
-
-export function writeCompileTimeInputs(dir: string): void {
-	if (!writeFile(`${dir}/${COMPILE_TIME_INPUTS_FILE}`, compileTimeInputsText()).ok) throw new Error(`internal: the compile-time inputs of the units in ${dir} cannot be written`);
-}
-
-/** A set of units is reused only for the compile-time inputs it was written under, and never when a process ran in either build: "" when it may be, else the reason. */
-export function compileTimeInputsRefusal(dir: string): string {
-	if (_compileTimeProcessRan) return "a process ran at compile time";
-	const recorded = readFile(`${dir}/${COMPILE_TIME_INPUTS_FILE}`);
-	if (!recorded.ok) return "the units record no compile-time inputs";
-	return recorded.value == compileTimeInputsText() ? "" : "an env variable, a file read or a process run at compile time differs from the one the units were written under";
 }
 
 const ENV_ENTRY = "$env:";
