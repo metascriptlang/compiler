@@ -1085,7 +1085,7 @@ function cConventionReturnReason(source: Type | null, target: Type | null): stri
 	const from = withoutNullMember(source);
 	const to = withoutNullMember(target);
 	if (from.kind != TypeKind.Function || to.kind != TypeKind.Function || from.callConv != CallingConvention.CcCDecl || !cConventionReturnDiffers(from, to)) return "";
-	return "a function value: an @exportName function returns '" + typeDisplayName(from.typeReturn) + "' by value as its C callers declare it, while a function value returns it through the caller's result slot; pass a lambda that calls it";
+	return "a function value: an @exportName or extern function returns '" + typeDisplayName(from.typeReturn) + "' by value, as C declares it, while a function value returns it through the caller's result slot; pass a lambda that calls it";
 }
 
 export function jsKeptRefusalReason(source: Type | null, target: Type | null): string {
