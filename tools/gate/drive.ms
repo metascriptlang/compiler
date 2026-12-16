@@ -71,6 +71,11 @@ function tail(text: string, count: number): string {
 }
 
 const ERRORS_SHOWN = 20;
+const NODE_KILL_GRACE_SECS = 300;
+
+export function laneJobLimitSecs(nodeLimitSecs: number): number {
+	return nodeLimitSecs + NODE_KILL_GRACE_SECS;
+}
 
 export function failureTail(output: string, count: number): string {
 	const lines = plain(output).split("\n");
@@ -579,7 +584,7 @@ function driven(top: string, asked: Asked, choice: Choice): number {
 		const onlyOf = new Map<string, string>();
 		const graphJob = (name: string, node: string, nodes: string, only: string): Job => {
 			onlyOf.set(node, only);
-			return { name, program: builder, args: buildArgs(node, nodes, only), cwd: top, environment: variables, limitSecs: laneLimit };
+			return { name, program: builder, args: buildArgs(node, nodes, only), cwd: top, environment: variables, limitSecs: laneJobLimitSecs(laneLimit) };
 		};
 		const greenLogs = (node: string, first: Ended): { logs: NodeLog[]; note: string } => {
 			const green = laneNodesIn(first.output, ["success", "reused"]);

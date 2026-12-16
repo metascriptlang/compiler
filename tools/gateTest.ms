@@ -4,7 +4,7 @@ import { ensureDir, exists, isDir, readDirNames, readFile, removeAll, writeFile 
 import { resolve } from "std/fs/path";
 import { blindToTiers, compilerPath, CORE_TIERS, fmtRoots, fullTier, joinedJobs, joinedTiers, laneLog, memberFilter, optionalTiers, scopeTiers, TestJob, testJobs, tierCompiles, toolsNodes } from "./gate/lanes";
 import { capJobs, freeCores, idleBetween, owedKb, peakKbOf, ramRoom, shareOfCores } from "./gate/host";
-import { failedBuildLog, failureTail, laneNodesIn, liveTickets, rootBuilder, testPeakKb, Ticket } from "./gate/drive";
+import { failedBuildLog, failureTail, laneJobLimitSecs, laneNodesIn, liveTickets, rootBuilder, testPeakKb, Ticket } from "./gate/drive";
 import { rerunJudges, rerunLanes, scopeKnown } from "./gate/verdict";
 import { suiteScope } from "./gate/select";
 import { busy, digestOf, green, keptFrom, logEnded, opened, resumeKey, ResumeFacts } from "./gate/resume";
@@ -540,6 +540,11 @@ function redBuildReading(lane: string): string {
 }
 const redReadings = ["guard", "lsp"].map((lane: string): string => redBuildReading(lane)).join("#");
 record("a failed build's red lane logs are read from its output", "FAIL one: broke||boom||FAIL guard shard 2/2: exit 139 with no named failure|rc 139|#none|", redReadings);
+const timedOutShard = "ok   hcrArrayOwner\nTIMEOUT after 5400s, process tree killed\n\nSECS=5400\nRC=137\nEND\nerror: lane hcr.5: bash -c x exited with 137, expected 0\n";
+const killedShard = failedBuildLog("hcr", timedOutShard, []);
+record("a lane's job outlives its nodes' own limit, so a node killed at that limit leaves its log and the gate reads it",
+	"true|true",
+	`${laneJobLimitSecs(5400) > 5400}|${killedShard != null && killedShard.text.includes("TIMEOUT after 5400s")}`);
 const redBuilt = failedBuildLog("guard", redBuild, []);
 const redLogs = new Map<string, string>();
 redLogs.set("guard.1.log", "FAIL one: broke\n\nSECS=2\nRC=2\nEND\n");
