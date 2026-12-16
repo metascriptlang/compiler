@@ -171,3 +171,10 @@ test "a tier the running compiler compiles waits on the check of its directory a
 	assert standalone.ok, standalone.ok ? "" : diagnostic(standalone.error);
 	assert checked(standalone.value).map((line: string): string => line.split(")")[0]).join(" ") == "src/test/handoff", standalone.value;
 }
+
+test "install places the graph's msc under the prefix as msc, where the edit loop's commands and the runners find the candidate" {
+	const plan = build(["--dry-run", "--prefix=editLoopPrefix", "install"], cwd());
+	assert plan.ok, plan.ok ? "" : diagnostic(plan.error);
+	const placed = plan.value.split("\n").filter((line: string): boolean => line.startsWith("install "));
+	assert placed.length == 1 && placed[0].replaceAll("\\", "/").endsWith("/editLoopPrefix/msc"), plan.value;
+}

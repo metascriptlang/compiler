@@ -1,4 +1,4 @@
-import { executable, path, systemCommand, updateSourceFiles } from "std/build";
+import { executable, installFile, path, systemCommand, updateSourceFiles } from "std/build";
 import { msc, optimize } from "./tools/build/compiler";
 import { addCorpusLanes } from "./tools/build/corpus";
 import { addGateLanes } from "./tools/build/gateLanes";
@@ -14,6 +14,7 @@ export { msc, stage2, stage3, fixpoint } from "./tools/build/compiler";
 export { corpusRunner, corpus } from "./tools/build/corpus";
 export { test, suite, tests, slowTests, coreTests, guard, fmt, lsp } from "./tools/build/tests";
 export default msc;
+export const install = installFile(msc.getEmittedBin(), "msc");
 
 const tables = systemCommand(["node", "tools/genStringCaseTables.mjs"], {
 	inputs: [path("tools/genStringCaseTables.mjs")],
