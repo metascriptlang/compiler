@@ -72,7 +72,7 @@ function build(dir: string, tag: string, segments: boolean, units: string, mode:
 	arm.log = r.output + r.errorOutput;
 	arm.ok = succeeded(r);
 	arm.emitted = emittedC(`${work}/out/debug`);
-	arm.loaded = arm.log.includes("lowered units loaded:");
+	arm.loaded = arm.log.includes("lowered: loaded=") && !arm.log.includes("lowered: loaded=0 ");
 	arm.restored = arm.log.includes("segments: restored=") && !arm.log.includes("segments: restored=0");
 	return arm;
 }

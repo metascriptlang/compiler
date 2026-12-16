@@ -54,7 +54,7 @@ function unitsThenSegments(name: string, files: string[][]): string {
 	const loaded = build(dir, "segLoad", [["MSC_SEGMENTS", "1"], ["MSC_LOWER_UNITS", `${dir}/units`], ["MSC_LOWER_UNITS_MODE", "rw"]]);
 	if (loaded.startsWith("failed")) return `${lines(files)} units loaded over restored segments: ${loaded}`;
 	if (!loaded.includes("segments: restored=")) return "the segments were not restored";
-	if (!loaded.includes("lowered units loaded")) return "the units were not loaded";
+	if (!loaded.includes("lowered: loaded=") || loaded.includes("lowered: loaded=0 ")) return "the units were not loaded";
 	if (emitted(dir, "control").length < 1000) return "the control build emitted no C";
 	if (emitted(dir, "segLoad") != emitted(dir, "control")) return "the C differs from a build without units";
 	return "";

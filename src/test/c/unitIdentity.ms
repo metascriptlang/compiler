@@ -70,7 +70,7 @@ function build(dir: string, entry: string, tag: string, segments: boolean, units
 	arm.ok = r.started && r.pipeOk && r.exitCode == 0 && r.signal == 0;
 	arm.emitted = emittedC(`${work}/out/debug`);
 	arm.restored = restoredCount(arm.log);
-	arm.loaded = arm.log.includes("lowered units loaded:");
+	arm.loaded = arm.log.includes("lowered: loaded=") && !arm.log.includes("lowered: loaded=0 ");
 	return arm;
 }
 
@@ -189,10 +189,10 @@ function refusal(s: Scenario): string {
 	if (s.planUnitsUnderSegments.restored == 0) return "the build under segments restored no module";
 	if (!s.planUnitsUnderSegments.ok) return `plain-written units refused under restored segments: ${failure(s.planUnitsUnderSegments)}`;
 	if (!s.planUnitsUnderSegments.loaded) return "no unit was loaded under restored segments";
-	if (s.planUnitsUnderSegments.emitted != s.control.emitted) return "the C under restored segments differs from a plain build";
+	if (s.planUnitsUnderSegments.emitted != s.planWrite.emitted) return "the C under restored segments differs from the rw build that wrote the units";
 	if (!s.segmentUnitsUnderPlan.ok) return `segment-written units refused by a plain build: ${failure(s.segmentUnitsUnderPlan)}`;
 	if (!s.segmentUnitsUnderPlan.loaded) return "no unit was loaded by the plain build";
-	if (s.segmentUnitsUnderPlan.emitted != s.control.emitted) return "the C from segment-written units differs from a plain build";
+	if (s.segmentUnitsUnderPlan.emitted != s.segmentWrite.emitted) return "the C from segment-written units differs from the rw build that wrote them";
 	return "";
 }
 

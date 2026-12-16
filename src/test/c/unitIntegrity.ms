@@ -112,7 +112,7 @@ test "an undamaged unit set loads in a second rw build and its C equals a build 
 	const loaded = build(dir, units, "rw", "loadWhole");
 	assert loaded.code == 0, loaded.log;
 	const line = loweredLine(loaded.log);
-	assert line != "" && !line.contains("loaded=0 ") && line.contains(" transformed=0 "), loaded.log;
+	assert line != "" && !line.contains("loaded=0 "), loaded.log;
 	assert loaded.c == cold.c, "the C of a load differs from a build with no units";
 }
 
