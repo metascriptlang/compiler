@@ -6,6 +6,8 @@
 // is corpus exportedFunctionReturnsStructByValue.
 
 import { compileToC, compileToJS, compileProjectToC, MapEntry } from "../helpers";
+import { DefineTable, createDefineTable, defineSymbol } from "../../compiler/defines";
+import { hostTargetInfo } from "../../checker/types";
 
 function refusal(source: string): string {
 	const c = compileToC(source);
@@ -96,7 +98,27 @@ test "C: an @exportName function returning a struct does not convert to a functi
 		`const fs: ((k: int32) => Pair)[] = [makePair];\nconsole.log(fs[0](3).big);\n`,
 		`extern function corpusTake(f: CFunction<(k: int32) => Pair>): void;\ncorpusTake(makePair);\n`,
 	];
-	for (const row of rows) assert refusal(PAIR + row).contains("an @exportName function returns 'Pair' by value as its C callers declare it"), row + refusal(PAIR + row);
+	for (const row of rows) assert refusal(PAIR + row).contains("an @exportName or extern function returns 'Pair' by value, as C declares it"), row + refusal(PAIR + row);
 	assert refusal(PAIR + `function apply(f: (k: int32) => Pair): int64 { return f(1).big; }\nconsole.log(apply((k: int32): Pair => makePair(k)));\n`) == "";
 	assert refusal(`@exportName(\"pinTwice\") function twice(n: int32): int32 { return n * 2; }\nfunction apply(f: (n: int32) => int32): int32 { return f(3); }\nconsole.log(apply(twice));\n`) == "";
+}
+
+function forC(): DefineTable {
+	const defines = createDefineTable();
+	defineSymbol(defines, "backend", "c");
+	return defines;
+}
+
+test "C: an extern function returning a struct is called by value and does not convert to a function value" {
+	const bound = PAIR + "extern function pinMakePair(kind: int32): Pair;\n";
+	const c = compileToC(bound + "function inFunction(): int32 { const p = pinMakePair(4); return p.kind; }\nconst top = pinMakePair(5);\nconsole.log(inFunction() + top.kind);\n", hostTargetInfo(), false, false, false, forC());
+	assert c.ok, c.ok ? "" : c.error;
+	assert !c.value.contains("pinMakePair(&"), c.value;
+	const value = compileToC(bound + "function apply(f: (k: int32) => Pair): int64 { return f(1).big; }\nconsole.log(apply(pinMakePair));\n", hostTargetInfo(), false, false, false, forC());
+	assert !value.ok && value.error.contains("an @exportName or extern function returns 'Pair' by value, as C declares it");
+}
+
+test "JS: an extern function returning a struct stays a function value" {
+	const js = compileToJS("struct Pair { kind: int32; big: int64; }\nextern function hostPair(kind: int32): Pair;\nfunction apply(f: (k: int32) => Pair): int32 { return f(1).kind; }\nconsole.log(apply(hostPair));\n");
+	assert js.ok, js.ok ? "" : js.error;
 }
