@@ -239,7 +239,7 @@ function checkMovedSymbols(
 		["___chkstk_ms", "__divxc3"] : ["__chkstk", "__divdc3"];
 	for (const symbol of [...MOVED_SYMBOLS, ...targetSymbols]) {
 		let found = false;
-		for (const name of archives) {
+		for (const name of archives.keys()) {
 			if ((archives.get(name) ?? []).indexOf(symbol) >= 0) { found = true; }
 		}
 		if (!found) { missing.push(symbol); }
@@ -248,7 +248,7 @@ function checkMovedSymbols(
 		return Result.err("no archive the driver links defines " + missing.join(", "));
 	}
 	const owners: string[] = [];
-	for (const name of archives) {
+	for (const name of archives.keys()) {
 		if ((archives.get(name) ?? []).indexOf("memset") >= 0) { owners.push(name); }
 	}
 	if (owners.length != 1 || owners[0] != "libmsvcrt.a") {

@@ -458,7 +458,7 @@ export function addWindowsPlanned(
 }
 function planPaths(plan: Map<string, string>): string[] {
 	const paths: string[] = [];
-	for (const path of plan) { paths.push(path); }
+	for (const path of plan.keys()) { paths.push(path); }
 	sortEnginePaths(paths);
 	return paths;
 }
@@ -774,7 +774,7 @@ export function prepareWindowsEngine(
 	}
 	try refuseResourceLinks(root);
 	const listing = try sourceListing(binDir);
-	for (const key of listing) {
+	for (const key of listing.keys()) {
 		if (systemDll(key)) {
 			return Result.err(binDir + " holds " + key +
 				", which would shadow the system library");

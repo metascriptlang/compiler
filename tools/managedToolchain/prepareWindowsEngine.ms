@@ -60,7 +60,7 @@ function run(options: Map<string, string>): Result<void, string> {
 	console.log("license=" + prepared.license.source +
 		" sha256=" + prepared.license.sha256);
 	const literals = try windowsSourcePathLiterals(prepared.output, llvm);
-	for (const rel of literals) {
+	for (const rel of literals.keys()) {
 		const count = literals.get(rel);
 		if (count != null) {
 			console.log("source path literal in data: " + rel + " x" + String(count));

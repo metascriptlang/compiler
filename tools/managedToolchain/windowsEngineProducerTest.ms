@@ -246,7 +246,7 @@ function makeWorld(root: string): World {
 	facts.set("libbar.dll", freshFacts(log, true));
 	facts.set("libbaz.DLL", freshFacts(log, true));
 	facts.set("Straße.dll", freshFacts(log, true));
-	for (const name of facts) {
+	for (const name of facts.keys()) {
 		const item = facts.get(name);
 		if (item == null) { throw new Error("fixture facts disappeared"); }
 		writeSpy(join(bin, name), item);
@@ -272,7 +272,7 @@ function snapshot(root: string): Map<string, string> {
 function unchanged(root: string, before: Map<string, string>): boolean {
 	const after = snapshot(root);
 	if (after.size != before.size) { return false; }
-	for (const path of before) {
+	for (const path of before.keys()) {
 		if (before.get(path) != after.get(path)) { return false; }
 	}
 	return true;
@@ -388,7 +388,7 @@ function runOnWindows(): void {
 		receiptText.endsWith("}\n"), "canonical ASCII receipt formatting");
 	const licenseBytes = readFileBytes(world.license);
 	if (!licenseBytes.ok) { throw new Error(licenseBytes.error.message); }
-	check(receipt.license.bytes == licenseBytes.value.length &&
+	check(receipt.license.bytes == (licenseBytes.value.length as int64) &&
 		receipt.license.copy == "notices/LICENSE.TXT" &&
 		receipt.license.source == absolute(world.license) &&
 		receipt.license.sha256 == digest(world.license) &&
