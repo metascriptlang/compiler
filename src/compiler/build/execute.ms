@@ -247,13 +247,23 @@ function spawnJob(j: Job, ownProcessGroup: boolean): Result<ChildProcess, Proces
 		: spawn(j.exe, j.args, { cwd: j.cwd, ownProcessGroup, env: variables });
 }
 
+function deleteInAnyCase(variables: Record<string, string>, name: string): void {
+	const upper = name.toUpperCase();
+	for (const spelled of variables.keys().toArray()) {
+		if (spelled.toUpperCase() == upper) variables.delete(spelled);
+	}
+}
+
+test "a variable a node sets drops every spelling the environment already has and keeps the others" {
+	const variables = new Map<string, string>([["Msc", "old"], ["PATH", "p"], ["MSC", "older"], ["HOME", "h"]]);
+	deleteInAnyCase(variables, "msc");
+	assert variables.keys().toArray().join(" ") == "PATH HOME";
+}
+
 function inheritedEnvironmentWith(x: Execution, set: GraphEnv[]): Record<string, string> {
 	const variables = envPairs();
 	for (const e of set) {
-		const upper = e.name.toUpperCase();
-		for (const inherited of variables.keys()) {
-			if (inherited.toUpperCase() == upper) variables.delete(inherited);
-		}
+		deleteInAnyCase(variables, e.name);
 		variables.set(e.name, e.path == null ? e.value : pathOf(x, e.path));
 	}
 	return variables;
