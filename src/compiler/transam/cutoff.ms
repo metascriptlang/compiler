@@ -263,6 +263,36 @@ test "a generic body edit rechecks its instantiator and not an importer that onl
 	assert check(db, FORWARD) == DEP;
 }
 
+const HELPERS =
+	"export class Item { n: int32 = 0; }\nexport function half(x: int32): int32 { return x / 2; }\nexport function make(): Item { return new Item(); }";
+const HELPER_USER =
+	'import { half, make } from "./dep";\nexport function total(): int32 { const h = half(4); const item = make(); return h + item.n; }';
+const CURSOR_USER =
+	'import { Item, make } from "./dep";\nexport class Row { over: Cursor<Item> | null = null; }\nexport function link(row: Row): void { const item = make(); row.over = item; }';
+
+test "a body edit rechecks the importer that stores the result in a Cursor and not one that keeps it in a local" {
+	const db = openDb(
+		[DEP, USER, FAR],
+		[HELPERS, HELPER_USER, CURSOR_USER],
+		[[1, 0], [2, 0]],
+	);
+	check(db, FORWARD);
+	assert dbTypeCheck(db, USER).errors.length == 0;
+	assert dbTypeCheck(db, FAR).errors.length == 1;
+	dbSetFileText(db, DEP, HELPERS.replace("x / 2", "x / 2 + 0"));
+	assert check(db, FORWARD) == `${DEP},${FAR}`;
+	dbSetFileText(
+		db,
+		DEP,
+		HELPERS.replace("{ return new Item(); }", "{ return kept; }").replace(
+			"export function half",
+			"const kept = new Item();\nexport function half",
+		),
+	);
+	assert check(db, FORWARD) == `${DEP},${FAR}`;
+	assert dbTypeCheck(db, FAR).errors.length == 0;
+}
+
 const TEMPLATE =
 	"export template twice(x: int32): int32 { return x * 2; }\nexport function plain(): int32 { return 1; }";
 const TEMPLATE_USER =
