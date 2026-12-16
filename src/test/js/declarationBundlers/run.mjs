@@ -5,6 +5,7 @@ import { createHash } from 'node:crypto';
 import { createRequire } from 'node:module';
 import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
 import { dirname, join, resolve } from 'node:path';
+import { setTimeout as delay } from 'node:timers/promises';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { loadOracle } from '../../compat/typescript/run.mjs';
 import { buildCompilerGraph } from '../../../../tools/bundler-plugin/compilerCore.js';
@@ -236,21 +237,25 @@ test('webpack-build: native ESM library executes transpiled TSX after separate s
 });
 
 function original(f, name) { return readFileSync(join(here, 'fixtures', name), 'utf8'); }
-function editRuntime(f) { writeFileSync(f.primary, original(f, 'primary.ms').replace('value + 1', 'value + 2')); }
-function editType(f) { writeFileSync(f.label, 'export interface Label { text: string; note: string; }\n'); }
-function failSource(f) { writeFileSync(f.label, 'export interface Label { text: ; }\n'); }
-function restoreType(f) { writeFileSync(f.label, original(f, 'label.ms')); }
+// chokidar drops a change of a file it reported under 50 ms ago, and a synchronous tsc keeps the timer that ends those
+// 50 ms from running; an equal timer set later runs after it.
+const changeWindowClosed = () => delay(50);
+async function editRuntime(f) { await changeWindowClosed(); writeFileSync(f.primary, original(f, 'primary.ms').replace('value + 1', 'value + 2')); }
+async function editType(f) { await changeWindowClosed(); writeFileSync(f.label, 'export interface Label { text: string; note: string; }\n'); }
+async function failSource(f) { await changeWindowClosed(); writeFileSync(f.label, 'export interface Label { text: ; }\n'); }
+async function restoreType(f) { await changeWindowClosed(); writeFileSync(f.label, original(f, 'label.ms')); }
+async function deleteType(f) { await changeWindowClosed(); rmSync(f.label); }
 function absentTypes(f) { assert.equal(existsSync(join(f.types, 'primary.d.ms.ts')), false); }
 
 async function establishedEdits(f, success, failure, trace = () => {}) {
-  trace('edit-runtime'); editRuntime(f); await success(2);
-  trace('edit-type'); editType(f); await success(2);
+  trace('edit-runtime'); await editRuntime(f); await success(2);
+  trace('edit-type'); await editType(f); await success(2);
   assert.ok(files(f.types).some(file => file.endsWith('.ts') && /note/.test(readFileSync(file, 'utf8'))));
   trace('typecheck-required-note'); typecheck(f, f.types, true);
-  trace('edit-invalid'); failSource(f); await failure(); absentTypes(f);
-  trace('restore-after-error'); restoreType(f); await success(2); sourceFamily(f);
-  trace('delete-type'); rmSync(f.label); await failure(); absentTypes(f);
-  trace('restore-after-delete'); restoreType(f); await success(2);
+  trace('edit-invalid'); await failSource(f); await failure(); absentTypes(f);
+  trace('restore-after-error'); await restoreType(f); await success(2); sourceFamily(f);
+  trace('delete-type'); await deleteType(f); await failure(); absentTypes(f);
+  trace('restore-after-delete'); await restoreType(f); await success(2);
   trace('typecheck-restored'); typecheck(f);
 }
 
@@ -411,21 +416,21 @@ test('vite-dev: in-process SSR plus native HMR protocol, not browser E2E', { tim
     assert.equal(message.type, 'update', JSON.stringify(message));
     hostRuntime(await server.ssrLoadModule('/host.tsx'), 2);
   };
-  editRuntime(f); await updated();
+  await editRuntime(f); await updated();
   awaitingTypePublication = true;
-  editType(f);
+  await editType(f);
   assert.equal(await typePublications.next(), f.label);
   awaitingTypePublication = false;
   assert.ok(files(f.types).some(file => file.endsWith('.ts') && /note/.test(readFileSync(file, 'utf8'))));
   typecheck(f, f.types, true);
-  failSource(f);
+  await failSource(f);
   assert.equal((await queue.next()).type, 'error');
   absentTypes(f);
-  restoreType(f); await restored();
-  rmSync(f.label);
+  await restoreType(f); await restored();
+  await deleteType(f);
   assert.equal((await queue.next()).type, 'error');
   absentTypes(f);
-  restoreType(f); await restored();
+  await restoreType(f); await restored();
   typecheck(f);
   socket.close();
   await server.close();
