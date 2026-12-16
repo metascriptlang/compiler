@@ -24,6 +24,24 @@ export interface InstanceHook {
 	concreteTypes: readonly Unowned<Type>[];
 	op: AttachedOp;
 	sym: Symbol;
+	host: string;
+}
+
+export interface HostedHook {
+	owner: Symbol;
+	hook: InstanceHook;
+}
+
+export interface HookedInstance {
+	owner: Symbol;
+	type: Type;
+	hosted: boolean;
+}
+
+export interface ScannedInstance {
+	type: Type;
+	host: string;
+	hooked: boolean;
 }
 
 export interface HookScan {
@@ -48,10 +66,11 @@ export class InstantiationState {
 	instanceHomes: HashMap<Symbol, string> = new HashMap<Symbol, string>();
 	hookChecks: InstanceHookCheck[] = [];
 	hooks: HashMap<Symbol, InstanceHook[]> = new HashMap<Symbol, InstanceHook[]>();
-	hookScannedInstances: HashMap<Symbol, Type[]> = new HashMap<Symbol, Type[]>();
+	hookScannedInstances: HashMap<Symbol, ScannedInstance[]> = new HashMap<Symbol, ScannedInstance[]>();
 	hookInstanceTypes: HashMap<Symbol, Type[]> = new HashMap<Symbol, Type[]>();
 	hookScans: HookScan[] = [];
 	hookChanges: int32 = 0;
+	hookTouches: int32 = 0;
 	hooksHeld: boolean = false;
 	profile: InstantiationProfile = new InstantiationProfile();
 	templateDepth: int32 = 0;

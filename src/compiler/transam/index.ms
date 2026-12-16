@@ -1915,6 +1915,13 @@ export function dbGetCheckedProgram(db: TransAmDb, filePath: string): Node | nul
 	return dbParse(db, filePath);
 }
 
+export function dbExpireCheck(db: TransAmDb, filePath: string): void {
+	const entry = cacheGet(db.cache, createQueryKey(TaQueryKind.TypeCheck, getFileId(db.fileInput, filePath)));
+	if (entry == null) return;
+	entry.state = TaQueryState.Red;
+	entry.verifiedAt = db.revision.value;
+}
+
 export function dbCheckIsCurrent(db: TransAmDb, filePath: string): boolean {
 	const fileId = getFileId(db.fileInput, filePath);
 	if (fileId < 0) return false;

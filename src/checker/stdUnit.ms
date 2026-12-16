@@ -184,6 +184,8 @@ export const CHECKER_CONTEXT_FIELD_ROLES: { [K in keyof CheckerContext]-?: Field
 	generatedInstances: encodedAs("node list row 2"),
 	procInstCache: encodedAs("rows o/O"),
 	typeInstCache: encodedAs("rows p/P"),
+	hookedInstances: notWritten("the restored hook tables (rows h/H, c/C, k/K) are the base every build of the session starts from, so no build replays a restored module's"),
+	hostedHooks: notWritten("as hookedInstances"),
 	pendingHoisted: encodedAs("node list row 2"),
 	pendingTrailing: encodedAs("node list row 2"),
 	condEvalDepth: encodedAs("scalar row 0"),

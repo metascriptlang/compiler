@@ -22,11 +22,11 @@ import { isAssignableProfile } from "./compat";
 import { TargetInfo, hostTargetInfo, hasAsgnFlag, isPlainFunctionPointer, typeDisplayName, refuseWrittenSharedTypes, refuseWrittenInstances, shareGenericInstances, unifyTypeProfile, substituteParamsProfile, typeNameOfProfile, typeDisplayNameProfile, getPropertyProfile, findVariantByFieldNameProfile } from "./types";
 import { findAllExtensionsByNameProfile } from "./context";
 import { checkCallExprProfile } from "./callResolve";
-import { instantiateProfile, instantiateTimings, lookupModuleCtx, lookupModuleProgram, resetDeclarationTables } from "./instantiate";
+import { InstanceHookRows, instanceHookRows, instantiateProfile, instantiateTimings, registeredModuleCtx, replayModuleHooks, restartInstanceHooks, standsOnItsHooks, lookupModuleCtx, lookupModuleProgram, resetDeclarationTables } from "./instantiate";
 import { CheckedModuleUnit, immutableModuleConsts, judgeGraphModuleConsts } from "./effects";
 import { createVmOnlyPass, vmOnlyModuleChecked, vmOnlyFinish, KeptReferences } from "./vmOnly";
 import { KeptRuntimeUse } from "./importElision";
-import { createTransAmDb, dbSetResolverConfig, dbBindGraph, dbTypeCheck, dbCheckRecord, dbCheckCurrent, TransAmDb } from "../compiler/transam/index";
+import { createTransAmDb, dbSetResolverConfig, dbBindGraph, dbTypeCheck, dbCheckRecord, dbCheckCurrent, dbExpireCheck, TransAmDb } from "../compiler/transam/index";
 import { opMark, opsFrom, replayOps, KeyedOp, typeKey } from "../codegen/c/types";
 import { HeldNote, heldNoteMark, heldNotesFrom, replayHeldNotes, heldNotesText } from "./types";
 import { dbJudgeConsts } from "../compiler/transam/index";
@@ -40,6 +40,7 @@ export class CheckSession {
 	instances: HashMap<string, Node[]>;
 	rechecked: HashSet<string>;
 	ops: HashMap<string, KeyedOp[]>;
+	hookBase: InstanceHookRows | null;  // the instance hooks no module of the graph makes, which each build starts from
 	held: HashMap<string, HeldNote[]>;  // per module: the types its check accepted behind an interface or record
 	heldChanged: string;                // a module checked again whose notes differ from its last check, "" when none
 	rebuildsWhenStale: boolean;         // the driver starts a fresh session when a build reports stale state
@@ -61,6 +62,7 @@ export function createCheckSession(keep: boolean, routines: HostRoutines = creat
 		instances: new HashMap<string, Node[]>(),
 		rechecked: new HashSet<string>(),
 		ops: new HashMap<string, KeyedOp[]>(),
+		hookBase: null,
 		held: new HashMap<string, HeldNote[]>(),
 		heldChanged: "",
 		rebuildsWhenStale: false,
@@ -247,6 +249,11 @@ export function checkModuleGraph(graph: ModuleGraph, stdPath: string, backendExt
 		}
 	}
 	if (kept != null && session != null && session.unit != null) replayStdUnitBuildTables(session.unit);
+	const instantiation = db.dispatchRegistry.instantiation;
+	if (session != null && session.keep) {
+		if (session.hookBase == null) session.hookBase = instanceHookRows(instantiation);
+		else restartInstanceHooks(instantiation, session.hookBase!);
+	}
 	const writePlan = plan != null && loaded == null ? plan : null;
 	let unitWritten = false;
 	const segments = plan != null && (session == null || !session.keep) && segmentsRequested() ? new GraphSegments(db, graph, baseCtx, plan.keyText) : null;
@@ -284,6 +291,8 @@ export function checkModuleGraph(graph: ModuleGraph, stdPath: string, backendExt
 		const opsMark0 = opMark();
 		const heldMark0 = heldNoteMark();
 		if (segments != null && !mod.stdPrelude) segments.beginTurn(path);
+		const last = kept != null ? registeredModuleCtx(instantiation, path) : null;
+		if (last != null && !standsOnItsHooks(instantiation, last)) dbExpireCheck(db, path);
 		const ctx = dbTypeCheck(db, path);
 		const fresh = session == null || session.checks.get(path) != ctx;
 		const _tvm = performance.now();
@@ -308,6 +317,7 @@ export function checkModuleGraph(graph: ModuleGraph, stdPath: string, backendExt
 			if (warmOps != null) replayOps(warmOps);
 			const warmHeld = session.held.get(path);
 			if (warmHeld != null) replayHeldNotes(warmHeld);
+			replayModuleHooks(instantiation, ctx);
 		}
 		const _tm1 = performance.now();
 		tReplay += _tm1 - _tdb;

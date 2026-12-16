@@ -1,7 +1,7 @@
 import { platform } from "std/process";
 import { DispatchRegistry, DispatchRecords, DispatchReadSink, DispMethodEntry, createDispatchRegistry } from "./dispatchRegistry";
 import type { FlowMemos } from "./flowMemos";
-import { InstantiationState } from "./instantiationState";
+import { HookedInstance, HostedHook, InstantiationState } from "./instantiationState";
 import { DefineTable, createDefineTable } from "../compiler/defines";
 export { DispatchRegistry, DispatchRecords, DispatchReadSink, DispMethodEntry, createDispatchRegistry } from "./dispatchRegistry";
 import { sameDeclaredSym, isNumeric, peelThrough, PEEL_ALIAS, TargetInfo, hostTargetInfo, unknownRefusal, UnknownRefusal, noneType, inferredType, isUnresolvedType, hasGenericParams, unifyType, createUnifyBindings, typeNameOf, typeDisplayName, createFunction, getMinArity, setMinArity, withoutReadonlyView, createReadonlyView, classParentOf, declaredBasesOf, classDeclaredParentOf, distinctWidenBody, isArrayShaped, sameGenericBaseKey } from "./types";
@@ -1904,6 +1904,8 @@ export class CheckerContext {
 	generatedInstances: Node[];  // on-demand instantiated function ASTs to inject into program
 	procInstCache: HashMap<Symbol, CheckedInstantiation[]>;
 	typeInstCache: HashMap<Symbol, CheckedInstantiation[]>;
+	hookedInstances: HookedInstance[];
+	hostedHooks: HostedHook[];
 	pendingHoisted: Node[];      // statements an expression-position macro emitted ahead of its value; a stack — each statement-list walk takes a high-water mark on entry and drains only what was queued above it, so a block nested in the value cannot take the call site's prefix
 	pendingTrailing: Node[];
 	outOfTree: Node[];           // nodes no module tree keeps that an Unowned edge still names (a prelude module's program, a declaration a pass took out, a symbol's synthetic declaration, every node the flow graph names): the context keeps them as long as its symbols and flow graph
@@ -2026,6 +2028,8 @@ export function createContext(dispatchRegistry: DispatchRegistry = createDispatc
 		generatedInstances: [],
 		procInstCache: new HashMap<Symbol, CheckedInstantiation[]>(),
 		typeInstCache: new HashMap<Symbol, CheckedInstantiation[]>(),
+		hookedInstances: [],
+		hostedHooks: [],
 		pendingHoisted: [],
 		pendingTrailing: [],
 		outOfTree: [],
