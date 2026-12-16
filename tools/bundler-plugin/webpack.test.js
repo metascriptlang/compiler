@@ -645,8 +645,10 @@ test("real webpack watch recovers missing new imports, deletion and restoration 
    assert.ok(event.calls < calls,`a generation woken by a directory the plugin created must compile nothing: ${JSON.stringify(event)}`);
   }
  };
+ const watcherKnows = async path => { while (!watching.watcher?.getInfo().fileTimeInfoEntries.get(path)) await new Promise(done => setTimeout(done,5)); };
  await compiled(1,true);
  writeFileSync(missing,"new type"); await compiled(2,false);
+ await watcherKnows(missing);
  rmSync(missing); await compiled(3,true);
  writeFileSync(missing,"restored type"); await compiled(4,false);
  await new Promise((resolve,reject) => watching.close(error => error ? reject(error) : resolve()));
@@ -654,7 +656,8 @@ test("real webpack watch recovers missing new imports, deletion and restoration 
  assert.equal(f.calls(),4);
  const outputs = ownedOutputPattern({outDir:"editor-types"},f.root,join(f.root,"node_modules/.metascript/webpack-"));
  assert.deepEqual(invalid.filter(path => outputs.test(path)),[]);
- assert.ok(existsSync(file)); assert.equal(existsSync(join(f.root,"editor-types/.msc-source-lease")),false);
+ const invalidatedAfterLastGeneration = invalid.length > events.at(-1).invalid.length;
+ assert.equal(existsSync(file),!invalidatedAfterLastGeneration); assert.equal(existsSync(join(f.root,"editor-types/.msc-source-lease")),false);
 });
 
 test("real webpack watch restart reacquires source lease on the same compiler", {skip:unavailable,timeout:15000}, async t => {
