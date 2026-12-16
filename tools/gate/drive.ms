@@ -3,8 +3,8 @@ import { appendFile, chmod, copyFile, ensureDir, fileSize, isDir, isExecutable, 
 import { availableParallelism } from "std/os";
 import { BUILDER_PREDATES, Choice, PHASES } from "./select";
 import { Ended, Job, runJobs, TIMED_OUT } from "./jobs";
-import { killedForMemory, blindToTiers, builtDirectory, joinedJobs, joinedTiers, fmtRoots, GRAPH_LANES_WINDOWS, compilerPath, graphArgs, hcrWantsIcOracle, laneLog, LaneLog, LaneRun, partName, solanaJobs, solanaWantsReplays, scopeTiers, TestJob, testJobs, testNode, testMode, tierCompiles, TIERS, toolsLaneNodes } from "./lanes";
-import { capJobs, freeCores, idleBetween, idleOfTop, owedKb, peakKbOf, ramRoom, roomKb, shareOfCores, TEST_JOB_KB } from "./host";
+import { killedForMemory, blindToTiers, builtDirectory, joinedJobs, joinedTiers, fmtRoots, GRAPH_LANES_WINDOWS, compilerPath, graphArgs, hcrWantsIcOracle, isModulePath, laneLog, LaneLog, LaneRun, partName, solanaJobs, solanaWantsReplays, scopeTiers, TestJob, testJobs, testNode, testMode, tierCompiles, TIERS, toolsLaneNodes } from "./lanes";
+import { capJobs, freeCores, idleBetween, idleOfTop, jobsInRam, owedKb, peakKbOf, ramRoom, roomKb, shareOfCores, TEST_JOB_KB, TIER_EMIT_KB } from "./host";
 import { busy, green, keptFrom, logEnded, opened, resumeKey, ResumeFacts } from "./resume";
 import { addLog, Finished, freshOf, judge, Judged, shortSubjects, Lane, linesOf as fileLines, mainRedsPath, notRemembered, plain, readKnown, redOnMainBefore, rerunLanes, rerunReds, rerunSubjects, rerunsWholeLane, Scope, subjectOf, summary, mainRerunFailure } from "./verdict";
 import { formatKnown, heldRows, recordedKnown, unnotedRows } from "./known";
@@ -323,6 +323,11 @@ function roomForTest(ram: string, node: string): boolean {
 	if (!procReadable("/proc/meminfo")) return true;
 	const owed = owedKb(liveTickets(ram).map((t: Ticket): number => t.kb), testRssKb());
 	return ramRoom(call("cat", ["/proc/meminfo"], "").text, testPeakKb(ram, node), owed);
+}
+
+function emitRoomKb(): number {
+	if (procReadable("/proc/meminfo")) return roomKb(call("cat", ["/proc/meminfo"], "").text, 0);
+	return Math.floor(Math.max(0, wholeNumber(call("sysctl", ["-n", "hw.memsize"], "").text)) / 1024 * 0.9);
 }
 
 export function testRoomKb(ram: string): number | null {
@@ -656,6 +661,10 @@ function driven(top: string, asked: Asked, choice: Choice): number {
 					} else if (routed.some(compilerPath)) {
 						testsHead = "tier-select: the compiler changed, whole\n";
 						selectRow(["tier-select", "0", `${TIERS.length}`, `${TIERS.length}`, "", "", ""]);
+					} else if (!routed.some(isModulePath)) {
+						testsHead = `tier-select: 0/${TIERS.length} tiers, no changed path is a module\n`;
+						selectRow(["tier-select", "0", "0", `${TIERS.length}`, "", "", ""]);
+						tiersKept = [];
 					} else {
 						const since = performance.now();
 						removeAll(`${out}/tier`);
@@ -664,7 +673,7 @@ function driven(top: string, asked: Asked, choice: Choice): number {
 							ensureDir(`${out}/tier/${n}`);
 							emits.push({ name: `${n}`, program: cand, args: ["build", `${top}/${TIERS[n - 1]}`, "--emit=c", "--gendeps"], cwd: `${out}/tier/${n}`, environment: variables, limitSecs: laneLimit });
 						}
-						runJobs(emits, emits.length, (next: Job, startedAt: number[]): boolean => true, (e: Ended): void => { writeFile(`${out}/tier/${e.name}/log`, e.output); });
+						runJobs(emits, jobsInRam(emitRoomKb(), TIER_EMIT_KB), (next: Job, startedAt: number[]): boolean => true, (e: Ended): void => { writeFile(`${out}/tier/${e.name}/log`, e.output); });
 						const keep: string[] = [];
 						for (let n = 1; n <= TIERS.length; n++) {
 							const modes = readDirNames(`${out}/tier/${n}/out`);

@@ -74,6 +74,13 @@ export function roomKb(meminfo: string, owedKb: number): number {
 	return Math.floor(available - owedKb - (kilobytes(meminfo, "MemTotal") ?? 0) / 10);
 }
 
+// msc build --emit=c --gendeps of a tier's core file peaked at 7.2 GB (2026-12-16)
+export const TIER_EMIT_KB = 7000000;
+
+export function jobsInRam(roomKb: number, jobKb: number): number {
+	return Math.max(1, Math.floor(roomKb / jobKb));
+}
+
 export function ramRoom(meminfo: string, peakKb: number, owedKb: number): boolean {
 	return roomKb(meminfo, owedKb) >= peakKb;
 }
@@ -137,6 +144,12 @@ test "on Windows, whose meminfo has no MemAvailable, MemFree is the RAM a test m
 	const windows = "MemTotal:       100000000 kB\nMemFree:        21000000 kB\nSwapTotal:      11611128 kB\n";
 	assert ramRoom(windows, TEST_JOB_KB, 0);
 	assert !ramRoom(windows, TEST_JOB_KB, owedKb([7000000, 1000000], 0));
+}
+
+test "as many tier emits start as the RAM holds, and one on a host that holds none" {
+	assert jobsInRam(80 * 1024 * 1024, TIER_EMIT_KB) == 11;
+	assert jobsInRam(Math.floor(16 * 1024 * 1024 * 0.9), TIER_EMIT_KB) == 2;
+	assert jobsInRam(0, TIER_EMIT_KB) == 1 && jobsInRam(-5, TIER_EMIT_KB) == 1;
 }
 
 test "a peak is the largest MaxRSS a build summary prints, rounded up past its whole unit" {

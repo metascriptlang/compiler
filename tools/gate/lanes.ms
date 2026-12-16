@@ -293,10 +293,19 @@ export function compilerPath(path: string): boolean {
 	return path.startsWith("src/") && !path.startsWith("src/test/");
 }
 
+export function isModulePath(path: string): boolean {
+	return path.endsWith(".ms") || path.endsWith(".cms") || path.endsWith(".jms");
+}
+
 export function tierCompiles(deps: string, top: string, changed: string[]): boolean {
 	if (deps == "") return true;
 	const modules = deps.split("\n");
 	return changed.some((path: string): boolean => modules.includes(`${top}/${path}`));
+}
+
+test "a path no tier can import as a module needs no tier emitted" {
+	const changed = ["src/test/js/declarationBundlers/run.mjs", "tools/bundler-plugin/webpack.test.js", "docs/LANG.md", "src/test/js/a.ms", "std/fs/host.cms", "std/core/array.jms"];
+	assert changed.filter(isModulePath).join(" ") == "src/test/js/a.ms std/fs/host.cms std/core/array.jms";
 }
 
 test "only the c, cSlow and handoff tiers are sharded, and the handoff core, whose three builds cost more than its run, runs whole" {
