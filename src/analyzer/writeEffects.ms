@@ -1348,7 +1348,8 @@ function walkBody(w: WriteEffects, s: WriteSummary, body: Node | null, params: S
 			appendThroughCell(w, s, cell, params, fresh);
 			continue;
 		}
-		if (resizeThroughRef(w, s, b, params) || refParamAt(b, params) >= 0) continue;
+		const throughRef = resizeThroughRef(w, s, b, params);
+		if (refParamAt(b, params) >= 0 || (throughRef && livesInsideItsRoot(b))) continue;
 		if (!freshBase(b, fresh) && !ownsItsBuffer(b, params)) addSlot(s, appendSlot(w, b));
 	}
 	return fresh;
@@ -1453,6 +1454,22 @@ function resizeThroughRef(w: WriteEffects, s: WriteSummary, base: Node, params: 
 	}
 	if (t.kind != NodeKind.Identifier || t.resolvedSym == null || paramIndex(params, t.resolvedSym!) < 0) return false;
 	return writeTarget(w, s, t, params, false, null);
+}
+
+function livesInsideItsRoot(array: Node): boolean {
+	let t = skipConvDfa(array);
+	while (!isSharedObjectOrArray(t.nodeType)) {
+		if (t.kind == NodeKind.MemberExpr) t = skipConvDfa((t.data as MemberExprData).object);
+		else if (t.kind == NodeKind.ArrayAccess) t = skipConvDfa((t.data as ArrayAccessData).array);
+		else if (t.kind == NodeKind.HiddenDeref || t.kind == NodeKind.HiddenAddr) t = skipConvDfa((t.data as HiddenDerefData).expr);
+		else return true;
+	}
+	return false;
+}
+
+function isSharedObjectOrArray(t: Type | null): boolean {
+	const at = skipModifier(withoutAddress(t));
+	return at != null && at.kind == TypeKind.Ref;
 }
 
 // A value array in a local of this routine that is not a cursor owns its buffer, since giving the local
