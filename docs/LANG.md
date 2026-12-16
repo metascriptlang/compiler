@@ -3299,9 +3299,10 @@ form `@exportName` keeps the declared name. On a `@threadLocal let` the name sta
 thread, so C declares it `extern _Thread_local`.
 
 A function that returns a struct returns it by value, the prototype C code declares for it
-(`Pair makePair(int32_t kind)`). A function value returns a struct through the caller's result slot,
-so naming such a function as a value is refused (`an @exportName function returns 'Pair' by value as
-its C callers declare it, …; pass a lambda that calls it`).
+(`Pair makePair(int32_t kind)`), and so does an `extern function`, whether C or an exported
+function defines it. A function value returns a struct through the caller's result slot,
+so naming such a function as a value is refused (`an @exportName or extern function returns 'Pair' by
+value, as C declares it, …; pass a lambda that calls it`).
 
 ```ts
 @exportName("appTally") export let tally: int32 = 5;
