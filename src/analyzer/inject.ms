@@ -1734,7 +1734,7 @@ function genSink(stmt: Node, dest: Node, destSym: Symbol | null, rhs: Node, rcIn
 	if ((flags & MOC_IS_FIELD) != 0) {
 		evalSourceFirst(stmt, dest, rhs, dctx);
 		const sinkOpOwnsTheStore = !replacesZeroCell && (dctx.ctx.raiserBackend ? rcInfo.rcKind == RcKind.Named || rcInfo.rcKind == RcKind.Array : rcInfo.rcKind == RcKind.Named && sinkRunsUserOnMove(transformInstantiation(dctx.ctx), dest.nodeType));
-		if (sinkOpOwnsTheStore && rcInfo.sinkFn != null) return markSinkOverZero(makeSinkCallTo(dest, assignedSource(stmt, rhs), rcInfo, loc), stmt);
+		if (sinkOpOwnsTheStore && rcInfo.sinkFn != null && skipConvDfa(rhs).kind != NodeKind.NullLiteral) return markSinkOverZero(makeSinkCallTo(dest, assignedSource(stmt, rhs), rcInfo, loc), stmt);
 		return emitSaveAssignDestroySimple(stmt, cloneNodeKeepSem(dest), rcInfo, "oldField", dctx, loc);
 	}
 	if (destSym != null) {
