@@ -4904,9 +4904,10 @@ A store into a `Cursor<T>` whose object is certain to die before the slot is ref
 | the same store with a module variable `g` as the root | error `… storing it in 'g.decl' (a Cursor reached from module variable 'g') …` |
 | `s.decl = make()`, `s.decls[0] = new T()` | error `the result of 'make()' is a temporary of 'mk', …`, `the new 'T' is a temporary of 'mk', …` |
 | `return t` from a function returning `Cursor<T>`, `t` local | error `'t' is local to 'mk', so returning it as 'Cursor<T>' leaves a Cursor to a destroyed object; …` |
-| `const c: Cursor<T> = t`, then `t = new T()` while `c` is still read | error at build `'t' is reassigned while 'c' (a Cursor to it) is still read, so 'c' would read a destroyed object; …` |
+| `const c: Cursor<T> = t`, then `t = new T()` while `c` is still read | error `'t' is reassigned while 'c' (a Cursor to it) is still read, so 'c' would read a destroyed object; …` |
 | `k.up = p` with `p` a parameter or the owner of `k`; an `Owned<T>` stored into a `Cursor`; `const c: Cursor<T> = t` with `t` left alone | accepted |
 | `keep.push(t); s.decl = t`, or `t` read from a field or returned by a call that may hand back an existing object | accepted: the rule refuses only a value certain to die with the routine, a construction or a local holding one that reaches no other owner |
+| `const c: Cursor<N> = n; n = n.next;` then a read of `c`; a read of `c` before the reassignment or in the branch without it; `s.decl = t` cleared or written again before the routine ends; a class whose constructor hands `this` on | accepted |
 
 A lifetime only the heap decides (a kid kept after its parent is dropped) is not this rule's; such a back edge is
 `Unowned<T>`, below. Measured 2026-12-16 with `msc` built from this tree on rtx: `src/test/handoff/cursorStore.ms`

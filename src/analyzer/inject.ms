@@ -39,7 +39,7 @@ import {
 	testStringRc, classifyRc,
 } from "./scope";
 import { AliasKind, aliases, deepAliases, isAnalysableFieldAccess, getRootSym, isUnionProjection, isUnionSlotLocation, collectWrites, readsAnyOf, skipConvDfa } from "./alias";
-import { inferCursors, takeDanglingCursors } from "./cursors";
+import { inferCursors } from "./cursors";
 import { isViewType, withoutReadonlyView, createPtr } from "../checker/types";
 import { calledRoutineType, isViewCall, returnsView, runsVisibleBody } from "../checker/effects";
 import { canFormAcycle, holderInGraphOf } from "../transform/cycles";
@@ -881,13 +881,6 @@ function moveSourceText(n: Node): string {
 		NodeKind.TypeAssertion => { return moveSourceText((n.data as TypeAssertionData).asExpr); },
 		_ => { return "…"; },
 	};
-}
-
-function reportDanglingCursors(dctx: DrcContext): void {
-	for (const d of takeDanglingCursors()) {
-		if (dctx.ctx.checkerCtx == null) continue;
-		dctx.ctx.checkerCtx.errors.push({ message: d.message, line: d.site.location.line, column: d.site.location.column, fatal: false });
-	}
 }
 
 function reportFailedMove(srcExpr: Node, dctx: DrcContext): void {
@@ -2618,7 +2611,6 @@ function processFuncBodyWithParams(body: Node, ownerSym: Symbol | null, fnName: 
 	// Phase B: infer cursor (borrowed) variables for this function
 	const outerLending = enterRoutineLending(dctx.writes, ownerSym, paramSyms);
 	dctx.callerDefs = inferCursors(dctx.writes, body) ?? callerDefsOf(dctx.writes, body);
-	reportDanglingCursors(dctx);
 
 	// Phase C: set function body for CFG-based last-read analysis
 	dctx.currentFuncBody = body;

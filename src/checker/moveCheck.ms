@@ -2,7 +2,7 @@ import {
 	Node, NodeKind, Symbol, SymbolKind, FlowNode, FlowFlag, FlowList,
 	IdentifierData, BinaryExprData, MoveExprData, OutExprData, CallExprData, NewExprData,
 	HiddenDerefData, HiddenStdConvData, ArrayLiteralData, ObjectLiteralData, SpreadExprData,
-	UpdateExprData, TypeKind, BlockStmtData, ProgramData, ReturnStmtData, VariableDeclData, Type,
+	UpdateExprData, TypeKind, ClassDeclData, ActorDeclData, PropertyDeclData, BlockStmtData, ProgramData, ReturnStmtData, VariableDeclData, Type,
 	FunctionDeclData, MethodDeclData, ConstructorDeclData, ArrowFunctionData, FunctionExprData, MemberExprData, ArrayAccessData, TestDeclData,
 } from "../ast/node";
 import { forEachChild } from "../ast/visitor";
@@ -11,13 +11,14 @@ import { CheckerContext, LockedMove, addOnce } from "./context";
 import { Overlap, Place, PlaceScope, StepKind, overlap, placeOf, readPlacesOf, placeScope, readsMovedValueThroughOwnCount, pathBase, pathText } from "./places";
 import { routineBody } from "./effects";
 import { recordBodyRead } from "./bodyReads";
-import { hasFlag, SymbolFlag } from "./symbol";
+import { hasFlag, SymbolFlag, classDeclNodeOf, parentClassSymOf } from "./symbol";
 import { isSinkTypeForParam, typeDisplayName, isCursorSlot, isOwningRef } from "./types";
 import { needsExclusivityCheck, checkCallExclusivity } from "./refExclusive";
 
 export interface MoveEvent {
 	at: Node;
 	sym: Symbol;
+	destroyed?: Symbol;
 }
 
 interface Pending {
@@ -34,14 +35,25 @@ class CursorFrame {
 	sinks = new HashSet<Symbol>();
 	builtFrom = new HashMap<Symbol, Node>();
 	escaped = new HashSet<Symbol>();
+	rebound = new HashSet<Symbol>();
 	readThrough = new HashSet<Node>();
 	receivers = new HashSet<Node>();
 	pending: PendingDangler[] = [];
+	cursorOf = new HashMap<Symbol, Symbol>();
+	replaced: CursorLoss[] = [];
 }
 
 interface PendingDangler {
 	sym: Symbol;
+	root: Symbol | null;
+	slot: string;
 	fault: RootFault;
+}
+
+interface CursorLoss {
+	cursor: Symbol;
+	source: Symbol;
+	at: Node;
 }
 
 export class MoveScan {
@@ -148,14 +160,68 @@ function constructs(v: Node | null): boolean {
 	return v != null && (v.kind == NodeKind.NewExpr || (v.kind == NodeKind.ObjectLiteral && isOwningRef(v.nodeType)));
 }
 
+// A constructor or field initializer that hands `this` on may give the object an owner its caller does not see.
+function dropsWithItsTemporary(v: Node | null): boolean {
+	if (!constructs(v)) return false;
+	if (v!.kind == NodeKind.ObjectLiteral) return true;
+	let cls = constructedClass(v!.nodeType);
+	if (cls == null) return false;
+	while (cls != null) {
+		const decl = classDeclNodeOf(cls);
+		if (decl == null) return false;
+		recordBodyRead(cls.modulePath);
+		const members = decl.kind == NodeKind.ClassDecl ? (decl.data as ClassDeclData).classBody : (decl.data as ActorDeclData).actorBody;
+		for (const m of members) {
+			const run = m.kind == NodeKind.ConstructorDecl ? routineBody(m)
+				: m.kind == NodeKind.PropertyDecl && !(m.data as PropertyDeclData).propIsStatic ? (m.data as PropertyDeclData).propInitializer : null;
+			if (handsThisOn(run)) return false;
+		}
+		cls = parentClassSymOf(cls);
+	}
+	return true;
+}
+
+function constructedClass(t: Type | null): Symbol | null {
+	let at = t;
+	if (at != null && at.kind == TypeKind.Ref) at = at.typeReturn;
+	if (at != null && at.kind == TypeKind.GenericInstance && at.typeExtra != null) at = at.typeExtra;
+	if (at != null && at.kind == TypeKind.Ref) at = at.typeReturn;
+	return at != null ? at.sym : null;
+}
+
+function isThis(n: Node | null): boolean {
+	return n != null && n.kind == NodeKind.Identifier && (n.data as IdentifierData).name == "this";
+}
+
+function mentionsThis(n: Node): boolean {
+	let found = isThis(n);
+	forEachChild(n, (c: Node): void => { if (!found) found = mentionsThis(c); });
+	return found;
+}
+
+function handsThisOn(n: Node | null): boolean {
+	if (n == null) return false;
+	if (isThis(n)) return true;
+	if (routineParams(n) != null) return mentionsThis(n);
+	if (n.kind == NodeKind.CallExpr) {
+		const callee = stripHidden((n.data as CallExprData).callee);
+		if (callee != null && callee.kind == NodeKind.MemberExpr && isThis(stripHidden((callee.data as MemberExprData).object))) return true;
+	}
+	if (n.kind == NodeKind.MemberExpr && isThis(stripHidden((n.data as MemberExprData).object))) return false;
+	let found = false;
+	forEachChild(n, (c: Node): void => { if (!found) found = handsThisOn(c); });
+	return found;
+}
+
 function returnsOnlyConstructions(call: Node): boolean {
 	const callee = call.resolvedSym;
+	if (callee != null && callee.declNode != null && callee.declNode.kind == NodeKind.MethodDecl && !(callee.declNode.data as MethodDeclData).methodIsStatic) return false;
 	const body = callee != null ? routineBody(callee.declNode) : null;
 	if (body == null) return false;
 	recordBodyRead(callee!.modulePath);
 	const returned: Node[] = [];
 	collectReturned(body, returned);
-	return returned.length > 0 && returned.every((r: Node): boolean => constructs(stripHidden(r)));
+	return returned.length > 0 && returned.every((r: Node): boolean => dropsWithItsTemporary(stripHidden(r)));
 }
 
 function collectReturned(n: Node | null, out: Node[]): void {
@@ -169,19 +235,21 @@ function collectReturned(n: Node | null, out: Node[]): void {
 }
 
 function holdsFresh(frame: CursorFrame, sym: Symbol): boolean {
-	if (frame.sinks.has(sym)) return true;
-	const from = frame.builtFrom.get(sym);
-	return from != null && (constructs(from) || returnsOnlyConstructions(from));
+	return frame.sinks.has(sym) || buildsFresh(frame.builtFrom.get(sym) ?? null);
+}
+
+function buildsFresh(value: Node | null): boolean {
+	return value != null && (dropsWithItsTemporary(value) || (value.kind == NodeKind.CallExpr && returnsOnlyConstructions(value)));
 }
 
 // NIM-REF CK-191: a Cursor is refused only a value certain to die with the routine: a construction, a call that
 // returns only constructions, or a local or sink parameter holding one that reaches no other owner.
-function storedLifetime(scan: MoveScan, value: Node | null, routines: Node[], fault: (why: string) => RootFault): void {
+function storedLifetime(scan: MoveScan, value: Node | null, routines: Node[], root: Symbol | null, slot: string, fault: (why: string) => RootFault): void {
 	const v = stripHidden(value);
 	if (v == null || routines.length == 0 || scan.cursorFrames.length == 0 || !isOwningRef(v.nodeType)) return;
 	const where = routineName(routines[routines.length - 1]);
 	if (constructs(v)) {
-		scan.danglers.push(fault(`the new '${typeDisplayName(v.nodeType)}' is a temporary of '${where}'`));
+		if (dropsWithItsTemporary(v)) scan.danglers.push(fault(`the new '${typeDisplayName(v.nodeType)}' is a temporary of '${where}'`));
 		return;
 	}
 	if (v.kind == NodeKind.CallExpr) {
@@ -193,7 +261,7 @@ function storedLifetime(scan: MoveScan, value: Node | null, routines: Node[], fa
 	if (sym == null || !holdsFresh(frame, sym)) return;
 	frame.readThrough.add(v);
 	const why = sym.symbolKind == SymbolKind.Parameter ? `'${sym.name}' is a sink parameter of '${where}'` : `'${sym.name}' is local to '${where}'`;
-	frame.pending.push({ sym, fault: fault(why) });
+	frame.pending.push({ sym, root, slot, fault: fault(why) });
 }
 
 function escapingRoot(slot: Node | null): Symbol | null {
@@ -221,11 +289,11 @@ function danglingStore(scan: MoveScan, slot: Node, value: Node | null, routines:
 	const root = escapingRoot(slot);
 	if (root == null) return;
 	const from = root.symbolKind == SymbolKind.Parameter ? "parameter" : "module variable";
-	storedLifetime(scan, value, routines, (why: string): RootFault => ({ at: stripHidden(value)!, why: `${why}, so storing it in '${slotText(slot)}' (a Cursor reached from ${from} '${root.name}') leaves a Cursor to a destroyed object; store an owning reference, or keep the object alive in an owner that outlives '${root.name}'` }));
+	storedLifetime(scan, value, routines, root, slotText(slot), (why: string): RootFault => ({ at: stripHidden(value)!, why: `${why}, so storing it in '${slotText(slot)}' (a Cursor reached from ${from} '${root.name}') leaves a Cursor to a destroyed object; store an owning reference, or keep the object alive in an owner that outlives '${root.name}'` }));
 }
 
 function danglingReturn(scan: MoveScan, value: Node | null, ret: Type, routines: Node[]): void {
-	storedLifetime(scan, value, routines, (why: string): RootFault => ({ at: stripHidden(value)!, why: `${why}, so returning it as '${typeDisplayName(ret)}' leaves a Cursor to a destroyed object; return an owning reference, or keep the object alive in an owner that outlives the call` }));
+	storedLifetime(scan, value, routines, null, "", (why: string): RootFault => ({ at: stripHidden(value)!, why: `${why}, so returning it as '${typeDisplayName(ret)}' leaves a Cursor to a destroyed object; return an owning reference, or keep the object alive in an owner that outlives the call` }));
 }
 
 function openCursorFrame(scan: MoveScan, routine: Node): void {
@@ -239,8 +307,44 @@ function openCursorFrame(scan: MoveScan, routine: Node): void {
 function closeCursorFrame(scan: MoveScan): void {
 	const frame = scan.cursorFrames.pop()!;
 	for (const d of frame.pending) {
-		if (!frame.escaped.has(d.sym)) scan.danglers.push(d.fault);
+		if (!frame.escaped.has(d.sym) && (d.root == null || !frame.rebound.has(d.root))) scan.danglers.push(d.fault);
 	}
+	for (const r of frame.replaced) {
+		if (frame.escaped.has(r.source) || frame.rebound.has(r.cursor) || !holdsFresh(frame, r.source)) continue;
+		scan.moves.push({ at: r.at, sym: r.cursor, destroyed: r.source });
+		scan.moved.add(r.cursor);
+	}
+}
+
+// A Cursor local bound to a local by name, until it is bound to anything else.
+function noteCursorBinding(frame: CursorFrame, cursor: Symbol, value: Node | null): void {
+	const from = stripHidden(value);
+	const source = from != null && from.kind == NodeKind.Identifier ? from.resolvedSym : null;
+	const known = frame.cursorOf.get(cursor);
+	if (source == null || source == cursor || !isOwningRef(source.symbolType) || (known != null && known != source)) {
+		frame.rebound.add(cursor);
+		return;
+	}
+	frame.readThrough.add(from!);
+	frame.cursorOf.set(cursor, source);
+}
+
+function noteReplaced(frame: CursorFrame, source: Symbol, value: Node | null, at: Node): void {
+	frame.rebound.add(source);
+	if (!tracks(frame, source)) return;
+	const kept = stripHidden(value);
+	if (kept == null || (kept.kind != NodeKind.NullLiteral && !buildsFresh(kept))) {
+		frame.escaped.add(source);
+		return;
+	}
+	if (at.flowNode == null) return;
+	for (const [cursor, from] of frame.cursorOf) {
+		if (from == source && !frame.escaped.has(cursor)) frame.replaced.push({ cursor, source, at });
+	}
+}
+
+function tracks(frame: CursorFrame, sym: Symbol): boolean {
+	return frame.sinks.has(sym) || frame.builtFrom.has(sym) || frame.cursorOf.has(sym);
 }
 
 function noteCursorUse(scan: MoveScan, node: Node): void {
@@ -249,7 +353,9 @@ function noteCursorUse(scan: MoveScan, node: Node): void {
 	match (node.kind) {
 		NodeKind.VariableDecl => {
 			const from = stripHidden((node.data as VariableDeclData).initializer);
-			if (node.resolvedSym != null && from != null && (constructs(from) || from.kind == NodeKind.CallExpr)) frame.builtFrom.set(node.resolvedSym!, from);
+			const sym = node.resolvedSym;
+			if (sym != null && isCursorSlot(sym.symbolType)) noteCursorBinding(frame, sym, from);
+			else if (sym != null && from != null && (constructs(from) || from.kind == NodeKind.CallExpr)) frame.builtFrom.set(sym, from);
 		},
 		NodeKind.CallExpr => {
 			const callee = stripHidden((node.data as CallExprData).callee);
@@ -266,11 +372,20 @@ function noteCursorUse(scan: MoveScan, node: Node): void {
 		NodeKind.BinaryExpr => {
 			const d = node.data as BinaryExprData;
 			const left = d.operator == "=" ? stripHidden(d.left) : null;
-			if (left != null && left.kind == NodeKind.Identifier) frame.readThrough.add(left);
+			if (left == null || left.kind != NodeKind.Identifier) return;
+			frame.readThrough.add(left);
+			const sym = left.resolvedSym;
+			if (sym == null) return;
+			if (frame.cursorOf.has(sym)) noteCursorBinding(frame, sym, d.right);
+			else noteReplaced(frame, sym, d.right, left);
 		},
 		NodeKind.Identifier => {
 			const sym = node.resolvedSym;
-			if (sym != null && (frame.sinks.has(sym) || frame.builtFrom.has(sym)) && !frame.readThrough.has(node)) frame.escaped.add(sym);
+			if (sym == null) return;
+			if (tracks(frame, sym) && !frame.readThrough.has(node)) frame.escaped.add(sym);
+			for (let i = 0; i < scan.cursorFrames.length - 1; i += 1) {
+				if (tracks(scan.cursorFrames[i], sym)) scan.cursorFrames[i].escaped.add(sym);
+			}
 		},
 		_ => {},
 	};
@@ -300,6 +415,11 @@ function collectMoves(node: Node | null, scan: MoveScan, routines: Node[]): void
 		},
 		NodeKind.BinaryExpr => {
 			const d = node.data as BinaryExprData;
+			if (d.operator == "=" && d.left != null && scan.cursorFrames.length > 0) {
+				const frame = scan.cursorFrames[scan.cursorFrames.length - 1];
+				const slot = slotText(d.left);
+				if (frame.pending.length > 0) frame.pending = frame.pending.filter((p: PendingDangler): boolean => p.slot != slot || p.slot == "");
+			}
 			if (d.operator == "=" && d.left != null && isCursorSlot(d.left.nodeType)) danglingStore(scan, d.left, d.right, routines);
 		},
 		_ => {},
@@ -479,6 +599,11 @@ function eventsOf(scan: MoveScan, sym: Symbol): HashMap<FlowNode, MoveEvent[]> {
 
 function report(ctx: CheckerContext, taker: MoveEvent, read: Node): void {
 	const name = (taker.at.data as IdentifierData).name;
+	if (taker.destroyed != null) {
+		const cursor = taker.sym.name;
+		addOnce(ctx, `'${name}' is reassigned while '${cursor}' (a Cursor to it) is still read, so '${cursor}' would read a destroyed object; read '${cursor}' before reassigning '${name}', or declare '${cursor}' without 'Cursor' so it keeps its own reference`, taker.at);
+		return;
+	}
 	addOnce(ctx, `cannot move '${name}': variable is still used after this point (read at ${read.location.line}:${read.location.column}); assign it a new value before reading it again`, taker.at);
 }
 

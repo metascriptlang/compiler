@@ -38,9 +38,10 @@ test "cursorStore: a local returned as a Cursor is refused" {
 	assert returned == "", returned;
 }
 
-test "cursorStore: a Cursor local whose source is reassigned while it is read is refused on C" {
-	const c = compileToC(decls + "function run(): void {\n\tlet t = new T();\n\tconst c: Cursor<T> = t;\n\tt = new T();\n\tconsole.log(c.id.toString() + t.id.toString());\n}\nrun();\n");
-	assert !c.ok && c.error.includes("'t' is reassigned while 'c' (a Cursor to it) is still read, so 'c' would read a destroyed object"), c.ok ? "accepted" : c.error;
+test "cursorStore: a Cursor local whose source is reassigned while it is read is refused" {
+	const reassigned = refusedOnEveryBackend(decls + "function run(): void {\n\tlet t = new T();\n\tconst c: Cursor<T> = t;\n\tt = new T();\n\tconsole.log(c.id.toString() + t.id.toString());\n}\nrun();\n",
+		"'t' is reassigned while 'c' (a Cursor to it) is still read, so 'c' would read a destroyed object");
+	assert reassigned == "", reassigned;
 }
 
 test "cursorStore: a back edge to a parent that owns its kids compiles" {
@@ -67,4 +68,38 @@ test "cursorStore: a local that also reaches an owner, or that names an object b
 	assert kept == "", kept;
 	const read = acceptedOnCAndJs(decls + "const spare = new T();\nfunction pick(): T { return spare; }\nfunction mk(s: Sym, o: Sym): void { const t = o.decl!; s.decl = t; const u = pick(); s.decl = u; }\nconst s = new Sym();\nconst o = new Sym();\no.decl = spare;\nmk(s, o);\nconsole.log(s.decl!.id.toString());\n");
 	assert read == "", read;
+}
+
+test "cursorStore: a Cursor local stays legal where its object outlives the read or the read comes first" {
+	const list = "class N { v: int32 = 0; next: N | null = null; }\nconst keep: T[] = [new T()];\n";
+	const bodies = [
+		{ name: "a list walk", body: "function run(h: N): int32 { let sum: int32 = 0; let n: N | null = h; while (n != null) { const c: Cursor<N> = n; n = n.next; sum += c.v; } return sum; }\nrun(new N());" },
+		{ name: "a read in the branch that does not reassign", body: "function run(b: boolean): void { let t = new T(); const c: Cursor<T> = t; if (b) { t = new T(); console.log(t.id.toString()); } else { console.log(c.id.toString()); } }\nrun(false);" },
+		{ name: "a Cursor bound again after the source", body: "function run(): void { let t = new T(); let c: Cursor<T> = t; console.log(c.id.toString()); t = new T(); c = t; console.log(c.id.toString()); }\nrun();" },
+		{ name: "a Cursor bound elsewhere before the source is reassigned", body: "function run(): void { let t = new T(); let c: Cursor<T> = t; c = keep[0]; t = new T(); console.log(c.id.toString() + t.id.toString()); }\nrun();" },
+		{ name: "an object another owner holds", body: "function run(): void { let t = new T(); keep.push(t); const c: Cursor<T> = t; t = new T(); console.log(c.id.toString()); }\nrun();" },
+		{ name: "an object read from an owner", body: "function run(): void { let t = keep[0]; const c: Cursor<T> = t; t = new T(); console.log(c.id.toString() + t.id.toString()); }\nrun();" },
+		{ name: "a read before the reassignment, in a loop", body: "function run(): void { for (let i = 0; i < 2; i++) { let t = new T(); const c: Cursor<T> = t; console.log(c.id.toString()); t = new T(); console.log(t.id.toString()); } }\nrun();" },
+	];
+	for (const item of bodies) {
+		const errors = acceptedOnCAndJs(decls + list + item.body + "\n");
+		assert errors == "", item.name + ": " + errors;
+	}
+}
+
+test "cursorStore: a store stays legal where another owner may hold the object or the slot is written again" {
+	const keep = "const keep: T[] = [new T()];\n";
+	const bodies = [
+		{ name: "a local bound to a held object", body: "function mk(s: Sym): void { let t = new T(); t = keep[0]; s.decl = t; }\nmk(new Sym());" },
+		{ name: "a closure that hands the local to an owner", body: "function mk(s: Sym): void { const t = new T(); const add = (): void => { keep.push(t); }; add(); s.decl = t; }\nmk(new Sym());" },
+		{ name: "a constructor that registers the object", body: "const all: R[] = [];\nclass R { id: int32 = 3; constructor() { all.push(this); } }\nclass V { c: Cursor<R> | null = null; }\nfunction mk(v: V): void { v.c = new R(); }\nmk(new V());" },
+		{ name: "a base constructor that registers the object", body: "const all: R[] = [];\nclass R { id: int32 = 3; constructor() { all.push(this); } }\nclass S extends R { n: int32 = 1; }\nclass V { c: Cursor<S> | null = null; }\nfunction mk(v: V): void { v.c = new S(); }\nmk(new V());" },
+		{ name: "an override that returns a held object", body: "class F { make(): T { return new T(); } }\nclass G extends F { make(): T { return keep[0]; } }\nfunction mk(s: Sym, f: F): void { s.decl = f.make(); }\nmk(new Sym(), new G());" },
+		{ name: "a slot cleared before the routine ends", body: "function mk(s: Sym): void { const t = new T(); s.decl = t; console.log(s.decl!.id.toString()); s.decl = null; }\nmk(new Sym());" },
+		{ name: "a parameter bound to a local object", body: "function mk(s: Sym): void { s = new Sym(); const t = new T(); s.decl = t; console.log(s.decl!.id.toString()); }\nmk(new Sym());" },
+	];
+	for (const item of bodies) {
+		const errors = acceptedOnCAndJs(decls + keep + item.body + "\n");
+		assert errors == "", item.name + ": " + errors;
+	}
 }
