@@ -10,7 +10,7 @@ import { createFunction, createPtr, voidType, isAwaitable, awaitedType, literalB
 import { returnsView } from "../../checker/effects";
 import { GcMode } from "../../checker/context";
 import { TransformContext, freshOwnedSym, newLoweredSym } from "../context";
-import { walkNode } from "../walker";
+import { walkNode, mapChildren, isFuncBoundary } from "../walker";
 import { holdResultPastBody } from "./returnThroughFinallyLower";
 import { bodyAwaits } from "../../ast/visitor";
 import { custodyReaches } from "../cycles";
@@ -219,36 +219,13 @@ function disownedReturn(arg: Node, retType: Type, beforeDisown: (() => Node[]) |
 	return makeBlock(stmts, loc);
 }
 
-function disownReturnsIn(node: Node | null, retType: Type, beforeDisown: (() => Node[]) | null, ctx: TransformContext): Node | null {
-	if (node == null) return node;
+function disownReturnsIn(node: Node, retType: Type, beforeDisown: (() => Node[]) | null, ctx: TransformContext): Node {
+	if (node == null || isFuncBoundary(node) || node.kind == NodeKind.MethodDecl || node.kind == NodeKind.ClassDecl) return node;
 	if (node.kind == NodeKind.ReturnStmt) {
 		const arg = (node.data as ReturnStmtData).argument;
 		return arg != null ? disownedReturn(arg, retType, beforeDisown, ctx, node.location) : node;
 	}
-	if (node.kind == NodeKind.BlockStmt) {
-		const d = node.data as BlockStmtData;
-		d.statements = d.statements.map((s: Node): Node => disownReturnsIn(s, retType, beforeDisown, ctx)!);
-	} else if (node.kind == NodeKind.IfStmt) {
-		const d = node.data as IfStmtData;
-		d.consequent = disownReturnsIn(d.consequent, retType, beforeDisown, ctx)!;
-		d.alternate = disownReturnsIn(d.alternate, retType, beforeDisown, ctx) as Node;
-	} else if (node.kind == NodeKind.WhileStmt) {
-		const d = node.data as WhileStmtData;
-		d.whileBody = disownReturnsIn(d.whileBody, retType, beforeDisown, ctx)!;
-	} else if (node.kind == NodeKind.ForOfStmt) {
-		const d = node.data as ForOfStmtData;
-		d.forOfBody = disownReturnsIn(d.forOfBody, retType, beforeDisown, ctx)!;
-	} else if (node.kind == NodeKind.TryCatchStmt) {
-		const d = node.data as TryCatchStmtData;
-		d.tryBody = disownReturnsIn(d.tryBody, retType, beforeDisown, ctx)!;
-		d.catchBody = disownReturnsIn(d.catchBody, retType, beforeDisown, ctx) as Node;
-		d.finallyBody = disownReturnsIn(d.finallyBody, retType, beforeDisown, ctx) as Node;
-	} else if (node.kind == NodeKind.SwitchStmt) {
-		for (const caseNode of (node.data as SwitchStmtData).switchCases) {
-			const sc = caseNode.data as SwitchCaseData;
-			sc.caseStmts = sc.caseStmts.map((s: Node): Node => disownReturnsIn(s, retType, beforeDisown, ctx)!);
-		}
-	}
+	mapChildren(node, (c: Node): Node => disownReturnsIn(c, retType, beforeDisown, ctx));
 	return node;
 }
 
@@ -267,7 +244,8 @@ export function disownResult(thunk: Node, retType: Type | null, ctx: TransformCo
 	if (thunk.kind == NodeKind.ArrowFunction) {
 		const ad = thunk.data as ArrowFunctionData;
 		if (ad.arrowBody == null) return;
-		ad.arrowBody = ad.arrowBody.kind == NodeKind.BlockStmt ? disownAfterBody(ad.arrowBody, retType, null, ctx) : disownedReturn(ad.arrowBody, retType, null, ctx, ad.arrowBody.location);
+		const block = ad.arrowBody.kind == NodeKind.BlockStmt ? ad.arrowBody : makeBlock([makeReturn(ad.arrowBody, ad.arrowBody.location)], ad.arrowBody.location);
+		ad.arrowBody = disownAfterBody(block, retType, null, ctx);
 	} else if (thunk.kind == NodeKind.FunctionExpr) {
 		const fd = thunk.data as FunctionExprData;
 		fd.funcExprBody = disownAfterBody(fd.funcExprBody, retType, null, ctx);
