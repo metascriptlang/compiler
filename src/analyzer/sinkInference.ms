@@ -9,7 +9,7 @@ import { UnitKeys } from "../checker/raisesState";
 import { boundElement, createSink, getElementType, isUncountedElement } from "../checker/types";
 import { TransformContext } from "../transform/context";
 import { classifyType } from "./classify";
-import { enterLowerReads, lowerOracleOn, lowerRowsOn, lowerReadsOn, settleFromRows, lowerSymKey, recordLowerRead, recordUnitFacts, captureCalleeKeys, replayCalleeSinkFormals } from "../compiler/transam/lowerReads";
+import { enterLowerReads, lowerOracleOn, lowerRowsOn, lowerReadsOn, lowerSymKey, recordLowerRead, recordUnitFacts, captureCalleeKeys, replayCalleeSinkFormals } from "../compiler/transam/lowerReads";
 import { isGeneratorBody, isPtrField } from "./inject";
 import { opKeysOfSyms } from "../codegen/c/types";
 import { flowStart, flowStop } from "../compiler/flows";
@@ -236,21 +236,6 @@ function settleRoutineRows(unitRows: string[][], routines: Routine[], rows: Sink
 	return settleSinkRows(unitRows, heldByDispatch, rows.sharedType);
 }
 
-// The formals a settled mask names become sinks, once for the formals a shared function type holds.
-function applySettledSinks(settled: HashMap<string, string>, routines: Routine[], rows: SinkRows): void {
-	for (const r of routines) {
-		const key = routineKey(rows, r);
-		const taken = settled.get(rows.sharedType.get(key) ?? key);
-		if (taken == null) continue;
-		const formals = r.sym.symbolType.typeChildren;
-		for (let i = 0; i < formals.length; i += 1) {
-			if (taken.charAt(i) != "1" || formals[i].kind == TypeKind.Sink) continue;
-			if (formals[i].kind == TypeKind.GenericParam) throw new Error(`internal: sink rows: '${r.sym.name}' takes a parameter of a generic parameter's type`);
-			formals[i] = createSink(formals[i]);
-		}
-	}
-}
-
 function checkSinkRows(unitRows: string[][], routines: Routine[], rows: SinkRows): void {
 	const settled = settleRoutineRows(unitRows, routines, rows);
 	for (const r of routines) {
@@ -275,8 +260,7 @@ export function inferSinkParams(trees: Node[], ctxs: TransformContext[], stood: 
 	});
 	const actorImpls = new HashSet<Symbol>();
 	for (const ctx of ctxs) ctx.actorImpls.forEach((impl: Symbol): void => { actorImpls.add(impl); });
-	const fromRows = settleFromRows();
-	const rows = lowerRowsOn() || fromRows ? new SinkRows() : null;
+	const rows = lowerRowsOn() ? new SinkRows() : null;
 	const routines: Routine[] = [];
 	const candidates = new HashSet<Symbol>();
 	const rowsOf = new HashMap<Routine, string[]>();
@@ -401,7 +385,7 @@ export function inferSinkParams(trees: Node[], ctxs: TransformContext[], stood: 
 				const t = callee.symbolType.typeChildren;
 				if (at < t.length && t[at].kind == TypeKind.Sink && known != null && known.inferred[at]) hits[parseInt(p[1]) as int32] = true;
 			}
-			if (skipped || fromRows) continue;
+			if (skipped) continue;
 			for (let i = 0; i < formals.length; i += 1) {
 				if (!hits[i] || f[2].charAt(i) != "1") continue;
 				if (formals[i].kind == TypeKind.GenericParam) throw new Error(`internal: sink rows: '${r.sym.name}' takes a parameter of a generic parameter's type`);
@@ -445,7 +429,7 @@ export function inferSinkParams(trees: Node[], ctxs: TransformContext[], stood: 
 			}
 			for (let i = 0; i < hits.length; i += 1) hits[i] = hits[i] || rows.edgeHits[i];
 		}
-		if (skipped || fromRows) continue;
+		if (skipped) continue;
 		for (let i = 0; i < formals.length; i += 1) {
 			if (!hits[i] || !takes[i]) continue;
 			if (rows != null) {
@@ -491,8 +475,7 @@ export function inferSinkParams(trees: Node[], ctxs: TransformContext[], stood: 
 			unitRows.push(sets.concat(ordered[unit]));
 		}
 		const fSettle = flowStart();
-		if (fromRows) applySettledSinks(settleRoutineRows(unitRows, routines, rows), routines, rows);
-		else if (lowerOracleOn()) checkSinkRows(unitRows, routines, rows);
+		if (lowerOracleOn()) checkSinkRows(unitRows, routines, rows);
 		flowStop("a.sinkRows.settle", fSettle);
 		for (let unit = 0; unit < unitRows.length; unit += 1) recordUnitFacts("sinks", ctxs[unit].checkerCtx.modulePath, unitRows[unit]);
 	}

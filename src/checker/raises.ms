@@ -6,7 +6,7 @@ import { DispatchRegistry, dispatchEntryFor, dispatchOverridesFor } from "./cont
 import { CallRaise, HeldUnit, KeptRaiseWalk, RaiseTables, RoutineInfo, SettledRaises, StoodRaises, UnitKeys, freshRaiseTables } from "./raisesState";
 import { getOpByKeyIn, hookOps, opKeyOfSym, opKeysOfSyms } from "../codegen/c/types";
 import { buildModuleNameRoots, ModuleNameRoots } from "../codegen/c/names";
-import { enterLowerReads, leaveLowerReads, lowerOracleOn, lowerReadsOn, lowerRowsOn, settleFromRows, lowerSymKey, lowerSymKeyOf, localKeyText, lowerTypeKey, keyIsFixed, recordLowerRead, recordUnitFacts, recordUnitReadsB } from "../compiler/transam/lowerReads";
+import { enterLowerReads, leaveLowerReads, lowerOracleOn, lowerReadsOn, lowerRowsOn, lowerSymKey, lowerSymKeyOf, localKeyText, lowerTypeKey, keyIsFixed, recordLowerRead, recordUnitFacts, recordUnitReadsB } from "../compiler/transam/lowerReads";
 import { flowStart, flowStop, flowTally } from "../compiler/flows";
 
 // The oracle takes the raise reads of the standing units into a list instead of the build's reads, to hold them against the walk's.
@@ -1423,7 +1423,7 @@ export function inferRaises(programs: Node[], g: DispatchRegistry, classesHoldRo
 	if (stood.length > 0 && (stood.length != programs.length || (pass != "raises" && pass != "raisesB") || classesHoldRoutines)) throw new Error(`internal: raises inference given ${stood.length} standing units for ${programs.length} units in its ${pass} pass`);
 	const fWalk = flowStart();
 	const keptOn = kept != null && stood.length == 0 && !lowerRowsOn();
-	r.settle = keptOn && settle && !lowerReadsOn() && !lowerOracleOn() && !settleFromRows();
+	r.settle = keptOn && settle && !lowerReadsOn() && !lowerOracleOn();
 	r.leftMarked = [];
 	const keptNext = new HashMap<Node, KeptRaiseWalk>();
 	for (let unit: int32 = 0; unit < programs.length; unit += 1) {
@@ -1453,71 +1453,56 @@ export function inferRaises(programs: Node[], g: DispatchRegistry, classesHoldRo
 	if (r.settle) standSettledUnits(g);
 	flowStop(`${pass}.walk`, fWalk);
 	const fCollect = flowStart();
-	const fromRows = settleFromRows() && pass == "raises" && !classesHoldRoutines && reloadable.length == 0;
-	const rowsAvailable = (lowerRowsOn() || fromRows) && !classesHoldRoutines && (reloadable.length == 0 || pass == "raises" || (pass == "raisesB" && r.rowsB));
+	const rowsAvailable = lowerRowsOn() && !classesHoldRoutines && (reloadable.length == 0 || pass == "raises" || (pass == "raisesB" && r.rowsB));
 	let wanted: boolean[] | null = null;
-	if (rowUnits != null && !fromRows && !lowerOracleOn() && unitPaths.length == programs.length) wanted = unitPaths.map((path: string): boolean => rowUnits.has(path));
+	if (rowUnits != null && !lowerOracleOn() && unitPaths.length == programs.length) wanted = unitPaths.map((path: string): boolean => rowUnits.has(path));
 	if (stood.length > 0) wanted = stood.map((s: StoodRaises | null, unit: number): boolean => s == null && (wanted == null || wanted[unit]));
 	if (rowsAvailable && pass != "raises") r.rowUnitsCollected = wanted == null ? programs.length as int32 : wanted.filter((w: boolean): boolean => w).length as int32;
-	const rows = rowsAvailable ? raiseRows(g, programs.length as int32, pass != "raises" || fromRows, wanted) : null;
+	const rows = rowsAvailable ? raiseRows(g, programs.length as int32, pass != "raises", wanted) : null;
 	if (rows != null) for (let unit = 0; unit < stood.length; unit += 1) if (stood[unit] != null) rows[unit] = stood[unit]!.rows;
 	flowStop(`${pass == "raises" ? "a" : "b"}.raiseRows.collect`, fCollect);
 	const fClassify = flowStart();
 	unseenOrRaisingBaseRaisesDerived(g);
-	classifyWalkedCalls(g, !fromRows);
+	classifyWalkedCalls(g, true);
 	standEdges(g);
 	if (r.settle) settledEdges(g);
 	flowStop(`${pass}.classify`, fClassify);
 	const fSpread = flowStart();
-	if (fromRows) {
+	const pending: RoutineInfo[] = [];
+	for (const info of r.order) {
+		if (info.raises) pending.push(info);
+	}
+	while (pending.length > 0) {
+		const done = pending.pop()!;
+		for (const callerId of done.callers) {
+			const caller = r.order[callerId];
+			if (caller.raises) continue;
+			caller.raises = true;
+			pending.push(caller);
+		}
+	}
+	for (const info of r.order) {
+		if (!info.raises) r.tables.raisesNothing.add(info.sym);
+	}
+	spreadErrorFlagReads(g);
+	flowStop(`${pass}.spread`, fSpread);
+	const fMark = flowStart();
+	r.marking = r.marksOn && pass != "raises";
+	r.markUnitCount = programs.length as int32;
+	markWalkedCalls(g, null);
+	if (r.settle) markSettledUnits(g);
+	if (r.settle && r.checkSettled) checkSettledUnits(g);
+	flowStop(`${pass}.mark`, fMark);
+	const callFlags = pass == "raisesB" && stood.length > 0 ? stoodCallMarks(g, stood) : null;
+	r.keptCallFlags = callFlags;
+	if (r.marking && callFlags != null) {
+		for (let unit = 0; unit < stood.length; unit += 1) if (stood[unit] != null) r.marks[unit] = `${callFlags[unit]}|`;
+	}
+	r.marking = false;
+	if (rows != null) {
 		const fSettle = flowStart();
-		const settled = settleRaiseRows(g, rows!);
-		for (const info of r.order) {
-			const at = settled.ids.get(scopedKey(rowKey(g, info.sym, info.unit), info.unit))!;
-			info.raises = settled.raises[at];
-			info.readsErrorFlag = settled.reads[at];
-			if (!info.raises) r.tables.raisesNothing.add(info.sym);
-			if (!info.readsErrorFlag) r.tables.leavesErrorFlagUnread.add(info.sym);
-		}
-		markWalkedCalls(g, flagsFromRows(g, rows!, settled));
-		flowStop("a.raiseRows.settle", fSettle);
-	} else {
-		const pending: RoutineInfo[] = [];
-		for (const info of r.order) {
-			if (info.raises) pending.push(info);
-		}
-		while (pending.length > 0) {
-			const done = pending.pop()!;
-			for (const callerId of done.callers) {
-				const caller = r.order[callerId];
-				if (caller.raises) continue;
-				caller.raises = true;
-				pending.push(caller);
-			}
-		}
-		for (const info of r.order) {
-			if (!info.raises) r.tables.raisesNothing.add(info.sym);
-		}
-		spreadErrorFlagReads(g);
-		flowStop(`${pass}.spread`, fSpread);
-		const fMark = flowStart();
-		r.marking = r.marksOn && pass != "raises";
-		r.markUnitCount = programs.length as int32;
-		markWalkedCalls(g, null);
-		if (r.settle) markSettledUnits(g);
-		if (r.settle && r.checkSettled) checkSettledUnits(g);
-		flowStop(`${pass}.mark`, fMark);
-		const callFlags = pass == "raisesB" && stood.length > 0 ? stoodCallMarks(g, stood) : null;
-		r.keptCallFlags = callFlags;
-		if (r.marking && callFlags != null) {
-			for (let unit = 0; unit < stood.length; unit += 1) if (stood[unit] != null) r.marks[unit] = `${callFlags[unit]}|`;
-		}
-		r.marking = false;
-		if (rows != null) {
-			const fSettle = flowStart();
-			if (lowerOracleOn() && reloadable.length == 0) checkRaiseRows(g, rows, pass != "raises");
-			flowStop(`${pass == "raises" ? "a" : "b"}.raiseRows.settle`, fSettle);
-		}
+		if (lowerOracleOn() && reloadable.length == 0) checkRaiseRows(g, rows, pass != "raises");
+		flowStop(`${pass == "raises" ? "a" : "b"}.raiseRows.settle`, fSettle);
 	}
 	r.liftedOpsRaise = false;
 	for (const info of r.order) {
