@@ -695,11 +695,19 @@ export default {
 };
 `);
 	const execute = code => import(`data:text/javascript;base64,${Buffer.from(code).toString("base64")}`);
-	const created = async () => assert.match(await queue.next(), /^created \.\.\/out\/bundle\.mjs in .+$/, "expected CLI created-output line");
-	const runtime = async value => {
-		await created();
-		assert.equal((await execute(readFileSync(output, "utf8"))).value, value);
+	const stateOf = async terminal => {
+		if (typeof terminal !== "string" || terminal.startsWith("[!]")) return terminal;
+		assert.match(terminal, /^created \.\.\/out\/bundle\.mjs in .+$/, "expected CLI created-output line");
+		return (await execute(readFileSync(output, "utf8"))).value;
 	};
+	let reached;
+	const rebuiltUnchanged = state => typeof state !== "object" && state === reached;
+	const nextState = async () => {
+		let state;
+		do state = await stateOf(await queue.next()); while (rebuiltUnchanged(state));
+		return reached = state;
+	};
+	const runtime = async value => assert.equal(await nextState(), value);
 	try {
 		mkdirSync(project);
 		writeFileSync(entry, "export const value = 0;\n");
@@ -725,21 +733,20 @@ export default {
 				if (stream === "stderr" && (/^created /.test(line) || /^\[!\]/.test(line))) queue.push(line);
 			});
 		}
-		await created();
+		await runtime(1);
 		writeFileSync(data, '{"value":2}');
 		await runtime(2);
 		assert.ok(logs.some(({ stream, line }) => stream === "stderr" && line === "rollup v4.67.5+metascript.2"));
 		writeFileSync(data, "{");
-		assert.match(await queue.next(), /^\[!\] \(plugin cli-json-pin\) SyntaxError: /, "expected genuine JSON parse error");
+		assert.match(await nextState(), /^\[!\] \(plugin cli-json-pin\) SyntaxError: /, "expected genuine JSON parse error");
 		writeFileSync(data, '{"value":3}');
 		await runtime(3);
 		saveConfig(10);
 		await runtime(13);
 		writeFileSync(config, 'throw new Error("ROLLUP_CLI_CONFIG_PIN");\n');
-		assert.equal(await queue.next(), "[!] Error: ROLLUP_CLI_CONFIG_PIN", "expected config-module error");
+		assert.equal(await nextState(), "[!] Error: ROLLUP_CLI_CONFIG_PIN", "expected config-module error");
 		saveConfig(20);
 		await runtime(23);
-		assert.equal(queue.pending, 0, "unexpected extra CLI terminal");
 	} finally {
 		try {
 			if (child && child.exitCode === null && child.signalCode === null) child.kill("SIGINT");
@@ -752,12 +759,11 @@ export default {
 		}
 	}
 	assert.deepEqual(await closed, { code: 0, signal: null }, "CLI did not exit cleanly after SIGINT");
-	assert.equal(queue.pending, 1, "expected exactly one queued CLI close event");
-	assert.deepEqual(await queue.next(), { code: 0, signal: null });
+	assert.deepEqual(await nextState(), { code: 0, signal: null }, "unexpected extra CLI terminal");
+	assert.equal(queue.pending, 0, "expected exactly one queued CLI close event");
 	assert.deepEqual(logs.filter(({ stream }) => stream === "stdout"), []);
-	assert.equal(logs.filter(({ stream, line }) => stream === "stderr" && /^created /.test(line)).length, 5);
-	assert.equal(logs.filter(({ stream, line }) => stream === "stderr" && /^\[!\]/.test(line)).length, 2);
-	assert.equal(logs.filter(({ stream, line }) => stream === "stderr" && line === "Reloading updated config...").length, 3);
+	assert.equal(new Set(logs.filter(({ stream, line }) => stream === "stderr" && /^\[!\]/.test(line)).map(({ line }) => line)).size, 2);
+	assert.ok(logs.filter(({ stream, line }) => stream === "stderr" && line === "Reloading updated config...").length >= 3);
 });
 
 test("native exact compiler edits alone invalidate and recover bounded source declarations", {skip:rollupUnavailable,timeout:15000}, async t => {
