@@ -13,7 +13,8 @@ import { walkNode, mapChildren, isFuncBoundary } from "../walker";
 import { makeBool, makeBlock, makeBreak, makeVarDecl, makeIdentResolved, makeAssign, makeExprStmt, makeReturn, syntheticToken } from "../util";
 import { isGenericFn, routineKindFlag } from "../../checker/context";
 import { classifyType, RcKind } from "../../analyzer/classify";
-import { awaitedType } from "../../checker/types";
+import { awaitedType, isAwaitable } from "../../checker/types";
+import { bodyAwaits } from "../../ast/visitor";
 
 export function lowerReturnThroughFinally(program: Node, ctx: TransformContext, everyValue: boolean = false): Node {
 	walkNode(program, (node: Node): Node => {
@@ -57,7 +58,7 @@ function processBody(fn: Node, body: Node, ctx: TransformContext, everyValue: bo
 		const exit = freshOwnedSym(ctx, "exit", null);
 		return makeBlock([exitBlock(rewriteReturns(body, exit, false, true), exit)], loc);
 	}
-	if (retType == null || (!everyValue && !settlesFuture && classifyType(retType, ctx, false).rcKind == RcKind.None)) return body;
+	if (retType == null || (!everyValue && !settlesFuture && !bodyAwaits(body) && classifyType(retType, ctx, false).rcKind == RcKind.None)) return body;
 	if (!returnsThroughFinally(body, false, false)) return body;
 
 	const result = freshOwnedSym(ctx, "result", retType);
@@ -92,10 +93,11 @@ function rewriteReturns(n: Node, result: Symbol, inside: boolean, bare: boolean)
 	if (n == null || isFuncBoundary(n) || n.kind == NodeKind.MethodDecl || n.kind == NodeKind.ClassDecl) return n;
 	if (n.kind == NodeKind.ReturnStmt) {
 		const arg = (n.data as ReturnStmtData).argument;
-		if (!inside || (arg == null) != bare) return n;
+		if (!inside || (bare ? arg != null && isAwaitable(arg.nodeType) : arg == null)) return n;
 		const brk = makeBreak(n.location);
 		(brk.data as { breakLabel: string }).breakLabel = result.name;
 		if (arg == null) return brk;
+		if (bare) return makeBlock([makeExprStmt(arg, n.location), brk], n.location);
 		return makeBlock([makeExprStmt(makeAssign(makeIdentResolved(result, n.location), arg, n.location), n.location), brk], n.location);
 	}
 	const within = inside || runsAFinally(n);
