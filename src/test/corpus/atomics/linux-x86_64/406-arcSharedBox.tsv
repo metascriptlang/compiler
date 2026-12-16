@@ -4,7 +4,10 @@
 1	dollarlifted_main_2___SsrcZtestZcorpusZprogramsZ406U2DarcU53haredU42oxOms_u0
 1	dollarlifted_main_3___SsrcZtestZcorpusZprogramsZ406U2DarcU53haredU42oxOms_u0
 1	dollarlifted_main_4___SsrcZtestZcorpusZprogramsZ406U2DarcU53haredU42oxOms_u0
+1	main
 1	msActorJobAbandon
+1	msActorJobEnvIdle
+1	msActorJobLetGo
 1	msActorJobTick
 1	msAwaitGroupCompleteSlot
 1	msGetDispatcher
@@ -15,7 +18,6 @@
 1	msWorkerTimers
 2	channelPostOne__SstdZcoreZpromiseZloopU43hannelOcms_u0
 2	freeRemote__SstdZcoreZsystemZheapZregionU49ndexOcms_u0
-2	main
 2	msActorJobFire
 2	msAwaitGroupFailSlot
 2	msCompletionQueuePushOwned
@@ -23,7 +25,7 @@
 2	msHeapReceive
 2	msHeapReturnMost
 2	msMainTimersLive
-2	msSpawnWorkerSettle
+2	msSpawnWorkerSettle__SstdZcoreZpromiseZworkerOcms_u0
 2	msWorkerLoopPump
 2	runEdgeQueued__SstdZcoreZpromiseZpoolOcms_u0
 2	timerDelayFrom__SstdZcoreZpromiseZdispatchOcms_u0
