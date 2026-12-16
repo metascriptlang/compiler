@@ -31,7 +31,8 @@ interface RootFault {
 }
 
 class CursorFrame {
-	fresh = new HashSet<Symbol>();
+	sinks = new HashSet<Symbol>();
+	builtFrom = new HashMap<Symbol, Node>();
 	escaped = new HashSet<Symbol>();
 	readThrough = new HashSet<Node>();
 	receivers = new HashSet<Node>();
@@ -167,8 +168,10 @@ function collectReturned(n: Node | null, out: Node[]): void {
 	forEachChild(n, (c: Node): void => { collectReturned(c, out); });
 }
 
-function freshlyBuilt(v: Node | null): boolean {
-	return constructs(v) || (v != null && v.kind == NodeKind.CallExpr && returnsOnlyConstructions(v));
+function holdsFresh(frame: CursorFrame, sym: Symbol): boolean {
+	if (frame.sinks.has(sym)) return true;
+	const from = frame.builtFrom.get(sym);
+	return from != null && (constructs(from) || returnsOnlyConstructions(from));
 }
 
 // NIM-REF CK-191: a Cursor is refused only a value certain to die with the routine: a construction, a call that
@@ -187,7 +190,7 @@ function storedLifetime(scan: MoveScan, value: Node | null, routines: Node[], fa
 	}
 	const sym = v.kind == NodeKind.Identifier ? v.resolvedSym : null;
 	const frame = scan.cursorFrames[scan.cursorFrames.length - 1];
-	if (sym == null || !frame.fresh.has(sym)) return;
+	if (sym == null || !holdsFresh(frame, sym)) return;
 	frame.readThrough.add(v);
 	const why = sym.symbolKind == SymbolKind.Parameter ? `'${sym.name}' is a sink parameter of '${where}'` : `'${sym.name}' is local to '${where}'`;
 	frame.pending.push({ sym, fault: fault(why) });
@@ -228,7 +231,7 @@ function danglingReturn(scan: MoveScan, value: Node | null, ret: Type, routines:
 function openCursorFrame(scan: MoveScan, routine: Node): void {
 	const frame = new CursorFrame();
 	for (const p of routine.paramSyms ?? []) {
-		if (p != null && isSinkTypeForParam(p.symbolType) && isOwningRef(p.symbolType)) frame.fresh.add(p);
+		if (p != null && isSinkTypeForParam(p.symbolType) && isOwningRef(p.symbolType)) frame.sinks.add(p);
 	}
 	scan.cursorFrames.push(frame);
 }
@@ -245,7 +248,8 @@ function noteCursorUse(scan: MoveScan, node: Node): void {
 	const frame = scan.cursorFrames[scan.cursorFrames.length - 1];
 	match (node.kind) {
 		NodeKind.VariableDecl => {
-			if (node.resolvedSym != null && freshlyBuilt(stripHidden((node.data as VariableDeclData).initializer))) frame.fresh.add(node.resolvedSym!);
+			const from = stripHidden((node.data as VariableDeclData).initializer);
+			if (node.resolvedSym != null && from != null && (constructs(from) || from.kind == NodeKind.CallExpr)) frame.builtFrom.set(node.resolvedSym!, from);
 		},
 		NodeKind.CallExpr => {
 			const callee = stripHidden((node.data as CallExprData).callee);
@@ -266,7 +270,7 @@ function noteCursorUse(scan: MoveScan, node: Node): void {
 		},
 		NodeKind.Identifier => {
 			const sym = node.resolvedSym;
-			if (sym != null && frame.fresh.has(sym) && !frame.readThrough.has(node)) frame.escaped.add(sym);
+			if (sym != null && (frame.sinks.has(sym) || frame.builtFrom.has(sym)) && !frame.readThrough.has(node)) frame.escaped.add(sym);
 		},
 		_ => {},
 	};
