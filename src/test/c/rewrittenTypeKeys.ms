@@ -132,7 +132,7 @@ function project(name: string, lib: string, main: string): string {
 }
 
 function build(dir: string): string {
-	const vars = [["MSC_LOWER_UNITS", `${dir}/units`], ["MSC_LOWER_UNITS_MODE", "rw"], ["MSC_LOWER_A", "1"], ["MSC_LOWER_A_CEILING", "1"], ["MSC_LOWER_UNITS_LIST", "1"], ["MSC_NO_GLOBAL_CACHE", "1"], ["MSC_CACHE_DIR", `${dir}/cache`]];
+	const vars = [["MSC_LOWER_UNITS", `${dir}/units`], ["MSC_LOWER_UNITS_MODE", "rw"], ["MSC_LOWER_A", "1"], ["MSC_LOWER_A_PROBE", "1"], ["MSC_LOWER_A_REUSE", "1"], ["MSC_LOWER_A_PROBE_VERIFY", "1"], ["MSC_LOWER_UNITS_LIST", "1"], ["MSC_NO_GLOBAL_CACHE", "1"], ["MSC_CACHE_DIR", `${dir}/cache`]];
 	for (const v of vars) env.set(v[0], v[1]);
 	const r = execFileResult(msc, ["build", `${dir}/main.ms`, "--emit=c", "--time", "--output=prog"], dir);
 	for (const v of vars) env.set(v[0], "");
@@ -140,25 +140,15 @@ function build(dir: string): string {
 	return `${r.output}${r.errorOutput}`;
 }
 
-function verdict(log: string, dir: string, file: string): string {
-	for (const line of log.split("\n")) {
-		if (line.startsWith(`analysed unit: green ${dir}/${file}`)) return "green";
-		if (line.startsWith(`analysed unit: red ${dir}/${file}`)) return line.substring(`analysed unit: red ${dir}/${file}`.length);
-	}
-	return "none";
-}
-
-function otherTrees(log: string, dir: string): string[] {
-	return log.split("\n").filter((line: string): boolean => line.startsWith(`analysed unit: same reads, another tree: ${dir}/`));
+function reused(log: string, dir: string, file: string): boolean {
+	return log.split("\n").some((line: string): boolean => line == `analysed reuse: green ${dir}/${file}`);
 }
 
 function rebuildDifference(name: string, lib: string, main: string): string {
 	const dir = project(name, lib, main);
 	build(dir);
 	const second = build(dir);
-	const differing = otherTrees(second, dir);
-	if (differing.length > 0) return differing.join("\n");
-	for (const file of ["lib.ms", "main.ms"]) if (verdict(second, dir, file) != "green") return `${file}: ${verdict(second, dir, file)}`;
+	for (const file of ["lib.ms", "main.ms"]) if (!reused(second, dir, file)) return `${file} is not read from its stored unit`;
 	return "";
 }
 
@@ -168,9 +158,7 @@ function differenceAfterImporterEdit(name: string, lib: string, main: string): s
 	writeFile(`${dir}/main.ms`, `${main}console.log("edited");\n`);
 	build(dir);
 	const third = build(dir);
-	const differing = otherTrees(third, dir);
-	if (differing.length > 0) return differing.join("\n");
-	for (const file of ["lib.ms", "main.ms"]) if (verdict(third, dir, file) != "green") return `${file}: ${verdict(third, dir, file)}`;
+	if (!reused(third, dir, "lib.ms")) return "lib.ms is not read from its stored unit";
 	return "";
 }
 

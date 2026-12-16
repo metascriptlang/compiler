@@ -18,11 +18,11 @@ try {
 } catch (e) {
 	console.log("caught");
 }
-#!STEP expect: 1; analysed-green:
+#!STEP expect: 1
 #!FILE nums.ms
 import { f } from "./a";
 export function* nums(): Iterator<int32> {
 	yield f(1);
 	yield f(9);
 }
-#!STEP expect: 1\ncaught; analysed-green: a.ms
+#!STEP expect: 1\ncaught

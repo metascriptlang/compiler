@@ -48,25 +48,6 @@ export function loweredAProbeVerifyOn(): boolean {
 	return env.get("MSC_LOWER_A_PROBE_VERIFY") == "1";
 }
 
-// Whether a build that takes the reads of a module again finds them as its previous unit of the same key stored them, and the tree and rows that follow from them the same.
-export function loweredACeilingOn(): boolean {
-	return env.get("MSC_LOWER_A_CEILING") == "1";
-}
-
-// The kinds of read that name a callee's body, which a settle that reads the callee's stored parts would not take.
-const BODY_KINDS = ["writeBody", "lowered"];
-
-export class ACeiling {
-	green: int32 = 0;
-	red: int32 = 0;
-	bodiesOnlySame: int32 = 0;
-	bodiesOnlyDiffer: int32 = 0;
-	reasons: HashMap<string, int32> = new HashMap<string, int32>();
-	listing: string[] = [];
-	treeDiffers: string[] = [];
-	rowsDiffer: string[] = [];
-}
-
 export class LoweredAToWrite {
 	modPath: string = "";
 	key: string = "";
@@ -335,44 +316,6 @@ export function probeLoweredA(dir: string, modPath: string, expected: LoweredGua
 	return probe;
 }
 
-// The first read that is in one sorted list and not in the other, as the kind and key it names, and the two values when both lists read it.
-function readDifference(stored: string[], now: string[]): string {
-	let i = 0;
-	let j = 0;
-	while (i < stored.length || j < now.length) {
-		if (i < stored.length && j < now.length && stored[i] == now[j]) {
-			i += 1;
-			j += 1;
-			continue;
-		}
-		const a = i < stored.length ? stored[i].split("\t") : null;
-		const b = j < now.length ? now[j].split("\t") : null;
-		if (a != null && b != null && a[0] == b[0] && a[1] == b[1]) return `${a[0]} ${a[1]}: stored ${a[2]}, now ${b[2]}`;
-		if (b == null || (a != null && stored[i] < now[j])) return `${a![0]} ${a![1]}: no longer read (stored ${a![2]})`;
-		return `${b[0]} ${b[1]}: read now (${b[2]})`;
-	}
-	return "";
-}
-
-// The kinds of the reads that are in one list and not in the other.
-function differingKinds(stored: string[], now: string[], prefix: string, into: HashSet<string>): void {
-	const held = new HashSet<string>();
-	for (const row of stored) held.add(row);
-	const taken = new HashSet<string>();
-	for (const row of now) {
-		taken.add(row);
-		if (!held.has(row)) into.add(prefix + row.substring(0, row.indexOf("\t")));
-	}
-	for (const row of stored) if (!taken.has(row)) into.add(prefix + row.substring(0, row.indexOf("\t")));
-}
-
-function noteCeiling(c: ACeiling, modPath: string, word: string, why: string): void {
-	c.reasons.set(word, (c.reasons.get(word) ?? 0) + 1);
-	if (word == "green") c.green += 1;
-	else c.red += 1;
-	c.listing.push(`analysed unit: ${word == "green" ? "green" : "red"} ${modPath}${why == "" ? "" : ` (${why})`}`);
-}
-
 function isNumber(text: string): boolean {
 	if (text == "") return false;
 	for (let i = 0; i < text.length; i += 1) if (text.charCodeAt(i) < 48 || text.charCodeAt(i) > 57) return false;
@@ -460,43 +403,6 @@ function sameFacts(written: string[][], read: string[][]): string {
 
 function sameOwners(written: string[][], read: string[][]): string {
 	return sameRows("owners", written.map((o: string[]): string => o.join("\t")), read.map((o: string[]): string => o.join("\t")));
-}
-
-// Run before the unit is written again, because the file of the same key is the one this build replaces.
-function compareStored(c: ACeiling, dir: string, m: LoweredAToWrite, guard: LoweredGuard, treeDigest: string): void {
-	const old = probeLoweredA(dir, m.modPath, guard);
-	if (old.reason != "") {
-		noteCeiling(c, m.modPath, "no unit", old.reason);
-		return;
-	}
-	const kinds = new HashSet<string>();
-	const stored = old.reads;
-	const now = m.reads;
-	differingKinds(stored, now, "", kinds);
-	differingKinds(old.readsB, m.readsB, "B:", kinds);
-	if (kinds.size > 0) {
-		const list: string[] = [];
-		for (const k of kinds) list.push(k);
-		list.sort();
-		const first = readDifference(stored, now);
-		noteCeiling(c, m.modPath, list.join("+"), first != "" ? first : `phase B ${readDifference(old.readsB, m.readsB)}`);
-		if (list.every((k: string): boolean => BODY_KINDS.includes(k))) {
-			if (old.treeDigest == treeDigest) c.bodiesOnlySame += 1;
-			else c.bodiesOnlyDiffer += 1;
-		}
-		return;
-	}
-	noteCeiling(c, m.modPath, "green", "");
-	if (old.treeDigest != treeDigest) c.treeDiffers.push(`${m.modPath}: tree digest ${old.treeDigest} stored, ${treeDigest} now`);
-	const rows = sameFacts(old.facts, m.facts);
-	if (rows != "") c.rowsDiffer.push(`${m.modPath}: ${rows}`);
-}
-
-export function ceilingLine(c: ACeiling): string {
-	const parts: string[] = [];
-	for (const k of c.reasons.keys()) if (k != "green") parts.push(`[${k}]x${c.reasons.get(k)}`);
-	parts.sort();
-	return `analysed ceiling: ${c.green + c.red} modules, green=${c.green} red=${c.red} (only bodies read: tree same ${c.bodiesOnlySame}, tree differs ${c.bodiesOnlyDiffer}) tree-differs=${c.treeDiffers.length} rows-differ=${c.rowsDiffer.length} ${parts.join(" ")}`;
 }
 
 export class AReuseIn {
@@ -1070,7 +976,7 @@ export function encodeAnalysedAt(r: AReuse, m: LoweredAToWrite, reg: LoweredHome
 	r.encoded.set(m.modPath, enc);
 }
 
-export function writeLoweredAUnits(dir: string, mods: LoweredAToWrite[], config: string, compiler: string, check: LoweredHomes | null, ceiling: ACeiling | null = null, reuse: AReuse | null = null, named: LoweredHomes | null = null, shared: boolean = false): string {
+export function writeLoweredAUnits(dir: string, mods: LoweredAToWrite[], config: string, compiler: string, check: LoweredHomes | null, reuse: AReuse | null = null, named: LoweredHomes | null = null, shared: boolean = false): string {
 	const made = ensureDir(dir);
 	if (!made.ok) throw new Error(`internal: the lowered unit directory ${dir} cannot be made`);
 	const reg = shared && named != null ? named : new LoweredHomes();
@@ -1091,7 +997,6 @@ export function writeLoweredAUnits(dir: string, mods: LoweredAToWrite[], config:
 		const enc = held != null ? held : encodeAnalysedUnit(m, reg, named);
 		owned.push(enc.owners);
 		itemLists.push(enc.items);
-		if (ceiling != null) compareStored(ceiling, dir, m, guard, enc.treeDigest);
 		const split = splitNodes(enc.body);
 		const [decided, rows] = encodeUnitRows(m, guard, enc.owners, enc.items, enc.id, enc.treeDigest, split.count > 0 ? split.digest : "");
 		if (split.count > 0) publishNodeFile(dir, m.modPath, split);

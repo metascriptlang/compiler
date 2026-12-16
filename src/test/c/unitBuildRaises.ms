@@ -173,7 +173,7 @@ test "in the unit build each module of an import cycle emits the same C whicheve
 	assert moduleC(ba, "b") == abB, "the C of module b does not depend on the order of main's imports";
 }
 
-const STANDING_ENV = ["MSC_UNIT_BUILD", "MSC_NO_GLOBAL_CACHE", "MSC_LOWER_UNITS", "MSC_LOWER_UNITS_MODE", "MSC_LOWER_EMITTED", "MSC_LOWER_EMITTED_REUSE", "MSC_LOWER_A", "MSC_LOWER_A_CEILING", "MSC_LOWER_A_PROBE", "MSC_LOWER_A_REUSE", "MSC_LOWER_A_PROBE_VERIFY", "MSC_CACHE_DIR"];
+const STANDING_ENV = ["MSC_UNIT_BUILD", "MSC_NO_GLOBAL_CACHE", "MSC_LOWER_UNITS", "MSC_LOWER_UNITS_MODE", "MSC_LOWER_EMITTED", "MSC_LOWER_EMITTED_REUSE", "MSC_LOWER_A", "MSC_LOWER_A_PROBE", "MSC_LOWER_A_REUSE", "MSC_LOWER_A_PROBE_VERIFY", "MSC_CACHE_DIR"];
 
 function verifiedRebuild(name: string): string {
 	const dir = `${root}/out/unitBuildRaises/${name}`;
@@ -181,7 +181,7 @@ function verifiedRebuild(name: string): string {
 	ensureDir(dir);
 	writeFile(`${dir}/lib.ms`, LIB);
 	writeFile(`${dir}/main.ms`, MAIN);
-	const vars = [["MSC_UNIT_BUILD", "1"], ["MSC_NO_GLOBAL_CACHE", "1"], ["MSC_LOWER_UNITS", `${dir}/units`], ["MSC_LOWER_UNITS_MODE", "rw"], ["MSC_LOWER_EMITTED", "1"], ["MSC_LOWER_EMITTED_REUSE", "1"], ["MSC_LOWER_A", "1"], ["MSC_LOWER_A_CEILING", "1"], ["MSC_LOWER_A_PROBE", "1"], ["MSC_LOWER_A_REUSE", "1"]];
+	const vars = [["MSC_UNIT_BUILD", "1"], ["MSC_NO_GLOBAL_CACHE", "1"], ["MSC_LOWER_UNITS", `${dir}/units`], ["MSC_LOWER_UNITS_MODE", "rw"], ["MSC_LOWER_EMITTED", "1"], ["MSC_LOWER_EMITTED_REUSE", "1"], ["MSC_LOWER_A", "1"], ["MSC_LOWER_A_PROBE", "1"], ["MSC_LOWER_A_REUSE", "1"]];
 	try {
 		for (const v of vars) env.set(v[0], v[1]);
 		env.set("MSC_CACHE_DIR", `${dir}/cache0`);

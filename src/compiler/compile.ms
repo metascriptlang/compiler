@@ -29,7 +29,7 @@ import { scanJsCells } from "../transform/lowering/jsVarParamLower";
 import { declareProgramActorsJs, resetProgramActorsJs } from "../transform/lowering/awaitLower";
 import { analyzeProgram, injectPrepared, prepareAnalysis, settleCallbackReaders } from "../analyzer/index";
 import { enterLowerReads, leaveLowerReads, lowerDigest, lowerTreeDigest, lowerReadsOn, lowerOracleOn, lowerRowsOn, producedFactsOf, emitOracleOn, recordEmitOracle, lowerSymKey, beginTurnReads, endTurnReads, recordLowerTurns, noteMacroBodies, recordUnitFacts, recordLowerOracle, recordLowerRead, lowerSymKeyOf, loweredTreeText, ctorBoundText, lowerReadsOf, lowerReadsBOf, recordProducedReads, recordSeenReads, checkProducedReads, beginBodyDigests, endBodyDigests, noteBodiesBeforeAnalysis, publishedOf, armSettledReads, muteUnitFacts, captureSinkFormalsRows, lowerTypeKey } from "./transam/lowerReads";
-import { loweredAMode, AProbe, probeLoweredA, standingFacts, loweredACeilingOn, loweredAProbeOn, loweredAProbeVerifyOn, loweredAReuseOn, probeLoweredALate, loadAnalysedAt, dropLoadedAnalysed, encodeAnalysedAt, applyAnalysedMoves, AReuse, AReuseIn, decideAnalysedReuse, reuseLine, noteAnalysedTree, finishAnalysedReuse, writeAnalysedUnions, greenCountBegin, greenCountOn, noteGreen, noteGreenTrees, greenCountsLine, ACeiling, ceilingLine, LoweredAToWrite, LoweredALate, LATE_FACT_KINDS, CLAIMS_ALIVE, writeLoweredAUnits, writeLoweredALate } from "./transam/loweredA";
+import { loweredAMode, AProbe, probeLoweredA, standingFacts, loweredAProbeOn, loweredAProbeVerifyOn, loweredAReuseOn, probeLoweredALate, loadAnalysedAt, dropLoadedAnalysed, encodeAnalysedAt, applyAnalysedMoves, AReuse, AReuseIn, decideAnalysedReuse, reuseLine, noteAnalysedTree, finishAnalysedReuse, writeAnalysedUnions, greenCountBegin, greenCountOn, noteGreen, noteGreenTrees, greenCountsLine, LoweredAToWrite, LoweredALate, LATE_FACT_KINDS, CLAIMS_ALIVE, writeLoweredAUnits, writeLoweredALate } from "./transam/loweredA";
 import { emittedMode, EmittedToWrite, writeEmittedRecords, emittedProbeOn, emittedReuseOn, buildEmitProbe, probeEmittedRecords, emittedTreeRow, emittedUnitTreeRow, standOnUnit, EmittedRecord, takeEmittedText, hitSourcesLine } from "./transam/emitted";
 import { emitReadsOn } from "../codegen/c/context";
 import { RwState, RwCapture, RwVerdict, rwOpen, unitKeyText, rwPlan, rwProbeAll, rwLoad, rwEncode, rwFlush, rwLine, rwCount, rwGuard, rwSensitive } from "./transam/loweredRw";
@@ -6439,9 +6439,8 @@ resetLiftedOps();
 		}
 		flowStop("b.aUnits.keys", fAKeys);
 		const fAWrite = flowStart();
-		const ceiling = loweredACeilingOn() ? new ACeiling() : null;
 		if (reuse != null) writeAnalysedUnions(loweredUnitsDir(), reuse);
-		const aLine = writeLoweredAUnits(loweredUnitsDir(), aMods, loweredConfigText(opts), compilerStamp(), freshHomes, ceiling, reuse, rw == null ? null : rw.reg, reuse != null && loweredAReuseOn());
+		const aLine = writeLoweredAUnits(loweredUnitsDir(), aMods, loweredConfigText(opts), compilerStamp(), freshHomes, reuse, rw == null ? null : rw.reg, reuse != null && loweredAReuseOn());
 		flowStop("b.aUnits.write", fAWrite);
 		if (opts.showTime) console.log(`    ${aLine}`);
 		if (reuse != null) {
@@ -6451,12 +6450,6 @@ resetLiftedOps();
 			if (loweredAReuseOn() && opts.showTime) console.log(`    analysed-reuse units read: ${reuse.loaded.size} of ${reuse.candidates.length} candidates, tree files read: ${reuse.treeFilesRead}, row files read: ${reuse.rowFilesRead}`);
 			if (loweredAProbeVerifyOn() && opts.showTime) console.log(`    analysed-reused verified: ${reuse.verified} of ${reuse.green.size} green modules analysed to the tree their stored unit holds, ${reuse.readVerified} of them read from the unit as that same tree`);
 			if (env.get("MSC_LOWER_UNITS_LIST") == "1") for (const line of reuse.finalListing) console.log(line);
-		}
-		if (ceiling != null) {
-			if (opts.showTime) console.log(`    ${ceilingLine(ceiling)}`);
-			if (env.get("MSC_LOWER_UNITS_LIST") == "1") for (const line of ceiling.listing) console.log(line);
-			for (const line of ceiling.treeDiffers) console.log(`analysed unit: same reads, another tree: ${line}`);
-			for (const line of ceiling.rowsDiffer) console.log(`analysed unit: same reads, other rows: ${line}`);
 		}
 	}
 	const fAlive = flowStart();

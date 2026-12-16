@@ -8,11 +8,11 @@ export function* nums(): Iterator<int32> {
 #!FILE main.ms
 import { nums } from "./nums";
 for (const n of nums()) console.log(`${n}`);
-#!STEP expect: 1\n2; analysed-green:
+#!STEP expect: 1\n2
 #!FILE nums.ms
 export function* nums(): Iterator<int32> {
 	yield 1;
 	yield 2;
 	yield 3;
 }
-#!STEP expect: 1\n2\n3; analysed-green:
+#!STEP expect: 1\n2\n3

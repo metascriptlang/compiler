@@ -99,10 +99,9 @@ test "a second build under the units cache reads the hook of a generic struct fi
 	env.set("MSC_LOWER_UNITS", `${p}/units`);
 	env.set("MSC_LOWER_UNITS_MODE", "rw");
 	env.set("MSC_LOWER_A", "1");
-	env.set("MSC_LOWER_A_CEILING", "1");
 	const first = execFileResult(msc, ["build", `${p}/main.ms`, "--emit=c", "--output=prog"], p);
 	const second = execFileResult(msc, ["build", `${p}/main.ms`, "--emit=c", "--output=prog"], p);
-	for (const name of ["MSC_LOWER_UNITS", "MSC_LOWER_UNITS_MODE", "MSC_LOWER_A", "MSC_LOWER_A_CEILING"]) env.set(name, "");
+	for (const name of ["MSC_LOWER_UNITS", "MSC_LOWER_UNITS_MODE", "MSC_LOWER_A"]) env.set(name, "");
 	assert first.exitCode == 0, `the first build writes the units: ${first.errorOutput}`;
 	assert second.exitCode == 0, `the second build loads them: ${second.errorOutput}`;
 }

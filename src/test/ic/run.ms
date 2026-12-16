@@ -144,7 +144,7 @@ function parseAttrs(text: string): HashMap<string, string> {
 	return attrs;
 }
 
-const KNOWN_ATTRS = ["expect", "noop", "body-edit", "iface-edit", "modules", "rechecked", "lowered", "rebuilt", "fails", "segments-restored", "segments-evict", "segments-flip-bool", "lowered-loaded", "env", "define", "lowered-mode", "lowered-missed", "analysed-green", "analysed-reused", "analysed-red", "analysed-restart", "analysed-unverified", "break-read", "emitted-reused", "analysed-settled", "alive-from-rows", "emitted-objects", "emitted-tree-free", "analysed-decoded", "elision-walked", "parsed", "vmonly-walked", "core-emitted", "raises-walked", "analysed-raises-stood"];
+const KNOWN_ATTRS = ["expect", "noop", "body-edit", "iface-edit", "modules", "rechecked", "lowered", "rebuilt", "fails", "segments-restored", "segments-evict", "segments-flip-bool", "lowered-loaded", "env", "define", "lowered-mode", "lowered-missed", "analysed-reused", "analysed-red", "analysed-restart", "analysed-unverified", "break-read", "emitted-reused", "analysed-settled", "alive-from-rows", "emitted-objects", "emitted-tree-free", "analysed-decoded", "elision-walked", "parsed", "vmonly-walked", "core-emitted", "raises-walked", "analysed-raises-stood"];
 
 interface IcCase {
 	steps: IcStep[];
@@ -1241,9 +1241,7 @@ function runLoweredCase(name: string, steps: IcStep[], danger: boolean, totals: 
 	const everWritten = new HashSet<string>();
 	for (const s of steps) for (const f of s.writes.keys()) everWritten.add(f);
 	const state = new HashMap<string, string>();
-	let watchesAnalysis = false;
 	let predictsReuse = false;
-	for (const s of steps) if (s.attrs.has("analysed-green")) watchesAnalysis = true;
 	for (const s of steps) if (s.attrs.has("analysed-reused") || s.attrs.has("analysed-restart")) predictsReuse = true;
 	let buildsObjects = false;
 	for (const s of steps) if (s.attrs.has("emitted-objects")) buildsObjects = true;
@@ -1263,11 +1261,8 @@ function runLoweredCase(name: string, steps: IcStep[], danger: boolean, totals: 
 		env.set("MSC_LOWER_EMITTED", "1");
 		env.set("MSC_LOWER_EMITTED_REUSE", "1");
 		env.set("MSC_CACHE_DIR", `${dir}/warmCache${k}`);
-		if (watchesAnalysis || predictsReuse) {
-			env.set("MSC_LOWER_A", "1");
-			env.set("MSC_LOWER_A_CEILING", "1");
-		}
 		if (predictsReuse) {
+			env.set("MSC_LOWER_A", "1");
 			env.set("MSC_LOWER_A_PROBE", "1");
 			env.set("MSC_LOWER_A_REUSE", "1");
 			if (!step.attrs.has("analysed-restart") && !step.attrs.has("analysed-unverified")) env.set("MSC_LOWER_A_PROBE_VERIFY", "1");
@@ -1289,7 +1284,6 @@ function runLoweredCase(name: string, steps: IcStep[], danger: boolean, totals: 
 		env.delete("MSC_LOWER_EMITTED");
 		env.delete("MSC_LOWER_EMITTED_REUSE");
 		env.delete("MSC_LOWER_A");
-		env.delete("MSC_LOWER_A_CEILING");
 		env.delete("MSC_LOWER_A_PROBE");
 		env.delete("MSC_LOWER_A_REUSE");
 		env.delete("MSC_LOWER_A_PROBE_VERIFY");
@@ -1365,15 +1359,6 @@ function runLoweredCase(name: string, steps: IcStep[], danger: boolean, totals: 
 			settled.sort();
 			if (settled.join(" ") != expectedSettled) reasons.push(`${where}: modules whose facts were settled [${settled.join(" ")}], declared [${expectedSettled}]`);
 		}
-		const expectedGreen = step.attrs.get("analysed-green");
-		if (expectedGreen != null) {
-			const green: string[] = [];
-			for (const line of both(warm).split("\n")) {
-				if (line.startsWith(`analysed unit: green ${work}/`)) green.push(line.slice(`analysed unit: green ${work}/`.length, line.length));
-			}
-			green.sort();
-			if (green.join(" ") != expectedGreen) reasons.push(`${where}: modules whose reads equal those of the unit before: [${green.join(" ")}], declared [${expectedGreen}]; ${lineWith(both(warm), "analysed ceiling:")}\n${both(warm).split("\n").filter((l: string): boolean => l.startsWith(`analysed unit: red ${work}/`) || l.startsWith("analysed unit: same reads")).join("\n")}`);
-		}
 		if (step.attrs.has("analysed-restart") && !both(warm).includes("rebuilding without analysed reuse")) reasons.push(`${where}: no late miss after apply and no rebuild without analysed reuse:\n${both(warm)}`);
 		const expectedReuse = step.attrs.get("analysed-reused");
 		if (expectedReuse != null) {
@@ -1431,10 +1416,6 @@ function runLoweredCase(name: string, steps: IcStep[], danger: boolean, totals: 
 				const redLine = `analysed reuse: red ${work}/${redWant.slice(0, space)} (${redWant.slice(space + 1, redWant.length)}`;
 				if (!both(warm).split("\n").some((l: string): boolean => l.startsWith(redLine))) reasons.push(`${where}: no line '${redLine}'; ${both(warm).split("\n").filter((l: string): boolean => l.startsWith(`analysed reuse: red ${work}/${redWant.slice(0, space)} `)).join(" | ")}`);
 			}
-		}
-		if (watchesAnalysis || predictsReuse) {
-			const conflicts = both(warm).split("\n").filter((l: string): boolean => l.startsWith("analysed unit: same reads"));
-			if (conflicts.length > 0) reasons.push(`${where}: a module whose reads equal those of the unit before analysed to another result:\n${conflicts.join("\n")}`);
 		}
 		const warmKeys = renderedDiagnostics(both(warm));
 		const coldKeys = renderedDiagnostics(both(cold));
