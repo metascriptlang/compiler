@@ -106,3 +106,58 @@ test "a kept session saving entries in two directories in turn builds each, the 
 		removeAll(dir);
 	}
 }
+
+const HOOKED_CELL = "export class Cell<T> {\n\tv: T;\n\n\tconstructor(v: T) {\n\t\tthis.v = v;\n\t}\n}\n\nfunction onDestroy<T>(this c: Cell<T>): void {\n\tconsole.log(\"dropped\");\n}\n";
+const HOOKED_SLOT = "export struct Slot<T> {\n\tv: T;\n}\n\nfunction onDestroy<T>(this ref s: Slot<T>): void {\n\tconsole.log(\"dropped\");\n}\n";
+
+function classUser(name: string, n: int32): string {
+	return `import { Cell } from "./held";\n\nexport function ${name}(): int32 {\n\tconst held = new Cell<string>("${name}");\n\treturn held.v.length + ${n};\n}\n`;
+}
+
+function structUser(name: string, n: int32): string {
+	return `import { Slot } from "./held";\n\nexport function ${name}(): int32 {\n\tconst held: Slot<string> = { v: "${name}" };\n\treturn held.v.length + ${n};\n}\n`;
+}
+
+// One session per entry: its first save, then per edit what `step` gives.
+function editedSteps(dir: string, entryPath: string, first: string[][], edits: string[][]): string {
+	const session = createBuildSession(true);
+	writeProject(dir, first);
+	const steps: string[] = [printed(compileRaiserChunks(entryPath, newCliOptions(), session))];
+	for (const edit of edits) {
+		writeProject(dir, [edit]);
+		steps.push(step(entryPath, session));
+	}
+	return steps.join(" | ").replaceAll("dropped", "~");
+}
+
+// The entry alone uses the instance, and is edited.
+function hookedEntryEdited(hooked: string, user: (name: string, n: int32) => string): string {
+	const dir = freshDir();
+	try {
+		const own = (n: int32): string[] => ["own.ms", `${user("e", n)}\nconsole.log(e());\n`];
+		return editedSteps(dir, `${dir}/own.ms`, [["held.ms", hooked], own(0)], [own(1)]);
+	} finally {
+		removeAll(dir);
+	}
+}
+
+test "a kept session builds the hook of an imported generic class's instance again after an edit of the entry alone, the same as a fresh compile" {
+	const steps = hookedEntryEdited(HOOKED_CELL, classUser);
+	assert steps == "~1 | ~2/1", steps;
+}
+
+test "a kept session builds the hook of an imported generic struct's instance again after an edit of the entry alone, the same as a fresh compile" {
+	const steps = hookedEntryEdited(HOOKED_SLOT, structUser);
+	assert steps == "~1 | ~2/1", steps;
+}
+
+test "a hooked instance two modules use keeps its hook when the module whose check made it stops using it and uses it again" {
+	const dir = freshDir();
+	try {
+		const files = [["held.ms", HOOKED_CELL], ["a.ms", classUser("a", 0)], ["b.ms", classUser("b", 0)], ["pair.ms", "import { a } from \"./a\";\nimport { b } from \"./b\";\n\nconsole.log(a() + b());\n"]];
+		const steps = editedSteps(dir, `${dir}/pair.ms`, files, [["a.ms", "export function a(): int32 {\n\treturn 5;\n}\n"], ["a.ms", classUser("a", 2)]]);
+		assert steps == "~~2 | ~6/2 | ~~4/2", steps;
+	} finally {
+		removeAll(dir);
+	}
+}
