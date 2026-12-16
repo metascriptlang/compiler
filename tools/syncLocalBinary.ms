@@ -4,6 +4,8 @@
 // Each sync is one directory, versions/<commit>/ with bin/msc, std, runtime, src and vendor, staged and renamed into
 // place whole; bin/msc is a link to the current one. A build keeps the version it started with, so a sync never waits
 // for one. A sync removes the versions no msc runs from, except the new one and the one it replaces.
+// std, runtime and the entries of src and vendor stay reachable directly under the install, as links into the current
+// version: a program that embeds msc opens its std there, and so do bare-metal builds.
 //
 // Run from a clean worktree of main, with the msc you just built:
 //   ./msc run --target=raiser tools/syncLocalBinary.ms [check] [no-binary | web]
@@ -391,6 +393,29 @@ function switchTo(version: string): void {
 	console.log(`${INSTALLED} → versions/${version}`);
 }
 
+function entryNames(dir: string): string[] {
+	return isDir(dir) ? readDir(dir).map((e: string): string => e.endsWith("/") ? e.slice(0, e.length - 1) : e) : [];
+}
+
+function linkTrees(version: string): void {
+	const parts = ["std", "runtime"];
+	for (const tree of ["src", "vendor"]) {
+		if (!ensureDir(`${DEST}/${tree}`).ok) die(`cannot create ${DEST}/${tree}`);
+		for (const name of entryNames(`${VERSIONS}/${version}/${tree}`).concat(entryNames(`${DEST}/${tree}`))) {
+			if (!parts.includes(`${tree}/${name}`)) parts.push(`${tree}/${name}`);
+		}
+	}
+	for (const part of parts) {
+		const at = `${DEST}/${part}`;
+		if (!removeAll(at).ok) die(`cannot replace ${at}`);
+		if (!exists(`${VERSIONS}/${version}/${part}`)) continue;
+		// Windows reads a relative target from the working directory when it decides file or directory.
+		const target = windows ? `${VERSIONS}/${version}/${part}` : `${part.includes("/") ? "../" : ""}versions/${version}/${part}`;
+		const linked = symlink(target, at);
+		if (!linked.ok) die(`cannot link ${at}: ${linked.error.message}`);
+	}
+}
+
 function removeUnusedVersions(): void {
 	const used = runningMsc().concat([current, `${VERSION}/`]);
 	const root = slashes(realpath(VERSIONS));
@@ -530,6 +555,7 @@ if (check) {
 	console.log(`would: point ${INSTALLED} at versions/${NAME}`);
 } else {
 	switchTo(NAME);
+	linkTrees(NAME);
 	if (syncBinary) recordBuild("binary");
 	recordBuild("support");
 	removeUnusedVersions();
