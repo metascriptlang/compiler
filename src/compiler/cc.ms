@@ -818,27 +818,26 @@ export function trimRootList(opts: CliOptions): string[] {
 const MACOS_MAIN_THREAD_STACK_16MB = "-Wl,-stack_size,0x1000000";
 const WINDOWS_MAIN_THREAD_STACK_16MB = "-Wl,--stack,16777216";
 
-// Build link-phase flags (adds passL + strip on top of compile flags).
+// Build link-phase flags on top of compile flags. A linker takes the last of a repeated option, so
+// msc's own defaults come first, then what the program's modules declare, then the command line's passL.
 //
 // forceExe: the caller needs an executable whatever --app / --hcr say. Only
 // cmdTest passes it — the test binary is run via execFile.
-export function cliLinkFlags(base: string, opts: CliOptions, forceExe: boolean = false): string {
+export function cliLinkFlags(base: string, opts: CliOptions, forceExe: boolean = false, declared: readonly string[] = []): string {
 	// Solana: linkSolana drives ld.lld with its own flag set (linker script,
 	// entry symbol, gc-sections) — none of the cc-driver flags apply.
-	if (opts.targetOs == "solana") return appendFlag(appendFlag(base, opts.passL), opts.strip ? "debug-copy=off" : "debug-copy=on");
+	if (opts.targetOs == "solana") return requestedLast(appendFlag(base, opts.strip ? "debug-copy=off" : "debug-copy=on"), declared, opts.passL);
 	// Emscripten: emcc links to .js + .wasm bundle
 	if (opts.targetOs == "emcc") {
 		let eflags = appendFlag(base, "-sWASM=1 -sALLOW_MEMORY_GROWTH=1");
 		eflags = appendFlag(eflags, modeFlags(opts.mode));
-		eflags = appendFlag(eflags, opts.passL);
-		return eflags;
+		return requestedLast(eflags, declared, opts.passL);
 	}
 	// WASM: zig cc links with -target wasm32-wasi, strip dead sections + debug info
 	if (opts.targetOs == "wasm") {
 		let wflags = opts.ccConfigOwnsTarget ? base : appendFlag(base, "-target wasm32-wasi");
 		wflags = appendFlag(wflags, "-Wl,--gc-sections -Wl,--strip-all");
-		wflags = appendFlag(wflags, opts.passL);
-		return wflags;
+		return requestedLast(wflags, declared, opts.passL);
 	}
 	if (opts.targetOs == "bare" && opts.cpuTarget == "wasm32") {
 		let flags = appendFlag(base, "-nostdlib -Wl,--gc-sections");
@@ -849,10 +848,10 @@ export function cliLinkFlags(base: string, opts: CliOptions, forceExe: boolean =
 			flags = appendFlag(flags, "-Wl,--no-entry");
 		}
 		if (opts.strip) flags = appendFlag(flags, "-Wl,--strip-all");
-		return appendFlag(flags, opts.passL);
+		return requestedLast(flags, declared, opts.passL);
 	}
 	let flags = base;
-	flags = appendFlag(flags, opts.passL);
+	let passL = opts.passL;
 	if (opts.strip) flags = appendFlag(flags, "-s");
 	if (!forceExe && (opts.isHcr || opts.appMode == "lib")) {
 		flags = appendFlag(flags, "-shared");
@@ -867,13 +866,51 @@ export function cliLinkFlags(base: string, opts: CliOptions, forceExe: boolean =
 		flags = appendFlag(flags, "-lbcrypt");
 		if (!isZigCC(getCompilerName(opts.ccCompiler, opts.ccBinary))) {
 			flags = appendFlag(flags, "-Wl,-Bstatic -lpthread");
+			if (passL != "") passL = `-Wl,-Bdynamic ${passL} -Wl,-Bstatic`;
 		}
-		if (opts.ccCompiler == CC_PREPARED && !flags.split(" ").includes("-shared")) flags = appendFlag(flags, WINDOWS_MAIN_THREAD_STACK_16MB);
+		if (opts.ccCompiler == CC_PREPARED && !`${flags} ${passL}`.split(" ").includes("-shared")) flags = appendFlag(flags, WINDOWS_MAIN_THREAD_STACK_16MB);
 	} else if (opts.targetOs == "darwin" || opts.targetOs == "macos") {
 		flags = appendFlag(flags, "-Wl,-dead_strip");
-		if (opts.ccCompiler == CC_PREPARED && !flags.split(" ").includes("-shared")) flags = appendFlag(flags, MACOS_MAIN_THREAD_STACK_16MB);
+		if (opts.ccCompiler == CC_PREPARED && !`${flags} ${passL}`.split(" ").includes("-shared")) flags = appendFlag(flags, MACOS_MAIN_THREAD_STACK_16MB);
 	}
-	return flags;
+	return requestedLast(flags, declared, passL);
+}
+
+function requestedLast(defaults: string, declared: readonly string[], passL: string): string {
+	let flags = defaults;
+	for (const flag of declared) flags = appendFlag(flags, flag);
+	return appendFlag(flags, passL);
+}
+
+test "the link line ends with the command line's passL, after a module's link flags and msc's defaults" {
+	for (const os of ["macos", "linux", "windows", "emcc", "wasm", "bare", "solana"]) {
+		const opts = newCliOptions();
+		opts.targetOs = os;
+		opts.ccCompiler = CC_PREPARED;
+		if (os == "bare") opts.cpuTarget = "wasm32";
+		assert cliLinkFlags("base", opts, false, ["-Lmodule"]).endsWith("-Lmodule"), os;
+		opts.passL = "-Lasked";
+		const flags = cliLinkFlags("base", opts, false, ["-Lmodule"]);
+		assert flags.endsWith(os == "windows" ? "-Lmodule -Wl,-Bdynamic -Lasked -Wl,-Bstatic" : "-Lmodule -Lasked"), `${os}: ${flags}`;
+		if (os == "macos" || os == "windows") assert flags.indexOf("stack") < flags.indexOf("-Lmodule"), flags;
+	}
+}
+
+test "a library passL names on Windows may be a DLL's import library, though msc links winpthread statically before it" {
+	const opts = newCliOptions();
+	opts.targetOs = "windows";
+	opts.ccCompiler = CC_PREPARED;
+	opts.passL = "-lfoo";
+	const flags = cliLinkFlags("", opts);
+	assert flags.lastIndexOf("-B", flags.indexOf("-lfoo")) == flags.indexOf("-Bdynamic -lfoo"), flags;
+}
+
+test "a passL that asks for a shared library drops the main-thread stack default" {
+	const opts = newCliOptions();
+	opts.targetOs = "macos";
+	opts.ccCompiler = CC_PREPARED;
+	opts.passL = "-shared";
+	assert !cliLinkFlags("", opts).contains("-stack_size");
 }
 
 test "a prepared macOS executable asks for the 16 MB main-thread stack, a library and other compilers do not" {

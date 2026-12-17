@@ -3563,13 +3563,11 @@ function linkHcrImages(
 	coreBaseFlags: string,
 	opts: CliOptions,
 ): string[] {
-	let linkFlags = cliLinkFlags(withoutPreprocessorArgs(flagArgsOrExit(opts, allFlags)).join(" "), opts);
-	for (const flag of globalLinkFlags()) linkFlags = appendFlag(linkFlags, flag);
+	const linkFlags = cliLinkFlags(withoutPreprocessorArgs(flagArgsOrExit(opts, allFlags)).join(" "), opts, false, [...globalLinkFlags()]);
 	const externalInputs = linkInputs(opts);
 
 	const core = hcrCoreImagePath(outBinary, opts.targetOs);
-	let coreFlags = cliLinkFlags(coreBaseFlags, opts);
-	for (const flag of globalLinkFlags()) coreFlags = appendFlag(coreFlags, flag);
+	let coreFlags = cliLinkFlags(coreBaseFlags, opts, false, [...globalLinkFlags()]);
 	let imageFlags = linkFlags;
 	let coreInput = core;
 	if (opts.targetOs == "windows") {
@@ -7240,11 +7238,9 @@ resetLiftedOps();
 
 	// Link all .o files into final binary (or shared library for HCR)
 	// Build link flags from global linkState (Set = deduplicated)
-	let allLink = cliLinkFlags(allFlags, opts);
+	let linkFlags = cliLinkFlags(allFlags, opts, false, [...globalLinkFlags()]);
 	const externalLinkInputs = linkInputs(opts);
 	for (const obj of externalLinkInputs) oFiles.push(obj);
-	for (const flag of globalLinkFlags()) { allLink = appendFlag(allLink, flag); }
-	let linkFlags = allLink;
 	const outsideLinkInputs = externalLinkInputs.concat(registerLinkedFiles(linkFlags, opts.targetOs));
 
 	// Link cache: skip re-link if all modules hit .c cache and link flags unchanged
@@ -7656,9 +7652,8 @@ resetLiftedOps();
 	// std/net. macOS only loses -Wl,-dead_strip there, which is why the gap
 	// went unnoticed. forceExe keeps --app=lib / --hcr from turning the test
 	// binary into a shared library: execFile below has to run it.
-	let testLink = cliLinkFlags(allFlags, opts, true);
+	const testLink = cliLinkFlags(allFlags, opts, true, [...globalLinkFlags()]);
 	for (const obj of linkInputs(opts)) oFiles.push(obj);
-	for (const flag of globalLinkFlags()) { testLink = appendFlag(testLink, flag); }
 	const fLink = flowStart();
 	const linkRes = linkObjects(oFiles, testBin, testLink, opts.mode, opts.ccCompiler, opts.ccBinary, opts.targetOs);
 	flowStop("phase.link", fLink);
