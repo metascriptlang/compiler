@@ -166,3 +166,73 @@ async function countPoints(): Promise<int32> {
 test "narrowed variant read: a nullable alias of a variant union in an async frame keeps its slot" {
 	assert await countPoints() == 3;
 }
+
+enum LeaseKind { Always, Turns }
+
+type Lease = match (kind: LeaseKind) {
+	LeaseKind.Always => { flag: boolean },
+	LeaseKind.Turns => { left: int32 },
+};
+
+enum GrantKind { Buff, Ward, Draw, Mixed, Maybe }
+
+type Grant = match (kind: GrantKind) {
+	GrantKind.Buff => { lease: Lease, amount: int32 },
+	GrantKind.Ward => { lease: Lease },
+	GrantKind.Draw => { count: int32 },
+	GrantKind.Mixed => { held: int32 | string },
+	GrantKind.Maybe => { lease: Lease | null },
+};
+
+function grants(): Grant[] {
+	return [
+		{ kind: GrantKind.Buff, lease: { kind: LeaseKind.Turns, left: 5 }, amount: 1 },
+		{ kind: GrantKind.Ward, lease: { kind: LeaseKind.Turns, left: 6 } },
+		{ kind: GrantKind.Draw, count: 1 },
+		{ kind: GrantKind.Mixed, held: "ab" },
+		{ kind: GrantKind.Maybe, lease: { kind: LeaseKind.Turns, left: 8 } },
+	];
+}
+
+function leaseLeft(all: readonly Grant[], i: int32): int32 {
+	return match (all[i].kind) {
+		GrantKind.Buff => match (all[i].lease.kind) {
+			LeaseKind.Turns => all[i].lease.left,
+			LeaseKind.Always => 0,
+		},
+		_ => 0,
+	};
+}
+
+test "narrowed variant read: a tagged payload of an element whose other variants lack it" {
+	assert leaseLeft(grants(), 0) == 5;
+}
+
+test "narrowed variant read: a tagged payload of an element narrowed to several variants" {
+	const all = grants();
+	let left = 0;
+	if (all[1].kind == GrantKind.Buff || all[1].kind == GrantKind.Ward) {
+		if (all[1].lease.kind == LeaseKind.Turns) left = all[1].lease.left;
+	}
+	assert left == 6;
+}
+
+test "narrowed variant read: a scalar union payload of an element" {
+	const all = grants();
+	let text = "";
+	if (all[3].kind == GrantKind.Mixed && typeof all[3].held == "string") text = all[3].held + "!";
+	assert text == "ab!";
+}
+
+test "narrowed variant read: a nullable tagged payload of an element" {
+	const all = grants();
+	let left = 0;
+	if (all[4].kind == GrantKind.Maybe && all[4].lease != null && all[4].lease.kind == LeaseKind.Turns) left = all[4].lease.left;
+	assert left == 8;
+}
+
+test "narrowed variant write: a tagged payload of an element is written in place" {
+	const all = grants();
+	if (all[0].kind == GrantKind.Buff && all[0].lease.kind == LeaseKind.Turns) all[0].lease.left += 2;
+	assert leaseLeft(all, 0) == 7;
+}
