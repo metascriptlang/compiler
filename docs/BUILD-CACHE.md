@@ -246,6 +246,22 @@ the whole std tree (`preludePackStamp`, from `compilerStamp` and `stdTreeStamp`)
 whose line differs is a miss. Two compilers with different binaries or different std trees
 never read each other's pack.
 
+A pack's rows name a module under `dirname(stdPath)`, the root of its key's own std path
+(`//S/std/…`), and any other module by its absolute path, so a pack written by one process reads
+in any other process with the same key (`stdModuleNameRoots`). Format `MSPK15` named them under
+the module-name roots the process's last compile had set, which are not in the key. The race
+this caused: the gate runs one handoff test binary as 12 shards on one pack key. The shard
+holding `vmLoopLimitPerCompile.ms` compiled with roots set and wrote the Raiser prelude's pack
+with `//S/` rows. A shard compiling through `compileProjectToCWithStd`, which sets no roots,
+then read that pack and threw at `resolvePortableModulePath` (`a stored row names
+//S/std/core/system/index.ms, but this build has no root for it`). The Raiser prelude stayed in
+its building state, so every later `@comptime` in that shard failed too: 154 new handoff reds in
+gate `q1217091554-rtx` (2026-12-17). Reproduced on rtx with main `41c92152155c`'s handoff binary,
+a fresh store per case: shard 0 alone, 163 passed; shard 2 then shard 0 on one store, 102 passed
+and 61 failed. With `MSPK16`, on rtx, the same sequence: shard 2, 322 passed, and shard 0, 163 passed.
+The pin is `checker/preludePack.ms` "a pack written after a compile set the module-name roots
+reads in a process that set none", and its twin for a writer under another root.
+
 A pack must hold every table the fresh check leaves in its context, because the evaluator adds
 std modules to a loaded prelude later (`loadPreludeStdModule`, a macro body calling
 `std/fs readFileBytes` on `--target=js`), and such a module resolves its imports through the
@@ -427,7 +443,7 @@ use.
 | Global object store `store/<key>/<stem>.m` + `.o` | `.m` sealed by `publishRows` and carries `o<TAB><digest>` of the `.o`; the copy restored into the local cache is hashed before it is renamed in, and that digest becomes its `.cfp`/`.fp` record | counted miss `store manifest does not match its seal` or `stored object does not match its digest` on the `objectCache:` line; the recompiled object is published over it | `c/storeSeal.ms` (flip, truncate) |
 | Linked image `build/o/<digest>/image` | the directory is named by the digest of the stored image; restore hashes the image first | linked again; the damaged directory is removed so the next link publishes a good one | `c/storeSeal.ms` (Linux) |
 | Header modules and import records `headers/<stamp>/<key>.hi` | `publishRows` | a header module is translated again; an import record is a `corrupt` miss on the `graphLoad:` line; both are rewritten | `c/storeSeal.ms`, `compiler/cache.ms` "header cache: an output changed …" |
-| Prelude pack `prelude/MSPK15/<key>.pk` | `publishRows`, checked after the stamp line matches | `preludePack: hit=0`, checked from source and written again | `c/storeSeal.ms`, `checker/preludePack.ms` "a pack whose rows changed …" |
+| Prelude pack `prelude/MSPK16/<key>.pk` | `publishRows`, checked after the stamp line matches | `preludePack: hit=0`, checked from source and written again | `c/storeSeal.ms`, `checker/preludePack.ms` "a pack whose rows changed …" |
 | Build-graph step outputs `build/o/<digest>/` | the directory is named by the tree hash of its files (`treeHash`); a hit hashes the tree again (`storedStep`) and compares it with the name, so a flipped byte, a truncation, a missing file and an extra file all differ | counted miss `stepStore: <step>: stored output does not match its digest, running again (damaged=N)`; the directory is removed and the step runs and publishes over it | `c/stepSeal.ms` (flip, truncate, delete, add) |
 | Local object cache `.o` + `.cfp`/`.fp` | size and mtime, else the content digest (`objectHolds`) | counted miss `object content changed since it was compiled` | `c/objectIntegrity.ms` |
 
@@ -711,8 +727,8 @@ for the library inputs: the MinGW driver has no such option (`lld/MinGW/Options.
 (`-dependency_info`), and no linker reports a directory it searched and found empty, which is the
 case of a library appearing earlier in the search.
 
-The prelude pack key keeps the absolute std path: a pack holds the absolute paths of the modules
-it was checked from, so a pack shared across std paths would name another tree's files. The
+The prelude pack key keeps the absolute std path: a pack resolves the modules it was checked from
+against the std path of its key, so a pack shared across std paths would name another tree's files. The
 builds that could share it gain little, because builds of the installed `msc` already share
 the std of its version directory and every candidate build has its own compiler stamp.
 
