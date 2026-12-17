@@ -7,6 +7,7 @@ import { RAISER_RUNTIME_FINGERPRINT, RAISER_RUNTIME_OS } from "../raiser/fingerp
 import { LoadError, LoadErrorKind, LoadedArtifact, LoadedRun, runSavedProgram, rerunSavedProgram, swapSavedProgram, spawnSavedRun, leaveSavedProgram, _setRuntimeOsForTests } from "./load";
 import { RaiserRegistry } from "../raiser/registry";
 import { compileHostRoutines } from "../compiler/meta/hostTable";
+import { runtimeHostRoutines } from "../raiser/hostTable";
 import { Uint8Array } from "std/core/typed/core";
 import { BUILD_STOPPED } from "../compiler/io";
 import { CliOptions, ProjectOverlay, Target, applyProjectConfig, newCliOptions, seedOptionDefines, targetOsNamed } from "../compiler/options";
@@ -433,7 +434,7 @@ function startedRun(loaded: LoadedRun): Result<RaiserContext, LoadError> {
 }
 
 function unloadedInterpreter(system: System | null, given: HostRoutine[]): Interpreter {
-	const routines = compileHostRoutines(system);
+	const routines = runtimeHostRoutines(system);
 	const made = hearingStderr({ opts: raiserOptions(system), session: createBuildSession(true, routines), run: null, output: [], system, routines, artifact: null, registry: null, hearing: { sink: null }, inputs: [], savers: new HashMap<string, Interpreter>() });
 	for (const r of given) implementRoutine(made, r.name, r.routine, r.signature);
 	return made;
@@ -1870,6 +1871,28 @@ test "a reload and an in-place reload keep the routines the load was given" {
 	assert swapped.ok, swapped.ok ? "" : swapped.error.message;
 	assert intCall(app, routineOf(app, "scale"), [hostValue(boxInt(5))]) == 11;
 	removeAll(dir);
+}
+
+test "an interpreter that loaded a program evaluates a module whose macro reads a literal's value" {
+	const dir = projectDir();
+	writeFile(`${dir}/main.ms`, `console.log("plain");\n`);
+	const loaded = loadProgram(savedBytes(testInterpreter(), `${dir}/main.ms`));
+	assert loaded.ok, loaded.ok ? "" : loaded.error.message;
+	writeFile(`${dir}/main.ms`, `import { Node, NodeKind, intValue } from "std/meta";\n`
+		+ `macro doubled(n: Node): Node { return { kind: NodeKind.NumberLiteral, line: n.line, column: n.column, value: (intValue(n) * 2) as number }; }\n`
+		+ `const atCompile = @comptime { return 6 * 7; };\n`
+		+ `console.log(\`\${doubled(4)} \${atCompile}\`);\n`);
+	const ran = outputOf(loaded.value, `${dir}/main.ms`);
+	assert ran == "8 42\n", ran;
+	removeAll(dir);
+}
+
+test "a saved program that declares a macro-only bridge itself is refused by the bridge's name" {
+	const dir = projectDir();
+	writeFile(`${dir}/main.ms`, `extern function peek(n: int32): int64 from "msNodeIntValue";\nconsole.log(\`read \${peek(7)}\`);\n`);
+	const loaded = loadProgram(savedBytes(testInterpreter(), `${dir}/main.ms`));
+	removeAll(dir);
+	assert !loaded.ok && loaded.error.message.includes("Unknown host function: msNodeIntValue"), loaded.ok ? loaded.value.output.join("|") : loaded.error.message;
 }
 
 const LAYOUTS_GUEST = `class Shape {\n\tconstructor(public sides: int32) {}\n\tarea(): int32 { return this.sides; }\n}\n`

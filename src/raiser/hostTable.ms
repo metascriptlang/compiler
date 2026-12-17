@@ -69,6 +69,7 @@ import { performance } from "std/core/performance";
 import { fromCodePoint } from "std/core/string";
 import { asciiLower, asciiUpper, isSpaceByte, repeat, reverse, equalsIgnoreCase } from "std/core/string/shared";
 import { resolveRuntimeDir } from "../utils/path";
+import { System } from "../utils/system";
 import { join, resolve } from "std/fs/path";
 import { IoError, IoErrorKind } from "std/io/errors";
 import { ChildCore, spawnChild, spawnUnsupported, runInherited } from "std/process/native";
@@ -1924,8 +1925,8 @@ const SYSTEM_ROUTED: readonly string[] = [
 ];
 
 // A fresh table with the runtime bridges in it, for a run that compiles nothing and is given no table.
-export function runtimeHostRoutines(): HostRoutines {
-	const routines = createHostRoutines();
+export function runtimeHostRoutines(system: System | null = null): HostRoutines {
+	const routines = createHostRoutines(system);
 	registerRuntimeHosts(routines);
 	return routines;
 }
