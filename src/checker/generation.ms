@@ -233,6 +233,10 @@ export function auditLiveGenerations(): string {
 		}
 	}
 	let out = "";
+	const sized: CompileArena[] = [];
+	for (const gens of byModule.values()) for (const gen of gens) sized.push(gen);
+	sized.sort((a: CompileArena, b: CompileArena): number => b.types.types.length - a.types.types.length);
+	for (const gen of sized.slice(0, 6)) out += `\n[HOLD-TOP] ${auditName(gen)} ${gen.symbols.length}s/${gen.types.types.length}t`;
 	for (const [path, count] of holdsByModule) if (count > 1) out += `\n[HOLD-LIVE] ${count} holds of ${path}`;
 	for (const [path, gens] of byModule) {
 		if (gens.length < 2) continue;
