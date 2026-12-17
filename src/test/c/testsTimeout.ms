@@ -53,6 +53,12 @@ test "a test past its deadline or one that ends its process fails by name and th
 	assert missing.length == 0, missing.join("\n");
 }
 
+test "a timed run under --tests-timeout still prints each finished test's TESTTIME row for the slow-test list" {
+	const out = mscTest(sandbox("timed"), ["--tests-timeout=2", "--time", "--release", "--lto=off"]);
+	const rows = out.split("\n").filter((line: string): boolean => line.startsWith("TESTTIME\t"));
+	assert rows.length == 3, out;
+}
+
 test "a hung test is named in a danger build too" {
 	const missing = missingFromTimedRun("danger", ["--danger", "--lto=off"]);
 	assert missing.length == 0, missing.join("\n");

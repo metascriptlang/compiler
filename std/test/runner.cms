@@ -183,7 +183,7 @@ function resumeAt(spec: string | null): int32[] {
 }
 
 // `--announce=<token>`: one line per event for `msc test --tests-timeout`, which renders the results; the tests' own output passes between them
-function announced(modules: Ptr<TestModule>, token: string, from: int32[], shard: int32[], only: string | null): int32 {
+function announced(modules: Ptr<TestModule>, token: string, from: int32[], shard: int32[], only: string | null, timings: boolean): int32 {
 	for (let m: int32 = from[0]; modules[m].entries != null; m++) {
 		const module = modules[m];
 		const filePath = module.file_path as string;
@@ -195,6 +195,7 @@ function announced(modules: Ptr<TestModule>, token: string, from: int32[], shard
 			const started = clockMs();
 			const passed = runTest(entry, filePath);
 			const took = clockMs() - started;
+			if (timings) writeStdout(`TESTTIME\t${took}\t${i}\t${hex(filePath)}\t${hex(entry.name as string)}\n`);
 			if (passed) writeStdout(`\n${token} pass ${m} ${i} ${took}\n`);
 			else writeStdout(`\n${token} fail ${m} ${i} ${took} ${hex(lastMessage ?? "")} ${hex(lastFile ?? "")} ${lastLine}\n`);
 		}
@@ -219,7 +220,7 @@ function run(modules: Ptr<TestModule>, argc: int32, argv: Ptr<cstring>, timings:
 			writeStdout(`--from wants <module>/<entry>, got '${optionValue(argc, argv, "--from=")!}'\n`);
 			return 2;
 		}
-		return announced(modules, token, from, shard, only);
+		return announced(modules, token, from, shard, only, timings);
 	}
 	const startAll = clockMs();
 	let testsPassed: int32 = 0;
