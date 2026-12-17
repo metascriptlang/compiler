@@ -68,20 +68,14 @@ function namesCallerSlot(s: Symbol): boolean {
 	return s.symbolKind == SymbolKind.Parameter && s.symbolType != null && s.symbolType.kind == TypeKind.Var;
 }
 
-let writtenLocals: SymSet | null = null;
-
-export function noteWrittenLocals(program: Node | null): void {
-	if (program == null) {
-		writtenLocals = null;
-		return;
-	}
+export function writtenLocalsOf(program: Node): SymSet {
 	const written = createSymSet();
 	collectRebound(program, written);
-	writtenLocals = written;
+	return written;
 }
 
-function neverWritten(s: Symbol): boolean {
-	return writtenLocals != null && !s.symFlags.has(SymbolFlag.Global) && !namesCallerSlot(s) && !symSetContains(writtenLocals, s);
+function neverWritten(s: Symbol, written: SymSet | null): boolean {
+	return written != null && !s.symFlags.has(SymbolFlag.Global) && !namesCallerSlot(s) && !symSetContains(written, s);
 }
 
 export function collectRebound(n: Node, out: SymSet): void {
@@ -145,10 +139,10 @@ function stripToPlace(e: Node): Node {
 	}
 }
 
-export function isStorageRead(e: Node): boolean {
+export function isStorageRead(e: Node, written: SymSet | null): boolean {
 	if (e.kind == NodeKind.Identifier) {
 		const s = e.resolvedSym;
-		if (s == null || !(s.symFlags.has(SymbolFlag.Mutable) || namesCallerSlot(s)) || neverWritten(s)) return false;
+		if (s == null || !(s.symFlags.has(SymbolFlag.Mutable) || namesCallerSlot(s)) || neverWritten(s, written)) return false;
 		return s.symbolKind == SymbolKind.Variable || s.symbolKind == SymbolKind.Parameter;
 	}
 	if (e.kind == NodeKind.MemberExpr) {
@@ -158,18 +152,18 @@ export function isStorageRead(e: Node): boolean {
 	return e.kind == NodeKind.ArrayAccess;
 }
 
-export function readsBeforeHoist(e: Node): boolean {
-	if (e.kind == NodeKind.TypeAssertion) return readsBeforeHoist((e.data as TypeAssertionData).asExpr);
-	if (e.kind == NodeKind.HiddenStdConv || e.kind == NodeKind.HiddenSubConv) return readsBeforeHoist((e.data as HiddenStdConvData).convExpr);
-	return (isStorageRead(e) || e.kind == NodeKind.ConditionalExpr) && snapshotsLikeJs(e.nodeType);
+export function readsBeforeHoist(e: Node, written: SymSet | null): boolean {
+	if (e.kind == NodeKind.TypeAssertion) return readsBeforeHoist((e.data as TypeAssertionData).asExpr, written);
+	if (e.kind == NodeKind.HiddenStdConv || e.kind == NodeKind.HiddenSubConv) return readsBeforeHoist((e.data as HiddenStdConvData).convExpr, written);
+	return (isStorageRead(e, written) || e.kind == NodeKind.ConditionalExpr) && snapshotsLikeJs(e.nodeType);
 }
 
 // An array reached through a handle: a temp keeps the object this read named, as JS does. The
 // handle sits under the deref the array operand reads through; a Vec is a value with no handle.
-export function arrayHandleRead(e: Node): Node | null {
+export function arrayHandleRead(e: Node, written: SymSet | null): Node | null {
 	if (e.kind != NodeKind.HiddenDeref) return null;
 	const place = (e.data as HiddenDerefData).expr;
-	return e.nodeType != null && e.nodeType.kind == TypeKind.Array && isStorageRead(place) ? place : null;
+	return e.nodeType != null && e.nodeType.kind == TypeKind.Array && isStorageRead(place, written) ? place : null;
 }
 
 function runsEarly(e: Node): boolean {
@@ -179,7 +173,7 @@ function runsEarly(e: Node): boolean {
 }
 
 function bindIfEarly(sp: Spiller, e: Node, pre: Node[]): Node {
-	if (!readsBeforeHoist(e) && !runsEarly(e)) return e;
+	if (!readsBeforeHoist(e, null) && !runsEarly(e)) return e;
 	return tempRef(bindTemp(sp, e, DeclKind.Const, e.nodeType, pre, e.location), e.location);
 }
 
@@ -190,7 +184,7 @@ function bindOperand(sp: Spiller, e: Node, snapshot: boolean, pre: Node[]): Node
 		hd.expr = bindOperand(sp, hd.expr, snapshot, pre);
 		return e;
 	}
-	if ((snapshot && readsBeforeHoist(e)) || runsEarly(e)) {
+	if ((snapshot && readsBeforeHoist(e, null)) || runsEarly(e)) {
 		return tempRef(bindTemp(sp, e, DeclKind.Const, e.nodeType, pre, e.location), e.location);
 	}
 	return e;
@@ -267,7 +261,7 @@ export function receiverIsPlace(call: Node): boolean {
 function settleTarget(sp: Spiller, e: Node, later: Node[], pre: Node[]): Node {
 	if (e.kind == NodeKind.HiddenDeref) {
 		const hd = e.data as HiddenDerefData;
-		const handle = arrayHandleRead(e);
+		const handle = arrayHandleRead(e, null);
 		if (handle == null || unchangedByHoist(sp, handle, later)) {
 			hd.expr = settleTarget(sp, hd.expr, later, pre);
 		} else {

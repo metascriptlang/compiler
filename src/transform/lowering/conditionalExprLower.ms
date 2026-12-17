@@ -33,7 +33,7 @@
 
 import { Node, NodeKind, DeclKind, TypeKind, AttachedOp, Symbol, FunctionDeclData, BlockStmtData, createNode, SourceLocation, ExprStmtData, ConditionalExprData, VariableDeclData, ReturnStmtData, BinaryExprData, WhileStmtData, DoWhileStmtData, ArrayAccessData, MemberExprData, HiddenDerefData, UpdateExprData, IfStmtData, SwitchStmtData, SpreadExprData, CallExprData, NodeFlag, Type, ArrayLiteralData, ObjectLiteralData, ExportDeclData, MoveExprData, TypeAssertionData, HiddenStdConvData } from "../../ast/node";
 import { InstantiationState } from "../../checker/instantiationState";
-import { TransformContext, freshTempSym, freshOwnedSym, createTransformContextWithChecker, reportTransformError, transformInstantiation } from "../context";
+import { TransformContext, ConditionalRun, SymSet, freshTempSym, freshOwnedSym, createTransformContextWithChecker, reportTransformError, transformInstantiation } from "../context";
 import { forEachChild, anyDescendant, isFuncBoundary, Visit } from "../../ast/visitor";
 import { isAssignOp, isLogicalAssignOp } from "../../ast/operators";
 import { collectWrites, readsAnyOf } from "../../analyzer/alias";
@@ -60,7 +60,7 @@ import { needsIntegerCompoundRewrite, needsIntegerUpdateRewrite, cloneIfPure } f
 import { cloneTargetIfPure } from "../place";
 import { isImpureArrayOp } from "./bitSetLower";
 import { needsUint64CompoundWrap } from "../coercion/bigIntJS";
-import { readsBeforeHoist, arrayHandleRead, snapshotsLikeJs, isNeverType, isStorageRead, noteWrittenLocals } from "./operandOrder";
+import { readsBeforeHoist, arrayHandleRead, snapshotsLikeJs, isNeverType, isStorageRead, writtenLocalsOf } from "./operandOrder";
 import { readsArraySlot } from "./spanLower";
 import { fitJoinedBranch, shortCircuitLeftShare, shortCircuitRightRuns } from "../../checker/fit";
 import { truthinessTest } from "../coercion/stringTruthiness";
@@ -111,8 +111,8 @@ function armStatements(target: () => Node, arm: Node, result: Type | null, loc: 
 // is conditionally evaluated → never descended (LHS is).
 function hoistTernaries(expr: Node, hoisted: Node[], ctx: TransformContext): Node {
 	if (expr == null) return expr;
-	if (expr.kind == NodeKind.Identifier || expr.kind == NodeKind.MemberExpr && tdzFlagOf(expr) != null) {
-		const flag = tdzFlagOf(expr);
+	if (expr.kind == NodeKind.Identifier || expr.kind == NodeKind.MemberExpr && tdzFlagOf(expr, ctx) != null) {
+		const flag = tdzFlagOf(expr, ctx);
 		if (flag != null) pushTdzGuard(expr, flag, hoisted, ctx);
 		return expr;
 	}
@@ -142,11 +142,11 @@ function hoistTernaries(expr: Node, hoisted: Node[], ctx: TransformContext): Nod
 	if (expr.kind == NodeKind.UpdateExpr) return hoistUpdate(expr, hoisted, ctx);
 	if (expr.kind == NodeKind.MoveExpr) {
 		const md = expr.data as MoveExprData;
-		markMovePath(md.moveArg);
+		markMovePath(md.moveArg, ctx);
 		md.moveArg = hoistTernaries(md.moveArg, hoisted, ctx);
 		return expr;
 	}
-	if ((argDepth > 0 || callsToStatements > 0) && expr.kind == NodeKind.BinaryExpr && (expr.data as BinaryExprData).operator == "=") return hoistArgAssign(expr, hoisted, ctx);
+	if ((conditionalRun(ctx).argDepth > 0 || conditionalRun(ctx).callsToStatements > 0) && expr.kind == NodeKind.BinaryExpr && (expr.data as BinaryExprData).operator == "=") return hoistArgAssign(expr, hoisted, ctx);
 	if (!ctx.jsBackend) {
 		if (expr.kind == NodeKind.ArrayLiteral || expr.kind == NodeKind.ObjectLiteral) return hoistLiteral(expr, hoisted, ctx);
 		if (expr.kind == NodeKind.SpreadExpr) return hoistSpreadOperand(expr, hoisted, ctx);
@@ -157,20 +157,18 @@ function hoistTernaries(expr: Node, hoisted: Node[], ctx: TransformContext): Nod
 		ad.asExpr = bindToStatement(ad.asExpr, "call", hoisted, ctx);
 		return expr;
 	}
-	if (callsToStatements > 0 && isNeverType(expr.nodeType)) {
+	if (conditionalRun(ctx).callsToStatements > 0 && isNeverType(expr.nodeType)) {
 		hoisted.push(makeExprStmt(shallowCopy(expr), expr.location));
 		return expr;
 	}
-	if (callsToStatements > 0 && callMayRaiseValue(ctx.checkerCtx.dispatchRegistry, expr)) return bindToStatement(expr, "call", hoisted, ctx);
+	if (conditionalRun(ctx).callsToStatements > 0 && callMayRaiseValue(ctx.checkerCtx.dispatchRegistry, expr)) return bindToStatement(expr, "call", hoisted, ctx);
 	return expr;
 }
 
-let callsToStatements = 0;
-
 function hoistRaisingCalls(expr: Node, hoisted: Node[], ctx: TransformContext): Node {
-	callsToStatements += 1;
+	conditionalRun(ctx).callsToStatements += 1;
 	const lowered = hoistTernaries(expr, hoisted, ctx);
-	callsToStatements -= 1;
+	conditionalRun(ctx).callsToStatements -= 1;
 	return lowered;
 }
 
@@ -178,9 +176,9 @@ function hoistNestedRaisingCalls(expr: Node, hoisted: Node[], ctx: TransformCont
 	if (ctx.jsBackend) return hoistTernaries(expr, hoisted, ctx);
 	const call = topLevelCall(expr);
 	if (call == null) return hoistRaisingCalls(expr, hoisted, ctx);
-	callsToStatements += 1;
+	conditionalRun(ctx).callsToStatements += 1;
 	hoistChildrenInOrder(call, hoisted, ctx);
-	callsToStatements -= 1;
+	conditionalRun(ctx).callsToStatements -= 1;
 	return expr;
 }
 
@@ -292,15 +290,15 @@ function isDynamicArrayOfHookedValues(st: InstantiationState, lit: Node): boolea
 // element at a time: each call result is pushed as soon as it exists, so no call temporary is moved from
 // and destroyed on zeros. Numbers and counted refs destroy as a no-op there and keep the sized-once literal.
 function hoistLiteral(lit: Node, hoisted: Node[], ctx: TransformContext): Node {
-	if (functionDepth > 0 && !ctx.jsBackend && aggregateInitType(lit) != null && holdsRaisingCall(ctx.checkerCtx.dispatchRegistry, lit) && (!ctx.raiserBackend || raiserBuildsInPlace(transformInstantiation(ctx), lit))) return buildLiteralInPlace(lit, hoisted, ctx);
-	callsToStatements += 1;
+	if (conditionalRun(ctx).functionDepth > 0 && !ctx.jsBackend && aggregateInitType(lit) != null && holdsRaisingCall(ctx.checkerCtx.dispatchRegistry, lit) && (!ctx.raiserBackend || raiserBuildsInPlace(transformInstantiation(ctx), lit))) return buildLiteralInPlace(lit, hoisted, ctx);
+	conditionalRun(ctx).callsToStatements += 1;
 	if (isLowerableSpreadLiteral(lit) || (isDynamicArrayOfHookedValues(transformInstantiation(ctx), lit) && holdsRaisingCall(ctx.checkerCtx.dispatchRegistry, lit))) {
 		hoistSpreadLiteralInOrder(lit, hoisted, ctx);
-		callsToStatements -= 1;
+		conditionalRun(ctx).callsToStatements -= 1;
 		return lit;
 	}
 	hoistChildrenInOrder(lit, hoisted, ctx);
-	callsToStatements -= 1;
+	conditionalRun(ctx).callsToStatements -= 1;
 	return lit.kind == NodeKind.ObjectLiteral ? expandObjectSpread(lit, ctx) : lit;
 }
 
@@ -414,8 +412,6 @@ function hoistSpreadOperand(spread: Node, hoisted: Node[], ctx: TransformContext
 	return spread;
 }
 
-let argDepth = 0;
-
 // C leaves the order of call arguments unspecified: an argument that writes runs as
 // its own statement, in argument order. A write in a condition does too, because the
 // ownership analysis reads an assignment only at statement level.
@@ -452,14 +448,14 @@ function hoistChildrenInOrder(expr: Node, hoisted: Node[], ctx: TransformContext
 	const kids: Node[] = [];
 	const ends: int32[] = [];
 	const call = expr.kind == NodeKind.CallExpr || expr.kind == NodeKind.NewExpr;
-	if (call) argDepth += 1;
+	if (call) conditionalRun(ctx).argDepth += 1;
 	mapExprChildren(expr, (child: Node): Node => {
 		const lowered = hoistTernaries(child, hoisted, ctx);
 		kids.push(lowered);
 		ends.push(hoisted.length);
 		return lowered;
 	});
-	if (call) argDepth -= 1;
+	if (call) conditionalRun(ctx).argDepth -= 1;
 	const callee = kids.length > 0 ? kids[0] : null;
 	let i = kids.length - 2;
 	while (i >= 0) {
@@ -469,7 +465,7 @@ function hoistChildrenInOrder(expr: Node, hoisted: Node[], ctx: TransformContext
 			let w = ends[i];
 			while (w < hoisted.length) {
 				collectWrites(hoisted[w], writes);
-				calls = calls || (!tdzGuards.has(hoisted[w]) && holdsCall(hoisted[w]));
+				calls = calls || (!conditionalRun(ctx).tdzGuards.has(hoisted[w]) && holdsCall(hoisted[w]));
 				w += 1;
 			}
 			const pre: Node[] = [];
@@ -479,7 +475,7 @@ function hoistChildrenInOrder(expr: Node, hoisted: Node[], ctx: TransformContext
 		}
 		i -= 1;
 	}
-	if (expr.kind == NodeKind.CallExpr && !ctx.jsBackend && kids.length > 1 && kids[0] != null && kids[0] === callee && readsBeforeHoist(kids[0])
+	if (expr.kind == NodeKind.CallExpr && !ctx.jsBackend && kids.length > 1 && kids[0] != null && kids[0] === callee && readsBeforeHoist(kids[0], writtenLocalsIn(ctx))
 		&& calleeReadMovesPastArgs(kids, ends[0] < hoisted.length)) {
 		const pre: Node[] = [];
 		kids[0] = bindOrdered(kids[0], pre, ctx);
@@ -523,8 +519,8 @@ function bindOrdered(child: Node, pre: Node[], ctx: TransformContext): Node {
 
 function captureSibling(parent: Node, index: int32, child: Node, pre: Node[], writes: Symbol[], calls: boolean, ctx: TransformContext): Node {
 	const isCallee = index == 0 && (parent.kind == NodeKind.CallExpr || parent.kind == NodeKind.NewExpr);
-	if (isCallee && parent.kind == NodeKind.CallExpr && readsBeforeHoist(child) && (calls || readsAnyOf(child, writes))) return bindOrdered(child, pre, ctx);
-	const handle = index == 0 && parent.kind == NodeKind.ArrayAccess && !movePathAccesses.has(parent) ? arrayHandleRead(child) : null;
+	if (isCallee && parent.kind == NodeKind.CallExpr && readsBeforeHoist(child, writtenLocalsIn(ctx)) && (calls || readsAnyOf(child, writes))) return bindOrdered(child, pre, ctx);
+	const handle = index == 0 && parent.kind == NodeKind.ArrayAccess && !conditionalRun(ctx).movePathAccesses.has(parent) ? arrayHandleRead(child, writtenLocalsIn(ctx)) : null;
 	if (handle != null && (calls || readsAnyOf(child, writes))) {
 		(child.data as HiddenDerefData).expr = bindOrdered(handle, pre, ctx);
 		return child;
@@ -560,9 +556,9 @@ function captureSibling(parent: Node, index: int32, child: Node, pre: Node[], wr
 		&& parent.flags.has(NodeFlag.ExtCall) && !parent.flags.has(NodeFlag.ExtStatic);
 	if (calls || readsAnyOf(child, writes)) {
 		const handles = bindViewHandles(child, pre, ctx);
-		if (handles.length > 0 && !holdsStorageReadBeyond(child, handles)) return child;
+		if (handles.length > 0 && !holdsStorageReadBeyond(child, handles, writtenLocalsIn(ctx))) return child;
 	}
-	const readsBeforeCall = calls && !isReceiver && snapshotsLikeJs(child.nodeType) && holdsStorageRead(child);
+	const readsBeforeCall = calls && !isReceiver && snapshotsLikeJs(child.nodeType) && holdsStorageRead(child, writtenLocalsIn(ctx));
 	if (!hasEffect(child) && !readsAnyOf(child, writes) && !readsBeforeCall) return child;
 	if (child.kind == NodeKind.HiddenAddr) return hoistAssignTargetEffects(child, pre, ctx, writes);
 	return bindOrdered(child, pre, ctx);
@@ -580,12 +576,12 @@ function sameStoragePath(a: Node, b: Node): boolean {
 	return false;
 }
 
-function heldArrayHandle(n: Node): Node | null {
-	if (n.kind == NodeKind.HiddenDeref) return arrayHandleRead(n);
+function heldArrayHandle(n: Node, written: SymSet | null): Node | null {
+	if (n.kind == NodeKind.HiddenDeref) return arrayHandleRead(n, written);
 	if (n.kind != NodeKind.MemberExpr) return null;
 	const holder = (n.data as MemberExprData).object;
 	const t = holder.nodeType != null ? skipModifier(holder.nodeType) : null;
-	return t != null && t.kind == TypeKind.Ref && t.typeReturn != null && skipModifier(t.typeReturn)!.kind == TypeKind.Array && isStorageRead(holder) ? holder : null;
+	return t != null && t.kind == TypeKind.Ref && t.typeReturn != null && skipModifier(t.typeReturn)!.kind == TypeKind.Array && isStorageRead(holder, written) ? holder : null;
 }
 
 function bindViewHandles(view: Node, pre: Node[], ctx: TransformContext): Symbol[] {
@@ -596,7 +592,7 @@ function bindViewHandles(view: Node, pre: Node[], ctx: TransformContext): Symbol
 	const temps: Symbol[] = [];
 	const visit = (n: Node): void => {
 		if (isFuncBoundary(n)) return;
-		const handle = heldArrayHandle(n);
+		const handle = heldArrayHandle(n, writtenLocalsIn(ctx));
 		if (handle == null) {
 			forEachChild(n, visit);
 			return;
@@ -615,13 +611,13 @@ function bindViewHandles(view: Node, pre: Node[], ctx: TransformContext): Symbol
 	return temps;
 }
 
-function holdsStorageReadBeyond(view: Node, handles: Symbol[]): boolean {
+function holdsStorageReadBeyond(view: Node, handles: Symbol[], written: SymSet | null): boolean {
 	return anyDescendant(view, (n: Node): Visit => {
 		if (n.kind == NodeKind.MemberExpr) {
 			const holder = (n.data as MemberExprData).object;
 			if (holder.kind == NodeKind.Identifier && holder.resolvedSym != null && handles.includes(holder.resolvedSym)) return Visit.Skip;
 		}
-		return storageReadVerdict(n);
+		return storageReadVerdict(n, written);
 	});
 }
 
@@ -651,13 +647,13 @@ function settleRefObject(object: Node, pre: Node[], writes: Symbol[], calls: boo
 
 function boundReceiver(receiver: Node, pre: Node[], writes: Symbol[], calls: boolean, ctx: TransformContext): Node | null {
 	if (!calls && !readsAnyOf(receiver, writes)) return null;
-	const handle = arrayHandleRead(receiver);
+	const handle = arrayHandleRead(receiver, writtenLocalsIn(ctx));
 	if (handle != null) {
 		(receiver.data as HiddenDerefData).expr = bindOrdered(handle, pre, ctx);
 		return receiver;
 	}
 	const t = receiver.nodeType;
-	if (t != null && t.kind == TypeKind.Ref && isStorageRead(receiver)) {
+	if (t != null && t.kind == TypeKind.Ref && isStorageRead(receiver, writtenLocalsIn(ctx))) {
 		return bindOrdered(receiver, pre, ctx);
 	}
 	return null;
@@ -679,15 +675,15 @@ function holdsCall(n: Node): boolean {
 	return anyDescendant(n, callVerdict);
 }
 
-function storageReadVerdict(n: Node): Visit {
+function storageReadVerdict(n: Node, written: SymSet | null): Visit {
 	if (isFuncBoundary(n) || n.kind == NodeKind.HiddenAddr || n.kind == NodeKind.MoveExpr) return Visit.Skip;
-	if (readsBeforeHoist(n) || readsValueStorage(n)) return Visit.Hit;
+	if (readsBeforeHoist(n, written) || readsValueStorage(n, written)) return Visit.Hit;
 	return Visit.Descend;
 }
 
-function readsValueStorage(e: Node): boolean {
-	if (e.kind == NodeKind.TypeAssertion) return readsValueStorage((e.data as TypeAssertionData).asExpr);
-	return isStorageRead(e) && isValueLayoutType(e.nodeType) && !holdsValueAggregate(e.nodeType);
+function readsValueStorage(e: Node, written: SymSet | null): boolean {
+	if (e.kind == NodeKind.TypeAssertion) return readsValueStorage((e.data as TypeAssertionData).asExpr, written);
+	return isStorageRead(e, written) && isValueLayoutType(e.nodeType) && !holdsValueAggregate(e.nodeType);
 }
 
 function holdsValueAggregate(t: Type | null): boolean {
@@ -706,8 +702,8 @@ function holdsValueAggregate(t: Type | null): boolean {
 	return t.kind == TypeKind.GenericInstance && holdsValueAggregate(t.typeReturn);
 }
 
-function holdsStorageRead(n: Node): boolean {
-	return anyDescendant(n, storageReadVerdict);
+function holdsStorageRead(n: Node, written: SymSet | null): boolean {
+	return anyDescendant(n, (c: Node): Visit => storageReadVerdict(c, written));
 }
 
 function isLiteral(n: Node): boolean {
@@ -843,35 +839,35 @@ function loopTestRaises(registry: DispatchRegistry, stmt: Node): boolean {
 	return false;
 }
 
-function ownExpressionsNeedPass(registry: DispatchRegistry, stmt: Node): boolean {
-	if (loopTestRaises(registry, stmt)) return true;
+function ownExpressionsNeedPass(ctx: TransformContext, stmt: Node): boolean {
+	if (loopTestRaises(ctx.checkerCtx.dispatchRegistry, stmt)) return true;
 	let found = false;
 	forEachChild(stmt, (child: Node): void => {
 		if (found || isCompoundStmt(child)) return;
-		found = expressionNeedsPass(registry, child, false, false);
+		found = expressionNeedsPass(ctx, child, false, false);
 	});
 	return found;
 }
 
-function expressionNeedsPass(registry: DispatchRegistry, n: Node, inCall: boolean, inLiteral: boolean): boolean {
-	if (n.kind == NodeKind.ConditionalExpr || n.kind == NodeKind.SpreadExpr || tdzFlagOf(n) != null) return true;
+function expressionNeedsPass(ctx: TransformContext, n: Node, inCall: boolean, inLiteral: boolean): boolean {
+	if (n.kind == NodeKind.ConditionalExpr || n.kind == NodeKind.SpreadExpr || tdzFlagOf(n, ctx) != null) return true;
 	if (isFuncBoundary(n)) return false;
 	if (inCall && n.kind == NodeKind.BinaryExpr && (n.data as BinaryExprData).operator == "=") return true;
-	if ((inLiteral || inCall) && callMayRaiseValue(registry, n)) return true;
-	if (n.kind == NodeKind.ArrayAccess && handleReadPrecedesCall(n)) return true;
+	if ((inLiteral || inCall) && callMayRaiseValue(ctx.checkerCtx.dispatchRegistry, n)) return true;
+	if (n.kind == NodeKind.ArrayAccess && handleReadPrecedesCall(n, writtenLocalsIn(ctx))) return true;
 	const call = inCall || n.kind == NodeKind.CallExpr || n.kind == NodeKind.NewExpr;
 	const literal = inLiteral || n.kind == NodeKind.ArrayLiteral || n.kind == NodeKind.ObjectLiteral;
 	let found = false;
 	forEachChild(n, (child: Node): void => {
-		if (!found) found = expressionNeedsPass(registry, child, call, literal);
+		if (!found) found = expressionNeedsPass(ctx, child, call, literal);
 	});
 	return found;
 }
 
-function handleReadPrecedesCall(access: Node): boolean {
+function handleReadPrecedesCall(access: Node, written: SymSet | null): boolean {
 	const kids: Node[] = [];
 	forEachChild(access, (child: Node): void => { kids.push(child); });
-	if (kids.length < 2 || arrayHandleRead(kids[0]) == null) return false;
+	if (kids.length < 2 || arrayHandleRead(kids[0], written) == null) return false;
 	for (let i = 1; i < kids.length; i += 1) {
 		if (holdsCall(kids[i])) return true;
 	}
@@ -887,7 +883,7 @@ function isStringAppendOverCall(stmt: Node): boolean {
 }
 
 function expandConditionalStmt(stmt: Node, ctx: TransformContext): Node[] {
-	if (ctx.raiserBackend && !ownExpressionsNeedPass(ctx.checkerCtx.dispatchRegistry, stmt) && !isStringAppendOverCall(stmt)) return [stmt];
+	if (ctx.raiserBackend && !ownExpressionsNeedPass(ctx, stmt) && !isStringAppendOverCall(stmt)) return [stmt];
 // On JS, ternaries and short-circuits are native and need no statement
 	// rewrite — UNLESS one holds a positional `new`, which cannot stay in a JS
 	// expression after newExprLower refused it, a guarded impure array op
@@ -919,7 +915,7 @@ function expandConditionalStmt(stmt: Node, ctx: TransformContext): Node[] {
 			if (d.initializer != null && d.initializer.kind == NodeKind.ConditionalExpr) {
 				return lowerTernaryInVar(stmt, ctx);
 			}
-			if (functionDepth > 0 && d.initializer != null && (!ctx.raiserBackend || holdsRaisingCall(ctx.checkerCtx.dispatchRegistry, d.initializer) && raiserBuildsInPlace(transformInstantiation(ctx), d.initializer)) && stmt.resolvedSym != null
+			if (conditionalRun(ctx).functionDepth > 0 && d.initializer != null && (!ctx.raiserBackend || holdsRaisingCall(ctx.checkerCtx.dispatchRegistry, d.initializer) && raiserBuildsInPlace(transformInstantiation(ctx), d.initializer)) && stmt.resolvedSym != null
 				&& !stmt.flags.has(NodeFlag.StaticStorage) && aggregateInitType(d.initializer) != null
 				&& !(d.declKind == DeclKind.Const && readonlyDataConstBinding(stmt))) {
 				return expandAggregateDecl(stmt, ctx);
@@ -1066,7 +1062,7 @@ function expandAssignStmt(stmt: Node, ctx: TransformContext): Node[] {
 	const d = stmt.data as ExprStmtData;
 	const bd = d.expr.data as BinaryExprData;
 	const pre: Node[] = [];
-	const guardedWrite = bd.operator == "=" && tdzFlagOf(bd.left) != null;
+	const guardedWrite = bd.operator == "=" && tdzFlagOf(bd.left, ctx) != null;
 	if (!guardedWrite) bd.left = hoistTargetCalls(bd.left, pre, ctx);
 	const rhsPre: Node[] = [];
 	bd.right = bd.operator == "=" || ctx.jsBackend ? hoistNestedRaisingCalls(bd.right, rhsPre, ctx) : hoistRaisingCalls(bd.right, rhsPre, ctx);
@@ -1196,7 +1192,7 @@ function expandDoWhileCond(stmt: Node, ctx: TransformContext): Node[] {
 
 function expandIfCond(stmt: Node, ctx: TransformContext): Node[] {
 	const d = stmt.data as IfStmtData;
-	wrapElseIfWhen(d, (alt: Node): boolean => condLowersToStatements(ctx.checkerCtx.dispatchRegistry, (alt.data as IfStmtData).condition));
+	wrapElseIfWhen(d, (alt: Node): boolean => condLowersToStatements(ctx, (alt.data as IfStmtData).condition));
 	const pre: Node[] = [];
 	d.condition = hoistRaisingCalls(d.condition, pre, ctx);
 	if (pre.length == 0) return [stmt];
@@ -1213,10 +1209,10 @@ function expandSwitchDisc(stmt: Node, ctx: TransformContext): Node[] {
 	return pre;
 }
 
-function condLowersVerdict(registry: DispatchRegistry, n: Node): Visit {
+function condLowersVerdict(ctx: TransformContext, n: Node): Visit {
 	if (isFuncBoundary(n)) return Visit.Skip;
-	if (tdzFlagOf(n) != null) return Visit.Hit;
-	if (n.kind == NodeKind.ConditionalExpr || n.kind == NodeKind.UpdateExpr || callMayRaiseValue(registry, n)
+	if (tdzFlagOf(n, ctx) != null) return Visit.Hit;
+	if (n.kind == NodeKind.ConditionalExpr || n.kind == NodeKind.UpdateExpr || callMayRaiseValue(ctx.checkerCtx.dispatchRegistry, n)
 		|| n.kind == NodeKind.ArrayLiteral || n.kind == NodeKind.ObjectLiteral) return Visit.Hit;
 	if (n.kind == NodeKind.BinaryExpr) {
 		const op = (n.data as BinaryExprData).operator;
@@ -1225,26 +1221,33 @@ function condLowersVerdict(registry: DispatchRegistry, n: Node): Visit {
 	return Visit.Descend;
 }
 
-function condLowersToStatements(registry: DispatchRegistry, n: Node): boolean {
-	return anyDescendant(n, (c: Node): Visit => condLowersVerdict(registry, c));
+function condLowersToStatements(ctx: TransformContext, n: Node): boolean {
+	return anyDescendant(n, (c: Node): Visit => condLowersVerdict(ctx, c));
 }
 
 // ===== Entry Point =====
 
-let functionDepth = 0;
+function freshConditionalRun(written: SymSet | null): ConditionalRun {
+	return { functionDepth: 0, tdzGuards: new HashSet<Node>(), movePathAccesses: new HashSet<Node>(), argDepth: 0, callsToStatements: 0, writtenLocals: written };
+}
 
-let tdzFlags = new HashMap<Symbol, Symbol>();
-let tdzGuards = new HashSet<Node>();
+// The run stays on the context when it ends: guardedLower and tailCallLower call these helpers outside a run and see what it left.
+function conditionalRun(ctx: TransformContext): ConditionalRun {
+	if (ctx.conditional == null) ctx.conditional = freshConditionalRun(null);
+	return ctx.conditional!;
+}
+
+function writtenLocalsIn(ctx: TransformContext): SymSet | null {
+	return conditionalRun(ctx).writtenLocals;
+}
 
 // The indexed accesses on the path a move empties: that path names a location, so a temp holding
 // the array handle would make the reset land on the handle's array instead of the element path.
-let movePathAccesses = new HashSet<Node>();
-
-function markMovePath(path: Node): void {
+function markMovePath(path: Node, ctx: TransformContext): void {
 	let cur = path;
 	while (cur != null) {
 		if (cur.kind == NodeKind.ArrayAccess) {
-			movePathAccesses.add(cur);
+			conditionalRun(ctx).movePathAccesses.add(cur);
 			cur = (cur.data as ArrayAccessData).array;
 		} else if (cur.kind == NodeKind.MemberExpr) {
 			cur = (cur.data as MemberExprData).object;
@@ -1256,9 +1259,9 @@ function markMovePath(path: Node): void {
 	}
 }
 
-function tdzFlagOf(n: Node): Symbol | null {
-	const read = functionDepth == 0 ? null : moduleBindingRead(n);
-	return read == null ? null : tdzFlags.get(tdzBindingOf(read));
+function tdzFlagOf(n: Node, ctx: TransformContext): Symbol | null {
+	const read = conditionalRun(ctx).functionDepth == 0 ? null : moduleBindingRead(n);
+	return read == null ? null : ctx.tdzFlags.get(tdzBindingOf(read));
 }
 
 function pushTdzGuard(binding: Node, flag: Symbol, hoisted: Node[], ctx: TransformContext): void {
@@ -1270,34 +1273,31 @@ function pushTdzGuard(binding: Node, flag: Symbol, hoisted: Node[], ctx: Transfo
 	}
 	const call = makeCallResolved(makeIdentResolved(fail, loc), [makeString(tdzBindingOf(moduleBindingRead(binding)!).name, loc)], fail, loc);
 	const guard = makeIf(makeUnary("!", makeIdentResolved(flag, loc), loc), makeBlock([makeExprStmt(call, loc)], loc), null as unknown as Node, loc);
-	tdzGuards.add(guard);
+	conditionalRun(ctx).tdzGuards.add(guard);
 	hoisted.push(guard);
 }
 
 // A write to a module binding throws after its value is evaluated (ECMAScript PutValue).
 function guardWrite(bd: BinaryExprData, hoisted: Node[], ctx: TransformContext): void {
-	const flag = tdzFlagOf(bd.left);
+	const flag = tdzFlagOf(bd.left, ctx);
 	if (flag == null) return;
 	if (hasEffect(bd.right)) bd.right = bindToStatement(bd.right, "tdz", hoisted, ctx);
 	pushTdzGuard(bd.left, flag, hoisted, ctx);
 }
 
 export function lowerConditionalExpr(program: Node, ctx: TransformContext): Node {
-	functionDepth = 0;
-	tdzFlags = ctx.tdzFlags;
-	tdzGuards = new HashSet<Node>();
-	movePathAccesses = new HashSet<Node>();
-	noteWrittenLocals(program);
+	const run = freshConditionalRun(writtenLocalsOf(program));
+	ctx.conditional = run;
 	try {
 		walkExpandBlocksHooked(
 			program,
 			expandConditionalStmt,
 			ctx,
-			(fn: Node): void => { functionDepth += 1; },
-			(fn: Node): void => { functionDepth -= 1; },
+			(fn: Node): void => { run.functionDepth += 1; },
+			(fn: Node): void => { run.functionDepth -= 1; },
 		);
 	} finally {
-		noteWrittenLocals(null);
+		run.writtenLocals = null;
 	}
 	return program;
 }

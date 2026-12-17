@@ -69,11 +69,23 @@ export class TransformContext {
 	convSyms: Symbol[];
 	convDecls: Node[];
 	textRoutines: Node[];  // console.log text routines minted until the pass that emits them takes them
+	conditional: ConditionalRun | null;  // the run of lowerConditionalExpr in progress
 }
 
 export interface SplitDiag {
 	message: string;
 	loc: SourceLocation;
+}
+
+// One run of lowerConditionalExpr: the routine depth of the walk, the guards and move paths it made, the
+// call nesting that sends a raising call or a write to its own statement, and the locals the module writes.
+export class ConditionalRun {
+	functionDepth: int32;
+	tdzGuards: HashSet<Node>;
+	movePathAccesses: HashSet<Node>;
+	argDepth: int32;
+	callsToStatements: int32;
+	writtenLocals: SymSet | null;
 }
 
 export interface FrameReach {
@@ -87,7 +99,7 @@ export interface EnumToStringCopy {
 }
 
 export function createTransformContext(): TransformContext {
-	return { tempCounter: 0, checkerCtx: null as unknown as CheckerContext, jsBackend: false, raiserBackend: false, reloadableModules: [], rangeChecks: true, fatalRecoverable: false, jsOverflowChecks: true, boundChecks: true, objChecks: true, keepBuiltinMemberCalls: false, pendingTupleOps: [], pendingUnionEqs: [], cyclicCache: createNameSet(), acyclicCache: createNameSet(), liftCounter: 0, instanceLiftCounters: new HashMap<string, number>(), liftedEnvNames: [], actorImpls: new HashMap<Symbol, Symbol>(), lendingImpls: new HashSet<Symbol>(), jsEnumToStrings: [], tdzFlags: new HashMap<Symbol, Symbol>(), liftTables: null, importClosure: null, frameReach: null, facts: 0 as BitSet<ModuleFact>, factsCollected: false, deferPending: false, expandTryDepth: 0, actorClasses: [], asyncBridgeNames: 0, splitDiags: [], typeofRoutines: new Map<string, Symbol>(), typeofDecls: [], convNames: [], convSyms: [], convDecls: [], textRoutines: [] };
+	return { tempCounter: 0, checkerCtx: null as unknown as CheckerContext, jsBackend: false, raiserBackend: false, reloadableModules: [], rangeChecks: true, fatalRecoverable: false, jsOverflowChecks: true, boundChecks: true, objChecks: true, keepBuiltinMemberCalls: false, pendingTupleOps: [], pendingUnionEqs: [], cyclicCache: createNameSet(), acyclicCache: createNameSet(), liftCounter: 0, instanceLiftCounters: new HashMap<string, number>(), liftedEnvNames: [], actorImpls: new HashMap<Symbol, Symbol>(), lendingImpls: new HashSet<Symbol>(), jsEnumToStrings: [], tdzFlags: new HashMap<Symbol, Symbol>(), liftTables: null, importClosure: null, frameReach: null, facts: 0 as BitSet<ModuleFact>, factsCollected: false, deferPending: false, expandTryDepth: 0, actorClasses: [], asyncBridgeNames: 0, splitDiags: [], typeofRoutines: new Map<string, Symbol>(), typeofDecls: [], convNames: [], convSyms: [], convDecls: [], textRoutines: [], conditional: null };
 }
 
 export function createTransformContextWithChecker(cc: CheckerContext): TransformContext {
