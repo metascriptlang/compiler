@@ -5340,11 +5340,11 @@ function heldEntry(slot: Type): HeldBeyond {
 // A class extended somewhere notes each subclass on its declaring symbol, which every copy of its type
 // shares (a generic class on the declaration it is instantiated from too); a subclass checked again
 // replaces its earlier note.
-export function noteSubclass(parent: Type, sub: Type): void {
+export function noteSubclass(taking: TakenSubclassNotes, parent: Type, sub: Type): void {
 	const sym = genericOwnerOf(parent);
 	if (sym == null) return;
-	noteSubclassOn(sym, sub);
-	if (sym.instantiatedFrom != null) noteSubclassOn(sym.instantiatedFrom, sub);
+	noteSubclassOn(taking, sym, sub);
+	if (sym.instantiatedFrom != null) noteSubclassOn(taking, sym.instantiatedFrom, sub);
 }
 
 interface SubclassNotesBefore {
@@ -5352,22 +5352,25 @@ interface SubclassNotesBefore {
 	notes: Type[] | null;
 }
 
-let _subclassNotesTaken: SubclassNotesBefore[] | null = null;
+// The notes a collection takes back when it ends, held by the compile that collects.
+export class TakenSubclassNotes {
+	before: SubclassNotesBefore[] | null = null;
+}
 
-export function withoutSubclassNotes(collect: () => void): void {
-	const outer = _subclassNotesTaken;
+export function withoutSubclassNotes(taking: TakenSubclassNotes, collect: () => void): void {
+	const outer = taking.before;
 	const taken: SubclassNotesBefore[] = [];
-	_subclassNotesTaken = taken;
+	taking.before = taken;
 	try {
 		collect();
 	} finally {
-		_subclassNotesTaken = outer;
+		taking.before = outer;
 		for (let i = taken.length - 1; i >= 0; i -= 1) taken[i].parent.subclasses = taken[i].notes;
 	}
 }
 
-function noteSubclassOn(parent: Symbol, sub: Type): void {
-	if (_subclassNotesTaken != null) _subclassNotesTaken.push({ parent, notes: parent.subclasses == null ? null : parent.subclasses.slice(0) });
+function noteSubclassOn(taking: TakenSubclassNotes, parent: Symbol, sub: Type): void {
+	if (taking.before != null) taking.before.push({ parent, notes: parent.subclasses == null ? null : parent.subclasses.slice(0) });
 	if (parent.subclasses == null) parent.subclasses = [];
 	const list = parent.subclasses;
 	for (let i = 0; i < list.length; i += 1) {

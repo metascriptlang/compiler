@@ -7,6 +7,7 @@ import { InstantiationState } from "./instantiationState";
 import { CheckWalk } from "./checkWalk";
 import { DefaultsTables, CtorTables, ForwardTables } from "./declarationTables";
 import { HeaderFacts } from "../module/cimport/emit";
+import { TakenSubclassNotes } from "./types";
 
 export interface DispMethodEntry {
 	classSym: Symbol;
@@ -52,6 +53,7 @@ export class DispatchRegistry {
 	ctors: CtorTables;
 	reach: HashMap<Type, Type[]>;
 	forward: ForwardTables;
+	takenSubclassNotes: TakenSubclassNotes;
 	moduleFlags: ModuleFlagTable;
 	jsProgramScope: boolean;  // a JS bundle is one module scope, so its modules share the claim C makes over one image
 	jsProgramActors: boolean | null;  // whether any module of this JS build declares an actor, decided before any is lowered
@@ -81,6 +83,7 @@ export function createDispatchRegistry(): DispatchRegistry {
 		ctors: new CtorTables(),
 		reach: new HashMap<Type, Type[]>(),
 		forward: new ForwardTables(),
+		takenSubclassNotes: new TakenSubclassNotes(),
 		moduleFlags: new ModuleFlagTable(),
 		jsProgramScope: false,
 		jsProgramActors: null,

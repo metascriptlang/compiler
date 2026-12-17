@@ -314,6 +314,7 @@ export const DISPATCH_REGISTRY_FIELD_ROLES: { [K in keyof DispatchRegistry]-?: F
 	ctors: encodedAs("row ~: the constructor variants and their declarations; no capture or adoption runs in a graph check"),
 	reach: derivedAs("fresh, as a reading registry makes it: a memo of the types each type reaches, rebuilt on demand"),
 	forward: derivedAs("fresh, as a reading registry makes it: no forward type waits on an alias between checks (asserted at write) and no adoption runs in a graph check"),
+	takenSubclassNotes: derivedAs("fresh, as a reading registry makes it: notes are taken back only while one prelude module's declarations resolve"),
 	moduleFlags: derivedAs("fresh, as a reading registry makes it: a compile's lowering makes module flags, never a graph check"),
 	jsProgramScope: derivedAs("false, as a reading registry makes it: only a JS bundle build sets it, after the checks"),
 	takenOver: derivedAs("fresh, as a reading registry makes it: a compile's lowering takes declarations over, never a graph check"),
