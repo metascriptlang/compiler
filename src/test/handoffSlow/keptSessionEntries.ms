@@ -1,7 +1,7 @@
 import { compileRaiserChunks, runRaiser } from "../../compiler/compile";
 import { newCliOptions } from "../../compiler/options";
 import { createBuildSession, BuildSession } from "../../compiler/buildSession";
-import { RaiserBuiltChunks, linkRaiserChunks, declRowsBuiltCount } from "../../codegen/raiser/chunks";
+import { RaiserBuiltChunks, linkRaiserChunks } from "../../codegen/raiser/chunks";
 import { encodeRaiserChunk, encodeRaiserProgram } from "../../raiser/chunk";
 import { mkdirExclusive, ensureDir, removeAll, writeFile } from "std/fs";
 import { tmpDir } from "std/os";
@@ -49,9 +49,8 @@ function printed(built: RaiserBuiltChunks): string {
 
 // `<printed>/<units lowered again>`, plus `differs` when a compile outside the session encodes other bytes.
 function step(entryPath: string, session: BuildSession): string {
-	const rows = declRowsBuiltCount();
 	const built = compileRaiserChunks(entryPath, newCliOptions(), session);
-	const lowered = declRowsBuiltCount() - rows;
+	const lowered = built.rowsBuilt;
 	const same = encodedText(built) == encodedText(compileRaiserChunks(entryPath, newCliOptions()));
 	return `${printed(built)}/${lowered}${same ? "" : " differs"}`;
 }

@@ -1,7 +1,7 @@
 import { compileRaiserChunks, runRaiser } from "../../compiler/compile";
 import { newCliOptions } from "../../compiler/options";
 import { createBuildSession, BuildSession } from "../../compiler/buildSession";
-import { RaiserBuiltChunks, linkRaiserChunks, declRowsBuiltCount } from "../../codegen/raiser/chunks";
+import { RaiserBuiltChunks, linkRaiserChunks } from "../../codegen/raiser/chunks";
 import { RaiserChunk, encodeRaiserChunk, encodeRaiserProgram } from "../../raiser/chunk";
 import { HeldBody, encodeRaiserArtifact, bodiesEncodedCount } from "../../raiser/artifact";
 import { macroCompileCount } from "../../compiler/meta/expand";
@@ -153,9 +153,8 @@ test "a kept session's next build takes the decl rows and encoded bodies of the 
 		const held = new HashMap<RaiserChunk, HeldBody>();
 		encodeRaiserArtifact(compileRaiserChunks(entry, newCliOptions(), session).set, "fingerprint", "os", "", held);
 		writeProject(dir, [["main.ms", macroMain(1)]]);
-		const rows = declRowsBuiltCount();
 		const built = compileRaiserChunks(entry, newCliOptions(), session);
-		const builtRows = declRowsBuiltCount() - rows;
+		const builtRows = built.rowsBuilt;
 		const bodies = bodiesEncodedCount();
 		const saved = encodeRaiserArtifact(built.set, "fingerprint", "os", "", held);
 		const encoded = bodiesEncodedCount() - bodies;

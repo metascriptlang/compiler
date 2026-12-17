@@ -65,6 +65,7 @@ export interface RaiserFunctionNote {
 export interface RaiserBuiltChunks {
 	set: RaiserChunkSet;
 	rows: ChunkDeclRows[];
+	rowsBuilt: int32;   // how many of `rows` this compile built, the others being held from an earlier one
 	notes: RaiserFunctionNote[][];   // per chunk in set order, then the program chunk; per function
 	linkDiagnostics: CheckerError[];   // an extern refused against the definition exported under its name
 }
@@ -117,6 +118,7 @@ interface ChunkDecls {
 	registry: DispatchRegistry;
 	hosts: HostRoutines | null;             // the host routine table the chunks call into
 	rows: ChunkDeclRows[];
+	rowsBuilt: int32;
 	buildsNative: boolean;
 	cycles: RaiserCycleVerdicts;
 }
@@ -228,14 +230,7 @@ export interface ChunkDeclRows {
 	globals: GlobalRow[];
 }
 
-let _declRowsBuilt: int32 = 0;
-
-export function declRowsBuiltCount(): int32 {
-	return _declRowsBuilt;
-}
-
 function moduleDeclRows(program: Node, clonedFrom: HashMap<Symbol, Symbol>): ChunkDeclRows {
-	_declRowsBuilt += 1;
 	const rows: ChunkDeclRows = { routines: [], classes: [], globals: [] };
 	const noNodes: Node[] = [];
 	const noSyms: Symbol[] = [];
@@ -316,10 +311,14 @@ function placed(decl: ChunkDecl, mi: int32): ChunkDecl {
 }
 
 function collectDecls(modules: RaiserModuleInput[], registry: DispatchRegistry, hosts: HostRoutines | null, clonedFrom: HashMap<Symbol, Symbol>, heldRows: (mi: int32) => ChunkDeclRows | null): ChunkDecls {
-	const table: ChunkDecls = { modules, moduleIds: [], decls: [], routines: new HashMap<Symbol, int32>(), ctors: new HashMap<Symbol, int32>(), inits: new HashMap<Symbol, int32>(), globals: new HashMap<Symbol, int32>(), copyGlobals: new HashMap<Symbol, int32>(), copyStmts: new HashSet<Node>(), notes: [], registry, hosts, rows: [], buildsNative: false, cycles: new RaiserCycleVerdicts() };
+	const table: ChunkDecls = { modules, moduleIds: [], decls: [], routines: new HashMap<Symbol, int32>(), ctors: new HashMap<Symbol, int32>(), inits: new HashMap<Symbol, int32>(), globals: new HashMap<Symbol, int32>(), copyGlobals: new HashMap<Symbol, int32>(), copyStmts: new HashSet<Node>(), notes: [], registry, hosts, rows: [], rowsBuilt: 0, buildsNative: false, cycles: new RaiserCycleVerdicts() };
 	for (const m of modules) table.moduleIds.push(chunkModuleId(m.modulePath));
 	const keys = new HashMap<string, int32>();
-	for (let mi: int32 = 0; mi < modules.length; mi += 1) table.rows.push(heldRows(mi) ?? moduleDeclRows(modules[mi].program, clonedFrom));
+	for (let mi: int32 = 0; mi < modules.length; mi += 1) {
+		const held = heldRows(mi);
+		if (held == null) table.rowsBuilt += 1;
+		table.rows.push(held ?? moduleDeclRows(modules[mi].program, clonedFrom));
+	}
 	for (let mi: int32 = 0; mi < modules.length; mi += 1) {
 		for (const row of table.rows[mi].routines) {
 			if (table.routines.has(row.decl.sym)) continue;
@@ -876,7 +875,7 @@ export function generateRaiserChunks(modules: RaiserModuleInput[], dispatchRegis
 	const fProgram = flowStart();
 	const set = compileProgramChunk(table, chunks, plan, exported);
 	flowStop("r.chunks.program", fProgram);
-	return { set, rows: table.rows, notes: table.notes, linkDiagnostics };
+	return { set, rows: table.rows, rowsBuilt: table.rowsBuilt, notes: table.notes, linkDiagnostics };
 }
 
 
