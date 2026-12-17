@@ -1,5 +1,10 @@
 import { Interpreter, createInterpreter, saveProgram, loadProgram, spawnProgram, selectRoutine, callRoutine, RaiserHostValue, hostObject, hostValue, hostString, boxInt } from "../../embed/index";
 import { LoadError } from "../../embed/load";
+import { readRaiserArtifact } from "../../raiser/artifact";
+import { linkChunks } from "../../raiser/chunk";
+import { RaiserModule } from "../../raiser/module";
+import { RaiserRegClass } from "../../raiser/bytecode";
+import { RAISER_RUNTIME_FINGERPRINT, RAISER_RUNTIME_OS } from "../../raiser/fingerprint";
 import { resolveRuntimeDir } from "../../utils/path";
 import { ensureDir, removeAll, writeFile } from "std/fs";
 import { tmpDir } from "std/os";
@@ -119,4 +124,23 @@ test "a host value refuses an instance whose class has an onDestroy hook, naming
 	assert !hooked.ok && hooked.error.includes("a host value cannot keep an instance of class 'Hooked'") && hooked.error.includes("onDestroy"), hooked.ok ? "copied" : hooked.error;
 	const plain = called(first, "make", [hostValue(boxInt(2))]);
 	assert plain.ok && plain.value.field("a").root.intVal == 2, failure(plain);
+}
+
+function holderKindsOf(mod: RaiserModule): Readonly<RaiserRegClass[]> | null {
+	for (const t of mod.classTypes) {
+		if (t.name.endsWith("Holder")) return t.kinds;
+	}
+	return null;
+}
+
+test "two images linked from one chunk set own their class types, so a thread running one never counts the other's" {
+	const bytes = bytesOf(FIRST);
+	const raw: uint8[] = [];
+	for (let i = 0; i < bytes.length; i += 1) raw.push(bytes[i]);
+	const read = readRaiserArtifact(raw, RAISER_RUNTIME_FINGERPRINT, RAISER_RUNTIME_OS, null);
+	assert read.ok;
+	const first = holderKindsOf(linkChunks(read.value).module);
+	const second = holderKindsOf(linkChunks(read.value).module);
+	assert first != null && second != null, "no class Holder in the linked image";
+	assert first! != second!, "both images hold one kinds array of class Holder";
 }
