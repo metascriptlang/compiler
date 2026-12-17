@@ -98,6 +98,14 @@ An embedder (`src/embed/index.ms`) implements a function a script declares as `e
 
 In both forms a `throw` inside `impl` raises into the script's `catch`; uncaught, it comes back to the host as `Result.err` of `callRoutine`. An in-place routine must not call back into the VM (`callRoutine`), because the registers it reads would move; the VM stops the run with an internal error (`src/raiser/vm.ms` test "an in-place host call that runs the VM again is refused").
 
+A saved program runs its module bodies inside the load, so the routines it calls are handed to the load: `loadProgram(bytes, system, printSink, routines)` and `spawnProgram(interp, printSink, routines)` take a `HostRoutine[]`, each `{ name, signature, routine }` with a `routine` of the boxed form above.
+
+- The list belongs to that interpreter: `reloadProgram` and `reloadProgramInPlace` keep it, another load does not see it, and a spawned interpreter starts from its own list, because a routine may close over the guest it was made for.
+- The program records the signature its `extern` declares, and the load or spawn refuses by name a routine that is missing, was given another signature or was given `""`. An extern that std declares, or one that names a bridge the compile holds, records none, so the run names a missing one when it calls it.
+- The table of a loaded program holds the runtime bridges and that list; the bridges only a macro uses join it when the interpreter compiles.
+
+Pins: `src/embed/index.ms` ("a saved program's module body calls the routine its own load was given…" and the tests after it) and `src/test/handoff/raiserSharedProgram.ms`.
+
 Per call, measured 2026-11-04 on rtx (Linux x86_64, Ryzen 9 9950X), one run of `examples/embedGameLoop/host.ms` built `--danger`: a script loop of 10⁶ iterations of `acc = f(acc + 2.0)` where `f` is `Math.sqrt`, in ns per iteration:
 
 | `f` | ns |
