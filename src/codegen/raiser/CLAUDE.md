@@ -6,7 +6,7 @@ Compiles the placed AST into Raiser bytecode: `parse → check → transform →
 
 | File | Holds |
 |------|-------|
-| `context.ms` | `RaiserCompState`, emit helpers, register allocator, loop and scope state |
+| `context.ms` | `RaiserFuncMap`, the state of one image (a project, a chunk, the comptime engine), and `RaiserCompState`, the state of one routine; emit helpers, register allocator, loop and scope state |
 | `expressions.ms` / `statements.ms` | `compileExpr` / `compileStmt` |
 | `rgen.ms` | `generateRaiser`, `generateRaiserProject`, class compilation, tests |
 | `eval.ms` | full-pipeline evaluation and its tests |
