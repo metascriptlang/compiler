@@ -5086,7 +5086,7 @@ export function finishModuleCheck(bound: BoundModule): CheckerContext {
 	} finally {
 		if (visibleInCheck) leaveModuleCheck(st, ctx.modulePath);
 	}
-	settleCtorSunkParams();
+	settleCtorSunkParams(ctx);
 	rewindTemplateGensym(st, outerGensym);
 	collectDirectives(ctx, program);
 	if (!isEngineCheckMode()) stampHeaderPaths(ctx);

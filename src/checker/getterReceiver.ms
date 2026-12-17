@@ -27,8 +27,6 @@ export function deferGetterViewRead(ctx: CheckerContext, at: Node, property: str
 	});
 }
 
-let open: Symbol[] = [];
-
 export function getterReceiverWrite(registry: DispatchRegistry, getter: Symbol): EffectCause | null {
 	const own = bodyReceiverWrite(registry, getter);
 	if (own != null) return own;
@@ -42,6 +40,7 @@ export function getterReceiverWrite(registry: DispatchRegistry, getter: Symbol):
 }
 
 function bodyReceiverWrite(registry: DispatchRegistry, getter: Symbol): EffectCause | null {
+	const open = registry.walk.gettersOpen;
 	if (open.includes(getter)) return null;
 	const decl = unpackDecl(getter.declNode);
 	if (decl == null) throw new Error(`internal: getter '${getter.name}' has no declaration`);

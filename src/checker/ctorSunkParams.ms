@@ -1,7 +1,8 @@
 import { Node, NodeKind, NodeFlag, Symbol, SymbolKind, Type, TypeKind, BinaryExprData, BlockStmtData, CallExprData, DecoratedDeclData, ExportDeclData, ExprStmtData, IdentifierData, NewExprData, MoveExprData, ObjectLiteralData, ArrayLiteralData, ConstructorDeclData, FunctionDeclData, PropertyDeclData } from "../ast/node";
 import { forEachChild } from "../ast/visitor";
 import { ModuleGraph, findModule } from "../module/graph";
-import { CheckerContext } from "./context";
+import { CheckerContext, mintingCtx } from "./context";
+import { CheckWalk, Forward, UnsettledCtor } from "./checkWalk";
 import { ctorVariantIndex } from "./ctorRoutine";
 import { SymbolFlag, hasFlag } from "./symbol";
 import { calledRoutineType } from "./effects";
@@ -12,13 +13,6 @@ import { membersOf } from "./unitsInCheck";
 // Bit 0 of `sunkParams`, the receiver's position: the bits are final.
 const SETTLED: int32 = 1;
 
-// Parameter `param` is handed, on every path, to parameter `calleeParam` of constructor `callee`.
-class Forward {
-	param: int32;
-	callee: Symbol;
-	calleeParam: int32;
-}
-
 class SunkScan {
 	params: Symbol[];
 	bits: int32;
@@ -27,12 +21,9 @@ class SunkScan {
 	graph: ModuleGraph | null;
 }
 
-class Unsettled {
-	routine: Symbol;
-	forwards: Forward[];
+function walkOf(ctx: CheckerContext): CheckWalk {
+	return mintingCtx(ctx).dispatchRegistry.walk;
 }
-
-let _unsettled: Unsettled[] = [];
 
 function heldRoutine(routine: Symbol): Symbol {
 	return ctorVariantIndex(routine) >= 0 ? routine.ctorOwner!.ctorRoutine! : routine;
@@ -208,14 +199,14 @@ function everyParam(params: Symbol[] | null): int32 {
 // waiting ones: together they take the least set of parameters their bodies justify. With
 // `all`, a hand-over to a constructor that never settled is dropped, so nothing waits past the
 // check of its own module.
-function settle(all: boolean): void {
-	let ready = _unsettled;
+function settle(walk: CheckWalk, all: boolean): void {
+	let ready = walk.unsettledCtors;
 	let dropped = !all;
 	while (dropped) {
 		dropped = false;
-		const still: Unsettled[] = [];
+		const still: UnsettledCtor[] = [];
 		for (const u of ready) {
-			const known = u.forwards.every((f: Forward): boolean => (f.callee.sunkParams & SETTLED) != 0 || ready.some((o: Unsettled): boolean => o.routine == f.callee));
+			const known = u.forwards.every((f: Forward): boolean => (f.callee.sunkParams & SETTLED) != 0 || ready.some((o: UnsettledCtor): boolean => o.routine == f.callee));
 			if (known) still.push(u);
 			else dropped = true;
 		}
@@ -235,12 +226,13 @@ function settle(all: boolean): void {
 		}
 	}
 	for (const u of ready) u.routine.sunkParams = u.routine.sunkParams | SETTLED;
-	_unsettled = _unsettled.filter((u: Unsettled): boolean => !ready.includes(u));
+	walk.unsettledCtors = walk.unsettledCtors.filter((u: UnsettledCtor): boolean => !ready.includes(u));
 }
 
 // Called when the check of a module ends.
-export function settleCtorSunkParams(): void {
-	if (_unsettled.length > 0) settle(true);
+export function settleCtorSunkParams(ctx: CheckerContext): void {
+	const walk = walkOf(ctx);
+	if (walk.unsettledCtors.length > 0) settle(walk, true);
 }
 
 function everyCallMayRaise(call: Node): boolean {
@@ -277,7 +269,8 @@ export function noteCtorSunkParams(ctx: CheckerContext, routine: Symbol, ctor: N
 		scanCtor(d, params, owner, st);
 		routine.sunkParams = st.bits;
 		if (st.forwards.length == 0) routine.sunkParams = routine.sunkParams | SETTLED;
-		else _unsettled.push({ routine, forwards: st.forwards });
+		else walkOf(ctx).unsettledCtors.push({ routine, forwards: st.forwards });
 	}
-	if (_unsettled.length > 0) settle(false);
+	const walk = walkOf(ctx);
+	if (walk.unsettledCtors.length > 0) settle(walk, false);
 }

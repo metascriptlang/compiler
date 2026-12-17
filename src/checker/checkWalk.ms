@@ -18,6 +18,18 @@ export interface BlockPosition {
 	scope: Cursor<Scope>;
 }
 
+// Parameter `param` is handed, on every path, to parameter `calleeParam` of constructor `callee`.
+export class Forward {
+	param: int32;
+	callee: Symbol;
+	calleeParam: int32;
+}
+
+export class UnsettledCtor {
+	routine: Symbol;
+	forwards: Forward[];
+}
+
 export class CheckWalk {
 	routinesInFlight: Symbol[] = [];
 	methodsCheckedOnDemand: HashSet<Node> = new HashSet<Node>();
@@ -29,4 +41,6 @@ export class CheckWalk {
 	blocksInFlight: BlockPosition[] = [];
 	forwardLocals: HashSet<Symbol> = new HashSet<Symbol>();
 	needPath: HashMap<Node, int32> = new HashMap<Node, int32>();
+	unsettledCtors: UnsettledCtor[] = [];
+	gettersOpen: Symbol[] = [];
 }
