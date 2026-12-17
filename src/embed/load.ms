@@ -1,7 +1,7 @@
 // The load-only entry: check a saved Raiser program and run its module bodies, linking no parser, checker or transform.
 
 import { RaiserContext, createContext, load, execute } from "../raiser/context";
-import { LoadError, LoadErrorKind, LoadedArtifact, readArtifactOver, reloadRaiserArtifact } from "../raiser/artifact";
+import { LoadError, LoadErrorKind, LoadedArtifact, readArtifactOver, reloadRaiserArtifact, unservedHost } from "../raiser/artifact";
 import { RaiserChunk, RaiserChunkLink, RaiserChunkSet, RaiserProgramRecord, linkChunks } from "../raiser/chunk";
 import { RaiserModule } from "../raiser/module";
 import { RaiserPrintSink } from "../raiser/marshal";
@@ -87,6 +87,8 @@ export function spawnSavedRun(from: LoadedRun, argv: string[], print: RaiserPrin
 	if (refused != null) return Result.err(refused!);
 	const vm = from.run.vm;
 	if (vm == null || !from.registry.vms.includes(vm!)) return Result.err({ kind: LoadErrorKind.Init, message: "the program has no running VM to share" });
+	const unserved = unservedHost(from.registry.artifact.hosts, routines);
+	if (unserved != "") return Result.err({ kind: LoadErrorKind.UnknownHost, message: unserved });
 	return Result.ok(started(vm!.mod, from.registry, argv, print, routines));
 }
 

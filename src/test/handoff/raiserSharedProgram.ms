@@ -1,5 +1,5 @@
-import { Interpreter, createInterpreter, saveProgram, loadProgram, spawnProgram, closeInterpreter, reloadProgram, reloadProgramInPlace, selectRoutine, callRoutine, Reload } from "../../embed/index";
-import { LoadError } from "../../embed/load";
+import { Interpreter, createInterpreter, saveProgram, loadProgram, spawnProgram, closeInterpreter, reloadProgram, reloadProgramInPlace, selectRoutine, callRoutine, Reload, HostRoutine, declareRoutine, HostCall, RaiserValue, boxInt } from "../../embed/index";
+import { LoadError, LoadErrorKind } from "../../embed/load";
 import { resolveRuntimeDir } from "../../utils/path";
 import { ensureDir, removeAll, writeFile } from "std/fs";
 import { tmpDir } from "std/os";
@@ -128,4 +128,31 @@ test "a reload in a fresh VM takes one interpreter out of the shared program" {
 	assert printed(swapped) == "before v1|after v2", printed(swapped);
 	assert said(twin) == "init v2", said(twin);
 	assert step(app) == "v2 1", step(app);
+}
+
+function answering(answer: int32): HostRoutine {
+	return { name: "sharedTest.answer", signature: "() => int32", routine: (call: HostCall, args: RaiserValue[]): RaiserValue => boxInt(answer) };
+}
+
+test "a spawned interpreter calls the routines it is given, and is refused by name without one its program calls" {
+	const dir = projectOutsideRuntimeRoot(LIFECYCLE);
+	writeFile(`${dir}/main.ms`, `extern function answer(): int32 from "sharedTest.answer";\nconsole.log(\`answer \${answer()}\`);\n`
+		+ "export function step(): string { return `${answer()}`; }\n");
+	const declaring = editor();
+	declareRoutine(declaring, "sharedTest.answer", "() => int32");
+	const saved = saveProgram(declaring, `${dir}/main.ms`);
+	removeAll(dir);
+	assert saved.ok, saved.ok ? "" : saved.error[0].message;
+	const app = running(loadProgram(saved.value, null, null, [answering(1)]));
+	const twin = running(spawnProgram(app, null, [answering(2)]));
+	assert said(app) == "answer 1", said(app);
+	assert said(twin) == "answer 2", said(twin);
+	assert step(app) == "1" && step(twin) == "2", step(twin);
+	const ungiven = spawnProgram(app);
+	assert !ungiven.ok && ungiven.error.kind == LoadErrorKind.UnknownHost, ungiven.ok ? "spawned" : ungiven.error.message;
+	assert ungiven.error.message.includes("the program calls host routine 'sharedTest.answer' () => int32, which this runtime does not register"), ungiven.error.message;
+	const unsigned = answering(3);
+	unsigned.signature = "";
+	const refused = spawnProgram(app, null, [unsigned]);
+	assert !refused.ok && refused.error.message.includes("'sharedTest.answer' as () => int32; it is registered without a signature"), refused.ok ? "spawned" : refused.error.message;
 }

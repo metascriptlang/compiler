@@ -38,7 +38,7 @@ function hashOf(bytes: uint8[]): uint8[] {
 	return out;
 }
 
-interface HostRef {
+export interface HostRef {
 	name: string;
 	signature: string;   // "" for a runtime bridge, which the fingerprint covers
 }
@@ -138,6 +138,21 @@ export interface LoadedArtifact {
 	ids: string[];
 	hashes: string[];
 	fresh: boolean[];
+	hosts: HostRef[];
+}
+
+export function unservedHost(hosts: HostRef[], routines: HostRoutines | null): string {
+	for (const h of hosts) {
+		const entry = lookupHostIn(routines, h.name);
+		if (entry != null && entry.declared) return declaredOnlyMessage(h.name);
+		if (h.signature == "") continue;
+		if (entry == null) return `the program calls host routine '${h.name}' ${h.signature}, which this runtime does not register`;
+		if (entry.signature != h.signature) {
+			const declared = entry.signature == "" ? "registered without a signature" : `registered as ${entry.signature}`;
+			return `the program calls host routine '${h.name}' as ${h.signature}; it is ${declared}`;
+		}
+	}
+	return "";
 }
 
 function hashText(hash: uint8[]): string {
@@ -255,6 +270,7 @@ export function readArtifactOver(bytes: uint8[], fingerprint: string, os: string
 	const ids: string[] = [];
 	const hashes: string[] = [];
 	const fresh: boolean[] = [];
+	const hosts: HostRef[] = [];
 	try {
 		r.section = "header";
 		let magic = "";
@@ -294,7 +310,6 @@ export function readArtifactOver(bytes: uint8[], fingerprint: string, os: string
 		r.at += partLength;
 		const program = readProgramPart(part);
 		if (part.at != part.end) throw readFailure(part, "bytes left after the program part");
-		const hosts: HostRef[] = [];
 		for (let n = getCount(r, "a host count"); n > 0; n -= 1) hosts.push({ name: getText(r), signature: getText(r) });
 		const chunks: RaiserChunk[] = [];
 		for (const e of entries) {
@@ -329,22 +344,14 @@ export function readArtifactOver(bytes: uint8[], fingerprint: string, os: string
 		if (!sameHosts) return refuse(LoadErrorKind.Malformed, "the manifest's host routines are not the ones the chunks call");
 		const programChunk = chunks.pop()!;
 		set = { chunks, program: programChunk, entry: program.entry, records: program.records, exports: program.exports };
-		for (const h of hosts) {
-			const entry = lookupHostIn(routines, h.name);
-			if (entry != null && entry.declared) return refuse(LoadErrorKind.UnknownHost, declaredOnlyMessage(h.name));
-			if (h.signature == "") continue;
-			if (entry == null) return refuse(LoadErrorKind.UnknownHost, `the program calls host routine '${h.name}'${h.signature != "" ? ` ${h.signature}` : ""}, which this runtime does not register`);
-			if (h.signature != "" && entry.signature != h.signature) {
-				const declared = entry.signature == "" ? "registered without a signature" : `registered as ${entry.signature}`;
-				return refuse(LoadErrorKind.UnknownHost, `the program calls host routine '${h.name}' as ${h.signature}; it is ${declared}`);
-			}
-		}
+		const unserved = unservedHost(hosts, routines);
+		if (unserved != "") return refuse(LoadErrorKind.UnknownHost, unserved);
 		const refusal = verifyChunkSet(set!, fresh);
 		if (refusal != "") return refuse(LoadErrorKind.Malformed, refusal);
 	} catch (e) {
 		return refuse(LoadErrorKind.Malformed, e.message);
 	}
-	return Result.ok({ set: set!, os: savedFor, defines, ids, hashes, fresh });
+	return Result.ok({ set: set!, os: savedFor, defines, ids, hashes, fresh, hosts });
 }
 
 // --- Verification ---
