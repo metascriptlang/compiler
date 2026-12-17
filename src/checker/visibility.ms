@@ -202,12 +202,10 @@ export function unfriend(scope: Scope, modules: string[]): void {
 	for (let i = 0; i < modules.length; i += 1) scope.friendModules.pop();
 }
 
-const noFriends: string[] = [];
-
 export function expansionFriendsOf(ctx: CheckerContext, node: Node): string[] {
-	if (ctx.expansionFriends.size == 0) return noFriends;
+	if (ctx.expansionFriends.size == 0) return [];
 	const friends = ctx.expansionFriends.get(node);
-	return friends != null ? friends : noFriends;
+	return friends != null ? friends : [];
 }
 
 export function markExpansion(ctx: CheckerContext, node: Node | null, friends: string[]): void {

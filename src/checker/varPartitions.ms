@@ -246,14 +246,12 @@ export function ufConnect(p: Partitions, a: Symbol, b: Symbol): void {
 	}
 }
 
-export const NO_KEEP: int32[] = [-1];
-
 // A write that changes a value in place without moving storage. Only a Borrow<T>
 // local, which reads its source through an address, borrows such a place.
 const VALUE_WRITE = "=";
 const SUBTREE = "*";
 
-export function potentialMutation(p: Partitions, sym: Symbol, site: Node | null = null, path: string = "", keep: int32[] = NO_KEEP): void {
+export function potentialMutation(p: Partitions, sym: Symbol, site: Node | null = null, path: string = "", keep: int32[] = [-1]): void {
 	const id = variableId(p, sym);
 	if (id < 0) return;
 	if (p.abstractTime > p.vars[id].aliveEnd) p.vars[id].aliveEnd = p.abstractTime;
@@ -905,7 +903,7 @@ function routineValueSummary(pw: PartitionsWalk, value: Node | null, byParam: bo
 	freshLocals(pw, body, fresh);
 	const declared: Symbol[] = [];
 	declaredIn(made, declared);
-	scanBody(pw, body, s, fresh, declared, byParam ? stableParams(made, body) : NO_PARAMS);
+	scanBody(pw, body, s, fresh, declared, byParam ? stableParams(made, body) : []);
 	pw.state.lendScansOpen.pop();
 	if (pw.state.lendScansOpen.length == 0) memo.set(made, s);
 	return s;
@@ -1268,10 +1266,8 @@ function leavesWriterRunning(pw: PartitionsWalk, call: Node, joined: Node[]): bo
 	return c.leavesRunning || handsOverLeaver(pw, call) || (staysPending(call) && !joined.includes(call) && (c.writes || c.unknown));
 }
 
-const NOT_JOINED: Node[] = [];
-const NO_PARAMS: Symbol[] = [];
 
-function scanResizes(pw: PartitionsWalk, node: Node | null, s: ResizeSummary, fresh: Symbol[], declared: Symbol[], joined: Node[] = NOT_JOINED, stable: Symbol[] = NO_PARAMS): void {
+function scanResizes(pw: PartitionsWalk, node: Node | null, s: ResizeSummary, fresh: Symbol[], declared: Symbol[], joined: Node[] = [], stable: Symbol[] = []): void {
 	if (node == null || stopsAtRunningWriter(s)) return;
 	let joins = joined;
 	match (node.kind) {
@@ -1370,8 +1366,8 @@ function stopsAtRunningWriter(s: ResizeSummary): boolean {
 	return s.opaque && s.leavesRunning;
 }
 
-function scanBody(pw: PartitionsWalk, body: Node | null, s: ResizeSummary, fresh: Symbol[], declared: Symbol[], stable: Symbol[] = NO_PARAMS): void {
-	scanResizes(pw, body, s, fresh, declared, NOT_JOINED, stable);
+function scanBody(pw: PartitionsWalk, body: Node | null, s: ResizeSummary, fresh: Symbol[], declared: Symbol[], stable: Symbol[] = []): void {
+	scanResizes(pw, body, s, fresh, declared, [], stable);
 	if (s.stopped) s.writes = s.writesAtStop;
 }
 
@@ -2478,7 +2474,7 @@ function assign(u: BorrowUnit, node: Node, d: BinaryExprData): void {
 	rootsOf(u.pw, left, targets0);
 	if (targets0.length == 1 && isViewType(left.nodeType) && isBorrower(u, targets0[0])) borrowFrom(u, targets0[0], d.right);
 	if (targets0.length != 1 || reachableByCalls(u, targets0[0], pathOf(left))) escape(u, d.right);
-	handOff(u, d.right, targets0.length == 1 ? scopeOf(u, targets0[0]) : NO_KEEP);
+	handOff(u, d.right, targets0.length == 1 ? scopeOf(u, targets0[0]) : [-1]);
 	if (carriesPointer(left.nodeType)) {
 		const targets: Symbol[] = [];
 		rootsOf(u.pw, left, targets);
@@ -2627,7 +2623,7 @@ function argEffect(u: BorrowUnit, arg: Node, formal: Type | null, resizes: boole
 		return;
 	}
 	if (formal != null && formal.kind == TypeKind.Sink) {
-		handOff(u, arg, NO_KEEP);
+		handOff(u, arg, [-1]);
 		if (carriesPointer(formal.typeReturn)) mutateRoots(u, arg, arg);
 		return;
 	}

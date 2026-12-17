@@ -469,17 +469,20 @@ function acceptsThreadLocal(ctx: CheckerContext, dd: DecoratedDeclData): boolean
 	return false;
 }
 
-const intDefineKinds: Map<string, TypeKind> = new Map<string, TypeKind>([
-	["int8", TypeKind.Int8], ["int16", TypeKind.Int16], ["int32", TypeKind.Int32], ["int64", TypeKind.Int64],
-	["uint8", TypeKind.Uint8], ["uint16", TypeKind.Uint16], ["uint32", TypeKind.Uint32], ["uint64", TypeKind.Uint64],
-] as [string, TypeKind][]);
+function intDefineKind(typeName: string): TypeKind | null {
+	return match (typeName) {
+		"int8" => TypeKind.Int8, "int16" => TypeKind.Int16, "int32" => TypeKind.Int32, "int64" => TypeKind.Int64,
+		"uint8" => TypeKind.Uint8, "uint16" => TypeKind.Uint16, "uint32" => TypeKind.Uint32, "uint64" => TypeKind.Uint64,
+		_ => null,
+	};
+}
 
 function intDefineMisuse(md: MacroInvocationData, decorated: Node): string {
 	if (md.macroArgs.length > 0) return "@intDefine takes no arguments: the define is named as the const is";
 	const decl = declOfStatement(decorated);
 	if (decl.kind != NodeKind.VariableDecl || (decl.data as VariableDeclData).declKind != DeclKind.Const) return "@intDefine applies to a module-level const";
 	const d = decl.data as VariableDeclData;
-	if (!intDefineKinds.has(d.declType.trim())) return `@intDefine const '${d.declName}' takes an integer type (int8 to uint64), not '${d.declType}'`;
+	if (intDefineKind(d.declType.trim()) == null) return `@intDefine const '${d.declName}' takes an integer type (int8 to uint64), not '${d.declType}'`;
 	const literal = d.initializer != null && d.initializer.kind == NodeKind.UnaryExpr && (d.initializer.data as UnaryExprData).unaryOp == "-" ? (d.initializer.data as UnaryExprData).operand : d.initializer;
 	if (literal == null || literal.kind != NodeKind.NumberLiteral || (literal.data as NumberLiteralData).isFloat) return `@intDefine const '${d.declName}' takes an integer literal initializer (4 or -4), the value used when no define is given`;
 	return "";
@@ -503,7 +506,7 @@ function applyIntDefine(ctx: CheckerContext, dd: DecoratedDeclData): void {
 		return;
 	}
 	const typeName = d.declType.trim();
-	const type = createPrimitive(intDefineKinds.get(typeName)!);
+	const type = createPrimitive(intDefineKind(typeName)!);
 	const negative = text.startsWith("-");
 	const digits = negative || text.startsWith("+") ? text.slice(1, text.length) : text;
 	const value = parseIntegerLiteral(negative ? "-" + digits : digits);

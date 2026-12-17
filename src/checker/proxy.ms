@@ -340,28 +340,30 @@ type Step = "len" | "get" | "set" | "setLen" | "has" | "del";
 
 type Chain = { method: string, fn: string, steps: Step[], minArgs: int32, maxArgs: int32 };
 
-const CHAINS: Chain[] = [
-	{ method: "push", fn: "proxyPush", steps: ["len", "set", "setLen"], minArgs: 1, maxArgs: 1 },
-	{ method: "pop", fn: "proxyPop", steps: ["len", "get", "del", "setLen"], minArgs: 0, maxArgs: 0 },
-	{ method: "shift", fn: "proxyShift", steps: ["len", "get", "set", "has", "del", "setLen"], minArgs: 0, maxArgs: 0 },
-	{ method: "splice", fn: "proxySplice", steps: ["len", "get", "set", "has", "del", "setLen"], minArgs: 2, maxArgs: 2 },
-	{ method: "reverse", fn: "proxyReverse", steps: ["len", "get", "set", "has"], minArgs: 0, maxArgs: 0 },
-	{ method: "fill", fn: "proxyFill", steps: ["len", "set"], minArgs: 1, maxArgs: 1 },
-	{ method: "sort", fn: "proxySortDefault", steps: ["len", "get", "set", "has"], minArgs: 0, maxArgs: 0 },
-	{ method: "sort", fn: "proxySort", steps: ["len", "get", "set", "has"], minArgs: 1, maxArgs: 1 },
-	{ method: "map", fn: "proxyMap", steps: ["len", "get", "has"], minArgs: 1, maxArgs: 1 },
-	{ method: "filter", fn: "proxyFilter", steps: ["len", "get", "has"], minArgs: 1, maxArgs: 1 },
-	{ method: "some", fn: "proxySome", steps: ["len", "get", "has"], minArgs: 1, maxArgs: 1 },
-	{ method: "find", fn: "proxyFind", steps: ["len", "get"], minArgs: 1, maxArgs: 1 },
-	{ method: "findIndex", fn: "proxyFindIndex", steps: ["len", "get"], minArgs: 1, maxArgs: 1 },
-	{ method: "findLastIndex", fn: "proxyFindLastIndex", steps: ["len", "get"], minArgs: 1, maxArgs: 1 },
-	{ method: "indexOf", fn: "proxyIndexOf", steps: ["len", "get", "has"], minArgs: 1, maxArgs: 1 },
-	{ method: "lastIndexOf", fn: "proxyLastIndexOf", steps: ["len", "get", "has"], minArgs: 1, maxArgs: 2 },
-	{ method: "includes", fn: "proxyIncludes", steps: ["len", "get"], minArgs: 1, maxArgs: 1 },
-	{ method: "join", fn: "proxyJoin", steps: ["len", "get"], minArgs: 1, maxArgs: 1 },
-	{ method: "slice", fn: "proxySlice", steps: ["len", "get", "has"], minArgs: 1, maxArgs: 2 },
-	{ method: "at", fn: "proxyAt", steps: ["len", "get"], minArgs: 1, maxArgs: 1 },
-];
+function chains(): Chain[] {
+	return [
+		{ method: "push", fn: "proxyPush", steps: ["len", "set", "setLen"], minArgs: 1, maxArgs: 1 },
+		{ method: "pop", fn: "proxyPop", steps: ["len", "get", "del", "setLen"], minArgs: 0, maxArgs: 0 },
+		{ method: "shift", fn: "proxyShift", steps: ["len", "get", "set", "has", "del", "setLen"], minArgs: 0, maxArgs: 0 },
+		{ method: "splice", fn: "proxySplice", steps: ["len", "get", "set", "has", "del", "setLen"], minArgs: 2, maxArgs: 2 },
+		{ method: "reverse", fn: "proxyReverse", steps: ["len", "get", "set", "has"], minArgs: 0, maxArgs: 0 },
+		{ method: "fill", fn: "proxyFill", steps: ["len", "set"], minArgs: 1, maxArgs: 1 },
+		{ method: "sort", fn: "proxySortDefault", steps: ["len", "get", "set", "has"], minArgs: 0, maxArgs: 0 },
+		{ method: "sort", fn: "proxySort", steps: ["len", "get", "set", "has"], minArgs: 1, maxArgs: 1 },
+		{ method: "map", fn: "proxyMap", steps: ["len", "get", "has"], minArgs: 1, maxArgs: 1 },
+		{ method: "filter", fn: "proxyFilter", steps: ["len", "get", "has"], minArgs: 1, maxArgs: 1 },
+		{ method: "some", fn: "proxySome", steps: ["len", "get", "has"], minArgs: 1, maxArgs: 1 },
+		{ method: "find", fn: "proxyFind", steps: ["len", "get"], minArgs: 1, maxArgs: 1 },
+		{ method: "findIndex", fn: "proxyFindIndex", steps: ["len", "get"], minArgs: 1, maxArgs: 1 },
+		{ method: "findLastIndex", fn: "proxyFindLastIndex", steps: ["len", "get"], minArgs: 1, maxArgs: 1 },
+		{ method: "indexOf", fn: "proxyIndexOf", steps: ["len", "get", "has"], minArgs: 1, maxArgs: 1 },
+		{ method: "lastIndexOf", fn: "proxyLastIndexOf", steps: ["len", "get", "has"], minArgs: 1, maxArgs: 2 },
+		{ method: "includes", fn: "proxyIncludes", steps: ["len", "get"], minArgs: 1, maxArgs: 1 },
+		{ method: "join", fn: "proxyJoin", steps: ["len", "get"], minArgs: 1, maxArgs: 1 },
+		{ method: "slice", fn: "proxySlice", steps: ["len", "get", "has"], minArgs: 1, maxArgs: 2 },
+		{ method: "at", fn: "proxyAt", steps: ["len", "get"], minArgs: 1, maxArgs: 1 },
+	];
+}
 
 const TRAPS: readonly string[] = ["get", "set", "has", "deleteProperty", "ownKeys"];
 
@@ -395,7 +397,7 @@ function step(kind: Step, handler: Type, ctx: CheckerContext, loc: SourceLocatio
 }
 
 function chainOf(method: string, argc: int32): Chain | null {
-	for (const c of CHAINS) {
+	for (const c of chains()) {
 		if (c.method == method && argc >= c.minArgs && argc <= c.maxArgs) return c;
 	}
 	return null;

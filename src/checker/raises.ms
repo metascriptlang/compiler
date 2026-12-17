@@ -568,14 +568,12 @@ function raiseValue(g: DispatchRegistry, index: int32): void {
 	}
 }
 
-const FACT_FLAGS: SymbolFlag[] = [SymbolFlag.Throws, SymbolFlag.DestroyOp, SymbolFlag.NeverRaises, SymbolFlag.ImportC, SymbolFlag.Async, SymbolFlag.StateMachine, SymbolFlag.OverloadSig, SymbolFlag.ClassInit];
-
 // Every whole-program fact classifyCallTo, calleeTarget and classifyNew read about a symbol: a read added there must be added here
 // (or to boundTarget / the destroy types), or a settled unit keeps a stale verdict; checkSettledUnits catches the miss.
 function raiseFactOf(g: DispatchRegistry, sym: Readonly<Symbol>, unit: int32): string {
 	const r = g.raises;
 	let text = "";
-	for (const flag of FACT_FLAGS) text += hasFlag(sym, flag) ? "1" : "0";
+	for (const flag of [SymbolFlag.Throws, SymbolFlag.DestroyOp, SymbolFlag.NeverRaises, SymbolFlag.ImportC, SymbolFlag.Async, SymbolFlag.StateMachine, SymbolFlag.OverloadSig, SymbolFlag.ClassInit]) text += hasFlag(sym, flag) ? "1" : "0";
 	const routine = r.routines.get(sym);
 	return `${text}${r.tables.bodies.has(sym) ? 1 : 0}${isDispatched(g, sym) ? 1 : 0}${routine == null ? "-" : reloadsApart(g, routine, unit) ? "a" : "b"}`;
 }

@@ -1377,8 +1377,6 @@ export function routineFlagTextKeysFrom(mark: int32): string[] {
 	return decodedRoutineFlagTextLog.slice(mark);
 }
 
-const noRoutineFlagText: RoutineFlagText = { kind: "", extSegment: "", extReceiverText: "", extReceiverType: "", sextSegment: "" };
-
 export function decodedRoutineFlagTextKeys(): string[] {
 	const keys: string[] = [];
 	for (const key of decodedRoutineFlagTexts.keys()) keys.push(key);
@@ -1390,7 +1388,7 @@ export function prewarmRoutineFlagTexts(keys: string[]): void {
 }
 
 function routineFlagText(flags: string): RoutineFlagText {
-	if (flags == "") return noRoutineFlagText;
+	if (flags == "") return { kind: "", extSegment: "", extReceiverText: "", extReceiverType: "", sextSegment: "" };
 	const known = decodedRoutineFlagTexts.get(flags);
 	if (known != null) return known;
 	refuseRoutineFlagDecodeWhileSealed(flags);
