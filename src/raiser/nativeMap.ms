@@ -23,16 +23,6 @@ export const MAP_SET_KERNEL = "std/core/struct.mapSetNative";
 export const MAP_HAS_KERNEL = "std/core/struct.mapHasNative";
 export const MAP_GET_KERNEL = "std/core/struct.mapGetNative";
 
-let hostCalls = 0;
-
-export function nativeMapHostCalls(): number {
-	return hostCalls;
-}
-
-export function resetNativeMapHostCalls(): void {
-	hostCalls = 0;
-}
-
 const ENTRIES_SLOT = 0;
 const INDICES_SLOT = 1;
 const SIZE_SLOT = 2;
@@ -101,7 +91,7 @@ function entryIndexOf(map: int64, mapType: RaiserClassType, hc: int64, bits: int
 }
 
 function entryIndex(vm: RaiserVM): void {
-	hostCalls += 1;
+	vm.mapKernelCalls += 1;
 	const map = seqCellOf(hostArgBits(vm, 0));
 	const bits = hostArgBits(vm, 1);
 	const isFloat = hostArgIsFloat(vm, 1);
@@ -109,7 +99,7 @@ function entryIndex(vm: RaiserVM): void {
 }
 
 function mapSetExisting(vm: RaiserVM): void {
-	hostCalls += 1;
+	vm.mapKernelCalls += 1;
 	const map = seqCellOf(hostArgBits(vm, 0));
 	const mapType = classTypeAt(cellTypeIndex(map));
 	if (slotWord(map, mapType, WRITING_SLOT) != 0) {
@@ -152,7 +142,7 @@ function rebuildIndices(vm: RaiserVM, map: int64, mapType: RaiserClassType, indi
 }
 
 function mapSet(vm: RaiserVM): void {
-	hostCalls += 1;
+	vm.mapKernelCalls += 1;
 	const map = seqCellOf(hostArgBits(vm, 0));
 	const mapType = classTypeAt(cellTypeIndex(map));
 	if (slotWord(map, mapType, WRITING_SLOT) != 0) {
@@ -201,7 +191,7 @@ function mapSet(vm: RaiserVM): void {
 }
 
 function mapHas(vm: RaiserVM): void {
-	hostCalls += 1;
+	vm.mapKernelCalls += 1;
 	const map = seqCellOf(hostArgBits(vm, 0));
 	const mapType = classTypeAt(cellTypeIndex(map));
 	if (slotWord(map, mapType, WRITING_SLOT) != 0) {
@@ -214,7 +204,7 @@ function mapHas(vm: RaiserVM): void {
 }
 
 function mapGet(vm: RaiserVM): void {
-	hostCalls += 1;
+	vm.mapKernelCalls += 1;
 	const map = seqCellOf(hostArgBits(vm, 0));
 	const mapType = classTypeAt(cellTypeIndex(map));
 	if (slotWord(map, mapType, WRITING_SLOT) != 0) {

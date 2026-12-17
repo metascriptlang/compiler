@@ -314,6 +314,8 @@ export interface RaiserVM {
 	hostRaiseFatal: boolean;
 	hostRaised: boolean;
 	hostCalling: boolean;   // a boxed host routine of this VM is running
+	ledgerAudits: int32;
+	mapKernelCalls: int32;
 }
 
 // What a host routine is handed: the VM whose guest calls it, borrowed for the call.
@@ -472,7 +474,7 @@ export function createVM(mod: RaiserModule, routines: HostRoutines | null, compt
 	const thenRuns: RaiserThen[] = [];
 	const sched: RaiserSched = { strands, futures, timers, hostHeld: [] as int64[], hostAnswered: [] as RaiserHostAnswer[], nextStrandId: 1, modules: createModuleEval(mod), thenRuns, readyOrder: [] as number[], idleWait: false, ticked: [] as number[], freeStrands: [] as number[], spareRegs: [] as RaiserRegFile[] };
 	const safePoints: number[] = [];
-	const vm: RaiserVM = { mod, globals, regs, ip: 0, halted: false, exitValue: nilVal, output: "", printSink: null, sinkOnly: false, funcIdx: mod.entry as int32, base: 0, callStack, arrayHeap, objectHeap, loopCount: 0, loopLimit: loopLimitOf(routines, comptime), error: "", errorTrace: "", comptime, auditLedger: true, hostTurns: false, disposing: [], dropped: [], dropNest: 0, dropMark: -1, finishHeld: new HashMap<int64, int64>(), sched, current: 0, yielded: false, safePoints, currentException: raiserNil(), diagMessage: "", diagLine: 0, diagColumn: 0, diagEndLine: 0, diagEndColumn: 0, hostCallsRestricted: false, hostPolicySource: "", sandboxed: hostRoutinesSandboxed(routines), routines, nowHost: null, nowHostBy: 0, restrictedReads: 0, programArgv: null, selfCommand: null, floor: 0, suspendedRuns: [], unsettled: false, hostArgsAt: 0, hostResult: 0, hostResultWords: 1, floorPending: false, inPlaceHost: -1, hostRaise: null, hostRaiseFatal: false, hostRaised: false, hostCalling: false };
+	const vm: RaiserVM = { mod, globals, regs, ip: 0, halted: false, exitValue: nilVal, output: "", printSink: null, sinkOnly: false, funcIdx: mod.entry as int32, base: 0, callStack, arrayHeap, objectHeap, loopCount: 0, loopLimit: loopLimitOf(routines, comptime), error: "", errorTrace: "", comptime, auditLedger: true, hostTurns: false, disposing: [], dropped: [], dropNest: 0, dropMark: -1, finishHeld: new HashMap<int64, int64>(), sched, current: 0, yielded: false, safePoints, currentException: raiserNil(), diagMessage: "", diagLine: 0, diagColumn: 0, diagEndLine: 0, diagEndColumn: 0, hostCallsRestricted: false, hostPolicySource: "", sandboxed: hostRoutinesSandboxed(routines), routines, nowHost: null, nowHostBy: 0, restrictedReads: 0, programArgv: null, selfCommand: null, floor: 0, suspendedRuns: [], unsettled: false, hostArgsAt: 0, hostResult: 0, hostResultWords: 1, floorPending: false, inPlaceHost: -1, hostRaise: null, hostRaiseFatal: false, hostRaised: false, hostCalling: false, ledgerAudits: 0, mapKernelCalls: 0 };
 	return vm;
 }
 
@@ -2574,6 +2576,7 @@ function vmLedger(vm: RaiserVM, held: RaiserStrand[], extra: RaiserValue[], extr
 	}
 	for (let i = 0; i < held[0].globals.length; i += 1) { roots.push(held[0].globals[i]); names.push(`global ${i}`); }
 	for (let i = 0; i < extra.length; i += 1) { roots.push(extra[i]); names.push(extraNames[i]); }
+	vm.ledgerAudits += 1;
 	const verdict = ledgerAudit(vm.arrayHeap, vm.objectHeap, roots, where, names, parked);
 	if (verdict != "") vmError(vm, verdict);
 }

@@ -179,19 +179,12 @@ function freeFlags(count: int32, freeList: int64[]): boolean[] {
 	return free;
 }
 
-let audits: int64 = 0;
-
-export function ledgerAudits(): int64 {
-	return audits;
-}
-
 // "" when every live item's count is the number of references the roots and the live items
 // make to it; otherwise the message that names the first disagreement.
 // `parked` are the handles the registers of a frame that never finished hold: such a frame has not run its scope
 // exits, so a register may own a count or alias the one another holder owns, and the audit cannot tell. An item
 // a parked register holds is reached but not compared with its holders.
 export function ledgerAudit(arr: RaiserArrayHeap, obj: RaiserObjectHeap, roots: RaiserValue[], where: string, rootNames: string[] = [], parked: RaiserValue[] = []): string {
-	audits += 1;
 	const tally: LedgerTally = {
 		strings: new HashMap<int64, int32>(), seqs: new HashMap<int64, int32>(),
 		objects: zeros(obj.objects.length), boxes: new HashMap<int64, int32>(), holders: new HashMap<int64, string[]>(),

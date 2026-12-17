@@ -23,7 +23,6 @@ import { RaiserHostFn, RaiserHostValue, RaiserPrintSink, boxVoid, unboxString, c
 import { HostCapability, HostRoutines, declareHostRoutine, registerHostFn, routeHostFnThroughSystem, raiseFromHost, createHostRoutines, addHostRoutine } from "../raiser/hostRegistry";
 import { RaiserVM, HostCall, RaiserInPlaceHostFn, registerInPlaceHostFn, addInPlaceHostRoutine, vmCallHeld, vmDumpStack, vmReleaseRun, vmRunDueTimers, vmRunReadyWork, vmNextTimerDelayMs, vmNextTimerDueMs, vmDropPendingWork } from "../raiser/vm";
 import { liveCellBlocks } from "../raiser/memory";
-import { ledgerAudits } from "../raiser/ledger";
 import { setHostRuntimeDir, resolveRuntimeDir } from "../utils/path";
 import { System, machineSystem } from "../utils/system";
 import { writeFile, ensureDir, removeAll, exists } from "std/fs";
@@ -1272,7 +1271,8 @@ test "a host call, a ref argument and a host call nested in one audit no heap, k
 	const interp = evaluatedInterpreter(`${dir}/main.ms`);
 	nested.push(interp);
 	const vm = interp.run!.vm!;
-	const audits = ledgerAudits();
+	const audits = vm.ledgerAudits;
+	assert audits > 0;
 	let objects = 0;
 	let cells = 0;
 	for (let round = 0; round < 100; round += 1) {
@@ -1285,7 +1285,7 @@ test "a host call, a ref argument and a host call nested in one audit no heap, k
 			cells = liveCellBlocks(vm.arrayHeap.mem).length;
 		}
 	}
-	assert ledgerAudits() == audits, `${ledgerAudits() - audits} heap audits ran in 400 host calls`;
+	assert vm.ledgerAudits == audits, `${vm.ledgerAudits - audits} heap audits ran in 400 host calls`;
 	assert vm.objectHeap.objects.length == objects;
 	assert liveCellBlocks(vm.arrayHeap.mem).length == cells;
 	removeAll(dir);
