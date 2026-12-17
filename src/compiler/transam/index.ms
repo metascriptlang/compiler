@@ -174,7 +174,8 @@ export function dbEnsurePrelude(db: TransAmDb): void {
 function dbPrelude(db: TransAmDb): CheckerContext {
 	const held = db.preludeCtx;
 	if (held != null) return held;
-	const made = heldForProcess((): CheckerContext => preludeContextFor(db.stdPath, ".cms", db.resolverConfig.defines, db.dispatchRegistry));
+	const make = (): CheckerContext => preludeContextFor(db.stdPath, ".cms", db.resolverConfig.defines, db.dispatchRegistry);
+	const made = db.generations ? heldForProcess(make) : make();
 	db.preludeCtx = made;
 	return made;
 }
@@ -556,7 +557,8 @@ function globalImportsLayer(db: TransAmDb, checked: CheckerContext[]): CheckerCo
 	while (db.globalLayers.length < checked.length) db.globalLayers.push({ checked: [], layer: null });
 	const held = db.globalLayers[checked.length - 1];
 	if (sameContexts(held.checked, checked)) return held.layer;
-	const layer = heldForProcess((): CheckerContext => buildGlobalImportsLayer(db.preludeCtx!.table.identCache, checked));
+	const build = (): CheckerContext => buildGlobalImportsLayer(db.preludeCtx!.table.identCache, checked);
+	const layer = db.generations ? heldForProcess(build) : build();
 	db.globalLayers[checked.length - 1] = { checked, layer };
 	return layer;
 }
