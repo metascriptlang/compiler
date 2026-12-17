@@ -19,6 +19,7 @@ import { AffineTracker, createAffineTracker } from "./spawnAffinity";
 import { mangle } from "../codegen/c/names";
 import { lowerReadsOn, recordLowerRead, lowerSymKey } from "../compiler/transam/lowerReads";
 import type { HostRoutines } from "../raiser/hostRegistry";
+import { CompileArena, currentGeneration, readsGenerationOf, resealModule } from "./generation";
 
 // ===== Export Registry (cross-module type propagation) =====
 // Lives only during checkModuleGraph execution — NOT on Module/ModuleGraph (DRC constraint).
@@ -44,6 +45,7 @@ export interface ExportedSymInfo {
 export interface ModuleExports {
 	modulePath: string;
 	symbols: ExportedSymInfo[];
+	generation: CompileArena | null;  // in a kept db, the generation of the query that made these exports; a reader holds it
 }
 
 export interface ExportRegistry {
@@ -58,27 +60,38 @@ export function createExportRegistry(): ExportRegistry {
 	return { entries: [], moduleIndex: new HashMap<string, number>(), cTags: new HashMap<string, Symbol>() };
 }
 
-export function registerModuleExports(registry: ExportRegistry, modulePath: string, exports: ExportedSymInfo[]): void {
-	const entry: ModuleExports = { modulePath, symbols: exports };
+export function registerModuleExports(registry: ExportRegistry, modulePath: string, exports: ExportedSymInfo[], generation: CompileArena | null = currentGeneration()): void {
+	const entry: ModuleExports = { modulePath, symbols: exports, generation };
 	registry.moduleIndex.set(modulePath, registry.entries.length);
 	registry.entries.push(entry);
 }
 
 // Replace existing module's exports (Phase 2 updates Phase 1 placeholders)
-export function updateModuleExports(registry: ExportRegistry, modulePath: string, exports: ExportedSymInfo[]): void {
+export function updateModuleExports(registry: ExportRegistry, modulePath: string, exports: ExportedSymInfo[], generation: CompileArena | null = currentGeneration()): void {
 	const i = registry.moduleIndex.get(modulePath);
 	if (i != null) {
 		const e = registry.entries[i];
+		const was = e.generation;
 		e.symbols = exports;
+		e.generation = generation;
+		if (was != null && was !== generation) resealModule(was.modulePath);
 		return;
 	}
-	registerModuleExports(registry, modulePath, exports);
+	registerModuleExports(registry, modulePath, exports, generation);
+}
+
+// What a reader of a context holds: the sealed query's hold, or the generation of a query still running.
+export function contextHold(ctx: CheckerContext | null): CompileArena | null {
+	if (ctx == null) return null;
+	return ctx.held ?? ctx.generation;
 }
 
 export function findModuleExports(registry: ExportRegistry, modulePath: string): ModuleExports {
 	const i = registry.moduleIndex.get(modulePath);
 	if (i != null) {
-		return registry.entries[i];
+		const entry = registry.entries[i];
+		readsGenerationOf(entry.generation);
+		return entry;
 	}
 	return null as unknown as ModuleExports;
 }
@@ -1836,6 +1849,8 @@ export class CheckerContext {
 	preludeDispatchRecords: DispatchRecords | null;
 	adoptedDecls: HashMap<Node, Symbol>;
 	adoptStmt: ((stmt: Node) => void) | null;
+	generation: CompileArena | null;  // in a kept db, the generation holding what this context's query made
+	held: CompileArena | null;        // in a kept db, once sealed: that generation and every generation the query read
 	adoptedParams: HashMap<Node, Symbol[]>;
 	boundIdents: HashMap<Node, Symbol>;
 	inferredNeeds: HashMap<Node, Node[]>;
@@ -1962,6 +1977,8 @@ export function createContext(dispatchRegistry: DispatchRegistry = createDispatc
 		preludeDispatchRecords: null,
 		adoptedDecls: new HashMap<Node, Symbol>(),
 		adoptStmt: null,
+		generation: currentGeneration(),
+		held: null,
 		adoptedParams: new HashMap<Node, Symbol[]>(),
 		boundIdents: new HashMap<Node, Symbol>(),
 		inferredNeeds: new HashMap<Node, Node[]>(),

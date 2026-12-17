@@ -164,6 +164,10 @@ export function processTypeCount(): int32 {
 	return processHold.types.length as int32;
 }
 
+export function activeTypeHold(): TypeHold {
+	return _hold;
+}
+
 export function swapHeldTypes(next: TypeHold | null): TypeHold {
 	const prev = _hold;
 	_hold = next ?? processHold;
@@ -229,9 +233,74 @@ export function holdType(t: Type): Type {
 	refuseTypeDuringEmission();
 	_hold.types.push(t);
 	if (_hold == processHold) _processHeld.add(t);
-	else if (_hold.members != null) _hold.members!.add(t);
+	else if (_hold.id > 0) _owners.set(t, { hold: _hold, id: _hold.id });
 	return t;
 }
+
+// An object a generation takes over from the one before (an adopted declaration, a retained named type) is held by both,
+// so it lives while either does; derived types of it are interned in the newer one.
+export function shareHeldType(t: Type): void {
+	if (_hold.id == 0) return;
+	const was = _owners.get(t);
+	_hold.types.push(t);
+	_owners.set(t, { hold: _hold, id: _hold.id });
+	if (was != null && was.id != _hold.id) shareDerived(t, was.hold, 0);
+}
+
+// The types interned from a type taken over are taken over with it, so a reader of the newer generation never reaches
+// the older one through a wrapper, a Maybe, an enum literal or a view of it.
+function shareDerived(base: Type, from: TypeHold, depth: int32): void {
+	if (depth > 8) throw new Error(`internal: the types derived from ${base.kind.toString()} ${base.typeName} nest deeper than 8 wrappers`);
+	const take = (t: Type | null): void => {
+		if (t == null) return;
+		const owner = _owners.get(t);
+		if (owner == null || owner.id != from.id) return;
+		_hold.types.push(t);
+		_owners.set(t, { hold: _hold, id: _hold.id });
+		shareDerived(t, from, depth + 1);
+	};
+	for (let slot = 0; slot < WRAPPER_KINDS.length; slot += 1) {
+		const w = from.wrappers[slot].get(base);
+		if (w == null) continue;
+		_hold.wrappers[slot].set(base, w);
+		take(w);
+	}
+	const literals = from.enumLiterals.get(base);
+	if (literals != null) {
+		_hold.enumLiterals.set(base, literals);
+		for (const lit of literals.values()) take(lit);
+	}
+	for (let i = 0; i < from.maybeTypes.length; i += 1) {
+		const m = from.maybeTypes[i];
+		if (m.typeReturn != base) continue;
+		setMaybeEntry(from.maybeNames[i], m);
+		take(m);
+	}
+	take(base.ownedType);
+	take(base.plainType);
+	take(base.readonlyView);
+	take(base.mutableView);
+}
+
+export function shareHeldSymbol(sym: Symbol): void {
+	if (_hold.id > 0) holdSymbol(sym);
+}
+
+export function noteHeldSymbol(sym: Symbol): void {
+	if (_hold.id > 0) _symbolOwners.set(sym, { hold: _hold, id: _hold.id });
+}
+
+// The generation that holds `t`, null when the process or a session holds it.
+export function typeOwner(t: Readonly<Type>): CompileArena | null {
+	const owner = _owners.get(t);
+	return owner != null ? owner.hold.arena : null;
+}
+
+export function symbolOwner(sym: Readonly<Symbol>): CompileArena | null {
+	const owner = _symbolOwners.get(sym);
+	return owner != null ? owner.hold.arena : null;
+}
+
 
 export function emptyType(): Type {
 	return holdType(typeOfKind(TypeKind.None));
@@ -329,12 +398,44 @@ export class TypeHold {
 	enumLiterals: HashMap<Type, Map<string, Type>> = new HashMap<Type, Map<string, Type>>();
 	builtinBases: HashMap<string, Type> = new HashMap<string, Type>();
 	outer: TypeHold[] = [];               // a lowering generation's: the generations whose kept units it reads, then the session's hold
-	members: HashSet<Type> | null = null; // a lowering generation's own types
+	id: int32 = 0;                        // a generation's, above 0; 0 for the process's and a session's hold
+	arena: Unowned<CompileArena> | null = null; // a generation's: the generation this hold is part of
+	symbols: Symbol[] = [];               // a generation's: its Symbols, the array its generation holds them in
+}
+
+struct HeldBy {
+	hold: Unowned<TypeHold>;
+	id: int32;
 }
 
 const processHold = new TypeHold();
 let _hold: TypeHold = processHold;
 const _processHeld = new HashSet<Type>();
+const _owners = new HashMap<Type, HeldBy>();  // a generation's types, to the generation that holds them
+const _symbolOwners = new HashMap<Symbol, HeldBy>();
+let _generations: int32 = 0;
+
+export function openGenerationHold(hold: TypeHold): void {
+	if (hold.id != 0 || hold.types.length > 0) throw new Error(`internal: a hold that already holds ${hold.types.length} types is opened as a generation`);
+	_generations += 1;
+	hold.id = _generations;
+}
+
+export function onDestroy(this hold: TypeHold): void {
+	if (hold.id == 0) return;
+	for (const t of hold.types) {
+		const owner = _owners.get(t);
+		if (owner != null && owner.id == hold.id) _owners.delete(t);
+	}
+	for (const sym of hold.symbols) {
+		const owner = _symbolOwners.get(sym);
+		if (owner != null && owner.id == hold.id) _symbolOwners.delete(sym);
+	}
+}
+
+export function generationOwnedTypes(): int32 {
+	return _owners.size as int32;
+}
 
 function derivedFrom(base: Type, derive: () => Type): Type {
 	if (_hold == processHold || !_processHeld.has(base)) return heldIn(baseHold(base), derive);
@@ -349,12 +450,25 @@ function heldHolds(): TypeHold[] {
 	return holds;
 }
 
-// A lowering generation holds only the types made from its own: one made from a type held longer (an interned wrapper
-// or literal of it, a view of it) is held, and interned, with the session's, so it never reaches a freed generation.
+// A type made from another (an interned wrapper or literal of it, a view of it) is held, and interned, with its base: in
+// the generation that holds the base, or the longest-lived hold when no generation does. A hold that is no generation
+// keeps what it derives, since nothing it holds may point into a generation that can be freed before it.
 function baseHold(base: Type | null): TypeHold {
-	const members = _hold.members;
-	if (members == null || (base != null && members.has(base))) return _hold;
-	return _hold.outer[_hold.outer.length - 1];
+	if (_hold.id == 0) return _hold;
+	if (base != null) {
+		const owner = _owners.get(base);
+		if (owner != null) return owner.hold;
+	}
+	return _hold.outer.length > 0 ? _hold.outer[_hold.outer.length - 1] : processHold;
+}
+
+// The holds a type derived from `base` is interned in: the generation that holds the base alone, else the chain.
+function internHolds(base: Readonly<Type> | null): TypeHold[] {
+	if (_hold.id > 0 && base != null) {
+		const owner = _owners.get(base);
+		if (owner != null) return [owner.hold];
+	}
+	return heldHolds();
 }
 
 function heldIn<T>(hold: TypeHold, work: () => T): T {
@@ -379,7 +493,7 @@ function freshWrapper(kind: TypeKind, inner: Type | null, flags: BitSet<TypeFlag
 function sharedWrapper(slot: Wrapper, inner: Type | null, flags: BitSet<TypeFlag>): Type {
 	const kind = WRAPPER_KINDS[slot as number];
 	if (inner == null) return freshWrapper(kind, inner, flags);
-	for (const hold of heldHolds()) {
+	for (const hold of internHolds(inner)) {
 		const known = hold.wrappers[slot as number].get(inner);
 		if (known != null && known.typeReturn == inner && known.typeFlags == flags) return known;
 	}
@@ -403,7 +517,7 @@ export function sharedWrapperSlot(t: Readonly<Type>): int32 {
 	if (inner == null) return -1;
 	for (let slot = 0; slot < WRAPPER_KINDS.length; slot += 1) {
 		if (WRAPPER_KINDS[slot] != t.kind) continue;
-		for (const hold of heldHolds()) if (hold.wrappers[slot].get(inner) == t) return slot as int32;
+		for (const hold of internHolds(inner)) if (hold.wrappers[slot].get(inner) == t) return slot as int32;
 	}
 	return -1;
 }
@@ -411,7 +525,7 @@ export function sharedWrapperSlot(t: Readonly<Type>): int32 {
 // The wrapper the interner holds in `slot` for `inner`, null when it holds none.
 export function internedWrapper(slot: int32, inner: Type): Type | null {
 	if (slot < 0 || slot >= WRAPPER_KINDS.length) throw new Error(`internal: wrapper slot ${slot} does not exist`);
-	for (const hold of heldHolds()) {
+	for (const hold of internHolds(inner)) {
 		const known = hold.wrappers[slot].get(inner);
 		if (known != null) return known;
 	}
@@ -436,7 +550,7 @@ export function isSharedWrapper(t: Readonly<Type>): boolean {
 	if (inner == null) return false;
 	for (let slot = 0; slot < WRAPPER_KINDS.length; slot += 1) {
 		if (WRAPPER_KINDS[slot] != t.kind) continue;
-		for (const hold of heldHolds()) if (hold.wrappers[slot].get(inner) == t) return true;
+		for (const hold of internHolds(inner)) if (hold.wrappers[slot].get(inner) == t) return true;
 	}
 	return false;
 }
@@ -2299,7 +2413,7 @@ export function createMaybeType(inner: Type): Type {
 	// Pointer types are inherently nullable — no wrapper needed (reference parity: nullable pointers)
 	if (inner.kind == TypeKind.Ref || inner.kind == TypeKind.Ptr) return inner;
 	const key = maybeCacheKey(inner);
-	for (const hold of heldHolds()) {
+	for (const hold of internHolds(inner)) {
 		const i = hold.maybeNames.indexOf(key);
 		if (i >= 0 && maybePayloadIs(hold.maybeTypes[i], inner)) return hold.maybeTypes[i];
 	}
@@ -4157,7 +4271,7 @@ function enumStorageOf(t: Readonly<Type>): TypeKind {
 }
 
 export function createEnumLiteral(enumType: Type, memberName: string): Type {
-	for (const hold of heldHolds()) {
+	for (const hold of internHolds(enumType)) {
 		const known = hold.enumLiterals.get(enumType)?.get(memberName);
 		if (known != null && known.typeName == enumType.typeName) return known;
 	}
@@ -8940,7 +9054,8 @@ test "a defaulted binding sheds null" {
 	assert destrDefaultedType(null) == null;
 }
 
-import { makeSymbol, symbolKeyIn, swapHeldSymbols } from "./symbol";
+import { makeSymbol, symbolKeyIn, swapHeldSymbols, holdSymbol } from "./symbol";
+import type { CompileArena } from "./generation";
 
 test "a tuple names its nominal members by declaring symbol" {
 	const a = createStruct("TupleCell", ["text"], [stringType()], false);

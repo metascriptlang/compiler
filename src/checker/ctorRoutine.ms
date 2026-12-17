@@ -3,7 +3,7 @@ import { Node, NodeKind, ActorDeclData, DecoratedDeclData, ConstructorDeclData, 
 import { CheckerContext, addError, newSym, stampOwner, mintingCtx } from "./context";
 import { CtorRow, CtorTables } from "./declarationTables";
 import { RoutineFlag, SymbolFlag, classDeclNodeOf, hasFlag, initFnName, initSymbol, routineFlagSet, setFlag } from "./symbol";
-import { createFunction, setMinArity, voidType } from "./types";
+import { createFunction, setMinArity, voidType, shareHeldSymbol } from "./types";
 import { pickBodyCtx } from "./instantiate";
 
 export { CtorRow } from "./declarationTables";
@@ -214,6 +214,7 @@ export function ctorNameIndex(routine: Readonly<Symbol | null>): int32 {
 }
 
 function remintCtorRoutine(ctx: CheckerContext, routine: Symbol, name: string, symType: Type): Symbol {
+	shareHeldSymbol(routine);
 	initSymbol(routine, name, SymbolKind.Function, symType, false, SymbolState.Hollow);
 	routine.instanceArgs = null;
 	routine.instanceParams = null;

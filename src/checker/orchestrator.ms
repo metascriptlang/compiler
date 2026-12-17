@@ -185,6 +185,14 @@ function keptPrelude(db: TransAmDb): CheckerContext {
 // (--os=bare/solana imply Manual). Stamped on the same context and for the same
 // reason as targetOs: checks that depend on the runtime's capabilities (e.g. the
 // freestanding async gate) run inside this pass, long before applyGcMode.
+// A build's checks stay in the session's hold, because a kept session's lowering reads them across builds without holding
+// the generations a check would make.
+function sessionDb(session: CheckSession | null): TransAmDb {
+	const db = createTransAmDb(session != null && session.keep);
+	db.generations = false;
+	return db;
+}
+
 export function checkModuleGraph(graph: ModuleGraph, stdPath: string, backendExt: string = ".cms", targetOs: string = platform, targetInfo: TargetInfo = hostTargetInfo(), gcMode: GcMode = GcMode.Drc, config: ResolverConfig | null = null, session: CheckSession | null = null, strictNullChecks: boolean = false, appMode: string = "console"): ExportRegistry {
 	shareGenericInstances(true);
 	defer shareGenericInstances(false);
@@ -194,7 +202,7 @@ export function checkModuleGraph(graph: ModuleGraph, stdPath: string, backendExt
 	const unitEngine = unitWanted ? engineMark() : "";
 	noteGraphCheck();
 	const unitStats = session != null ? session.unitStats : new StdUnitStats();
-	const db = kept != null ? kept : createTransAmDb(session != null && session.keep);
+	const db = kept != null ? kept : sessionDb(session);
 	db.routines = session != null ? session.routines : null;
 	setDispatchRegistry(graph, db.dispatchRegistry);
 	const _tpre0 = performance.now();

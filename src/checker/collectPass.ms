@@ -18,7 +18,7 @@ import { getModuleDir, appendFlag, findChar, parseIntegerLiteral, integerLiteral
 import { isDigit } from "../lexer/chars";
 import { normalize } from "std/fs/path";
 import { quoteCcArg } from "../utils/commandLine";
-import { declGenericParams } from "./types";
+import { declGenericParams, shareHeldSymbol, shareHeldType } from "./types";
 import { forEachChild } from "../ast/visitor";
 import { isRoutineOrTestNode } from "../ast/shape";
 import { callDecoratorDefers, callCheckExpr } from "./checkerCallbacks";
@@ -780,6 +780,8 @@ function takeSymbol(ctx: CheckerContext, node: Node, name: string, kind: SymbolK
 		throw new Error(`internal: adoption: '${adopted.name}' is a symbol of kind ${adopted.symbolKind as int32} and its declaration is now kind ${kind as int32}; a kind change is a new symbol`);
 	}
 	const keptTypeParams = adopted.typeParams;
+	shareHeldSymbol(adopted);
+	for (const t of keptTypeParams) shareHeldType(t);
 	initSymbol(adopted, name, kind, symType, mutable, SymbolState.Hollow);
 	if (keptTypeParams.length > 0) mintingCtx(ctx).dispatchRegistry.forward.retainedTypeParams.set(adopted, keptTypeParams);
 	adopted.instanceArgs = null;
@@ -799,6 +801,7 @@ function retainedType(ctx: CheckerContext, node: Node, fresh: Type): Type {
 	if (adopted == null) return fresh;
 	const prior = adopted.symbolType;
 	if (fresh.kind != TypeKind.Inferred && prior.kind != fresh.kind) return fresh;
+	shareHeldType(prior);
 	assignType(prior, fresh);
 	resetViews(prior);
 	return prior;
@@ -810,6 +813,8 @@ function retainedRef(ctx: CheckerContext, node: Node, inner: Type, ref: Type): T
 	const prior = adopted.symbolType;
 	const priorInner = prior.typeReturn;
 	if (prior.kind != TypeKind.Ref || priorInner == null || priorInner.kind != inner.kind) return ref;
+	shareHeldType(prior);
+	shareHeldType(priorInner);
 	assignType(priorInner, inner);
 	assignType(prior, ref);
 	prior.typeReturn = priorInner;

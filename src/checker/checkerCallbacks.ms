@@ -1,5 +1,6 @@
 import { Node, Type, Symbol, SourceLocation, makeLoc } from "../ast/node";
-import { CheckerContext, isEngineCheckMode, instantiationOf } from "./context";
+import { CheckerContext, isEngineCheckMode, instantiationOf, contextHold } from "./context";
+import { readsGenerationOf } from "./generation";
 import { checkExpr, reportReadonlyField } from "./checkExprPass";
 import { checkStmt, checkFunctionBody, checkLocalInstance, checkActorInstance, demandReturnType, demandBindingType, demandFieldType, selfReadType, undefinedVariableMessage } from "./checkPass";
 import { instantiateGenericFunction, instantiateHooksInType, bindGenericTypeHook, actorInstanceType } from "./instantiate";
@@ -148,5 +149,7 @@ export function boundModuleCtx(ctx: CheckerContext, modulePath: string): Checker
 	if (isEngineCheckMode()) return null;
 	const binder = instantiationOf(ctx).binder;
 	const bound = binder != null ? binder.bound(modulePath) : null;
-	return bound != null && bound.modulePath == modulePath ? bound : null;
+	if (bound == null || bound.modulePath != modulePath) return null;
+	readsGenerationOf(contextHold(bound));
+	return bound;
 }

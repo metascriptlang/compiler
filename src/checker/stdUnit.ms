@@ -146,6 +146,8 @@ export const CHECKER_CONTEXT_FIELD_ROLES: { [K in keyof CheckerContext]-?: Field
 	preludeDispatchRecords: refusedUnlessNull("a graph prelude seeds no dispatch records"),
 	adoptedDecls: encodedAs("row L; " + NODE_KEYED_UNREAD),
 	adoptStmt: notWritten("collect hook of the module's own top level (collectPass collectTopLevelStmt, collectOneStatement); a later reader of a restored context collects none of its statements"),
+	generation: notWritten("a kept db's generation, which holds what the context's query made; a restored context is held with the process"),
+	held: notWritten("a kept db's sealed query hold; a restored context is held with the process"),
 	adoptedParams: encodedAs("row M; " + NODE_KEYED_UNREAD),
 	boundIdents: encodedAs("row I; " + NODE_KEYED_UNREAD),
 	inferredNeeds: encodedAs("row W; " + NODE_KEYED_UNREAD),
@@ -278,6 +280,7 @@ export const EXPORT_REGISTRY_FIELD_ROLES: { [K in keyof ExportRegistry]-?: Field
 export const MODULE_EXPORTS_FIELD_ROLES: { [K in keyof ModuleExports]-?: FieldRole } = {
 	modulePath: encodedAs("row Z"),
 	symbols: encodedAs("rows Y"),
+	generation: notWritten("a kept db's generation of the query that made the exports; a restored entry is held with the process"),
 };
 
 export const EXPORTED_SYM_INFO_FIELD_ROLES: { [K in keyof ExportedSymInfo]-?: FieldRole } = {
@@ -2239,7 +2242,7 @@ export function readModuleExports(u: UnitIn): ModuleExports | null {
 		symbols.push({ name, sym: sym as Symbol, ext, overloadExts, converterTargetType, keep: u.objs.nodes });
 		u.close();
 	}
-	return { modulePath, symbols };
+	return { modulePath, symbols, generation: null };
 }
 
 function readExports(u: UnitIn, out: StdUnitLoaded): void {

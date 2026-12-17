@@ -1,15 +1,17 @@
 import { Node, Symbol, Type, SourceLocation, AttachedOp } from "../ast/node";
 import type { CheckerContext } from "./context";
 import type { Scope } from "./symbol";
+import type { CompileArena } from "./generation";
 
 export interface ModuleCtxRegistry {
 	ctxs: HashMap<string, CheckerContext>;
 	programs: HashMap<string, Node>;
+	programGenerations: HashMap<string, CompileArena>;  // in a kept db, the generation that holds a registered program's Symbols
 	inCheck: HashMap<string, CheckerContext>;
 }
 
 export function createModuleCtxRegistry(): ModuleCtxRegistry {
-	return { ctxs: new HashMap<string, CheckerContext>(), programs: new HashMap<string, Node>(), inCheck: new HashMap<string, CheckerContext>() };
+	return { ctxs: new HashMap<string, CheckerContext>(), programs: new HashMap<string, Node>(), programGenerations: new HashMap<string, CompileArena>(), inCheck: new HashMap<string, CheckerContext>() };
 }
 
 export interface ModuleBinder {

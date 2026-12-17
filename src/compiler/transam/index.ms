@@ -15,9 +15,11 @@ import { flowStart, flowStop, flowTally } from "../flows";
 import { TaAbsentProbes, createAbsentProbes, enterCheckProbes, leaveCheckProbes, knownAbsentAt, recordAbsentAt, recordDiskProbe, recordModuleResolution, boundOnReadAt, recordBoundOnReadAt } from "./absentProbes";
 import { ResolverConfig, createDefaultConfig, resolveImportWithConfig, Backend, backendName } from "../../module/resolver";
 import { definesForBackend } from "../../parser/context";
-import { CheckerContext, CheckerError, CancelCtx, createContext, createContextWithCache, nextDisamb, extensionsOf, isCancelled } from "../../checker/context";
+import { CheckerContext, CheckerError, CancelCtx, createContext, createContextWithCache, nextDisamb, extensionsOf, isCancelled, contextHold } from "../../checker/context";
 import type { HostRoutines } from "../../raiser/hostRegistry";
-import { lookupLocal, lookupSymbol, defineSymbolAs, builtinKindName, openScope, ScopeKind, forgetImmutableModuleConst, markImmutableModuleConst } from "../../checker/symbol";
+import { CompileArena, GenerationFrame, openGeneration, enterGeneration, leaveGeneration, liveGenerations, sealGeneration, resealModule, auditLiveGenerations } from "../../checker/generation";
+import { processTypeCount, generationOwnedTypes, heldForProcess } from "../../checker/types";
+import { lookupLocal, lookupSymbol, defineSymbolAs, builtinKindName, openScope, ScopeKind, forgetImmutableModuleConst, markImmutableModuleConst, processSymbolCount } from "../../checker/symbol";
 import { intrinsicBuiltins } from "../../checker/decoratorHelpers";
 import {
 	TaQueryKey, TaQueryKind, TaQueryState, TaDurability,
@@ -172,7 +174,7 @@ export function dbEnsurePrelude(db: TransAmDb): void {
 function dbPrelude(db: TransAmDb): CheckerContext {
 	const held = db.preludeCtx;
 	if (held != null) return held;
-	const made = preludeContextFor(db.stdPath, ".cms", db.resolverConfig.defines, db.dispatchRegistry);
+	const made = heldForProcess((): CheckerContext => preludeContextFor(db.stdPath, ".cms", db.resolverConfig.defines, db.dispatchRegistry));
 	db.preludeCtx = made;
 	return made;
 }
@@ -208,6 +210,8 @@ export class TransAmDb {
 	editGraph: ModuleGraph;                    // the graph of every module bound outside `graph`; one compilation for the db's life, a rebind replaces the module
 	parses: HashMap<int32, ParsedModule>;      // fileId → its parse
 	trees: HashMap<int32, Node>;               // tree key → checked, transformed or analyzed tree
+	treeGenerations: HashMap<int32, CompileArena>; // tree key → the generation holding the Symbols and Types its tree names
+	generations: boolean;                      // each collect, bind and check holds what it makes in a generation its memo owns
 	contexts: HashMap<int32, CheckerContext>;  // check key → checker context
 	bound: HashMap<string, BoundCheck>;         // bound and not finished: in progress, or bound on demand from an import cycle
 	routineDecls: RoutineDecls;
@@ -271,6 +275,51 @@ function dbContext(db: TransAmDb, key: int32): CheckerContext | null {
 	return db.contexts.get(key) ?? null;
 }
 
+function setTree(db: TransAmDb, key: int32, tree: Node, held: CompileArena | null): void {
+	db.trees.set(key, tree);
+	const was = db.treeGenerations.get(key) ?? null;
+	if (held != null) db.treeGenerations.set(key, held);
+	else db.treeGenerations.delete(key);
+	if (was !== held) retireHold(was);
+}
+
+function deleteTree(db: TransAmDb, key: int32): void {
+	db.trees.delete(key);
+	const was = db.treeGenerations.get(key) ?? null;
+	db.treeGenerations.delete(key);
+	retireHold(was);
+}
+
+// A tree its memo no longer keeps leaves its generation to the readers that hold it, which need only what its objects name.
+function retireHold(held: CompileArena | null): void {
+	if (held != null) resealModule((held.of ?? held).modulePath);
+}
+
+// The query's result is taken by its memo: its context and its trees keep the query's hold from here on.
+function sealQuery(db: TransAmDb, ctx: CheckerContext, filePath: string): CompileArena | null {
+	const gen = ctx.generation;
+	if (gen == null) return null;
+	const held = sealGeneration(gen, ctx.held);
+	ctx.held = held;
+	const programs = db.dispatchRegistry.instantiation.modules.programGenerations;
+	if (programs.get(filePath) === gen) programs.set(filePath, held);
+	return held;
+}
+
+// A kept db's collect, bind and check hold what they make in a generation the memo that keeps their result owns, so a
+// replaced result frees its Symbols and Types; a reader of another module's objects holds that module's generation.
+function openQueryGeneration(db: TransAmDb, modulePath: string): CompileArena | null {
+	return db.generations ? openGeneration(modulePath) : null;
+}
+
+function enterQueryGeneration(gen: CompileArena | null): GenerationFrame | null {
+	return gen != null ? enterGeneration(gen) : null;
+}
+
+function leaveQueryGeneration(frame: GenerationFrame | null): void {
+	if (frame != null) leaveGeneration(frame);
+}
+
 export function createTransAmDb(kept: boolean = true): TransAmDb {
 	const dispatchRegistry = createDispatchRegistry();
 	return {
@@ -302,6 +351,8 @@ export function createTransAmDb(kept: boolean = true): TransAmDb {
 		editGraph: createModuleGraph(dispatchRegistry),
 		parses: new HashMap<int32, ParsedModule>(),
 		trees: new HashMap<int32, Node>(),
+		treeGenerations: new HashMap<int32, CompileArena>(),
+		generations: kept,
 		contexts: new HashMap<int32, CheckerContext>(),
 		bound: new HashMap<string, BoundCheck>(),
 		routineDecls: createRoutineDecls(),
@@ -505,7 +556,7 @@ function globalImportsLayer(db: TransAmDb, checked: CheckerContext[]): CheckerCo
 	while (db.globalLayers.length < checked.length) db.globalLayers.push({ checked: [], layer: null });
 	const held = db.globalLayers[checked.length - 1];
 	if (sameContexts(held.checked, checked)) return held.layer;
-	const layer = buildGlobalImportsLayer(db.preludeCtx!.table.identCache, checked);
+	const layer = heldForProcess((): CheckerContext => buildGlobalImportsLayer(db.preludeCtx!.table.identCache, checked));
 	db.globalLayers[checked.length - 1] = { checked, layer };
 	return layer;
 }
@@ -554,6 +605,7 @@ function dbInvalidateExports(db: TransAmDb, fileId: int32): void {
 function removeExportEntry(registry: ExportRegistry, path: string): void {
 	for (let i = 0; i < registry.entries.length; i = i + 1) {
 		if (registry.entries[i].modulePath == path) {
+			retireHold(registry.entries[i].generation);
 			for (let j = i; j < registry.entries.length - 1; j = j + 1) {
 				registry.entries[j] = registry.entries[j + 1];
 			}
@@ -1029,6 +1081,25 @@ function registerImportExports(db: TransAmDb, fileId: int32, visited: HashSet<st
 
 function collectModuleExports(db: TransAmDb, depPath: string, depId: int32, depParse: ParsedModule, startVersion: int32): void {
 	if (exportsHeldByBind(db, depPath)) throw new Error(`internal: ${depPath} is bound for its check and its exports were about to be collected again, which would move its Symbols to a tree no check reaches`);
+	const gen = openQueryGeneration(db, depPath);
+	const frame = enterQueryGeneration(gen);
+	try {
+		collectModuleExportsIn(db, depPath, depId, depParse, startVersion, gen);
+	} finally {
+		leaveQueryGeneration(frame);
+	}
+	sealCollected(db, depId, gen);
+	db.exportStore.walked.push(depId);
+}
+
+function sealCollected(db: TransAmDb, fileId: int32, gen: CompileArena | null): void {
+	if (gen == null) return;
+	const key = exportNodeKey(fileId);
+	const held = sealGeneration(gen, null);
+	if (db.treeGenerations.get(key) === gen) db.treeGenerations.set(key, held);
+}
+
+function collectModuleExportsIn(db: TransAmDb, depPath: string, depId: int32, depParse: ParsedModule, startVersion: int32, gen: CompileArena | null): void {
 	// Wire db.exportRegistry + module imports so collectImport can resolve
 	// cross-module types (e.g., DrcContext.ctx: TransformContext).
 	const tmpCtx = createTempCollectContext(db, depPath);
@@ -1049,7 +1120,7 @@ function collectModuleExports(db: TransAmDb, depPath: string, depId: int32, depP
 		if (db.preludeCtx != null && db.preludeCtx.preludeModuleScopes.has(depPath)) withoutSubclassNotes((): void => withoutInstanceHooks(db.dispatchRegistry.instantiation, (): void => resolveDeclarations(tmpCtx, collected)));
 		else withoutInstanceHooks(db.dispatchRegistry.instantiation, (): void => resolveDeclarations(tmpCtx, collected));
 		if (!isCancelled(db.cancelCtx, startVersion)) settleAdoption(adoption);
-		db.trees.set(exportNodeKey(depId), collected);
+		setTree(db, exportNodeKey(depId), collected, gen);
 
 		const earlyExports = checkedByPrelude(db, depPath, collectExports(tmpCtx, depPath));
 		registerModuleExports(db.exportRegistry, depPath, earlyExports);
@@ -1060,7 +1131,6 @@ function collectModuleExports(db: TransAmDb, depPath: string, depId: int32, depP
 	} finally {
 		leaveModuleOwner(owner);
 	}
-	db.exportStore.walked.push(depId);
 }
 
 interface TaOwnerFrame {
@@ -1377,6 +1447,17 @@ export function dbEnsureModuleExports(db: TransAmDb, filePath: string): void {
 	const parsed = preCheckParse(db, filePath, "dbEnsureModuleExports");
 	if (parsed == null) return;
 	dbEnsureExportsRegistered(db, filePath, new HashSet<string>(), getCancelVersion(db.cancelCtx));
+	const gen = openQueryGeneration(db, filePath);
+	const frame = enterQueryGeneration(gen);
+	try {
+		ensureModuleExportsIn(db, filePath, fileId, parsed, gen);
+	} finally {
+		leaveQueryGeneration(frame);
+	}
+	sealCollected(db, fileId, gen);
+}
+
+function ensureModuleExportsIn(db: TransAmDb, filePath: string, fileId: int32, parsed: ParsedModule, gen: CompileArena | null): void {
 	const tmpCtx = createTempCollectContext(db, filePath);
 	tmpCtx.exportRegistry = db.exportRegistry;
 	const depMod = createModule(filePath);
@@ -1394,7 +1475,7 @@ export function dbEnsureModuleExports(db: TransAmDb, filePath: string): void {
 		db.cache.collected += 1;
 		withoutInstanceHooks(db.dispatchRegistry.instantiation, (): void => resolveDeclarations(tmpCtx, collected));
 		settleAdoption(adoption);
-		db.trees.set(exportNodeKey(fileId), collected);
+		setTree(db, exportNodeKey(fileId), collected, gen);
 		const exports = collectExports(tmpCtx, filePath);
 		if (exports.length > 0) {
 			registerModuleExports(db.exportRegistry, filePath, exports);
@@ -1581,6 +1662,8 @@ function dbBindModule(db: TransAmDb, filePath: string, program: Node, imports: I
 		else addModule(graph, mod);
 	}
 	const prelude = dbPrelude(db);
+	const gen = openQueryGeneration(db, filePath);
+	const frame = enterQueryGeneration(gen);
 	resetCapturedAssignments(db.dispatchRegistry.flow);
 	registerModuleProgram(db.dispatchRegistry.instantiation, filePath, program);
 	db.cache.bound += 1;
@@ -1600,10 +1683,13 @@ function dbBindModule(db: TransAmDb, filePath: string, program: Node, imports: I
 		);
 	} finally {
 		leaveModuleOwner(owner);
+		leaveQueryGeneration(frame);
 	}
 	const unit = bound!;
+	if (unit.ctx.generation !== gen) throw new Error(`internal: the bind of ${filePath} made its context outside its generation`);
+	sealQuery(db, unit.ctx, filePath);
 	if (isCancelled(db.cancelCtx, startVersion)) {
-		holdDiscardedTree(db, filePath, program);
+		holdDiscardedTree(db, filePath, program, unit.ctx.held);
 		return unit;
 	}
 	settleAdoption(adoption);
@@ -1611,9 +1697,9 @@ function dbBindModule(db: TransAmDb, filePath: string, program: Node, imports: I
 	return unit;
 }
 
-function holdDiscardedTree(db: TransAmDb, filePath: string, program: Node): void {
+function holdDiscardedTree(db: TransAmDb, filePath: string, program: Node, generation: CompileArena | null): void {
 	if (findModuleExports(db.exportRegistry, filePath) == null && previousExports(db.exportStore, filePath) == null) return;
-	db.trees.set(exportNodeKey(getFileId(db.fileInput, filePath)), program);
+	setTree(db, exportNodeKey(getFileId(db.fileInput, filePath)), program, generation);
 }
 
 function enterChecking(db: TransAmDb): ModuleBinder | null {
@@ -1799,11 +1885,17 @@ function typeCheckQuery(db: TransAmDb, filePath: string): CheckerContext | null 
 		let finished: CheckerContext | null = null;
 		try {
 			const unit = bound != null ? bound : dbBindModule(db, filePath, program, imports, globals, startVersion);
-			finished = finishModuleCheck(unit);
+			const frame = enterQueryGeneration(unit.ctx.generation);
+			try {
+				finished = finishModuleCheck(unit);
+			} finally {
+				leaveQueryGeneration(frame);
+			}
 		} finally {
 			leaveModuleOwner(owner);
 		}
 		const checkerCtx = finished!;
+		sealQuery(db, checkerCtx, filePath);
 		for (const message of unchecked) addError(checkerCtx, message, 1, 1);
 		installBodyReadSink(outerSink);
 		installFactReadSink(outerFacts);
@@ -1817,16 +1909,16 @@ function typeCheckQuery(db: TransAmDb, filePath: string): CheckerContext | null 
 			db.checkInProgress.delete(filePath);
 			forgetClientsOfDiscardedUnit(db, fileId);
 			db.contexts.delete(checkCtxKey(fileId));
-			db.trees.delete(checkNodeKey(fileId));
-			holdDiscardedTree(db, filePath, program);
+			deleteTree(db, checkNodeKey(fileId));
+			holdDiscardedTree(db, filePath, program, checkerCtx.held);
 			return checkerCtx;
 		}
 
 		checkerCtx.disambAfterCheck = copyDisambTable(checkerCtx.disambTable);
 		db.contexts.set(checkCtxKey(fileId), checkerCtx);
-		updateModuleExports(db.exportRegistry, filePath, collectExports(checkerCtx, filePath));
+		updateModuleExports(db.exportRegistry, filePath, collectExports(checkerCtx, filePath), checkerCtx.generation);
 		if (db.graph != null && findModule(db.graph, filePath) != null) setRegisteredAt(db.moduleDeps, fileId, db.revision.value);
-		db.trees.set(checkNodeKey(fileId), program);  // cache checked program (has resolvedSym/nodeType)
+		setTree(db, checkNodeKey(fileId), program, checkerCtx.held);  // cache checked program (has resolvedSym/nodeType)
 		for (const read of bodyReads) {
 			const readId = getFileId(db.fileInput, read);
 			if (readId >= 0 && readId != fileId) recordImplRead(db, readId);
@@ -2023,7 +2115,7 @@ export function dbRestoreCheck(db: TransAmDb, filePath: string, ctx: CheckerCont
 	recordDurability(db.depStack, record.durability);
 	db.contexts.set(checkCtxKey(fileId), ctx);
 	setRegisteredAt(db.moduleDeps, fileId, db.revision.value);
-	db.trees.set(checkNodeKey(fileId), program);
+	setTree(db, checkNodeKey(fileId), program, contextHold(ctx));
 	executeQueryWith(db.cache, db.fileInput, db.depStack, key, db.revision.value, db.revision.value, true);
 	if (record.collected) markCollected(db.exportStore, fileId, db.revision.value, false);
 	registerModuleCtx(db.dispatchRegistry.instantiation, filePath, ctx);
@@ -2112,7 +2204,7 @@ export function dbLower<T>(db: TransAmDb, filePath: string, lower: (checked: Nod
 		if (readId >= 0 && readId != fileId) recordImplRead(db, readId);
 	}
 	recordVerdictReads(db, verdictReads, -1);
-	db.trees.set(lowerNodeKey(fileId), lowered);
+	setTree(db, lowerNodeKey(fileId), lowered, contextHold(ctx));
 	executeQueryWith(db.cache, db.fileInput, db.depStack, key, db.revision.value, db.revision.value, true);
 	return lowered;
 }
@@ -2237,7 +2329,7 @@ export function dbJudgeConsts(db: TransAmDb, filePath: string, program: Node, ju
 export function dbStoreLowered(db: TransAmDb, filePath: string, lowered: Node): void {
 	const fileId = getFileId(db.fileInput, filePath);
 	if (fileId < 0) throw new Error(`internal: no file id for lowered module ${filePath}`);
-	db.trees.set(lowerNodeKey(fileId), lowered);
+	setTree(db, lowerNodeKey(fileId), lowered, db.treeGenerations.get(checkNodeKey(fileId)) ?? null);
 }
 
 // Transform and analysis read the module's text and, through call summaries, the bodies of any module it reaches.
@@ -2282,7 +2374,7 @@ export function dbAnalyze(db: TransAmDb, filePath: string): Node | null {
 
 	const transformed = transformProgram(program, checkerCtx, false);
 	const analyzed = analyzeProgram(transformed, checkerCtx, createWriteSummaries(db.routineDecls, [], db.dispatchRegistry));
-	db.trees.set(analyzeNodeKey(fileId), analyzed);
+	setTree(db, analyzeNodeKey(fileId), analyzed, contextHold(checkerCtx));
 	executeQueryWith(db.cache, db.fileInput, db.depStack, key, db.revision.value, db.revision.value, true);
 	return analyzed;
 }
@@ -2312,7 +2404,7 @@ export function dbTransform(db: TransAmDb, filePath: string): Node | null {
 	recordSourceAndImplClosure(db, fileId);
 
 	const transformed = transformProgram(program, checkerCtx, false);
-	db.trees.set(transformNodeKey(fileId), transformed);
+	setTree(db, transformNodeKey(fileId), transformed, contextHold(checkerCtx));
 	executeQueryWith(db.cache, db.fileInput, db.depStack, key, db.revision.value, db.revision.value, true);
 	return transformed;
 }
@@ -2343,7 +2435,8 @@ export function dbStats(db: TransAmDb): string {
 	return `entries=${cache.entries.length} hits=${cache.hits} misses=${cache.misses}`
 		+ ` bound=${cache.bound} collected=${cache.collected} cloned=${cache.cloned} reparsed=${cache.reparsed}`
 		+ ` macros=${macroCompileCount()}`
-		+ ` recomputed:${recomputed}`;
+		+ ` held=${processSymbolCount()}/${processTypeCount()} generations=${liveGenerations()}/${generationOwnedTypes()}`
+		+ ` recomputed:${recomputed}` + auditLiveGenerations();
 }
 
 // ===== Re-exports =====

@@ -29,6 +29,8 @@ import { RaiserFunctionNote, ChunkDeclRows } from "../codegen/raiser/chunks";
 import { CheckedDecl } from "../transform/context";
 import { PublishedOffers } from "../transform/lowering/iterInline";
 import { HostRoutines, createHostRoutines } from "../raiser/hostRegistry";
+import { CompileArena, openGeneration } from "../checker/generation";
+export { CompileArena } from "../checker/generation";
 
 export enum BuildStatus {
 	Built,
@@ -161,18 +163,10 @@ export class RaiserUnitMemo {
 	}
 }
 
-export class CompileArena {
-	symbols: Symbol[] = [];
-	types: TypeHold = new TypeHold();
-	uses: CompileArena[] = [];  // a lowering generation's: the generations whose kept units its build lowered beside
-	nodes: Node[] = [];         // a lowering generation's: what its passes took out of a unit's tree that its symbols still name
-}
-
 // A generation lives while a memo it lowered or a later generation that reused one of its memos lives: anything that
 // names its Symbols, Types or nodes across builds must hold it the same way. The check's stay in the session's hold.
 export function beginLoweringGeneration(session: BuildSession): void {
-	const gen = new CompileArena();
-	gen.types.members = new HashSet<Type>();
+	const gen = openGeneration();
 	gen.types.outer = [session.arena.types];
 	session.lowering = gen;
 	swapHeldSymbols(gen.symbols);

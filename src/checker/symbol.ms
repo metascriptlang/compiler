@@ -1,6 +1,6 @@
 import { Node, NodeKind, NodeFlag, Symbol, SymbolFlag, SymbolKind, SymbolState, makeLoc, Type, TypeKind, BuiltinKind } from "../ast/node";
 export { SymbolFlag } from "../ast/node";
-import { noneType } from "./types";
+import { noneType, noteHeldSymbol } from "./types";
 import { IdentCache, createIdentCache, getIdentId, identName } from "./idents";
 import { splitTopLevel } from "../utils/string";
 import { ModuleNameRoots, buildModuleNameRoots, rootedModuleKey, setModuleNameRoots } from "../codegen/c/names";
@@ -574,6 +574,7 @@ export function swapHeldSymbols(next: Symbol[] | null): Symbol[] {
 export function holdSymbol(sym: Symbol): Symbol {
 	if (_symbolsSealed) throw new Error(`internal: symbol '${sym.name}' is made while C modules are emitted in parallel, where the holder of every symbol takes no push`);
 	heldSymbols.push(sym);
+	if (heldSymbols !== processSymbols) noteHeldSymbol(sym);
 	return sym;
 }
 

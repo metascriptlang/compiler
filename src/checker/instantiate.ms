@@ -19,8 +19,9 @@ import { monoRoutineBaseName } from "../monomorphize/registry";
 import { callCheckExpr, boundModuleCtx } from "./checkerCallbacks";
 import { fitNode, adaptedValueOf } from "./fit";
 import { CheckerContext, stripGenFlag, getExtReceiverType, isExtensionFlag, registerExtension, truncateExtensions, addError, isEngineCheckMode, nominalTypeSym, newSym, stampItem, LIFECYCLE_HOOK_NAMES, isLifecycleHookName, lifecycleHookOp, hookReceiverSym, hookReceiverFormal, declaredTypeSym, ownExtensionCount, extensionsUnsharedWith } from "./context";
-import { createContext, instantiationOf, mintingCtx } from "./context";
+import { createContext, instantiationOf, mintingCtx, contextHold } from "./context";
 import { InstantiationState, InstanceHook, InstanceHookCheck, HookScan, HookedInstance, HostedHook, ScannedInstance } from "./instantiationState";
+import { currentGeneration, readsGenerationOf } from "./generation";
 import { monoCloneNode } from "../monomorphize/clone";
 import { mangleMonoName, monoInstanceNameOf } from "../monomorphize/registry";
 import { callCheckFunctionBody, callCheckLocalInstance, callCheckActorInstance } from "./checkerCallbacks";
@@ -60,13 +61,17 @@ export function leaveModuleCheck(st: InstantiationState, modulePath: string): vo
 }
 
 export function moduleCtxInCheck(st: InstantiationState, modulePath: string): CheckerContext | null {
-	return st.modules.inCheck.get(modulePath) ?? null;
+	const ctx = st.modules.inCheck.get(modulePath) ?? null;
+	if (ctx != null) readsGenerationOf(contextHold(ctx));
+	return ctx;
 }
 
 export function registeredModuleCtx(st: InstantiationState, modulePath: string): CheckerContext | null {
 	if (modulePath == "") return null;
 	if (!st.modules.ctxs.has(modulePath)) return null;
-	return st.modules.ctxs.get(modulePath);
+	const ctx = st.modules.ctxs.get(modulePath);
+	readsGenerationOf(contextHold(ctx));
+	return ctx;
 }
 
 export function lookupModuleCtx(st: InstantiationState, modulePath: string): CheckerContext | null {
@@ -78,12 +83,16 @@ export function lookupModuleCtx(st: InstantiationState, modulePath: string): Che
 export function registerModuleProgram(st: InstantiationState, modulePath: string, program: Node): void {
 	if (modulePath == "") return;
 	st.modules.programs.set(modulePath, program);
+	const gen = currentGeneration();
+	if (gen != null) st.modules.programGenerations.set(modulePath, gen);
+	else st.modules.programGenerations.delete(modulePath);
 }
 
 export function lookupModuleProgram(st: InstantiationState, modulePath: string): Node | null {
 	if (modulePath == "") return null;
 	if (st.binder != null) st.binder!.makeCurrent(modulePath);
 	if (!st.modules.programs.has(modulePath)) return null;
+	readsGenerationOf(st.modules.programGenerations.get(modulePath) ?? null);
 	return st.modules.programs.get(modulePath);
 }
 
