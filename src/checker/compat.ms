@@ -20,12 +20,12 @@ function isUntypedPointer(t: Type): boolean {
 	return t.kind == TypeKind.Ptr && t.typeReturn != null && t.typeReturn.kind == TypeKind.Void;
 }
 
-function sameElement(a: Type | null, b: Type | null): boolean {
+function sameElement(rc: RelationClosure, a: Type | null, b: Type | null): boolean {
 	if (a == null || b == null) return true;
 	if (!sameElementCounting(a, b)) return false;
 	if (sameType(a, b)) return true;
 	if (heldAsUnknown(a, b) || heldAsUnknown(b, a)) return false;
-	if (isOpenElement(a) || isOpenElement(b)) return isAssignable(a, b);
+	if (isOpenElement(a) || isOpenElement(b)) return isAssignableIn(rc, a, b);
 	const aDouble = a.kind == TypeKind.Number || a.kind == TypeKind.Float64;
 	const bDouble = b.kind == TypeKind.Number || b.kind == TypeKind.Float64;
 	return aDouble && bDouble;
@@ -36,9 +36,9 @@ function sameElement(a: Type | null, b: Type | null): boolean {
 // A reference array/span/ptr is assigned by a raw payload cast — no per-element
 // conversion runs. So numeric elements of different C width (int32 vs number)
 // would be reinterpreted, not converted → OOB/garbage. Require matching repr.
-function sameInstanceArg(a: Type | null, b: Type | null): boolean {
+function sameInstanceArg(rc: RelationClosure, a: Type | null, b: Type | null): boolean {
 	if (a != null && b != null && (isLiteralKind(a) || isLiteralKind(b))) return sameType(a, b);
-	return sameElement(a, b);
+	return sameElement(rc, a, b);
 }
 
 function holdsOnlyLiterals(t: Type): boolean {
@@ -57,16 +57,16 @@ function readElementOf(elem: Type | null): Type | null {
 
 // A read-only container is only read, so a Cursor or view element fits by the element it holds, and a strong
 // element fits where it is read as Unowned.
-function readElementsFit(source: Type, target: Type): boolean {
+function readElementsFit(rc: RelationClosure, source: Type, target: Type): boolean {
 	const elem = readElementOf(source.typeReturn);
 	const want = readElementOf(target.typeReturn);
 	const read = elem != null && want != null && isUnownedSlot(want) && !isUnownedSlot(elem) ? withoutUnowned(want) : want;
-	return sameElementRepr(elem, read) && (sameElement(elem, read) || literalValuesRead(elem, read));
+	return sameElementRepr(elem, read) && (sameElement(rc, elem, read) || literalValuesRead(rc, elem, read));
 }
 
 // A literal element is a value nothing can retag through a read-only view, so the view may read it as its wider type.
-function literalValuesRead(elem: Type | null, want: Type | null): boolean {
-	return elem != null && want != null && holdsOnlyLiterals(elem) && isAssignable(elem, want) && !fieldReprMismatch(elem, want);
+function literalValuesRead(rc: RelationClosure, elem: Type | null, want: Type | null): boolean {
+	return elem != null && want != null && holdsOnlyLiterals(elem) && isAssignableIn(rc, elem, want) && !fieldReprMismatchIn(rc, elem, want);
 }
 
 function sameElementRepr(a: Type | null, b: Type | null): boolean {
@@ -102,36 +102,38 @@ export function isNominalMismatch(source: Type | null, target: Type | null): boo
 	return !isAssignable(source, target);
 }
 
-const _reprSources: Cursor<Readonly<Type>>[] = [];
-const _reprTargets: Cursor<Readonly<Type>>[] = [];
 export function isReinterpretUnsafe(source: Type | null, target: Type | null): boolean {
+	return isReinterpretUnsafeIn(createRelationClosure(), source, target);
+}
+
+function isReinterpretUnsafeIn(rc: RelationClosure, source: Type | null, target: Type | null): boolean {
 	if (source == null || target == null) return false;
-	if (pairOnStack(_reprSources, _reprTargets, source, target)) return false;
-	if (_reprSources.length >= RELATION_MAX_DEPTH) return true;
-	_reprSources.push(source);
-	_reprTargets.push(target);
-	const result = isReinterpretUnsafeInner(source, target);
-	_reprSources.pop();
-	_reprTargets.pop();
+	if (pairOnStack(rc.reprSources, rc.reprTargets, source, target)) return false;
+	if (rc.reprSources.length >= RELATION_MAX_DEPTH) return true;
+	rc.reprSources.push(source);
+	rc.reprTargets.push(target);
+	const result = isReinterpretUnsafeInner(rc, source, target);
+	rc.reprSources.pop();
+	rc.reprTargets.pop();
 	return result;
 }
 
-function isReinterpretUnsafeInner(source: Type | null, target: Type | null): boolean {
+function isReinterpretUnsafeInner(rc: RelationClosure, source: Type | null, target: Type | null): boolean {
 	source = skipModifier(source);
 	target = skipModifier(target);
 	if (source == null || target == null) return false;
 	if (source.kind == TypeKind.Ref && target.kind == TypeKind.Ref) {
-		return isReinterpretUnsafe(source.typeReturn, isReadonlyView(target) ? createReadonlyView(target.typeReturn) : target.typeReturn);
+		return isReinterpretUnsafeIn(rc, source.typeReturn, isReadonlyView(target) ? createReadonlyView(target.typeReturn) : target.typeReturn);
 	}
 	// Nullable-ref (`X | null`) stores/reads the pointer as X — peel to the
 	// non-null member so enforcement reaches through nullable fields/slots.
 	if (target.kind == TypeKind.Union && source.kind != TypeKind.Union && source.kind != TypeKind.Null) {
 		const tn = nonNullMemberOfNullable(target);
-		if (tn != null) return isReinterpretUnsafe(source, tn);
+		if (tn != null) return isReinterpretUnsafeIn(rc, source, tn);
 	}
 	if (source.kind == TypeKind.Union && target.kind != TypeKind.Union) {
 		const sn = nonNullMemberOfNullable(source);
-		if (sn != null) return isReinterpretUnsafe(sn, target);
+		if (sn != null) return isReinterpretUnsafeIn(rc, sn, target);
 	}
 	if ((isPointerShapedRepr(source) && isScalarRepr(target))
 		|| (isScalarRepr(source) && isPointerShapedRepr(target))) return true;
@@ -147,18 +149,18 @@ function isReinterpretUnsafeInner(source: Type | null, target: Type | null): boo
 		const elem = readElementOf(source.typeReturn);
 		const want = readElementOf(target.typeReturn);
 		if (!sameElementRepr(elem, want)) return true;
-		if (!sameElement(elem, want) && !(isReadonlyView(target) && literalValuesRead(elem, want))) return true;
-		return isReinterpretUnsafe(elem, want);
+		if (!sameElement(rc, elem, want) && !(isReadonlyView(target) && literalValuesRead(rc, elem, want))) return true;
+		return isReinterpretUnsafeIn(rc, elem, want);
 	}
 	// Closures are raw-copied msClosure structs and the call site casts fn to the
 	// DECLARED signature — a numeric-repr mismatch in return/params calls through
 	// the wrong ABI (Nim tyProc: params AND return invariant, procParamTypeRel).
 	if (source.kind == TypeKind.Function) {
-		if (fnSlotReprMismatch(source.typeReturn, target.typeReturn)) return true;
+		if (fnSlotReprMismatch(rc, source.typeReturn, target.typeReturn)) return true;
 		const tParams = target.typeChildren;
 		let fi = 0;
 		for (const sp of source.typeChildren) {
-			if (fi < tParams.length && fnSlotReprMismatch(sp, tParams[fi])) return true;
+			if (fi < tParams.length && fnSlotReprMismatch(rc, sp, tParams[fi])) return true;
 			fi += 1;
 		}
 		return false;
@@ -175,8 +177,8 @@ function isReinterpretUnsafeInner(source: Type | null, target: Type | null): boo
 			for (const sProp of sNames) {
 				if (sProp == tProp && si < sChildren.length && ti < tChildren.length) {
 					if (storesNothing(source, sChildren[si]) != storesNothing(target, tChildren[ti])) return true;
-					if (fieldReprMismatch(sChildren[si], tChildren[ti])) return true;
-					if (isReinterpretUnsafe(sChildren[si], tChildren[ti])) return true;
+					if (fieldReprMismatchIn(rc, sChildren[si], tChildren[ti])) return true;
+					if (isReinterpretUnsafeIn(rc, sChildren[si], tChildren[ti])) return true;
 				}
 				si += 1;
 			}
@@ -245,7 +247,7 @@ export function nonNullMemberOfNullable(t: Type | null): Type | null {
 // A union slot's repr: tag = member index, payload = member C type. Members must
 // pair up kind-for-kind (literal kinds collapse to their runtime kind; number ≡
 // float64) or the blit re-tags into a different layout.
-function unionSlotReprMismatch(a: Type | null, b: Type | null): boolean {
+function unionSlotReprMismatch(rc: RelationClosure, a: Type | null, b: Type | null): boolean {
 	a = skipModifier(a);
 	b = skipModifier(b);
 	if (a == null || b == null) return false;
@@ -261,12 +263,12 @@ function unionSlotReprMismatch(a: Type | null, b: Type | null): boolean {
 		if (a.typeChildren.length != b.typeChildren.length) return true;
 		let i = 0;
 		while (i < a.typeChildren.length) {
-			if (unionSlotReprMismatch(a.typeChildren[i], b.typeChildren[i])) return true;
+			if (unionSlotReprMismatch(rc, a.typeChildren[i], b.typeChildren[i])) return true;
 			i += 1;
 		}
 		return false;
 	}
-	if (a.kind == TypeKind.Struct) return isReinterpretUnsafe(a, b);
+	if (a.kind == TypeKind.Struct) return isReinterpretUnsafeIn(rc, a, b);
 	return false;
 }
 
@@ -277,7 +279,7 @@ function unionTagSlotFits(a: Type | null, b: Type | null): boolean {
 	if (a.kind == TypeKind.GenericParam || b.kind == TypeKind.GenericParam) return true;
 	if (isStringRepr(a) && isStringRepr(b)) return true;
 	if (isNumeric(a) || isNumeric(b)) return isNumeric(a) && isNumeric(b) && sameType(a, b);
-	if (unionSlotReprMismatch(a, b)) return false;
+	if (unionSlotReprMismatch(createRelationClosure(), a, b)) return false;
 	return isAssignable(a, b) && !isReinterpretUnsafe(a, b);
 }
 
@@ -311,22 +313,26 @@ export function unionOrderHint(source: Type | null, target: Type | null): string
 // union/numeric classes — everything else is either caught by the recursive
 // isReinterpretUnsafe walk or is an intentional divergence (Ref→Ptr cursor).
 export function fieldReprMismatch(a: Type | null, b: Type | null): boolean {
+	return fieldReprMismatchIn(createRelationClosure(), a, b);
+}
+
+function fieldReprMismatchIn(rc: RelationClosure, a: Type | null, b: Type | null): boolean {
 	a = skipModifier(a);
 	b = skipModifier(b);
 	if (a == null || b == null) return false;
 	if (a.kind == TypeKind.GenericParam || b.kind == TypeKind.GenericParam) return false;
 	if (isStringRepr(a) && isStringRepr(b)) return false;
-	if (a.kind == TypeKind.NumberLiteral) return fieldReprMismatch(numberLiteralBase(a), b);
-	if (b.kind == TypeKind.NumberLiteral) return fieldReprMismatch(a, numberLiteralBase(b));
+	if (a.kind == TypeKind.NumberLiteral) return fieldReprMismatchIn(rc, numberLiteralBase(a), b);
+	if (b.kind == TypeKind.NumberLiteral) return fieldReprMismatchIn(rc, a, numberLiteralBase(b));
 	const openA = openNullableUnionPayload(a, b);
-	if (openA != null) return fieldReprMismatch(openA, b.typeReturn);
+	if (openA != null) return fieldReprMismatchIn(rc, openA, b.typeReturn);
 	const openB = openNullableUnionPayload(b, a);
-	if (openB != null) return fieldReprMismatch(a.typeReturn, openB);
+	if (openB != null) return fieldReprMismatchIn(rc, a.typeReturn, openB);
 	if (a.kind == TypeKind.Union && b.kind == TypeKind.Union) {
 		if (a.typeChildren.length != b.typeChildren.length) return true;
 		let i = 0;
 		while (i < a.typeChildren.length) {
-			if (unionSlotReprMismatch(a.typeChildren[i], b.typeChildren[i])) return true;
+			if (unionSlotReprMismatch(rc, a.typeChildren[i], b.typeChildren[i])) return true;
 			i += 1;
 		}
 		return false;
@@ -339,6 +345,19 @@ export function fieldReprMismatch(a: Type | null, b: Type | null): boolean {
 // An array layer costs two frames; 256 keeps the 50 nested instantiations the checker admits comparable.
 const RELATION_MAX_DEPTH = 256;
 
+interface RelationClosure {
+	assignSources: Cursor<Readonly<Type>>[];
+	assignTargets: Cursor<Readonly<Type>>[];
+	relationFormals: Cursor<Readonly<Type>>[];
+	relationActuals: Cursor<Readonly<Type>>[];
+	reprSources: Cursor<Readonly<Type>>[];
+	reprTargets: Cursor<Readonly<Type>>[];
+}
+
+function createRelationClosure(): RelationClosure {
+	return { assignSources: [], assignTargets: [], relationFormals: [], relationActuals: [], reprSources: [], reprTargets: [] };
+}
+
 function pairOnStack(sources: Readonly<Cursor<Readonly<Type>>[]>, targets: Readonly<Cursor<Readonly<Type>>[]>, source: Readonly<Type | null>, target: Readonly<Type | null>): boolean {
 	for (let i = 0; i < sources.length; i += 1) {
 		if (sources[i] == source && targets[i] == target) return true;
@@ -346,8 +365,6 @@ function pairOnStack(sources: Readonly<Cursor<Readonly<Type>>[]>, targets: Reado
 	return false;
 }
 
-const _assignSources: Cursor<Readonly<Type>>[] = [];
-const _assignTargets: Cursor<Readonly<Type>>[] = [];
 let _isaCount: float64 = 0;
 export function isAssignableProfile(): float64[] { return [_isaCount]; }
 function literalHoldsFields(literal: Type, shape: Type): boolean {
@@ -427,16 +444,20 @@ function fitsArrayConstraint(bound: Type, array: Type): boolean {
 }
 
 export function isAssignable(source: Type | null, target: Type | null): boolean {
-	if (source == null || target == null) return isAssignableInner(source, target);
+	return isAssignableIn(createRelationClosure(), source, target);
+}
+
+function isAssignableIn(rc: RelationClosure, source: Type | null, target: Type | null): boolean {
+	if (source == null || target == null) return isAssignableInner(rc, source, target);
 	if (source == target) return true;
-	if (pairOnStack(_assignSources, _assignTargets, source, target)) return true;
-	if (_assignSources.length >= RELATION_MAX_DEPTH) return false;
+	if (pairOnStack(rc.assignSources, rc.assignTargets, source, target)) return true;
+	if (rc.assignSources.length >= RELATION_MAX_DEPTH) return false;
 	_isaCount = _isaCount + 1;
-	_assignSources.push(source);
-	_assignTargets.push(target);
-	const result = isAssignableInner(source, target);
-	_assignSources.pop();
-	_assignTargets.pop();
+	rc.assignSources.push(source);
+	rc.assignTargets.push(target);
+	const result = isAssignableInner(rc, source, target);
+	rc.assignSources.pop();
+	rc.assignTargets.pop();
 	return result;
 }
 
@@ -482,8 +503,8 @@ export function referenceIntoValue(source: Type, target: Type): boolean {
 		&& (target.kind == TypeKind.Struct || (target.kind == TypeKind.GenericInstance && target.typeFlags.has(TypeFlag.Spelled)));
 }
 
-function isAssignableInner(source: Type | null, target: Type | null): boolean {
-	if (dropsReadonlyView(source, target)) return false;
+function isAssignableInner(rc: RelationClosure, source: Type | null, target: Type | null): boolean {
+	if (dropsReadonlyViewIn(rc, source, target)) return false;
 	// allowsNil (sigmatch.nim:730): a cursor link is nilable by design — null is
 	// the end-of-chain state. Checked BEFORE skipModifier because it peels Cursor.
 	// Ref/Ptr stay TS-strict (`T | null` opt-in; see the Null-source arm below).
@@ -515,7 +536,7 @@ function isAssignableInner(source: Type | null, target: Type | null): boolean {
 	source = peelTransparentInstance(source);
 	target = peelTransparentInstance(target);
 	const asIterator = iteratorSlotView(target, source);
-	if (asIterator != null) return isAssignable(asIterator, target);
+	if (asIterator != null) return isAssignableIn(rc, asIterator, target);
 	if (isReadonlyView(source) && !isReadonlyView(target)
 			&& (target.kind == TypeKind.Ref || target.kind == TypeKind.Array || target.kind == TypeKind.Span
 				|| target.kind == TypeKind.Ptr)) return false;
@@ -535,9 +556,9 @@ function isAssignableInner(source: Type | null, target: Type | null): boolean {
 	if (maybePayloadWidenSlot(source, target) >= 0) return true;
 
 	const openNullableSource = openNullableUnionPayload(source, target);
-	if (openNullableSource != null) return isAssignable(openNullableSource, target.typeReturn);
+	if (openNullableSource != null) return isAssignableIn(rc, openNullableSource, target.typeReturn);
 	const openNullableTarget = openNullableUnionPayload(target, source);
-	if (openNullableTarget != null) return isAssignable(source.typeReturn, openNullableTarget);
+	if (openNullableTarget != null) return isAssignableIn(rc, source.typeReturn, openNullableTarget);
 
 	if (classOutsideLineage(source, target)) return false;
 	if (missingRoutine(source, target) != "") return false;
@@ -545,12 +566,12 @@ function isAssignableInner(source: Type | null, target: Type | null): boolean {
 	// Same kind is always compatible
 	if (source.kind == target.kind) {
 		return match (source.kind) {
-			TypeKind.SizedArray => source.typeValue == target.typeValue && sameElement(source.typeReturn, target.typeReturn),
-			TypeKind.Set => sameElement(source.typeReturn, target.typeReturn),
-			TypeKind.Array | TypeKind.Span => isReadonlyView(target) ? readElementsFit(source, target)
-				: sameElementRepr(source.typeReturn, target.typeReturn) && sameElement(source.typeReturn, target.typeReturn),
+			TypeKind.SizedArray => source.typeValue == target.typeValue && sameElement(rc, source.typeReturn, target.typeReturn),
+			TypeKind.Set => sameElement(rc, source.typeReturn, target.typeReturn),
+			TypeKind.Array | TypeKind.Span => isReadonlyView(target) ? readElementsFit(rc, source, target)
+				: sameElementRepr(source.typeReturn, target.typeReturn) && sameElement(rc, source.typeReturn, target.typeReturn),
 			TypeKind.Ptr => isUntypedPointer(target)
-				|| (sameElementRepr(source.typeReturn, target.typeReturn) && sameElement(source.typeReturn, target.typeReturn)),
+				|| (sameElementRepr(source.typeReturn, target.typeReturn) && sameElement(rc, source.typeReturn, target.typeReturn)),
 			TypeKind.Ref => {
 				// Arc<T> and plain Ref<T> share kind=Ref but must not interconvert:
 				// mixing atomic + non-atomic rc ops on one object is UB.
@@ -564,15 +585,15 @@ function isAssignableInner(source: Type | null, target: Type | null): boolean {
 				}
 				if ((isReadonlyView(target) || isReadonlyArray(target)) && source.typeReturn != null && target.typeReturn != null
 					&& (target.typeReturn.kind == TypeKind.Array || target.typeReturn.kind == TypeKind.Span)
-					&& source.typeReturn.kind == target.typeReturn.kind) return readElementsFit(source.typeReturn, target.typeReturn);
+					&& source.typeReturn.kind == target.typeReturn.kind) return readElementsFit(rc, source.typeReturn, target.typeReturn);
 				if (isReadonlyView(target) && source.typeReturn != null && target.typeReturn != null
 					&& source.typeReturn.kind == TypeKind.Struct && target.typeReturn.kind == TypeKind.Struct
-					&& !isReadonlyView(createReadonlyView(target.typeReturn))) return readOnlyObjectFits(source.typeReturn, target.typeReturn);
-				if (isReadonlyView(target) && source.typeReturn != null && target.typeReturn != null && readOnlyInstanceFits(source.typeReturn, target.typeReturn)) return true;
-				return isAssignable(source.typeReturn, isReadonlyView(target) ? createReadonlyView(target.typeReturn) : target.typeReturn);
+					&& !isReadonlyView(createReadonlyView(target.typeReturn))) return readOnlyObjectFits(rc, source.typeReturn, target.typeReturn);
+				if (isReadonlyView(target) && source.typeReturn != null && target.typeReturn != null && readOnlyInstanceFits(rc, source.typeReturn, target.typeReturn)) return true;
+				return isAssignableIn(rc, source.typeReturn, isReadonlyView(target) ? createReadonlyView(target.typeReturn) : target.typeReturn);
 			},
-			TypeKind.Function => isFunctionAssignable(source, target),
-			TypeKind.Struct => isObjectAssignable(source, target),
+			TypeKind.Function => isFunctionAssignable(rc, source, target),
+			TypeKind.Struct => isObjectAssignable(rc, source, target),
 			TypeKind.Enum => sameNominal(source, target),
 			TypeKind.Distinct => sameDistinct(source, target),
 			TypeKind.Module => source.typeName == target.typeName,
@@ -582,17 +603,17 @@ function isAssignableInner(source: Type | null, target: Type | null): boolean {
 			TypeKind.GenericInstance => {
 				if (!sameGenericBase(source, target)) {
 					const ancestor = classAncestorInstance(source, target);
-					return ancestor != null ? isAssignable(ancestor, target) : differentGenericsFit(source, target);
+					return ancestor != null ? isAssignableIn(rc, ancestor, target) : differentGenericsFit(rc, source, target);
 				}
 				const limit = source.typeChildren.length < target.typeChildren.length ? source.typeChildren.length : target.typeChildren.length;
 				const invariant = isNominalType(source);
 				for (let gi = 0; gi < limit; gi += 1) {
-					if (invariant ? !sameType(source.typeChildren[gi], target.typeChildren[gi]) : !sameInstanceArg(source.typeChildren[gi], target.typeChildren[gi])) return false;
+					if (invariant ? !sameType(source.typeChildren[gi], target.typeChildren[gi]) : !sameInstanceArg(rc, source.typeChildren[gi], target.typeChildren[gi])) return false;
 				}
 				return true;
 			},
-			TypeKind.Union => isUnionAssignable(source, target),
-			TypeKind.Tuple => isTupleAssignable(source, target),
+			TypeKind.Union => isUnionAssignable(rc, source, target),
+			TypeKind.Tuple => isTupleAssignable(rc, source, target),
 			_ => true,
 		};
 	}
@@ -601,10 +622,10 @@ function isAssignableInner(source: Type | null, target: Type | null): boolean {
 			|| (target.kind == TypeKind.Struct && source.kind == TypeKind.GenericInstance)) {
 		if (isAwaitable(source) != isAwaitable(target)) return false;
 		const ancestor = classAncestorInstance(source, target);
-		if (ancestor != null) return isAssignable(ancestor, target);
+		if (ancestor != null) return isAssignableIn(rc, ancestor, target);
 		const sBody = structBodyOf(source);
 		const tBody = structBodyOf(target);
-		if (sBody != null && tBody != null) return (sBody.kind == TypeKind.Ref) == (tBody.kind == TypeKind.Ref) && objectLayoutFitsNotingBeyond(unwrapRefBase(sBody), unwrapRefBase(tBody), isReadonlyView(target), isReadonlyView(target));
+		if (sBody != null && tBody != null) return (sBody.kind == TypeKind.Ref) == (tBody.kind == TypeKind.Ref) && objectLayoutFitsNotingBeyond(rc, unwrapRefBase(sBody), unwrapRefBase(tBody), isReadonlyView(target), isReadonlyView(target));
 	}
 
 	if (target.kind == TypeKind.GenericInstance && source.kind != TypeKind.GenericInstance && source.kind != TypeKind.Union) {
@@ -612,7 +633,7 @@ function isAssignableInner(source: Type | null, target: Type | null): boolean {
 		if (body != target) {
 			for (const member of body.typeChildren) {
 				if (sameType(member, source)) return true;
-				if (isObjectRefPair(source, member) && isAssignable(source, isReadonlyView(target) ? createReadonlyView(member) : member)) return keyDroppedIntoUnion(source, body) == "";
+				if (isObjectRefPair(source, member) && isAssignableIn(rc, source, isReadonlyView(target) ? createReadonlyView(member) : member)) return keyDroppedIntoUnionIn(rc, source, body) == "";
 			}
 		}
 	}
@@ -623,44 +644,44 @@ function isAssignableInner(source: Type | null, target: Type | null): boolean {
 	// `U<Box<string>>` (resolves to string) accepts a string value.
 	if (target.kind == TypeKind.GenericInstance && target.typeReturn != null
 		&& target.typeReturn.kind != TypeKind.Struct && target.typeReturn.kind != TypeKind.Union && target.typeReturn.kind != TypeKind.Distinct) {
-		return isAssignable(source, target.typeReturn);
+		return isAssignableIn(rc, source, target.typeReturn);
 	}
 	if (source.kind == TypeKind.GenericInstance && source.typeReturn != null
 		&& source.typeReturn.kind != TypeKind.Struct && source.typeReturn.kind != TypeKind.Union && source.typeReturn.kind != TypeKind.Distinct) {
-		return isAssignable(source.typeReturn, target);
+		return isAssignableIn(rc, source.typeReturn, target);
 	}
 
 	// Brand widens implicitly to its base (CubeId → string); base → brand needs `as`.
 	if (isBrandDistinct(source) && source.typeReturn != null && target.kind != TypeKind.Distinct) {
 		if (target.kind == TypeKind.Union && unionHoldsMember(target, source)) return true;
-		return isAssignable(source.typeReturn, target);
+		return isAssignableIn(rc, source.typeReturn, target);
 	}
 	if (source.kind == TypeKind.GenericInstance && !isNominalType(target)) {
 		const widenBody = distinctWidenBody(source);
-		if (widenBody != null) return isAssignable(widenBody, target);
+		if (widenBody != null) return isAssignableIn(rc, widenBody, target);
 	}
 
 	// Implicit coercion to Span: T[] -> Span<T> or T[N] -> Span<T> or string -> Span<char>
 	if (target.kind == TypeKind.Span) {
 		if (source.kind == TypeKind.Array || source.kind == TypeKind.SizedArray) {
-			return isReadonlyView(target) ? readElementsFit(source, target) : sameElement(source.typeReturn, target.typeReturn);
+			return isReadonlyView(target) ? readElementsFit(rc, source, target) : sameElement(rc, source.typeReturn, target.typeReturn);
 		}
 		if (source.kind == TypeKind.String && target.typeReturn != null && target.typeReturn.kind == TypeKind.Char) {
 			return true;
 		}
 		const viewed = typedArrayElement(source);
-		if (viewed != null) return sameElement(viewed, target.typeReturn);
+		if (viewed != null) return sameElement(rc, viewed, target.typeReturn);
 	}
 
 	// Var (out param) unwrap: T -> Var<T> (caller passes T, callee gets T*)
 	if (target.kind == TypeKind.Var && target.typeReturn != null) {
-		return isAssignable(source, target.typeReturn);
+		return isAssignableIn(rc, source, target.typeReturn);
 	}
 
 	// Implicit borrow promotion: T -> Borrow<T> (zero-copy const pointer)
 	if (target.kind == TypeKind.Borrow && target.typeReturn != null) {
 		if (source.kind == TypeKind.Null) return false;
-		return isAssignable(source, target.typeReturn);
+		return isAssignableIn(rc, source, target.typeReturn);
 	}
 
 	if (source.kind == TypeKind.Unknown && !takesUnknown(target)) return false;
@@ -688,7 +709,7 @@ function isAssignableInner(source: Type | null, target: Type | null): boolean {
 
 
 	if (source.kind == TypeKind.NumberLiteral && target.kind != TypeKind.Union) {
-		return isAssignable(numberLiteralBase(source), target);
+		return isAssignableIn(rc, numberLiteralBase(source), target);
 	}
 
 	// Target is union: source must be assignable to at least one member.
@@ -699,7 +720,7 @@ function isAssignableInner(source: Type | null, target: Type | null): boolean {
 	//    Null member instead of falling into the legacy bare-target rule.
 	if (target.kind == TypeKind.Union) {
 		for (const member of target.typeChildren) {
-			if (isAssignable(source, member)) return keyDroppedIntoUnion(source, target) == "";
+			if (isAssignableIn(rc, source, member)) return keyDroppedIntoUnionIn(rc, source, target) == "";
 		}
 		return false;
 	}
@@ -733,9 +754,9 @@ function isAssignableInner(source: Type | null, target: Type | null): boolean {
 		|| (source.kind == TypeKind.Ptr && target.kind == TypeKind.Ref)) {
 		if (!isAtomicRef(source) && !isAtomicRef(target)
 			&& source.typeReturn != null && target.typeReturn != null) {
-			if (target.kind == TypeKind.Ptr && target.typeReturn.kind == TypeKind.Ref) return isAssignable(source, target.typeReturn);
-			if (source.kind == TypeKind.Ptr && source.typeReturn.kind == TypeKind.Ref) return isAssignable(source.typeReturn, target);
-			return isAssignable(source.typeReturn, target.typeReturn);
+			if (target.kind == TypeKind.Ptr && target.typeReturn.kind == TypeKind.Ref) return isAssignableIn(rc, source, target.typeReturn);
+			if (source.kind == TypeKind.Ptr && source.typeReturn.kind == TypeKind.Ref) return isAssignableIn(rc, source.typeReturn, target);
+			return isAssignableIn(rc, source.typeReturn, target.typeReturn);
 		}
 	}
 	// Arc<T> does NOT auto-unwrap — sharing the pointee unguarded defeats the atomic rc.
@@ -743,7 +764,7 @@ function isAssignableInner(source: Type | null, target: Type | null): boolean {
 		if (source.typeReturn.kind == TypeKind.Array && target.kind == TypeKind.Array) return false;
 		if (isValuePointee(source.typeReturn)) return false;
 		if (referenceIntoValue(source, target)) return false;
-		return isAssignable(source.typeReturn, target);
+		return isAssignableIn(rc, source.typeReturn, target);
 	}
 
 	// String → CString implicit coercion (zero-copy pointer extraction)
@@ -785,7 +806,7 @@ function isAssignableInner(source: Type | null, target: Type | null): boolean {
 	// hooks"), swallowed by the fitNode isReinterpretUnsafe scope (row 72).
 	if (source.kind == TypeKind.Union) {
 		for (const member of source.typeChildren) {
-			if (!isAssignable(member, target)) return false;
+			if (!isAssignableIn(rc, member, target)) return false;
 		}
 		return true;
 	}
@@ -824,25 +845,25 @@ export function maybePayloadWidenSlot(source: Type | null, target: Type | null):
 	return vi >= 0 ? vi : structuralMemberIndex(wide, narrow);
 }
 
-function isUnionAssignable(source: Type, target: Type): boolean {
+function isUnionAssignable(rc: RelationClosure, source: Type, target: Type): boolean {
 	for (const member of source.typeChildren) {
 		let fits = false;
 		for (const slot of target.typeChildren) {
-			if (isAssignable(member, slot)) { fits = true; break; }
+			if (isAssignableIn(rc, member, slot)) { fits = true; break; }
 		}
 		if (!fits) return false;
 	}
 	if (unwrapRefNullUnion(source) != null && unwrapRefNullUnion(target) != null) return true;
 	if (primitiveMemberIndexInUnion(target, source) >= 0) return true;
-	return !fieldReprMismatch(source, target);
+	return !fieldReprMismatchIn(rc, source, target);
 }
 
-function isTupleAssignable(source: Type, target: Type): boolean {
+function isTupleAssignable(rc: RelationClosure, source: Type, target: Type): boolean {
 	if (source.typeChildren.length != target.typeChildren.length) return false;
 	for (let i = 0; i < source.typeChildren.length; i += 1) {
 		const s = source.typeChildren[i];
 		const t = target.typeChildren[i];
-		if (!isAssignable(s, t) || !sameElementRepr(s, t) || fieldReprMismatch(s, t)) return false;
+		if (!isAssignableIn(rc, s, t) || !sameElementRepr(s, t) || fieldReprMismatchIn(rc, s, t)) return false;
 	}
 	return true;
 }
@@ -888,10 +909,10 @@ export function needsStdConv(source: Type, target: Type): boolean {
 	}
 	// Array/SizedArray/String to Span coercion requires struct initializer
 	if (target.kind == TypeKind.Span) {
-		if (source.kind == TypeKind.Array || source.kind == TypeKind.SizedArray) return isReadonlyView(target) ? readElementsFit(source, target) : sameElement(source.typeReturn, target.typeReturn);
+		if (source.kind == TypeKind.Array || source.kind == TypeKind.SizedArray) return isReadonlyView(target) ? readElementsFit(createRelationClosure(), source, target) : sameElement(createRelationClosure(), source.typeReturn, target.typeReturn);
 		if ((source.kind == TypeKind.String || source.kind == TypeKind.StringLiteral) && target.typeReturn != null && target.typeReturn.kind == TypeKind.Char) return true;
 		const viewed = typedArrayElement(source);
-		if (viewed != null) return sameElement(viewed, target.typeReturn);
+		if (viewed != null) return sameElement(createRelationClosure(), viewed, target.typeReturn);
 	}
 	// String/StringLiteral → CString requires msStringToCString extraction
 	if ((source.kind == TypeKind.String || source.kind == TypeKind.StringLiteral) && target.kind == TypeKind.CString) return true;
@@ -977,7 +998,7 @@ export function numericRefusalReason(from: Type, to: Type): string {
 // Peels `X | null` to X first — a nullable ref is pointer-repr like X itself
 // (the TS-nullable DIVERGE-INTENTIONAL model), so RaiserContext vs
 // RaiserContext|null is NOT a mismatch; int32 vs number IS.
-function fnSlotReprMismatch(a: Type | null, b: Type | null): boolean {
+function fnSlotReprMismatch(rc: RelationClosure, a: Type | null, b: Type | null): boolean {
 	a = skipModifier(a);
 	b = skipModifier(b);
 	if (a == null || b == null) return false;
@@ -985,15 +1006,15 @@ function fnSlotReprMismatch(a: Type | null, b: Type | null): boolean {
 	if ((a.kind == TypeKind.Null && isMaybeType(b)) || (b.kind == TypeKind.Null && isMaybeType(a))) return true;
 	if (b.kind == TypeKind.Union && a.kind != TypeKind.Union && a.kind != TypeKind.Null) {
 		const bn = nonNullMemberOfNullable(b);
-		if (bn != null) return fnSlotReprMismatch(a, bn);
+		if (bn != null) return fnSlotReprMismatch(rc, a, bn);
 	}
 	if (a.kind == TypeKind.Union && b.kind != TypeKind.Union && b.kind != TypeKind.Null) {
 		const an = nonNullMemberOfNullable(a);
-		if (an != null) return fnSlotReprMismatch(an, b);
+		if (an != null) return fnSlotReprMismatch(rc, an, b);
 	}
 	if ((a.kind == TypeKind.Union) != (b.kind == TypeKind.Union)) return true;
-	if (fieldReprMismatch(a, b)) return true;
-	return isReinterpretUnsafe(a, b);
+	if (fieldReprMismatchIn(rc, a, b)) return true;
+	return isReinterpretUnsafeIn(rc, a, b);
 }
 
 function heldAsUnknown(held: Type, slot: Type): boolean {
@@ -1043,13 +1064,13 @@ export function returnReprRefusal(source: Type | null, slot: Type | null, fnText
 	if (source == null || target == null || source.kind != TypeKind.Function || target.kind != TypeKind.Function) return "";
 	if (source.typeChildren.length != target.typeChildren.length || unknownReturnRefusal(source, target) != "") return "";
 	for (let i = 0; i < source.typeChildren.length; i += 1) {
-		if (fnSlotReprMismatch(source.typeChildren[i], target.typeChildren[i])) return "";
+		if (fnSlotReprMismatch(createRelationClosure(), source.typeChildren[i], target.typeChildren[i])) return "";
 		if (!isAssignable(target.typeChildren[i], source.typeChildren[i])) return "";
 	}
 	const held = skipModifier(source.typeReturn);
 	const slot = skipModifier(target.typeReturn);
 	if (held == null || slot == null) return "";
-	const reprOnly = fnSlotReprMismatch(held, slot);
+	const reprOnly = fnSlotReprMismatch(createRelationClosure(), held, slot);
 	if (isAssignable(held, slot) && !reprOnly) return "";
 	const copiesCString = held.kind == TypeKind.CString && slot.kind == TypeKind.String;
 	const wraps = slot.kind == TypeKind.Void || copiesCString
@@ -1132,7 +1153,7 @@ function paramModeDiffers(a: Type, b: Type): boolean {
 }
 
 // Function assignability: contravariant params, covariant return
-function isFunctionAssignable(source: Type | null, target: Type | null): boolean {
+function isFunctionAssignable(rc: RelationClosure, source: Type | null, target: Type | null): boolean {
 	if (source == null || target == null) return false;
 	if (callConvMismatch(source, target)) return false;
 	const sourceParams = runtimeParams(source);
@@ -1141,7 +1162,7 @@ function isFunctionAssignable(source: Type | null, target: Type | null): boolean
 	// Check params (contravariant: target params assignable to source params)
 	let i = 0;
 	for (const sourceParam of sourceParams) {
-		if (paramModeDiffers(sourceParam, targetParams[i]) || !isAssignable(targetParams[i], sourceParam)) return false;
+		if (paramModeDiffers(sourceParam, targetParams[i]) || !isAssignableIn(rc, targetParams[i], sourceParam)) return false;
 		i += 1;
 	}
 	// Repr invariance (Nim tyProc: params AND return invariant via
@@ -1151,13 +1172,13 @@ function isFunctionAssignable(source: Type | null, target: Type | null): boolean
 	// Mirrors the sameElementRepr gate on Array/Span/Ptr elements above.
 	let ri = 0;
 	for (const sp of sourceParams) {
-		if (fnSlotReprMismatch(sp, targetParams[ri])) return false;
+		if (fnSlotReprMismatch(rc, sp, targetParams[ri])) return false;
 		ri += 1;
 	}
-	if (fnSlotReprMismatch(source.typeReturn, target.typeReturn)) return false;
+	if (fnSlotReprMismatch(rc, source.typeReturn, target.typeReturn)) return false;
 	// Check return (covariant)
 	if (source.typeReturn != null && target.typeReturn != null) {
-		return isAssignable(source.typeReturn, target.typeReturn);
+		return isAssignableIn(rc, source.typeReturn, target.typeReturn);
 	}
 	return true;
 }
@@ -1184,21 +1205,25 @@ function tupleRestExpanded(fn: Type, tuple: Type): Type {
 }
 
 export function arityAdapts(source: Type | null, target: Type | null): boolean {
+	return arityAdaptsIn(createRelationClosure(), source, target);
+}
+
+function arityAdaptsIn(rc: RelationClosure, source: Type | null, target: Type | null): boolean {
 	if (source == null || target == null || source.kind != TypeKind.Function || target.kind != TypeKind.Function) return false;
 	if (target.callConv != CallingConvention.CcClosure || hasGenericParams(source) || hasGenericParams(target)) return false;
 	const slotTuple = fixedTupleRest(target);
 	if (slotTuple != null) {
-		if (isFunctionAssignable(source, target)) return false;
+		if (isFunctionAssignable(rc, source, target)) return false;
 		const expanded = tupleRestExpanded(target, slotTuple);
-		return isFunctionAssignable(source, expanded) || arityAdapts(source, expanded);
+		return isFunctionAssignable(rc, source, expanded) || arityAdaptsIn(rc, source, expanded);
 	}
 	const sourceParams = runtimeParams(source);
 	const targetParams = runtimeParams(target);
 	if (takesVarargs(targetParams) || runtimeMinArity(source) > targetParams.length) return false;
-	if (takesVarargs(sourceParams)) return restTakesSlot(source, sourceParams, target, targetParams);
+	if (takesVarargs(sourceParams)) return restTakesSlot(rc, source, sourceParams, target, targetParams);
 	if (sourceParams.length == targetParams.length) return false;
 	const shared = sourceParams.length < targetParams.length ? sourceParams.length : targetParams.length;
-	return isFunctionAssignable(leadingParams(source, shared), leadingParams(target, shared));
+	return isFunctionAssignable(rc, leadingParams(source, shared), leadingParams(target, shared));
 }
 
 // A callback that takes fewer parameters than a generic slot is assignable to it, as in TS: the
@@ -1222,22 +1247,22 @@ function callbackArityDiffers(a: Type | null, b: Type | null): boolean {
 	return runtimeParams(fnA).length != runtimeParams(fnB).length;
 }
 
-function adaptedRelation(formal: Type, actual: Type, formalParams: Type[], actualParams: Type[]): TypeRelation {
+function adaptedRelation(rc: RelationClosure, formal: Type, actual: Type, formalParams: Type[], actualParams: Type[]): TypeRelation {
 	let shared = formalParams.length < actualParams.length ? formalParams.length : actualParams.length;
 	if (takesVarargs(actualParams)) shared = actualParams.length - 1 < shared ? actualParams.length - 1 : shared;
-	return typeRelation(leadingParams(formal, shared), leadingParams(actual, shared));
+	return typeRelationIn(rc, leadingParams(formal, shared), leadingParams(actual, shared));
 }
 
-function restTakesSlot(source: Type, sourceParams: Type[], target: Type, targetParams: Type[]): boolean {
+function restTakesSlot(rc: RelationClosure, source: Type, sourceParams: Type[], target: Type, targetParams: Type[]): boolean {
 	const fixed = sourceParams.length - 1;
 	if (!isVarargs(sourceParams[fixed])) return false;
 	const shared = fixed < targetParams.length ? fixed : targetParams.length;
-	if (!isFunctionAssignable(leadingParams(source, shared), leadingParams(target, shared))) return false;
+	if (!isFunctionAssignable(rc, leadingParams(source, shared), leadingParams(target, shared))) return false;
 	const array = unwrapRef(unwrapVarargs(sourceParams[fixed]));
 	const element = array.kind == TypeKind.Array ? array.typeReturn : null;
 	if (element == null) return false;
 	for (let i = fixed; i < targetParams.length; i += 1) {
-		if (paramModeDiffers(targetParams[i], element) || !isAssignable(targetParams[i], element)) return false;
+		if (paramModeDiffers(targetParams[i], element) || !isAssignableIn(rc, targetParams[i], element)) return false;
 	}
 	return true;
 }
@@ -1296,7 +1321,7 @@ function paramRefusal(source: Type | null, target: Type | null): string {
 			return " — '" + signatureText(source) + "' takes '" + name + "' " + paramPassingBeside(taken, passed) + ", but the expected '"
 				+ signatureText(target) + "' passes it " + paramPassingBeside(passed, taken) + "; declare '" + name + "' the same way in both";
 		}
-		if (fnSlotReprMismatch(taken, passed) && isAssignable(passed, taken)) {
+		if (fnSlotReprMismatch(createRelationClosure(), taken, passed) && isAssignable(passed, taken)) {
 			return " — parameter '" + name + "' takes " + signatureText(taken) + ", but the expected function passes it " + signatureText(passed)
 				+ ", and a function value's parameters are never converted; declare the parameter " + signatureText(passed) + " or leave it unannotated";
 		}
@@ -1357,13 +1382,13 @@ export function valueStructBaseDepth(source: Type, target: Type): int32 {
 
 // A struct without references has no read-only view of its own, so a read-only reference
 // to it carries the promise that nothing writes the fields back.
-function readOnlyObjectFits(source: Type, target: Type): boolean {
+function readOnlyObjectFits(rc: RelationClosure, source: Type, target: Type): boolean {
 	if (classOutsideLineage(source, target) || missingRoutine(source, target) != "") return false;
 	if (source == target || sameNominal(source, target)) return true;
-	return objectLayoutFitsNotingBeyond(source, target, true, true);
+	return objectLayoutFitsNotingBeyond(rc, source, target, true, true);
 }
 
-function readOnlyInstanceFits(source: Type, target: Type): boolean {
+function readOnlyInstanceFits(rc: RelationClosure, source: Type, target: Type): boolean {
 	if (source.kind != TypeKind.GenericInstance && target.kind != TypeKind.GenericInstance) return false;
 	if (classBodyOf(source) != null || classBodyOf(target) != null) {
 		if (source.kind == target.kind && sameGenericBase(source, target)) return false;
@@ -1373,16 +1398,16 @@ function readOnlyInstanceFits(source: Type, target: Type): boolean {
 	if (classOutsideLineage(source, target) || missingRoutine(source, target) != "") return false;
 	const from = structBodyOf(source);
 	const to = structBodyOf(target);
-	return from != null && to != null && from.kind == TypeKind.Struct && to.kind == TypeKind.Struct && readOnlyObjectFits(from, to);
+	return from != null && to != null && from.kind == TypeKind.Struct && to.kind == TypeKind.Struct && readOnlyObjectFits(rc, from, to);
 }
 
 // Object assignability: nominal first, then structural (source has all target properties)
-function isObjectAssignable(source: Type | null, target: Type | null): boolean {
+function isObjectAssignable(rc: RelationClosure, source: Type | null, target: Type | null): boolean {
 	// Identity: same object → trivially assignable
 	if (source == target) return true;
 	if (source == null || target == null) return false;
 	if (sameNominal(source, target)) return true;
-	return objectLayoutFitsNotingBeyond(source, target, isReadonlyView(target) || isMaybeType(target), isReadonlyView(target));
+	return objectLayoutFitsNotingBeyond(rc, source, target, isReadonlyView(target) || isMaybeType(target), isReadonlyView(target));
 }
 
 // A writable target field aliases the source's slot, so it must hold the same type
@@ -1467,7 +1492,7 @@ function isActorDecl(t: Type): boolean {
 	return t.sym != null && t.sym.symbolKind == SymbolKind.Actor;
 }
 
-function objectLayoutFits(source: Type, target: Type, readonlyTarget: boolean, readThroughView: boolean): boolean {
+function objectLayoutFits(rc: RelationClosure, source: Type, target: Type, readonlyTarget: boolean, readThroughView: boolean): boolean {
 	if (isActorDecl(source) || isActorDecl(target)) return false;
 	// Exact-field anon→named pairs are assignable; fitNode materializes the
 	// member-wise re-construction. Every other anon→named pair stays rejected:
@@ -1497,11 +1522,11 @@ function objectLayoutFits(source: Type, target: Type, readonlyTarget: boolean, r
 		if (sNames[idx] != targetProp) return false;
 		if (idx < sChildren.length && idx < tChildren.length) {
 			if (!heldFieldFits(source, target, idx as int32, readonlyTarget)) return false;
-			if (!isAssignable(sChildren[idx], readThroughView ? createReadonlyView(tChildren[idx]) : tChildren[idx])) return false;
+			if (!isAssignableIn(rc, sChildren[idx], readThroughView ? createReadonlyView(tChildren[idx]) : tChildren[idx])) return false;
 			if (!invariantFieldFits(sChildren[idx], tChildren[idx], readonlyTarget)) return false;
 			// Shared fields whose union/numeric repr differs would reinterpret
 			// (mirror of the sameElementRepr gate on Array/Span/Ptr elements above).
-			if (fieldReprMismatch(sChildren[idx], tChildren[idx])) return false;
+			if (fieldReprMismatchIn(rc, sChildren[idx], tChildren[idx])) return false;
 		}
 		idx += 1;
 	}
@@ -1558,7 +1583,7 @@ export function holdsMembersOf(classType: Type, implemented: Type): boolean {
 	if (classBodyOf(implemented) == null) return isAssignable(classType, implemented);
 	const shape = peelToStructOrUnion(implemented);
 	return shape != null && missingRoutine(classType, implemented) == ""
-		&& isObjectAssignable(unwrapRefBase(classType), shape);
+		&& isObjectAssignable(createRelationClosure(), unwrapRefBase(classType), shape);
 }
 
 function missingRoutine(source: Type, target: Type): string {
@@ -1779,6 +1804,10 @@ function maybeInnerKeepingView(t: Type): Type {
 }
 
 export function dropsReadonlyView(source: Type | null, target: Type | null): boolean {
+	return dropsReadonlyViewIn(createRelationClosure(), source, target);
+}
+
+function dropsReadonlyViewIn(rc: RelationClosure, source: Type | null, target: Type | null): boolean {
 	if (source == null || target == null) return false;
 	let src: Type = source;
 	let dst: Type = target;
@@ -1793,7 +1822,7 @@ export function dropsReadonlyView(source: Type | null, target: Type | null): boo
 	if (src.kind == TypeKind.Union && dst.kind != TypeKind.Union) return false;
 	if (src.kind != TypeKind.Union && dst.kind == TypeKind.Union) {
 		for (const member of dst.typeChildren) {
-			if (isAssignable(src, member)) return false;
+			if (isAssignableIn(rc, src, member)) return false;
 		}
 	}
 	if (roArray) return dst.kind == TypeKind.Ref || dst.kind == TypeKind.Span || dst.kind == TypeKind.Ptr
@@ -1872,13 +1901,17 @@ function plainObjectFields(t: Type | null): readonly string[] | null {
 }
 
 export function keyDroppedIntoUnion(source: Type | null, union: Type | null): string {
+	return keyDroppedIntoUnionIn(createRelationClosure(), source, union);
+}
+
+function keyDroppedIntoUnionIn(rc: RelationClosure, source: Type | null, union: Type | null): string {
 	const own = plainObjectFields(source);
 	if (own == null || union == null || union.kind != TypeKind.Union) return "";
 	let stored: readonly string[] | null = null;
 	for (const member of union.typeChildren) {
 		if (sameType(member, source)) return "";
 		const names = plainObjectFields(member);
-		if (names == null || !isAssignable(source, member)) continue;
+		if (names == null || !isAssignableIn(rc, source, member)) continue;
 		if (stored == null || names.length > stored.length) stored = names;
 	}
 	if (stored == null) return "";
@@ -1904,7 +1937,7 @@ function structBodyOf(t: Type): Type | null {
 	return unwrapRefBase(body).kind == TypeKind.Struct ? body : null;
 }
 
-function differentGenericsFit(source: Type, target: Type): boolean {
+function differentGenericsFit(rc: RelationClosure, source: Type, target: Type): boolean {
 	if (source.typeExtra != null && isValueStructDecl(unwrapRefBase(source.typeExtra))) return false;
 	if (target.typeExtra != null && isValueStructDecl(unwrapRefBase(target.typeExtra))) return false;
 	const sBody = source.typeReturn;
@@ -1912,12 +1945,12 @@ function differentGenericsFit(source: Type, target: Type): boolean {
 	if (sBody == null || tBody == null) return false;
 	const s = unwrapRefBase(sBody);
 	const t = unwrapRefBase(tBody);
-	if (s.kind != TypeKind.Struct || t.kind != TypeKind.Struct) return isAssignable(sBody, tBody);
-	return (sBody.kind == TypeKind.Ref) == (tBody.kind == TypeKind.Ref) && objectLayoutFitsNotingBeyond(s, t, isReadonlyView(target), isReadonlyView(target));
+	if (s.kind != TypeKind.Struct || t.kind != TypeKind.Struct) return isAssignableIn(rc, sBody, tBody);
+	return (sBody.kind == TypeKind.Ref) == (tBody.kind == TypeKind.Ref) && objectLayoutFitsNotingBeyond(rc, s, t, isReadonlyView(target), isReadonlyView(target));
 }
 
-function objectLayoutFitsNotingBeyond(source: Type, target: Type, readonlyTarget: boolean, readThroughView: boolean): boolean {
-	if (!objectLayoutFits(source, target, readonlyTarget, readThroughView)) return false;
+function objectLayoutFitsNotingBeyond(rc: RelationClosure, source: Type, target: Type, readonlyTarget: boolean, readThroughView: boolean): boolean {
+	if (!objectLayoutFits(rc, source, target, readonlyTarget, readThroughView)) return false;
 	noteHeldBeyond(target, source);
 	return true;
 }
@@ -2031,11 +2064,9 @@ function sameTypeInner(a: Readonly<Type>, b: Readonly<Type>, c: SameTypeClosure)
 	};
 }
 
-const _relationFormals: Cursor<Readonly<Type>>[] = [];
-const _relationActuals: Cursor<Readonly<Type>>[] = [];
-function setRelation(formal: Type, actual: Type): TypeRelation {
+function setRelation(rc: RelationClosure, formal: Type, actual: Type): TypeRelation {
 	if (formal.typeReturn == null || actual.typeReturn == null) return sameInnerType(formal, actual) ? TypeRelation.Exact : TypeRelation.None;
-	const elemRel = typeRelation(formal.typeReturn, actual.typeReturn);
+	const elemRel = typeRelationIn(rc, formal.typeReturn, actual.typeReturn);
 	if (elemRel == TypeRelation.Exact || elemRel == TypeRelation.Generic || elemRel == TypeRelation.FromLiteral) return elemRel;
 	return TypeRelation.None;
 }
@@ -2043,26 +2074,30 @@ function widensIntoMaybe(formal: Type, actual: Type): boolean {
 	return isMaybeType(formal) && !isMaybeType(actual) && formal.typeReturn != null;
 }
 
-function maybeWideningRelation(formal: Type, actual: Type): TypeRelation {
-	return typeRelation(formal.typeReturn, actual) == TypeRelation.None ? TypeRelation.None : TypeRelation.Subtype;
+function maybeWideningRelation(rc: RelationClosure, formal: Type, actual: Type): TypeRelation {
+	return typeRelationIn(rc, formal.typeReturn, actual) == TypeRelation.None ? TypeRelation.None : TypeRelation.Subtype;
 }
 
 export function typeRelation(formal: Type | null, actual: Type | null): TypeRelation {
-	if (formal == null || actual == null) return typeRelationInner(formal, actual);
-	if (formal.kind == TypeKind.Cursor && formal.typeReturn != null) return typeRelation(formal.typeReturn, actual);
-	if (actual.kind == TypeKind.Cursor && actual.typeReturn != null) return typeRelation(formal, actual.typeReturn);
-	if (dropsReadonlyView(actual, formal)) return TypeRelation.None;
-	if (pairOnStack(_relationFormals, _relationActuals, formal, actual)) return TypeRelation.Exact;
-	if (_relationFormals.length >= RELATION_MAX_DEPTH) return TypeRelation.None;
-	_relationFormals.push(formal);
-	_relationActuals.push(actual);
-	const result = typeRelationInner(formal, actual);
-	_relationFormals.pop();
-	_relationActuals.pop();
-	return result == TypeRelation.Exact && dropsReadonlyView(formal, actual) ? TypeRelation.Subtype : result;
+	return typeRelationIn(createRelationClosure(), formal, actual);
 }
 
-function typeRelationInner(formal: Type | null, actual: Type | null): TypeRelation {
+function typeRelationIn(rc: RelationClosure, formal: Type | null, actual: Type | null): TypeRelation {
+	if (formal == null || actual == null) return typeRelationInner(rc, formal, actual);
+	if (formal.kind == TypeKind.Cursor && formal.typeReturn != null) return typeRelationIn(rc, formal.typeReturn, actual);
+	if (actual.kind == TypeKind.Cursor && actual.typeReturn != null) return typeRelationIn(rc, formal, actual.typeReturn);
+	if (dropsReadonlyViewIn(rc, actual, formal)) return TypeRelation.None;
+	if (pairOnStack(rc.relationFormals, rc.relationActuals, formal, actual)) return TypeRelation.Exact;
+	if (rc.relationFormals.length >= RELATION_MAX_DEPTH) return TypeRelation.None;
+	rc.relationFormals.push(formal);
+	rc.relationActuals.push(actual);
+	const result = typeRelationInner(rc, formal, actual);
+	rc.relationFormals.pop();
+	rc.relationActuals.pop();
+	return result == TypeRelation.Exact && dropsReadonlyViewIn(rc, formal, actual) ? TypeRelation.Subtype : result;
+}
+
+function typeRelationInner(rc: RelationClosure, formal: Type | null, actual: Type | null): TypeRelation {
 	if (formal == null || actual == null) return TypeRelation.None;
 	// Ownership modifiers (Sink/Lent) are transparent — unwrap before comparison.
 	if (formal.kind == TypeKind.Sink || formal.kind == TypeKind.Lent) {
@@ -2074,7 +2109,7 @@ function typeRelationInner(formal: Type | null, actual: Type | null): TypeRelati
 	formal = peelTransparentInstance(formal);
 	actual = peelTransparentInstance(actual);
 	const asIterator = iteratorSlotView(formal, actual);
-	if (asIterator != null) return typeRelation(formal, asIterator) == TypeRelation.None ? TypeRelation.None : TypeRelation.Convertible;
+	if (asIterator != null) return typeRelationIn(rc, formal, asIterator) == TypeRelation.None ? TypeRelation.None : TypeRelation.Convertible;
 	// Never is the bottom type — relates to everything. After exhaustive
 	// narrowing eliminates all union variants, the residual is never.
 	if (actual.kind == TypeKind.Never) return TypeRelation.Exact;
@@ -2082,7 +2117,7 @@ function typeRelationInner(formal: Type | null, actual: Type | null): TypeRelati
 	if (formal.kind == TypeKind.Function && actual.kind != TypeKind.Function) {
 		const widened = distinctWidenBody(actual);
 		if (widened != null && widened.kind == TypeKind.Function) {
-			return typeRelation(formal, widened) == TypeRelation.None ? TypeRelation.None : TypeRelation.Subtype;
+			return typeRelationIn(rc, formal, widened) == TypeRelation.None ? TypeRelation.None : TypeRelation.Subtype;
 		}
 	}
 	// Same kind: dispatch on type-specific rules
@@ -2090,8 +2125,8 @@ function typeRelationInner(formal: Type | null, actual: Type | null): TypeRelati
 		return match (formal.kind) {
 			TypeKind.Struct => {
 				if (formal == actual || sameStructType(formal, actual)) return TypeRelation.Exact;
-				if (widensIntoMaybe(formal, actual)) return maybeWideningRelation(formal, actual);
-				if (isObjectAssignable(actual, formal) && missingRoutine(actual, formal) == "") return TypeRelation.Subtype;
+				if (widensIntoMaybe(formal, actual)) return maybeWideningRelation(rc, formal, actual);
+				if (isObjectAssignable(rc, actual, formal) && missingRoutine(actual, formal) == "") return TypeRelation.Subtype;
 				return TypeRelation.None;
 			},
 			TypeKind.Enum => sameNominal(formal, actual) ? TypeRelation.Exact : TypeRelation.None,
@@ -2103,11 +2138,11 @@ function typeRelationInner(formal: Type | null, actual: Type | null): TypeRelati
 				return TypeRelation.None;
 			},
 			TypeKind.EnumLiteral => sameEnumMember(formal, actual) ? TypeRelation.Exact : TypeRelation.None,
-			TypeKind.Set => setRelation(formal, actual),
+			TypeKind.Set => setRelation(rc, formal, actual),
 			TypeKind.SizedArray => {
 				if (formal.typeValue != actual.typeValue) return TypeRelation.None;
 				if (formal.typeReturn != null && actual.typeReturn != null) {
-					const elemRel = typeRelation(formal.typeReturn, actual.typeReturn);
+					const elemRel = typeRelationIn(rc, formal.typeReturn, actual.typeReturn);
 					if (elemRel == TypeRelation.None) return TypeRelation.None;
 					return elemRel;
 				}
@@ -2115,12 +2150,12 @@ function typeRelationInner(formal: Type | null, actual: Type | null): TypeRelati
 			},
 			TypeKind.Array | TypeKind.Span | TypeKind.Ref | TypeKind.Ptr => {
 				if (formal.kind == TypeKind.Ref && isReadonlyView(formal) && formal.typeReturn != null && actual.typeReturn != null
-					&& typeRelation(formal.typeReturn, actual.typeReturn) == TypeRelation.None) {
-					return isAssignable(actual, formal) ? TypeRelation.Subtype : TypeRelation.None;
+					&& typeRelationIn(rc, formal.typeReturn, actual.typeReturn) == TypeRelation.None) {
+					return isAssignableIn(rc, actual, formal) ? TypeRelation.Subtype : TypeRelation.None;
 				}
 				if (formal.typeReturn != null && actual.typeReturn != null) {
 					const readsElem = isReadonlyView(formal) && formal.kind != TypeKind.Ref && formal.kind != TypeKind.Ptr;
-					const elemRel = readsElem ? typeRelation(readElementOf(formal.typeReturn), readElementOf(actual.typeReturn)) : typeRelation(formal.typeReturn, actual.typeReturn);
+					const elemRel = readsElem ? typeRelationIn(rc, readElementOf(formal.typeReturn), readElementOf(actual.typeReturn)) : typeRelationIn(rc, formal.typeReturn, actual.typeReturn);
 					if (elemRel == TypeRelation.None) return TypeRelation.None;
 					return elemRel;
 				}
@@ -2128,13 +2163,13 @@ function typeRelationInner(formal: Type | null, actual: Type | null): TypeRelati
 			},
 			TypeKind.GenericInstance => {
 				// Structural type arg comparison (Result, Promise, Map, Set, user generics)
-				if (!sameGenericBase(formal, actual)) return ancestorRelation(formal, actual);
+				if (!sameGenericBase(formal, actual)) return ancestorRelation(rc, formal, actual);
 				const giLimit = formal.typeChildren.length < actual.typeChildren.length ? formal.typeChildren.length : actual.typeChildren.length;
 				let instRel = TypeRelation.Exact;
 				for (let gi = 0; gi < giLimit; gi += 1) {
-					const argRel = typeRelation(formal.typeChildren[gi], actual.typeChildren[gi]);
+					const argRel = typeRelationIn(rc, formal.typeChildren[gi], actual.typeChildren[gi]);
 					if (argRel == TypeRelation.Generic) instRel = TypeRelation.Generic;
-					else if (argRel != TypeRelation.Exact && !sameInstanceArg(actual.typeChildren[gi], formal.typeChildren[gi])) return TypeRelation.None;
+					else if (argRel != TypeRelation.Exact && !sameInstanceArg(rc, actual.typeChildren[gi], formal.typeChildren[gi])) return TypeRelation.None;
 				}
 				return instRel;
 			},
@@ -2145,26 +2180,26 @@ function typeRelationInner(formal: Type | null, actual: Type | null): TypeRelati
 				// inline slot, and a closure never fits a plain function pointer.
 				if (callConvMismatch(actual, formal)) return TypeRelation.None;
 				const slotTuple = fixedTupleRest(formal);
-				if (slotTuple != null && arityAdapts(actual, formal)) return typeRelation(tupleRestExpanded(formal, slotTuple), actual);
+				if (slotTuple != null && arityAdaptsIn(rc, actual, formal)) return typeRelationIn(rc, tupleRestExpanded(formal, slotTuple), actual);
 				const formalParams = runtimeParams(formal);
 				const actualParams = runtimeParams(actual);
 				if (formalParams.length != actualParams.length) {
-					if (arityAdapts(actual, formal) || shortensGenericSlot(actual, formal, formalParams, actualParams)) return adaptedRelation(formal, actual, formalParams, actualParams);
+					if (arityAdaptsIn(rc, actual, formal) || shortensGenericSlot(actual, formal, formalParams, actualParams)) return adaptedRelation(rc, formal, actual, formalParams, actualParams);
 					return TypeRelation.None;
 				}
 				let worst = TypeRelation.Exact;
 				for (let pi = 0; pi < formalParams.length; pi += 1) {
 					if (paramModeDiffers(formalParams[pi], actualParams[pi])) return TypeRelation.None;
-					if (fnSlotReprMismatch(formalParams[pi], actualParams[pi])) return TypeRelation.None;
-					const paramRel = typeRelation(formalParams[pi], actualParams[pi]);
+					if (fnSlotReprMismatch(rc, formalParams[pi], actualParams[pi])) return TypeRelation.None;
+					const paramRel = typeRelationIn(rc, formalParams[pi], actualParams[pi]);
 					if (paramRel == TypeRelation.None) return TypeRelation.None;
 					if (paramRel < worst) worst = paramRel;
 				}
 				// A null side carries no information (inference pending), so it does
 				// not penalise — only two known return types are compared.
 				if (formal.typeReturn != null && actual.typeReturn != null) {
-					if (fnSlotReprMismatch(formal.typeReturn, actual.typeReturn)) return TypeRelation.None;
-					const retRel = typeRelation(formal.typeReturn, actual.typeReturn);
+					if (fnSlotReprMismatch(rc, formal.typeReturn, actual.typeReturn)) return TypeRelation.None;
+					const retRel = typeRelationIn(rc, formal.typeReturn, actual.typeReturn);
 					if (retRel == TypeRelation.None) return TypeRelation.None;
 					if (retRel < worst) worst = retRel;
 				}
@@ -2172,18 +2207,18 @@ function typeRelationInner(formal: Type | null, actual: Type | null): TypeRelati
 			},
 			TypeKind.Union | TypeKind.Tuple => {
 				if (sameType(formal, actual)) return TypeRelation.Exact;
-				return isAssignable(actual, formal) ? TypeRelation.Subtype : TypeRelation.None;
+				return isAssignableIn(rc, actual, formal) ? TypeRelation.Subtype : TypeRelation.None;
 			},
 			_ => TypeRelation.Exact,
 		};
 	}
 	if ((formal.kind == TypeKind.GenericInstance && actual.kind == TypeKind.Struct)
 			|| (formal.kind == TypeKind.Struct && actual.kind == TypeKind.GenericInstance)) {
-		return ancestorRelation(formal, actual);
+		return ancestorRelation(rc, formal, actual);
 	}
 	// Var (out param) unwrap: formal is Var<T>, actual is T → match inner
 	if (formal.kind == TypeKind.Var && formal.typeReturn != null) {
-		return typeRelation(formal.typeReturn, actual);
+		return typeRelationIn(rc, formal.typeReturn, actual);
 	}
 
 	if (actual.kind == TypeKind.Unknown && !takesUnknown(formal)) return TypeRelation.None;
@@ -2202,11 +2237,11 @@ function typeRelationInner(formal: Type | null, actual: Type | null): TypeRelati
 		const seq = actual.kind == TypeKind.Ref && actual.typeReturn != null
 			&& actual.typeReturn.kind == TypeKind.Array ? actual.typeReturn : actual;
 		if (seq.kind == TypeKind.Array || seq.kind == TypeKind.SizedArray) {
-			const elemRel = typeRelation(formal.typeReturn, seq.typeReturn);
+			const elemRel = typeRelationIn(rc, formal.typeReturn, seq.typeReturn);
 			if (elemRel >= TypeRelation.Generic) return TypeRelation.Subtype;
 		}
 		const viewed = typedArrayElement(actual);
-		if (viewed != null && typeRelation(formal.typeReturn, viewed) >= TypeRelation.Generic) return TypeRelation.Subtype;
+		if (viewed != null && typeRelationIn(rc, formal.typeReturn, viewed) >= TypeRelation.Generic) return TypeRelation.Subtype;
 	}
 	// Error type = suppress cascading
 	if (formal.kind == TypeKind.Error || actual.kind == TypeKind.Error) {
@@ -2253,7 +2288,7 @@ function typeRelationInner(formal: Type | null, actual: Type | null): TypeRelati
 		return TypeRelation.Subtype;
 	}
 	if (actual.kind == TypeKind.NumberLiteral && formal.kind != TypeKind.Union) {
-		const baseRel = typeRelation(formal, numberLiteralBase(actual));
+		const baseRel = typeRelationIn(rc, formal, numberLiteralBase(actual));
 		return baseRel == TypeRelation.Exact ? TypeRelation.Subtype : baseRel;
 	}
 	// BooleanLiteral → Boolean (mirrors isAssignable :381; the reverse stays None).
@@ -2274,12 +2309,12 @@ function typeRelationInner(formal: Type | null, actual: Type | null): TypeRelati
 	if (actual.kind == TypeKind.EnumLiteral && isNumeric(formal)) {
 		return TypeRelation.IntConv;
 	}
-	if (widensIntoMaybe(formal, actual)) return maybeWideningRelation(formal, actual);
+	if (widensIntoMaybe(formal, actual)) return maybeWideningRelation(rc, formal, actual);
 	// Union target: best match
 	if (formal.kind == TypeKind.Union) {
 		let best = TypeRelation.None;
 		for (const member of formal.typeChildren) {
-			const rel = typeRelation(member, actual);
+			const rel = typeRelationIn(rc, member, actual);
 			if ((rel as number) > (best as number)) { best = rel; }
 		}
 		return best;
@@ -2290,7 +2325,7 @@ function typeRelationInner(formal: Type | null, actual: Type | null): TypeRelati
 	if (actual.kind == TypeKind.Union) {
 		let weakest = TypeRelation.Exact;
 		for (const member of actual.typeChildren) {
-			const rel = typeRelation(formal, member);
+			const rel = typeRelationIn(rc, formal, member);
 			if (rel == TypeRelation.None) return TypeRelation.None;
 			if ((rel as number) < (weakest as number)) { weakest = rel; }
 		}
@@ -2306,10 +2341,10 @@ function typeRelationInner(formal: Type | null, actual: Type | null): TypeRelati
 	return TypeRelation.None;
 }
 
-function ancestorRelation(formal: Type, actual: Type): TypeRelation {
+function ancestorRelation(rc: RelationClosure, formal: Type, actual: Type): TypeRelation {
 	const ancestor = classAncestorInstance(actual, formal);
 	if (ancestor == null) return TypeRelation.None;
-	const rel = typeRelation(formal, ancestor);
+	const rel = typeRelationIn(rc, formal, ancestor);
 	return rel == TypeRelation.Exact || rel == TypeRelation.Generic ? TypeRelation.Subtype : rel;
 }
 
@@ -2628,25 +2663,22 @@ function isLiteralSetFormal(t: Type): boolean {
 // Count generic nesting depth of a type (Standard reference implementation).
 // Higher depth = more specific overload.
 // GenericParam = 1, Container<T> = 1 + sumGeneric(T)
-let sumGenericDepth = 0;
-function sumGeneric(t: Type | null): int32 {
+function sumGeneric(t: Type | null, depth: int32 = 0): int32 {
 	if (t == null) return 0;
 	if (t.kind == TypeKind.GenericParam || t.kind == TypeKind.Unknown || t.kind == TypeKind.None || t.kind == TypeKind.Inferred) return 1;
-	if (t.kind == TypeKind.Struct || sumGenericDepth > 20) return 0;
-	sumGenericDepth = sumGenericDepth + 1;
+	if (t.kind == TypeKind.Struct || depth > 20) return 0;
 	let childSum = 0;
 	let i = 0;
 	while (i < t.typeChildren.length) {
-		childSum = childSum + sumGeneric(t.typeChildren[i]);
+		childSum = childSum + sumGeneric(t.typeChildren[i], depth + 1);
 		i = i + 1;
 	}
 	if (t.typeReturn != null) {
-		childSum = childSum + sumGeneric(t.typeReturn);
+		childSum = childSum + sumGeneric(t.typeReturn, depth + 1);
 	}
 	if (t.typeExtra != null) {
-		childSum = childSum + sumGeneric(t.typeExtra);
+		childSum = childSum + sumGeneric(t.typeExtra, depth + 1);
 	}
-	sumGenericDepth = sumGenericDepth - 1;
 	if (childSum > 0) return childSum + 1;
 	return 0;
 }
