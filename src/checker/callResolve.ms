@@ -1240,7 +1240,7 @@ function refusePromiseOfThenable(ctx: CheckerContext, node: Node, result: Type):
 function refuseJoinOfValues(ctx: CheckerContext, node: Node): void {
 	if (node.kind != NodeKind.CallExpr) return;
 	const d = node.data as CallExprData;
-	if (d.arguments.length != 1 || promiseStaticOf(ctx, d.callee) != "all") return;
+	if (d.callee == null || d.arguments.length != 1 || promiseStaticOf(ctx, d.callee) != "all") return;
 	const list = d.arguments[0].nodeType;
 	if (list == null || isUnresolvedType(list) || !isArrayType(list)) return;
 	const element = getElementType(unwrapRef(list));
