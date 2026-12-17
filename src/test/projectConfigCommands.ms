@@ -1173,6 +1173,43 @@ function compileStoreChecks(): void {
 	const secondBuild = run(portableTree("portableSecond"), ["build", "--colors=off", portableStore, "portable"]);
 	record("a trimpath executable is reused by another tree after the tree that built it is deleted", "built|reused",
 		`${firstBuild.startsWith("exit ") ? firstBuild : "built"}|${secondBuild.split("\n").some((line: string): boolean => line.startsWith("reused: ") && line.substring(8).split(", ").includes("portable")) ? "reused" : secondBuild}`);
+	if (runsHere("a compile under another lib root", platform != "windows")) libRootChecks(dir);
+}
+
+function compilerLibRoot(): string {
+	if (env.get("MSC_LIB_DIR") != "") return env.get("MSC_LIB_DIR");
+	let at = compiler.substring(0, compiler.lastIndexOf("/"));
+	for (let i = 0; i < 4 && at != ""; i++) {
+		if (exists(`${at}/std/core/system/index.ms`)) return at;
+		at = at.substring(0, at.lastIndexOf("/"));
+	}
+	return "";
+}
+
+function libRootChecks(dir: string): void {
+	const own = compilerLibRoot();
+	const other = `${dir}/otherLib`;
+	const made = execFileCapture("sh", ["-c", 'mkdir -p "$1" && cp -RL "$0/std" "$0/runtime" "$1/" && for e in "$0"/*; do n=$(basename "$e"); [ -e "$1/$n" ] || ln -s "$e" "$1/$n"; done', own, other], dir);
+	const source = readFile(`${other}/std/fs/path.ms`);
+	const opening = "export function basename(p: string): string {\n";
+	if (!made.ok || !source.ok || !source.value.includes(opening)) {
+		record("a compile under another lib root misses the store", "fixture", `no fixture under ${other} from ${own}: ${made.ok ? "basename not found" : made.error.output}`);
+		return;
+	}
+	put(`${other}/std/fs/path.ms`, source.value.replace(opening, `${opening}\treturn "edited";\n`));
+	const tree = `${dir}/libRoot`;
+	ensureDir(tree);
+	put(`${tree}/main.ms`, 'import { basename } from "std/fs/path";\nconsole.log(basename("/a/b"));\n');
+	put(`${tree}/build.ms`, 'import { executable, path, runArtifact } from "std/build";\nexport const app = executable({ entry: path("main.ms") });\nexport const ran = runArtifact(app);\n');
+	const store = `--global-cache-dir=${dir}/libRootStore`;
+	const ranUnder = (libDir: string): string => {
+		const r = execFileCapture("sh", ["-c", '[ -n "$1" ] && export MSC_LIB_DIR="$1"; shift; "$0" "$@"', compiler, libDir, "build", "--colors=off", store, "ran"], tree);
+		const out = r.ok ? r.value : `${r.error.output}${r.error.errorOutput}`;
+		const printed = out.split("\n").filter((line: string): boolean => line == "b" || line == "edited");
+		return printed.length == 1 ? printed[0] : out.trim();
+	};
+	record("a compile under another lib root reads that root's std, not the store's output built from the first root's", "b|edited|b",
+		`${ranUnder("")}|${ranUnder(other)}|${ranUnder("")}`);
 }
 
 function testArtifactChecks(): void {
