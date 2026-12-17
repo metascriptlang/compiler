@@ -1578,7 +1578,10 @@ function dbBindModule(db: TransAmDb, filePath: string, program: Node, imports: I
 	if (graphMod == null) {
 		mod.imports = imports;
 		const at = findModuleIndex(graph, filePath);
-		if (at >= 0) graph.modules[at] = mod;
+		if (at >= 0) {
+			graph.modules[at] = mod;
+			graph.cyclesAt = 0;
+		}
 		else addModule(graph, mod);
 	}
 	const prelude = dbPrelude(db);

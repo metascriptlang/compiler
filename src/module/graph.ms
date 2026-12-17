@@ -97,6 +97,8 @@ export class ModuleGraph {
 	wasmGlueModule: string;
 	wasmHalfEntry: string;
 	wasmHalfUninitialized: HashSet<Symbol>;
+	cycles: HashMap<string, HashSet<string>>;  // module path -> the modules of its import cycle, as of `cyclesAt` modules
+	cyclesAt: int32;
 }
 
 // ===== Constructors =====
@@ -117,6 +119,8 @@ export function createModuleGraph(dispatchRegistry: DispatchRegistry = createDis
 		wasmGlueModule: "",
 		wasmHalfEntry: "",
 		wasmHalfUninitialized: new HashSet<Symbol>(),
+		cycles: new HashMap<string, HashSet<string>>(),
+		cyclesAt: 0,
 	};
 }
 
@@ -160,22 +164,17 @@ export function findModuleIndex(graph: ModuleGraph, path: string): int32 {
 	return at != null ? at : -1;
 }
 
-let _cycleGraph: ModuleGraph | null = null;
-let _cycleModules = 0;
-let _cycles = new HashMap<string, HashSet<string>>();
-
 export function moduleCycleOf(graph: ModuleGraph | null, modulePath: string): HashSet<string> {
 	if (graph == null) return new HashSet<string>();
-	if (_cycleGraph != graph || _cycleModules != graph.modules.length) {
-		_cycleGraph = graph;
-		_cycleModules = graph.modules.length;
+	if (graph.cyclesAt != graph.modules.length) {
+		graph.cyclesAt = graph.modules.length as int32;
 		const walk: SccWalk = { graph, index: new HashMap<string, int32>(), low: new HashMap<string, int32>(), onStack: new HashSet<string>(), stack: [], counter: 0, cycles: new HashMap<string, HashSet<string>>() };
 		for (const path of graph.modulePaths) {
 			if (!walk.index.has(path)) visitScc(walk, path);
 		}
-		_cycles = walk.cycles;
+		graph.cycles = walk.cycles;
 	}
-	return _cycles.get(modulePath) ?? new HashSet<string>();
+	return graph.cycles.get(modulePath) ?? new HashSet<string>();
 }
 
 interface SccWalk {
