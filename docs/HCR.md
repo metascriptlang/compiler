@@ -1081,7 +1081,7 @@ the same sources, one edit in a module-local class:
 | any edit in a module with a generic extension `onDestroy<T>` | hook instance missing | missing | equal |
 
 The missing hook instance also showed on a rebuild from scratch, because
-`resetInstantiationState` did not clear the hook tables; it does now. `hcrWatchWarm` replays these
+the reset of the instantiation state did not clear the hook tables; they now live in the compile's `InstantiationState`. `hcrWatchWarm` replays these
 edits through `box.ms` (`boxHookBody` … `boxNoHook`, including a removed hook and two edits in a
 row); on the compiler of `91dbf527` it fails at the first step that rebuilds from scratch
 (`logicMap.ms`), and with the `box` steps moved first, at `boxHookBody.ms`.

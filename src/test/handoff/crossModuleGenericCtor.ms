@@ -12,7 +12,7 @@
 // the defining module happened to instantiate the same specialization itself —
 // which is why Signal<number> linked and Signal<boolean> did not.
 // Fix: reach the real ClassDecl through the defining module's checker ctx
-// (pickBodyCtx / _moduleCtxMap), the same bridge this function already uses to
+// (pickBodyCtx / the instantiation state's module contexts), the same bridge this function already uses to
 // re-check the constructor body. Nim parity: generateInstance copies the AST
 // off the generic symbol itself (seminst.nim `copyTree(fn.ast)`) and adds the
 // producer as a friend module — the instantiator always reaches the source.
