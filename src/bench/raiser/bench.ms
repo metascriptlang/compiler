@@ -236,6 +236,14 @@ bench("string concat 1k", 0, () => {
 	for (let i: int64 = 0; i < 1000; i = i + 1) out = out + "ab";
 	sink += out.length;
 });
+bench("string charAt 1k", 0, () => {
+	const text = "a-b.c~d-";
+	let n: int64 = 0;
+	for (let i: int64 = 0; i < 1000; i = i + 1) {
+		if (text.charAt((i & 7) as int32) == "-") n = n + 1;
+	}
+	sink += n as float64;
+});
 bench("Map set 1k", 0, () => {
 	const m = table;
 	for (let i: int64 = 0; i < 1000; i = i + 1) m.set(i * 7919, i);
