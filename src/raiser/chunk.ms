@@ -1,7 +1,7 @@
 // Raiser chunks — the per-module unit of a program, their canonical bytes, and the linker that builds one RaiserModule from them (docs/HCR.md keys).
 
 import { RaiserOpcode, RaiserInstruction, RaiserRegClass, RaiserCallShape, RaiserSlotShape, LAST_RAISER_OPCODE, raiserABC, raiserABx } from "./bytecode";
-import { RaiserValue, RaiserValueKind, RaiserClassType, createClassType, setClassPlacement, raiserInt, raiserFloat, raiserBool, raiserNil, raiserConstString, constStringText, RAISER_NO_CLASS } from "./value";
+import { RaiserValue, RaiserValueKind, RaiserClassType, RaiserConst, createClassType, setClassPlacement, raiserInt, raiserFloat, raiserBool, raiserNil, constValueOf, constTextOf, RAISER_NO_CLASS } from "./value";
 import { RaiserFunction, RaiserModule, RaiserExport, RaiserModuleRecord, RaiserInlineSite, createRaiserFunction, createRaiserModule, adoptClassTypes } from "./module";
 import { RaiserCopyPlan, RaiserCopyKind } from "./valueCopy";
 import { MemKind } from "./layout";
@@ -17,7 +17,7 @@ export const CHUNK_MAGIC = "RCK11";
 export interface RaiserFunctionSource {
 	name: string;
 	code: RaiserInstruction[];
-	constants: RaiserValue[];
+	constants: RaiserConst[];
 	arity: number;
 	regCount: int32;
 	classes: RaiserRegClass[];
@@ -234,7 +234,7 @@ export function functionEdges(ls: RaiserChunkLink, n: LinkNode): LinkNode[] {
 	for (const inst of f.code) {
 		if (inst.op == RaiserOpcode.Call || inst.op == RaiserOpcode.CallDirect) out.push(resolveFunc(ls, n.chunk, inst.b as int32));
 	}
-	for (const ci of f.routineRefs) out.push(resolveFunc(ls, n.chunk, f.constants[ci].intVal as int32));
+	for (const ci of f.routineRefs) out.push(resolveFunc(ls, n.chunk, constValueOf(f.constants[ci]).intVal as int32));
 	for (const t of f.classTypes) {
 		if (t.destroyFn >= 0) out.push(resolveFunc(ls, n.chunk, t.destroyFn));
 	}
@@ -255,7 +255,7 @@ function relocatedClassType(ls: RaiserChunkLink, chunk: int32, t: RaiserClassTyp
 
 function linkFunction(ls: RaiserChunkLink, n: LinkNode, name: string): RaiserFunction {
 	const f = ls.all[n.chunk].functions[n.local].source;
-	const constants: RaiserValue[] = f.constants.slice(0);
+	const constants: RaiserConst[] = f.constants.slice(0);
 	const classKeys: int32[] = [];
 	const plans: int32[] = [];
 	const code: RaiserInstruction[] = [];
@@ -285,9 +285,9 @@ function linkFunction(ls: RaiserChunkLink, n: LinkNode, name: string): RaiserFun
 		}
 		code.push(moved);
 	}
-	for (const ci of classKeys) constants[ci] = raiserInt(relocatedPackedKey(ls, n.chunk, f.constants[ci].intVal));
-	for (const ci of plans) constants[ci] = raiserConstString(relocatedPlan(ls, n.chunk, constStringText(f.constants[ci])));
-	for (const ci of f.routineRefs) constants[ci] = raiserInt(ls.funcIndex.get(nodeName(resolveFunc(ls, n.chunk, f.constants[ci].intVal as int32)))! as int64);
+	for (const ci of classKeys) constants[ci] = raiserInt(relocatedPackedKey(ls, n.chunk, constValueOf(f.constants[ci]).intVal));
+	for (const ci of plans) constants[ci] = relocatedPlan(ls, n.chunk, constTextOf(f.constants[ci]));
+	for (const ci of f.routineRefs) constants[ci] = raiserInt(ls.funcIndex.get(nodeName(resolveFunc(ls, n.chunk, constValueOf(f.constants[ci]).intVal as int32)))! as int64);
 	const linked = createRaiserFunction(name, code, constants, f.arity, 0, f.regCount, f.classes, f.inlineSites, f.callShape);
 	linked.copyPlans = f.copyPlans;
 	const types: RaiserClassType[] = [];
@@ -455,14 +455,18 @@ function putBool(w: ChunkWriter, b: boolean): void {
 	putByte(w, b ? 1 : 0);
 }
 
-function putValue(w: ChunkWriter, v: RaiserValue): void {
-	putByte(w, v.kind as int32);
-	match (v.kind) {
+function putValue(w: ChunkWriter, c: RaiserConst): void {
+	if (typeof c == "string") {
+		putByte(w, RaiserValueKind.String as int32);
+		putText(w, c);
+		return;
+	}
+	putByte(w, c.kind as int32);
+	match (c.kind) {
 		RaiserValueKind.Nil => {},
-		RaiserValueKind.Int | RaiserValueKind.Bool => putVar(w, v.intVal),
-		RaiserValueKind.Float => putFloat(w, v.floatVal),
-		RaiserValueKind.String => putText(w, constStringText(v)),
-		_ => { throw new Error(`internal: a chunk constant of value kind ${v.kind as int32}`); },
+		RaiserValueKind.Int | RaiserValueKind.Bool => putVar(w, c.intVal),
+		RaiserValueKind.Float => putFloat(w, c.floatVal),
+		_ => { throw new Error(`internal: a chunk constant of value kind ${c.kind as int32}`); },
 	};
 }
 
@@ -724,14 +728,20 @@ function getFloat(r: ChunkReader): float64 {
 const INT32_MIN: int64 = -2147483648;
 const INT32_MAX: int64 = 2147483647;
 
-function getValue(r: ChunkReader): RaiserValue {
+function getValue(r: ChunkReader): RaiserConst {
 	const kind = getByte(r);
 	if (kind == RaiserValueKind.Nil as int32) return raiserNil();
 	if (kind == RaiserValueKind.Bool as int32) return raiserBool(getInt(r, 0, 1, "a boolean") == 1);
 	if (kind == RaiserValueKind.Int as int32) return raiserInt(getVar(r));
 	if (kind == RaiserValueKind.Float as int32) return raiserFloat(getFloat(r));
-	if (kind == RaiserValueKind.String as int32) return raiserConstString(getStringValue(r));
+	if (kind == RaiserValueKind.String as int32) return getStringValue(r);
 	throw readFailure(r, `a constant of value kind ${kind}`);
+}
+
+function getGlobalInit(r: ChunkReader): RaiserValue {
+	const init = getValue(r);
+	if (typeof init == "string") throw readFailure(r, "a global that starts as a string constant");
+	return init;
 }
 
 function getRef(r: ChunkReader): RaiserChunkImport {
@@ -818,7 +828,7 @@ function getFunction(r: ChunkReader): RaiserChunkFunction {
 		inst.site = getInt(r, 0, INT32_MAX, "an inline site");
 		code.push(inst);
 	}
-	const constants: RaiserValue[] = [];
+	const constants: RaiserConst[] = [];
 	for (let n = getCount(r, "a constant count"); n > 0; n -= 1) constants.push(getValue(r));
 	const routineRefs: int32[] = [];
 	for (let n = getCount(r, "a routine reference count"); n > 0; n -= 1) routineRefs.push(getInt(r, 0, INT32_MAX, "a routine reference"));
@@ -846,7 +856,7 @@ export function readChunk(r: ChunkReader): RaiserChunk {
 	for (let n = getCount(r, "a global import count"); n > 0; n -= 1) globalImports.push(getRef(r));
 	const globals: RaiserChunkGlobal[] = [];
 	for (let n = getCount(r, "a global count"); n > 0; n -= 1) {
-		const global: RaiserChunkGlobal = { init: getValue(r), copyKey: getText(r), symbol: getText(r), key: getText(r) };
+		const global: RaiserChunkGlobal = { init: getGlobalInit(r), copyKey: getText(r), symbol: getText(r), key: getText(r) };
 		if (global.copyKey == "" && global.symbol == "") throw readFailure(r, "an owned global without its name");
 		globals.push(global);
 	}

@@ -11,7 +11,7 @@ import { RaiserOpcode, RaiserInstruction, RaiserRegClass, raiserABC, raiserAx, M
 import { MemKind, VmPlacement, NOT_MAYBE } from "../../raiser/layout";
 import { VmLayouts, memKindOf, vmLayoutOf, vmStructPlacement, structPlacementFits, isScalarClass } from "./layout";
 import { raiserPackedEligible, raiserCountedBlockEligible, raiserStructSlotUnion, raiserStructArm } from "../../analyzer/classify";
-import { RaiserValue, RaiserValueKind, createClassType, setClassPlacement, CLOSURE_LAYOUT, raiserInt, raiserConstString, raiserFloat, raiserBool, raiserNil, RAISER_NO_CLASS, ARITY_ADAPTER_LAYOUT } from "../../raiser/value";
+import { RaiserValue, RaiserValueKind, RaiserConst, constKindOf, createClassType, setClassPlacement, CLOSURE_LAYOUT, raiserInt, raiserFloat, raiserBool, raiserNil, RAISER_NO_CLASS, ARITY_ADAPTER_LAYOUT } from "../../raiser/value";
 import { isMetaWireSym } from "../../compiler/meta/nodeSym";
 import { canFormAcycle } from "../../transform/cycles";
 import { RaiserCompState, emitInst, allocReg, allocWord, allocBool, allocRef, allocDyn, classOfReg, addConst, emitLoadConst, classOfConstant, emitBranchIfFalsy, emitJumpPlaceholder, patchJumpTo, codeLen, queueRaiserCompileError, emitTrap, emitTrapNil, resolveRoutine, slotInst, closurePairFields, closurePairKinds, classSymOfType } from "./context";
@@ -283,7 +283,7 @@ export function emitValueAssign(s: RaiserCompState, destination: int32, source: 
 				emitInlineBytes(s, destination, source, t, i, false);
 				continue;
 			}
-			const name = addConst(s, raiserConstString(t.typeNames[i]));
+			const name = addConst(s, t.typeNames[i]);
 			const fieldType = i < t.typeChildren.length ? t.typeChildren[i] : null;
 			const held = allocFor(s, fieldType);
 			emitInst(s, fieldInst(s, t, t.typeNames[i], RaiserOpcode.LoadField, RaiserOpcode.LoadSlot, held, destination, name));
@@ -360,7 +360,7 @@ export function emitCellSwap(s: RaiserCompState, destination: int32, source: int
 			continue;
 		}
 		const fieldType = i < t.typeChildren.length ? t.typeChildren[i] : null;
-		const name = addConst(s, raiserConstString(t.typeNames[i]));
+		const name = addConst(s, t.typeNames[i]);
 		const held = allocFor(s, fieldType);
 		emitInst(s, fieldInst(s, t, t.typeNames[i], RaiserOpcode.LoadField, RaiserOpcode.LoadSlot, held, destination, name));
 		const next = allocFor(s, fieldType);
@@ -392,14 +392,14 @@ function zeroShape(t: Type | null): Type | null {
 	return zeroShape(repr);
 }
 
-export function zeroScalar(s: RaiserCompState, t: Type | null): RaiserValue {
+export function zeroScalar(s: RaiserCompState, t: Type | null): RaiserConst {
 	if (t == null) return raiserNil();
 	if (isPlainFunctionPointer(t) || addressedPtrTo(s, t) != null && skipModifier(t)!.kind == TypeKind.Ptr) return raiserInt(0);
 	return match (literalBase(t).kind) {
 		TypeKind.Int8 | TypeKind.Int16 | TypeKind.Int32 | TypeKind.Int64 | TypeKind.Uint8 | TypeKind.Uint16 | TypeKind.Uint32 | TypeKind.Uint64 | TypeKind.Enum | TypeKind.Char => raiserInt(0),
 		TypeKind.Number | TypeKind.Float32 | TypeKind.Float64 => raiserFloat(0),
 		TypeKind.Boolean => raiserBool(false),
-		TypeKind.String => raiserConstString(""),
+		TypeKind.String => "",
 		_ => raiserNil(),
 	};
 }
@@ -469,7 +469,7 @@ function emitZeroOf(s: RaiserCompState, valueType: Type | null, open: Type[]): i
 		for (let i = 0; i < t.typeNames.length; i += 1) {
 			if (isInlineSlot(s, t, i)) continue;
 			const field = emitZeroOf(s, i < t.typeChildren.length ? t.typeChildren[i] : null, open);
-			emitInst(s, fieldInst(s, t, t.typeNames[i], RaiserOpcode.StoreField, RaiserOpcode.StoreSlot, object, addConst(s, raiserConstString(t.typeNames[i])), field));
+			emitInst(s, fieldInst(s, t, t.typeNames[i], RaiserOpcode.StoreField, RaiserOpcode.StoreSlot, object, addConst(s, t.typeNames[i]), field));
 		}
 		open.pop();
 		return object;
@@ -507,7 +507,7 @@ export function nullIsZeroValue(valueType: Type | null): boolean {
 export function zeroIsNil(s: RaiserCompState, valueType: Type | null): boolean {
 	const t = isAwaitable(valueType) ? null : zeroShape(valueType);
 	if (t != null && (t.kind == TypeKind.Array || t.kind == TypeKind.SizedArray || t.kind == TypeKind.Tuple || isValueStruct(t))) return false;
-	return zeroScalar(s, t).kind == RaiserValueKind.Nil;
+	return constKindOf(zeroScalar(s, t)) == RaiserValueKind.Nil;
 }
 
 export function emitZeroValue(s: RaiserCompState, valueType: Type | null): int32 {
@@ -558,7 +558,7 @@ export function emitOmittedFieldZeros(s: RaiserCompState, object: int32, literal
 		const name = t.typeNames[i];
 		if (keys.includes(name) || isInlineSlot(s, t, i)) continue;
 		const field = emitZeroValue(s, i < t.typeChildren.length ? t.typeChildren[i] : null);
-		emitInst(s, fieldInst(s, t, name, RaiserOpcode.StoreField, RaiserOpcode.StoreSlot, object, addConst(s, raiserConstString(name)), field));
+		emitInst(s, fieldInst(s, t, name, RaiserOpcode.StoreField, RaiserOpcode.StoreSlot, object, addConst(s, name), field));
 	}
 }
 

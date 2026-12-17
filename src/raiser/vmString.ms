@@ -10,6 +10,8 @@ extern function msStringSliceEquals(s: string, start: int64, end: int64, t: stri
 extern function msStringIsAscii(s: string): boolean;
 extern function memcpy(dst: Ptr<void>, src: Readonly<Ptr<uint8>>, n: uint64): Ptr<void>;
 extern function msStringNew(data: cstring, length: int64): string;
+@include("stdlib.h")
+extern function calloc(count: uint64, size: uint64): Ptr<void>;
 
 // The Raiser keeps strings in VM memory with the msString layout at host addresses, so the string runtime reads them in place.
 @inline
@@ -25,8 +27,6 @@ const ASCII_CHECKED: int64 = 2305843009213693952;
 const ASCII_FLAG: int64 = 1152921504606846976;
 const MIN_CAP: int64 = 4;
 
-export const constMemory: VmMemory = createVmMemory();
-
 function payloadBytes(cap: int64): int64 {
 	return PAYLOAD_DATA + cap + 1;
 }
@@ -40,10 +40,10 @@ function fillText(at: int64, payload: int64, len: int64, text: string, flags: in
 	stByte(payload + PAYLOAD_DATA + len, 0);
 }
 
-export function allocConstText(text: string): int64 {
+export function allocConstText(memory: VmMemory, text: string): int64 {
 	const len = text.byteLength as int64;
-	const at = allocConst(constMemory, STRING_VALUE_SIZE, 8);
-	fillText(at, len == 0 ? 0 : allocConst(constMemory, payloadBytes(len), 8), len, text, STRLIT_FLAG);
+	const at = allocConst(memory, STRING_VALUE_SIZE, 8);
+	fillText(at, len == 0 ? 0 : allocConst(memory, payloadBytes(len), 8), len, text, STRLIT_FLAG);
 	return at;
 }
 
@@ -51,7 +51,8 @@ const ASCII_TEXT_STRIDE: int64 = 32;
 
 function allocAsciiTexts(): int64 {
 	if (STRING_VALUE_SIZE + payloadBytes(1) > ASCII_TEXT_STRIDE) throw new Error("internal: a one-character text does not fit its slot in the ASCII block");
-	const block = allocConst(constMemory, 129 * ASCII_TEXT_STRIDE, 8);
+	const block = calloc(1, (129 * ASCII_TEXT_STRIDE) as uint64) as int64;
+	if (block == 0) throw new Error("internal: the host refused the block of one-character texts");
 	for (let byte: int64 = 0; byte < 0x80; byte += 1) {
 		const at = block + byte * ASCII_TEXT_STRIDE;
 		fillText(at, at + STRING_VALUE_SIZE, 1, String.fromCharCode(byte as int32), STRLIT_FLAG);
@@ -67,6 +68,10 @@ export const EMPTY_TEXT: int64 = ASCII_TEXTS + 128 * ASCII_TEXT_STRIDE;
 @inline
 export function asciiText(byte: int64): int64 {
 	return ASCII_TEXTS + byte * ASCII_TEXT_STRIDE;
+}
+
+export function isFrozenText(at: int64): boolean {
+	return at >= ASCII_TEXTS && at <= EMPTY_TEXT;
 }
 
 export const TEXT_TYPE_INDEX: int64 = -1;
@@ -230,20 +235,21 @@ test "a heap string stores its bytes in VM memory and the string runtime reads i
 	assert textSlice(s, 1, 3) == "é€" && textCharCodeAt(s, 0) == 97 && textCharCodeAt(s, 9) == -1 && textByteAt(s, 1) == 195 && textByteAt(s, 10) == -1;
 	const other = allocHeapText(mem, "aé€😁", 1);
 	assert !textEquals(s, other) && textLess(s, other) && textLessEq(s, s) && textEquals(s, allocHeapText(mem, "aé€😀", 1));
-	assert textLoad(EMPTY_TEXT) == "" && textLength(EMPTY_TEXT) == 0 && textLoad(allocConstText("kept")) == "kept";
+	assert textLoad(EMPTY_TEXT) == "" && textLength(EMPTY_TEXT) == 0 && textLoad(allocConstText(mem, "kept")) == "kept";
 }
 
-test "each ASCII byte has its one-character text in the constant block, the empty text after them" {
+test "each ASCII byte has its one-character text in the frozen block, the empty text after them" {
 	for (let byte: int64 = 0; byte < 0x80; byte += 1) {
 		const at = asciiText(byte);
 		assert textByteLength(at) == 1 && textByteAt(at, 0) == byte && textLoad(at) == String.fromCharCode(byte as int32);
 	}
 	assert EMPTY_TEXT == asciiText(128) && textByteLength(EMPTY_TEXT) == 0;
+	assert isFrozenText(asciiText(0)) && isFrozenText(EMPTY_TEXT) && !isFrozenText(allocConstText(createVmMemory(), "ab"));
 }
 
 test "an append stays in the payload while it fits, grows it by half and frees the old one, and a literal is copied first" {
 	const mem = createVmMemory();
-	const literal = allocConstText("ab");
+	const literal = allocConstText(mem, "ab");
 	const dst = allocHeapText(mem, "x", 1);
 	textAppend(mem, dst, literal);
 	const first = ld64(dst + 8);

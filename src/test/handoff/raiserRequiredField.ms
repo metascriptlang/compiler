@@ -2,7 +2,7 @@ import {
 	RaiserOpcode, RaiserRegClass, RaiserInstruction, raiserABC, raiserABx,
 } from "../../raiser/bytecode";
 import {
-	RaiserValue, RaiserValueKind, createClassType, raiserConstString,
+	RaiserValue, RaiserValueKind, RaiserConst, createClassType,
 	raiserInt, raiserBool, raiserNil,
 } from "../../raiser/value";
 import {
@@ -15,7 +15,7 @@ function readField(
 	laid: boolean, required: boolean, fields: string[],
 	values: RaiserValue[], name: string,
 ): RaiserVM {
-	const constants: RaiserValue[] = [raiserConstString(name)];
+	const constants: RaiserConst[] = [name];
 	const code: RaiserInstruction[] = [
 		raiserABC(RaiserOpcode.NewObject, 0, laid ? 1 : 0, 0),
 	];
@@ -23,7 +23,7 @@ function readField(
 	const classes = [RaiserRegClass.Ref, RaiserRegClass.Dyn];
 	for (let i = 0; i < fields.length; i += 1) {
 		const key = constants.length;
-		constants.push(raiserConstString(fields[i]));
+		constants.push(fields[i]);
 		const value = constants.length;
 		constants.push(values[i]);
 		const temporary = classes.length;
@@ -90,7 +90,7 @@ test "required field: a cached name follows reordered laid fields" {
 	const reader = createRaiserFunction("readValue", [
 		raiserABC(RaiserOpcode.LoadFieldRequired, 1, 0, 0),
 		raiserABC(RaiserOpcode.Ret, 1, 0, 0),
-	], [raiserConstString("value")], 1, 0, 2,
+	], ["value"], 1, 0, 2,
 		[RaiserRegClass.Ref, RaiserRegClass.Dyn]);
 	const entry = createRaiserFunction("entry", [
 		raiserABC(RaiserOpcode.NewObject, 2, 1, 0),
@@ -108,8 +108,8 @@ test "required field: a cached name follows reordered laid fields" {
 		raiserABC(RaiserOpcode.Move, 1, 3, 0),
 		raiserABC(RaiserOpcode.Call, 0, 1, 1),
 		raiserABC(RaiserOpcode.Halt, 0, 0, 0),
-	], [raiserInt(19), raiserInt(29), raiserConstString("value"),
-		raiserConstString("other"), raiserInt(101)], 0, 0, 5,
+	], [raiserInt(19), raiserInt(29), "value",
+		"other", raiserInt(101)], 0, 0, 5,
 		[RaiserRegClass.Dyn, RaiserRegClass.Ref, RaiserRegClass.Ref,
 			RaiserRegClass.Ref, RaiserRegClass.Word]);
 	entry.classTypes.push(createClassType("", -1, [], ["value", "other"],
@@ -128,7 +128,7 @@ test "required field: name constants are validated at declaration" {
 		try {
 			createRaiserFunction("invalidName", [
 				raiserABC(RaiserOpcode.LoadFieldRequired, 0, 1, name),
-			], [raiserConstString("value")], 0, 0, 2,
+			], ["value"], 0, 0, 2,
 				[RaiserRegClass.Dyn, RaiserRegClass.Ref]);
 		} catch (error) { message = error.message; }
 		assert message.includes("invalid required field name"), message;
@@ -148,7 +148,7 @@ test "required field: a nil receiver is refused before field lookup" {
 		raiserABC(RaiserOpcode.LoadNil, 0, 0, 0),
 		raiserABC(RaiserOpcode.LoadFieldRequired, 1, 0, 0),
 		raiserABC(RaiserOpcode.Halt, 1, 0, 0),
-	], [raiserConstString("value")], 0, 0, 2,
+	], ["value"], 0, 0, 2,
 		[RaiserRegClass.Ref, RaiserRegClass.Dyn]);
 	const vm = execModule(createRaiserModule("nilReceiver", [fn], 0), null);
 	assert vm.error == "attempt to access a nil address", vm.error;

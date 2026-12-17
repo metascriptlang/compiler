@@ -1,7 +1,7 @@
 // Raiser VM — run context: the module to run, its settings, and the record of the last run
 
 import {
-	RaiserValue, raiserNil, raiserInt,
+	RaiserValue, RaiserConst, raiserNil, raiserInt,
 	RaiserArrayHeap, createArrayHeap,
 	RaiserObjectHeap, createStructHeap
 } from "./value";
@@ -36,7 +36,7 @@ export interface RaiserContext {
 
 export function createContext(routines: HostRoutines | null, comptime: boolean = true): RaiserContext {
 	const haltCode: RaiserInstruction[] = [raiserABC(RaiserOpcode.Halt, 0, 0, 0)];
-	const haltConsts: RaiserValue[] = [raiserNil()];
+	const haltConsts: RaiserConst[] = [raiserNil()];
 	const emptyMod = makeTestModule(haltCode, haltConsts);
 	const nilResult = raiserNil();
 	const arrayHeap = createArrayHeap();

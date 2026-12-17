@@ -6,7 +6,7 @@ import { rcCountOf, heapAllocObject } from "../../raiser/value";
 import { RaiserVM, HostCall, createVM, vmCallFunction, vmReleaseHeaps } from "../../raiser/vm";
 import { RaiserOpcode, RaiserInstruction, raiserABC } from "../../raiser/bytecode";
 import { createRaiserFunction, createRaiserModule } from "../../raiser/module";
-import { raiserConstString, raiserNil } from "../../raiser/value";
+import { raiserNil } from "../../raiser/value";
 import { registerHostFn, HostCapability, _resetHostRegistryForTests, RaiserHostFn } from "../../raiser/hostRegistry";
 import { RaiserValue } from "../../raiser/value";
 
@@ -46,7 +46,7 @@ test "a nested run on a VM with a floor held keeps the heap until the outer run 
 	_resetHostRegistryForTests();
 	const outer: RaiserInstruction[] = [raiserABC(RaiserOpcode.CallHost, 0, 0, 0), raiserABC(RaiserOpcode.Halt, 0, 0, 0)];
 	const inner: RaiserInstruction[] = [raiserABC(RaiserOpcode.Halt, 0, 0, 0)];
-	const fns = [createRaiserFunction("outer", outer, [raiserConstString("floorProbe")], 0, 0, 16), createRaiserFunction("inner", inner, [], 0, 0, 16)];
+	const fns = [createRaiserFunction("outer", outer, ["floorProbe"], 0, 0, 16), createRaiserFunction("inner", inner, [], 0, 0, 16)];
 	const vm = createVM(createRaiserModule("floor", fns, 0), null);
 	let seen = "";
 	const probe: RaiserHostFn = (call: HostCall, args: RaiserValue[]): RaiserValue => {

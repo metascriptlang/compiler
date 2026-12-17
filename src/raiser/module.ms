@@ -1,7 +1,8 @@
 // Raiser VM — Module and Function structures
 
 import { RaiserInstruction, RaiserOpcode, RaiserRegClass, raiserABC, raiserABx, packInstruction, inRefFile, RaiserSlotShape, RaiserCallShape, isShapedSite, SHAPED_BLOCK_SITE } from "./bytecode";
-import { RaiserValue, RaiserValueKind, RaiserClassType, ClassTypeLease, raiserInt, constStringText } from "./value";
+import { RaiserValue, RaiserValueKind, RaiserClassType, ClassTypeLease, RaiserConst, raiserInt, constKindOf, constTextHandle } from "./value";
+import { VmMemory, createVmMemory } from "./memory";
 import { RaiserCopyPlan } from "./valueCopy";
 import { layoutRegisters } from "./regs";
 import { HostEntry } from "./hostRegistry";
@@ -112,11 +113,13 @@ export interface RaiserModule {
 	records: RaiserModuleRecord[];
 	exports: RaiserExport[];
 	touched: int32[];     // the functions entered since the last takeTouched, each once
+	constIndex: Map<string, int64>;
+	constMemory: VmMemory;
 }
 
 // --- Constructors ---
 
-export function createRaiserFunction(name: string, code: RaiserInstruction[], constants: RaiserValue[], arity: number, localsCount: number, regCount: number, classes: RaiserRegClass[] | null = null, inlineSites: RaiserInlineSite[] = [], callShape: RaiserCallShape | null = null): RaiserFunction {
+export function createRaiserFunction(name: string, code: RaiserInstruction[], constants: RaiserConst[], arity: number, localsCount: number, regCount: number, classes: RaiserRegClass[] | null = null, inlineSites: RaiserInlineSite[] = [], callShape: RaiserCallShape | null = null): RaiserFunction {
 	validateCount(name, arity, 65535);
 	validateCount(name, regCount, 65535);
 	const paramWords = validateCallShape(name, callShape, arity, regCount);
@@ -125,7 +128,7 @@ export function createRaiserFunction(name: string, code: RaiserInstruction[], co
 		const index = inst.c;
 		if (index != index || index < 0 || index >= constants.length ||
 			index != ((index as int32) as number) ||
-			constants[index as int32].kind != RaiserValueKind.String) {
+			constKindOf(constants[index as int32]) != RaiserValueKind.String) {
 			throw new Error(`internal: invalid required field name in ${name}`);
 		}
 	}
@@ -146,13 +149,23 @@ export function createRaiserFunction(name: string, code: RaiserInstruction[], co
 	const unionPlans: (RaiserUnionPlan | null)[] = [];
 	const nameIds: int64[] = [];
 	const constWords: int64[] = [];
+	const values: RaiserValue[] = [];
 	for (const c of constants) {
-		constWords.push(c.kind == RaiserValueKind.Float ? msFloat64Bits(c.floatVal) : c.kind == RaiserValueKind.Int || c.kind == RaiserValueKind.Bool ? c.intVal : 0);
-		names.push(c.kind == RaiserValueKind.String ? constStringText(c) : "");
+		if (typeof c == "string") {
+			values.push({ kind: RaiserValueKind.String, intVal: 0, floatVal: 0.0 });
+			names.push(c);
+			nameIds.push(0);
+		} else {
+			if (c.kind == RaiserValueKind.String) throw new Error(`internal: function ${name} holds a placed string as a constant; a constant stays text until its function is placed in an image`);
+			values.push(c);
+			names.push("");
+			nameIds.push(-1);
+		}
+		const v = values[values.length - 1];
+		constWords.push(v.kind == RaiserValueKind.Float ? msFloat64Bits(v.floatVal) : v.kind == RaiserValueKind.Int || v.kind == RaiserValueKind.Bool ? v.intVal : 0);
 		hostCache.push(null);
 		hostCacheBy.push(0);
 		unionPlans.push(null);
-		nameIds.push(c.kind == RaiserValueKind.String ? c.intVal : -1);
 	}
 	const ownRefs: int32[] = [];
 	const dynRefs: int32[] = [];
@@ -166,7 +179,7 @@ export function createRaiserFunction(name: string, code: RaiserInstruction[], co
 		dynRefs.push(r);
 		if (r < paramWords) dynParams += 1;
 	}
-	const func: RaiserFunction = { name, code: layout.code, packed, lines, inlined, inlineSites, fieldCache, constants, constWords, hostCache, hostCacheBy, unionPlans, nameIds, names, arity, paramWords, callShape, localsCount, frameSize: regCount as int32, ownRefs, firstLocalRef, dynRefs, dynParams, regClasses: layout.regClasses, regOps: layout.regOps, blocks: layout.blocks, sigs: callShape == null ? layout.sigs : [], copyPlans: [], classTypes: [], typeLease: null, touched: false, forward: -1 };
+	const func: RaiserFunction = { name, code: layout.code, packed, lines, inlined, inlineSites, fieldCache, constants: values, constWords, hostCache, hostCacheBy, unionPlans, nameIds, names, arity, paramWords, callShape, localsCount, frameSize: regCount as int32, ownRefs, firstLocalRef, dynRefs, dynParams, regClasses: layout.regClasses, regOps: layout.regOps, blocks: layout.blocks, sigs: callShape == null ? layout.sigs : [], copyPlans: [], classTypes: [], typeLease: null, touched: false, forward: -1 };
 	validateShapeClasses(func);
 	bindReturns(func);
 	return func;
@@ -246,20 +259,45 @@ export function callSiteMatches(caller: RaiserFunction, dest: int32,
 }
 
 export function createRaiserModule(name: string, functions: RaiserFunction[], entry: number): RaiserModule {
+	const mod: RaiserModule = { name, functions, entry, globalCount: 0, globalInit: [], records: [], exports: [], touched: [], constIndex: new Map<string, int64>(), constMemory: createVmMemory() };
 	for (const func of functions) {
 		assertPacked(func);
+		placeFunction(mod, func);
 		bindDirectCalls(func, functions);
 	}
-	return { name, functions, entry, globalCount: 0, globalInit: [], records: [], exports: [], touched: [] };
+	return mod;
 }
 
 // Adds the functions a reload links after the ones the module holds, binding each call they make against the whole table.
 export function appendFunctions(mod: RaiserModule, added: RaiserFunction[]): void {
 	for (const func of added) {
 		assertPacked(func);
+		placeFunction(mod, func);
 		mod.functions.push(func);
 	}
 	for (const func of added) bindDirectCalls(func, mod.functions);
+}
+
+export function raiserConstString(mod: RaiserModule, text: string): RaiserValue {
+	return { kind: RaiserValueKind.String, intVal: constTextHandle(mod.constIndex, mod.constMemory, text), floatVal: 0.0 };
+}
+
+// A function's text constants and the field names of the class types it lays out become the image's constant strings.
+export function placeFunction(mod: RaiserModule, func: RaiserFunction): void {
+	for (let i = 0; i < func.constants.length; i += 1) {
+		if (func.constants[i].kind != RaiserValueKind.String) continue;
+		const handle = constTextHandle(mod.constIndex, mod.constMemory, func.names[i]);
+		if (func.nameIds[i] != 0 && func.nameIds[i] != handle) throw new Error(`internal: function ${func.name} is placed in a second image`);
+		func.constants[i] = { kind: RaiserValueKind.String, intVal: handle, floatVal: 0.0 };
+		func.nameIds[i] = handle;
+	}
+	for (const t of func.classTypes) {
+		for (let i = 0; i < t.fields.length; i += 1) {
+			const handle = constTextHandle(mod.constIndex, mod.constMemory, t.fields[i]);
+			if (t.fieldIds[i] != 0 && t.fieldIds[i] != handle) throw new Error(`internal: class type ${t.name} is placed in a second image`);
+			t.fieldIds[i] = handle;
+		}
+	}
 }
 
 // The index a call to `funcIdx` runs: a replaced generation forwards to the current one.
@@ -328,7 +366,7 @@ function bindReturns(func: RaiserFunction): void {
 // Build a single-function module from raw instructions + constants.
 // Used by every ops test file to avoid boilerplate.
 
-export function makeTestModule(code: RaiserInstruction[], constants: RaiserValue[]): RaiserModule {
+export function makeTestModule(code: RaiserInstruction[], constants: RaiserConst[]): RaiserModule {
 	const func = createRaiserFunction("test", code, constants, 0, 0, 16);
 	const funcs: RaiserFunction[] = [func];
 	return createRaiserModule("test", funcs, 0);
@@ -429,7 +467,7 @@ test "create function" {
 	const code: RaiserInstruction[] = [
 		raiserABC(RaiserOpcode.Halt, 0, 0, 0),
 	];
-	const consts: RaiserValue[] = [];
+	const consts: RaiserConst[] = [];
 	const func = createRaiserFunction("main", code, consts, 0, 0, 4);
 	assert getFuncName(func) == "main";
 	assert getFuncCodeLen(func) == 1;
@@ -443,7 +481,7 @@ test "function with constants" {
 		raiserABx(RaiserOpcode.LoadConst, 0, 0),
 		raiserABC(RaiserOpcode.Halt, 0, 0, 0),
 	];
-	const consts: RaiserValue[] = [raiserInt(42)];
+	const consts: RaiserConst[] = [raiserInt(42)];
 	const func = createRaiserFunction("f", code, consts, 0, 1, 4);
 	assert getFuncCodeLen(func) == 2;
 	assert getFuncConstLen(func) == 1;
@@ -474,4 +512,30 @@ test "module entry function" {
 	assert getFuncCodeLen(entry) == 2;
 	const inst0 = getFuncInst(entry, 0);
 	assert inst0.op == RaiserOpcode.LoadConstW;
+}
+
+function loadsText(text: string): RaiserFunction {
+	return createRaiserFunction("f", [raiserABx(RaiserOpcode.LoadConst, 0, 0), raiserABC(RaiserOpcode.Halt, 0, 0, 0)], [text], 0, 0, 1, [RaiserRegClass.Ref]);
+}
+
+test "a text constant is interned in the image its function is placed in, so two images share no constant" {
+	const a = createRaiserModule("a", [loadsText("shared text")], 0);
+	const b = createRaiserModule("b", [loadsText("shared text")], 0);
+	const inA = getFuncConst(a.functions[0], 0);
+	const inB = getFuncConst(b.functions[0], 0);
+	assert inA.kind == RaiserValueKind.String && inB.kind == RaiserValueKind.String;
+	assert inA.intVal != inB.intVal && a.functions[0].nameIds[0] == inA.intVal && b.functions[0].nameIds[0] == inB.intVal;
+	assert raiserConstString(a, "shared text").intVal == inA.intVal && raiserConstString(b, "shared text").intVal == inB.intVal;
+	assert a.constIndex.size == 1 && b.constIndex.size == 1;
+	appendFunctions(a, [loadsText("added later"), loadsText("shared text")]);
+	assert getFuncConst(a.functions[2], 0).intVal == inA.intVal && a.constIndex.size == 2 && b.constIndex.size == 1;
+	assert raiserConstString(a, "").intVal == raiserConstString(b, "").intVal && raiserConstString(a, "x").intVal == raiserConstString(b, "x").intVal;
+}
+
+test "a function placed in a second image is refused by name" {
+	const f = loadsText("once");
+	const first = createRaiserModule("first", [f], 0);
+	let refused = "";
+	try { createRaiserModule("second", [f], 0); } catch (e) { refused = e.message; }
+	assert refused.includes("function f is placed in a second image") && first.constIndex.size == 1, refused;
 }

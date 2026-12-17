@@ -8,7 +8,7 @@ import {
 } from "../../raiser/bytecode";
 import { InstantiationState } from "../../checker/instantiationState";
 import { MemKind } from "../../raiser/layout";
-import { RaiserValue, RaiserValueKind, RaiserClassType, createClassType, CLOSURE_LAYOUT, raiserInt, raiserFloat, raiserBool, raiserConstString, raiserNil } from "../../raiser/value";
+import { RaiserValue, RaiserValueKind, RaiserClassType, RaiserConst, createClassType, CLOSURE_LAYOUT, raiserInt, raiserFloat, raiserBool, raiserNil, constKindOf } from "../../raiser/value";
 import { Node, Symbol, SymbolKind, SymbolFlag, Type, TypeKind, InlineFrame } from "../../ast/node";
 import { RaiserCopyPlan } from "../../raiser/valueCopy";
 import { RaiserInlineSite, RaiserFunction, createRaiserFunction, adoptClassTypes } from "../../raiser/module";
@@ -161,7 +161,7 @@ export interface RaiserGlobalMap {
 
 export interface RaiserCompState {
 	code: RaiserInstruction[];
-	constants: RaiserValue[];
+	constants: RaiserConst[];
 	nextReg: int32;
 	regClasses: RaiserRegClass[];
 	layouts: VmLayouts;
@@ -220,7 +220,7 @@ export interface RaiserTryInfo {
 
 export function createCompState(funcMap: RaiserFuncMap = createFuncMap(createDispatchRegistry(), null)): RaiserCompState {
 	const code: RaiserInstruction[] = [];
-	const constants: RaiserValue[] = [];
+	const constants: RaiserConst[] = [];
 	const localItems: RaiserLocal[] = [];
 	const locals: RaiserLocals = { items: localItems };
 	const loopItems: RaiserLoopInfo[] = [];
@@ -425,7 +425,7 @@ export function emitInst(s: RaiserCompState, inst: RaiserInstruction): void {
 	pushInst(s, inst);
 }
 
-export function addConst(s: RaiserCompState, val: RaiserValue): int32 {
+export function addConst(s: RaiserCompState, val: RaiserConst): int32 {
 	const idx = s.constants.length;
 	s.constants.push(val);
 	return idx;
@@ -560,8 +560,8 @@ export function resetTemps(s: RaiserCompState, enclosingRegs: int32 = 0): void {
 // --- Typed emit helpers ---
 
 
-export function classOfConstant(val: RaiserValue): RaiserRegClass {
-	return match (val.kind) {
+export function classOfConstant(val: RaiserConst): RaiserRegClass {
+	return match (constKindOf(val)) {
 		RaiserValueKind.Int => RaiserRegClass.Word,
 		RaiserValueKind.Float => RaiserRegClass.Float,
 		RaiserValueKind.Bool => RaiserRegClass.Bool,
@@ -570,22 +570,23 @@ export function classOfConstant(val: RaiserValue): RaiserRegClass {
 }
 
 // A constant of the kind the register's class holds; an integer constant for a number or boolean register reads as that.
-function constantFor(cls: RaiserRegClass, val: RaiserValue): RaiserValue {
+function constantFor(cls: RaiserRegClass, val: RaiserConst): RaiserConst {
+	if (typeof val == "string") return val;
 	if (cls == RaiserRegClass.Float && val.kind == RaiserValueKind.Int) return raiserFloat(val.intVal as number);
 	if (cls == RaiserRegClass.Bool && val.kind == RaiserValueKind.Int) return raiserBool(val.intVal != 0);
 	return val;
 }
 
-export function emitLoadConst(s: RaiserCompState, reg: int32, value: RaiserValue): void {
+export function emitLoadConst(s: RaiserCompState, reg: int32, value: RaiserConst): void {
 	const dest = classOfReg(s, reg);
-	if (value.kind != RaiserValueKind.Nil && dest == RaiserRegClass.Dyn) {
+	if (constKindOf(value) != RaiserValueKind.Nil && dest == RaiserRegClass.Dyn) {
 		const plain = allocReg(s, classOfConstant(value));
 		emitLoadConst(s, plain, value);
 		emitInst(s, raiserABC(RaiserOpcode.Move, reg, plain, 0));
 		return;
 	}
 	const val = constantFor(dest, value);
-	if (val.kind == RaiserValueKind.Int && fitsImm(val.intVal)) {
+	if (typeof val != "string" && val.kind == RaiserValueKind.Int && fitsImm(val.intVal)) {
 		emitInst(s, raiserABC(RaiserOpcode.LoadInt, reg, immField(val.intVal), 0));
 		return;
 	}
@@ -880,9 +881,9 @@ export function emitClosurePair(s: RaiserCompState, funcIdx: int32, envReg: int3
 	emitInst(s, raiserABC(RaiserOpcode.NewObject, pairReg, layoutOperand(s, closurePairFields(), closurePairKinds(), CLOSURE_LAYOUT), 0));
 	const fnReg = allocWord(s);
 	emitLoadRoutine(s, fnReg, legacyRoutineIndex(s, funcIdx));
-	const fnConst = addConst(s, raiserConstString("fn"));
+	const fnConst = addConst(s, "fn");
 	emitInst(s, slotInst(RaiserOpcode.StoreSlot, pairReg, fnConst, fnReg, 0, slotPlace(0, MemKind.I64)));
-	const envConst = addConst(s, raiserConstString("env"));
+	const envConst = addConst(s, "env");
 	if (envReg < 0) {
 		const nilReg = allocRef(s);
 		emitLoadConst(s, nilReg, raiserNil());
@@ -927,7 +928,7 @@ export function callRaiserOnDemand(s: RaiserCompState, sym: Symbol): int32 {
 }
 
 export function emitTrap(s: RaiserCompState, message: string): void {
-	emitInst(s, raiserABx(RaiserOpcode.Trap, 0, addConst(s, raiserConstString(message))));
+	emitInst(s, raiserABx(RaiserOpcode.Trap, 0, addConst(s, message)));
 }
 
 export function emitTrapNil(s: RaiserCompState, message: string): int32 {

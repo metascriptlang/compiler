@@ -5,7 +5,7 @@ import {
 	RaiserOpcode, RaiserInstruction, TYPED_SLOTS, RaiserRegClass, RaiserRole, RaiserConvClass, regClassLetter, inRefFile, operandTagged,
 	opRole, opHasSite, siteArgCount, convTarget, convSource, raiserABC, raiserABx, SHAPED_SCALAR_SITE, SHAPED_BLOCK_SITE, placeKind
 } from "./bytecode";
-import { RaiserValue, RaiserValueKind, raiserBool, raiserInt } from "./value";
+import { RaiserValueKind, RaiserConst, constKindOf, raiserBool, raiserInt } from "./value";
 import { MemKind } from "./layout";
 
 const MAX_FIELD: int32 = 65535;
@@ -169,8 +169,8 @@ function callResultWords(name: string, pc: int32,
 	return words;
 }
 
-function constantMask(c: RaiserValue): int32 {
-	return match (c.kind) {
+function constantMask(c: RaiserConst): int32 {
+	return match (constKindOf(c)) {
 		RaiserValueKind.Int => CLASS_WORD,
 		RaiserValueKind.Float => CLASS_FLOAT,
 		RaiserValueKind.Bool => CLASS_BOOL,
@@ -209,7 +209,7 @@ function narrowMask(mask: int32[], reg: int32, allowed: int32): boolean {
 
 // The classes a register may hold after every operand that names it has spoken. A function built without
 // declared classes takes the first of Word, Ref, Float, Bool, Dyn that all of its uses allow, and Dyn when no use names a class.
-export function inferClasses(name: string, code: RaiserInstruction[], constants: RaiserValue[], regCount: int32): RaiserRegClass[] {
+export function inferClasses(name: string, code: RaiserInstruction[], constants: RaiserConst[], regCount: int32): RaiserRegClass[] {
 	for (let pc = 0; pc < code.length; pc += 1) {
 		if (isFrameData(code[pc].op)) validateFrameData(name, pc, code[pc], regCount);
 		callResultWords(name, pc, code[pc], regCount);
@@ -310,7 +310,7 @@ function typedSlot(op: RaiserOpcode, value: RaiserRegClass, place: number): Rais
 
 // Checks every operand of every instruction against its role and renumbers the registers; a function that
 // breaks a role stops here, with the instruction and the register named.
-export function layoutRegisters(name: string, code: RaiserInstruction[], constants: RaiserValue[], regCount: int32, declared: RaiserRegClass[] | null): RaiserRegLayout {
+export function layoutRegisters(name: string, code: RaiserInstruction[], constants: RaiserConst[], regCount: int32, declared: RaiserRegClass[] | null): RaiserRegLayout {
 	for (let pc = 0; pc < code.length; pc += 1) callResultWords(name, pc, code[pc], regCount);
 	const classes = declared != null ? declared : inferClasses(name, code, constants, regCount);
 	if (classes.length != regCount) throw new Error(`internal: function ${name} has ${regCount} registers but ${classes.length} register classes`);
@@ -373,7 +373,7 @@ export function layoutRegisters(name: string, code: RaiserInstruction[], constan
 			const index = (inst.b * 256 + inst.c) as int32;
 			const dest = classes[inst.a as int32];
 			if (index >= constants.length) throw new Error(`internal: LoadConst at instruction ${pc} of ${name} names constant K${index}, past the ${constants.length} the function holds`);
-			if ((constantMask(constants[index]) & classBit(dest)) == 0) throw new Error(`internal: LoadConst at instruction ${pc} of ${name} loads a constant of value kind ${constants[index].kind} into R${inst.a}, a ${regClassLetter(dest)} register`);
+			if ((constantMask(constants[index]) & classBit(dest)) == 0) throw new Error(`internal: LoadConst at instruction ${pc} of ${name} loads a constant of value kind ${constKindOf(constants[index])} into R${inst.a}, a ${regClassLetter(dest)} register`);
 		}
 		if (op == RaiserOpcode.Conv && (convDestMask(inst.c) & classBit(classes[inst.a as int32])) == 0) throw new Error(`internal: Conv at instruction ${pc} of ${name} writes R${inst.a}, a ${regClassLetter(classes[inst.a as int32])} register, where its target class needs ${maskText(convDestMask(inst.c))}`);
 		let c = fields[2];

@@ -20,7 +20,7 @@ import {
 	HiddenDerefData, HiddenStdConvData, BlockStmtData, ExprStmtData, PropertyDeclData, SpreadExprData, ClassDeclData,
 	createNodeAt, BuiltinKind } from "../../ast/node";
 import { RaiserOpcode, RaiserInstruction, RaiserSlotShape, ElemWidth, arrayClassSlot, RaiserConvClass, RaiserRegClass, RaiserCombine, raiserABC, raiserABx, raiserAx, convOperand, convClassBits, convClassSigned, fitsImm, immField, branchField, inRefFile, MAX_SLOT, MAX_PLACE_OFFSET, UNOWNED_LIVE, regClassLetter, slotPlace as partPlace, placeOffset } from "../../raiser/bytecode";
-import { RaiserValueKind, createClassType, setClassPlacement, raiserInt, raiserFloat, raiserNil, raiserBool, raiserConstString } from "../../raiser/value";
+import { RaiserValueKind, createClassType, setClassPlacement, raiserInt, raiserFloat, raiserNil, raiserBool } from "../../raiser/value";
 import { HostRoutines, lookupHostIn } from "../../raiser/hostRegistry";
 import { MAP_SET_KERNEL, MAP_HAS_KERNEL, MAP_GET_KERNEL } from "../../raiser/nativeMap";
 import { declaringSymOf } from "../../checker/visibility";
@@ -89,7 +89,7 @@ export function compileHostForward(s: RaiserCompState, hostName: string, params:
 	for (const p of params) classes.push(regClassOf(s, p.symbolType));
 	const dest = allocBlock(s, classes);
 	for (let i = 0; i < params.length; i += 1) emitInst(s, raiserABC(RaiserOpcode.Move, dest + 1 + i, resolveLocal(s, params[i]), 0));
-	emitInst(s, raiserABC(RaiserOpcode.CallHost, dest, addConst(s, raiserConstString(hostName)), params.length));
+	emitInst(s, raiserABC(RaiserOpcode.CallHost, dest, addConst(s, hostName), params.length));
 	return dest;
 }
 
@@ -499,7 +499,7 @@ function emitIntPow(s: RaiserCompState, lhs: int32, rhs: int32, t: Type | null):
 	const out = allocBlock(s, [RaiserRegClass.Word, RaiserRegClass.Word, RaiserRegClass.Word]);
 	emitInst(s, raiserABC(RaiserOpcode.Move, out + 1, lhs, 0));
 	emitInst(s, raiserABC(RaiserOpcode.Move, out + 2, rhs, 0));
-	emitInst(s, raiserABC(RaiserOpcode.CallHost, out, addConst(s, raiserConstString(intPowBridge(t))), 2));
+	emitInst(s, raiserABC(RaiserOpcode.CallHost, out, addConst(s, intPowBridge(t)), 2));
 	emitAtWidth(s, out, t);
 	return out;
 }
@@ -510,7 +510,7 @@ function emitHostPair(s: RaiserCompState, name: string, lhs: int32, rhs: int32):
 	const a2 = out + 2;
 	emitInst(s, raiserABC(RaiserOpcode.Move, a1, floatOperand(s, lhs), 0));
 	emitInst(s, raiserABC(RaiserOpcode.Move, a2, floatOperand(s, rhs), 0));
-	emitInst(s, raiserABC(RaiserOpcode.CallHost, out, addConst(s, raiserConstString(name)), 2));
+	emitInst(s, raiserABC(RaiserOpcode.CallHost, out, addConst(s, name), 2));
 	return out;
 }
 
@@ -846,7 +846,7 @@ function emitHostCall(s: RaiserCompState, node: Node, site: HostCallSite): int32
 	}
 	const first = dest + (block ? 2 : 1);
 	for (let i = 0; i < site.args.length; i = i + 1) compileClosureArg(s, site.args[i], first + i, closures.held[i]);
-	const call = raiserABC(RaiserOpcode.CallHost, dest, addConst(s, raiserConstString(site.name)), site.args.length);
+	const call = raiserABC(RaiserOpcode.CallHost, dest, addConst(s, site.name), site.args.length);
 	if (block) call.slot = 3;
 	emitInst(s, call);
 	releaseClosureArgs(s, closures);
@@ -1228,13 +1228,13 @@ function memberOwner(s: RaiserCompState, member: Node, part: InlinePart | null):
 export function storeInlinePart(s: RaiserCompState, place: Node, value: int32): boolean {
 	const part = inlinePartOf(s, place);
 	if (part == null) return false;
-	const nameIdx = addConst(s, raiserConstString((place.data as MemberExprData).property));
+	const nameIdx = addConst(s, (place.data as MemberExprData).property);
 	emitInst(s, memberInst(s, place, part, false, memberOwner(s, place, part), nameIdx, value));
 	return true;
 }
 
 function memberInst(s: RaiserCompState, member: Node, part: InlinePart | null, load: boolean, a: number, b: number, c: number): RaiserInstruction {
-	if (part != null) return slotInst(load ? RaiserOpcode.LoadSlot : RaiserOpcode.StoreSlot, a, load ? b : addConst(s, raiserConstString(part.name)), load ? addConst(s, raiserConstString(part.name)) : c, part.slot, part.place);
+	if (part != null) return slotInst(load ? RaiserOpcode.LoadSlot : RaiserOpcode.StoreSlot, a, load ? b : addConst(s, part.name), load ? addConst(s, part.name) : c, part.slot, part.place);
 	const md = member.data as MemberExprData;
 	return fieldInst(s, md.object.nodeType, md.property, load ? RaiserOpcode.LoadField : RaiserOpcode.StoreField, load ? RaiserOpcode.LoadSlot : RaiserOpcode.StoreSlot, a, b, c);
 }
@@ -1287,7 +1287,7 @@ function emitCountedPartLoad(s: RaiserCompState, owner: int32, root: InlineAt | 
 		emitInst(s, load);
 		return dest;
 	}
-	emitInst(s, slotInst(RaiserOpcode.LoadSlot, dest, owner, addConst(s, raiserConstString(root.name)), root.slot, partPlace((root.offset + part.at) as int32, part.mem)));
+	emitInst(s, slotInst(RaiserOpcode.LoadSlot, dest, owner, addConst(s, root.name), root.slot, partPlace((root.offset + part.at) as int32, part.mem)));
 	return dest;
 }
 
@@ -1298,7 +1298,7 @@ function emitCountedPartStore(s: RaiserCompState, owner: int32, root: InlineAt |
 		emitInst(s, store);
 		return;
 	}
-	emitInst(s, slotInst(RaiserOpcode.StoreSlot, owner, addConst(s, raiserConstString(root.name)), value, root.slot, partPlace((root.offset + part.at) as int32, part.mem)));
+	emitInst(s, slotInst(RaiserOpcode.StoreSlot, owner, addConst(s, root.name), value, root.slot, partPlace((root.offset + part.at) as int32, part.mem)));
 }
 
 function conformedTo(s: RaiserCompState, value: int32, type: Type): int32 {
@@ -1365,7 +1365,7 @@ function compileCountedSource(s: RaiserCompState, node: Node, type: Type, parts:
 	const regs: int32[] = [];
 	for (const part of parts) {
 		const value = allocFor(s, part.type);
-		emitInst(s, fieldInst(s, inner.nodeType, part.name, RaiserOpcode.LoadField, RaiserOpcode.LoadSlot, value, cell, addConst(s, raiserConstString(part.name))));
+		emitInst(s, fieldInst(s, inner.nodeType, part.name, RaiserOpcode.LoadField, RaiserOpcode.LoadSlot, value, cell, addConst(s, part.name)));
 		regs.push(value);
 	}
 	return { regs, owned: false, cell, release: makesFreshCell(s, inner) || sink && heldInCell(s, inner) };
@@ -1567,7 +1567,7 @@ function compileExprRaw(s: RaiserCompState, node: Node): int32 {
 		NodeKind.StringLiteral => {
 			const d = node.data as StringLiteralData;
 			const reg = allocRef(s);
-			emitLoadConst(s, reg, raiserConstString(d.value));
+			emitLoadConst(s, reg, d.value);
 			return reg;
 		},
 		NodeKind.BooleanLiteral => {
@@ -2075,7 +2075,7 @@ function compileAddress(s: RaiserCompState, place: Node): int32 {
 			return dest;
 		}
 		const objReg = compileExpr(s, d.object);
-		emitInst(s, raiserABC(RaiserOpcode.AddrField, dest, objReg, addConst(s, raiserConstString(d.property))));
+		emitInst(s, raiserABC(RaiserOpcode.AddrField, dest, objReg, addConst(s, d.property)));
 		return dest;
 	} else if (place.kind == NodeKind.HiddenDeref) {
 		return compileExpr(s, (place.data as HiddenDerefData).expr);
@@ -2150,7 +2150,7 @@ function emitObjConv(s: RaiserCompState, node: Node, reg: int32): int32 {
 		queueRaiserCompileError(s.funcMap, msg, node.location.line, node.location.column);
 		return emitTrapValue(s, msg, node.nodeType);
 	}
-	emitInst(s, raiserABC(RaiserOpcode.ObjConv, reg, classTargetOperand(s, node.nodeType, key), addConst(s, raiserConstString(classTargetDisplay(node.nodeType, key)))));
+	emitInst(s, raiserABC(RaiserOpcode.ObjConv, reg, classTargetOperand(s, node.nodeType, key), addConst(s, classTargetDisplay(node.nodeType, key))));
 	return reg;
 }
 
@@ -2239,7 +2239,7 @@ function emitUnionConv(s: RaiserCompState, reg: int32, source: Type | null, targ
 	}
 	const aimedShown = aimedNames.join(" | ");
 	const head = "member '" + aimedShown + "' is not accessible for type '" + unionShown + "' using '";
-	emitInst(s, raiserABC(RaiserOpcode.UnionConv, reg, addConst(s, raiserConstString(plan)), addConst(s, raiserConstString(head))));
+	emitInst(s, raiserABC(RaiserOpcode.UnionConv, reg, addConst(s, plan), addConst(s, head)));
 }
 
 // A field read through a narrowed member of an enum-discriminated union, which C guards with the
@@ -2269,7 +2269,7 @@ function emitVariantRead(s: RaiserCompState, reg: int32, object: Node, field: st
 	}
 	const shown = union.sym != null && union.sym.name != "" ? union.sym.name : typeDisplayName(union);
 	const head = "field '" + field + "' is not accessible for type '" + shown + "' using '";
-	emitInst(s, raiserABC(RaiserOpcode.UnionConv, reg, addConst(s, raiserConstString(plan)), addConst(s, raiserConstString(head))));
+	emitInst(s, raiserABC(RaiserOpcode.UnionConv, reg, addConst(s, plan), addConst(s, head)));
 }
 
 function emitLitConv(s: RaiserCompState, node: Node, reg: int32): void {
@@ -2283,7 +2283,7 @@ function emitLitConv(s: RaiserCompState, node: Node, reg: int32): void {
 	let list = "";
 	for (const lit of literals) list += `${lit.typeName.length}:${lit.typeName}`;
 	const name = payload.sym != null && payload.sym.name != "" ? payload.sym.name : typeDisplayName(payload);
-	emitInst(s, raiserABC(RaiserOpcode.LitConv, reg, addConst(s, raiserConstString(list)), addConst(s, raiserConstString(name))));
+	emitInst(s, raiserABC(RaiserOpcode.LitConv, reg, addConst(s, list), addConst(s, name)));
 }
 
 function compileInstanceOf(s: RaiserCompState, node: Node, d: BinaryExprData): int32 {
@@ -2583,11 +2583,11 @@ function compileBinaryExpr(s: RaiserCompState, node: Node): int32 {
 				s.prepared = prepared;
 				const objReg = memberOwner(s, d.left, null);
 				s.prepared = null;
-				emitInst(s, memberInst(s, d.left, null, false, objReg, addConst(s, raiserConstString(md.property)), srcReg));
+				emitInst(s, memberInst(s, d.left, null, false, objReg, addConst(s, md.property), srcReg));
 				return srcReg;
 			}
 			const objReg = keepAcross(s, memberOwner(s, d.left, part), writesLocals(d.right));
-			const nameIdx = addConst(s, raiserConstString(md.property));
+			const nameIdx = addConst(s, md.property);
 			const srcReg = forEffect && d.right.kind == NodeKind.NullLiteral ? nilRegister(s, RaiserRegClass.Ref) : compileExpr(s, d.right);
 			emitInst(s, memberInst(s, d.left, part, false, objReg, nameIdx, srcReg));
 			return srcReg;
@@ -2706,7 +2706,7 @@ function compileBinaryExpr(s: RaiserCompState, node: Node): int32 {
 		const a2 = dest + 2;
 		emitInst(s, raiserABC(RaiserOpcode.Move, a1, floatOperand(s, lReg), 0));
 		emitInst(s, raiserABC(RaiserOpcode.Move, a2, floatOperand(s, rReg), 0));
-		const nameIdx = addConst(s, raiserConstString(op == "**" ? "pow" : "fmod"));
+		const nameIdx = addConst(s, op == "**" ? "pow" : "fmod");
 		emitInst(s, raiserABC(RaiserOpcode.CallHost, dest, nameIdx, 2));
 		const resultCls = convClassOf(node.nodeType);
 		if (resultCls >= 0 && resultCls != (RaiserConvClass.F64 as int32)) return emitConvTo(s, dest, resultCls, RaiserConvClass.F64 as int32);
@@ -2789,7 +2789,7 @@ function compileTypeof(s: RaiserCompState, operand: Node): int32 {
 	}
 	const dest = allocRef(s);
 	const fallback = tags.length > 0 ? tags[tags.length - 1] : typeofTagOf(opType);
-	emitLoadConst(s, dest, raiserConstString(fallback));
+	emitLoadConst(s, dest, fallback);
 	const zeroReg = allocWord(s);
 	const isKind = allocBool(s);
 	emitLoadConst(s, zeroReg, raiserInt(0));
@@ -2797,7 +2797,7 @@ function compileTypeof(s: RaiserCompState, operand: Node): int32 {
 		if (tags[i] == fallback) continue;
 		emitInst(s, raiserABC(RaiserOpcode.IsKind, isKind, valReg, kinds[i]));
 		emitInst(s, raiserABC(RaiserOpcode.BeqI64, isKind, zeroReg, 1));
-		emitLoadConst(s, dest, raiserConstString(tags[i]));
+		emitLoadConst(s, dest, tags[i]);
 	}
 	return dest;
 }
@@ -2969,7 +2969,7 @@ function compileCompoundAssign(s: RaiserCompState, node: Node): int32 {
 		const prepared = root != null ? prepareBlockRoot(s, root, writesLocals(d.right)) : null;
 		s.prepared = prepared;
 		let objReg = memberOwner(s, d.left, part);
-		const nameIdx = addConst(s, raiserConstString(md.property));
+		const nameIdx = addConst(s, md.property);
 		const tmpReg = allocFor(s, d.left.nodeType);
 		emitInst(s, memberInst(s, d.left, part, true, tmpReg, objReg, nameIdx));
 		if (root != null && !compoundImmStep(s, op, d)) {
@@ -3223,7 +3223,7 @@ function compileClosureArg(s: RaiserCompState, arg: Node, slot: int32, held: int
 	}
 	const pair = compileExpr(s, arg);
 	const env = allocRef(s);
-	emitInst(s, fieldInst(s, closureLiteralOf(arg)!.nodeType, "env", RaiserOpcode.LoadField, RaiserOpcode.LoadSlot, env, pair, addConst(s, raiserConstString("env"))));
+	emitInst(s, fieldInst(s, closureLiteralOf(arg)!.nodeType, "env", RaiserOpcode.LoadField, RaiserOpcode.LoadSlot, env, pair, addConst(s, "env")));
 	emitInst(s, raiserABC(RaiserOpcode.RcInc, env, 0, 0));
 	emitInst(s, raiserABC(RaiserOpcode.Move, held, pair, 0));
 	emitInst(s, raiserABC(RaiserOpcode.Move, slot, pair, 0));
@@ -3232,7 +3232,7 @@ function compileClosureArg(s: RaiserCompState, arg: Node, slot: int32, held: int
 function countLiteralEnv(s: RaiserCompState, literal: Node | null, pair: int32): void {
 	if (literal == null) return;
 	const env = allocRef(s);
-	emitInst(s, fieldInst(s, literal.nodeType, "env", RaiserOpcode.LoadField, RaiserOpcode.LoadSlot, env, pair, addConst(s, raiserConstString("env"))));
+	emitInst(s, fieldInst(s, literal.nodeType, "env", RaiserOpcode.LoadField, RaiserOpcode.LoadSlot, env, pair, addConst(s, "env")));
 	emitInst(s, raiserABC(RaiserOpcode.RcInc, env, 0, 0));
 }
 
@@ -3536,7 +3536,7 @@ function compileCallExprBody(s: RaiserCompState, node: Node): int32 {
 	}
 	if (builtinKind == BuiltinKind.ModuleImport && d.arguments.length == 1 && d.arguments[0].kind == NodeKind.StringLiteral) {
 		const dest = allocFor(s, node.nodeType);
-		const name = addConst(s, raiserConstString((d.arguments[0].data as StringLiteralData).value));
+		const name = addConst(s, (d.arguments[0].data as StringLiteralData).value);
 		emitInst(s, raiserABx(RaiserOpcode.ModuleImport, dest, name));
 		return dest;
 	}
@@ -3633,7 +3633,7 @@ function compileCallExprBody(s: RaiserCompState, node: Node): int32 {
 		const lineReg = dest + 1;
 		const line = compileEchoLine(s, d.arguments);
 		if (line != lineReg) emitInst(s, raiserABC(RaiserOpcode.Move, lineReg, line, 0));
-		const nameIdx = addConst(s, raiserConstString("msEprintln"));
+		const nameIdx = addConst(s, "msEprintln");
 		emitInst(s, raiserABC(RaiserOpcode.CallHost, dest, nameIdx, 1));
 		emitInst(s, raiserABC(RaiserOpcode.RcDec, line, 0, 0));
 		return dest;
@@ -3811,7 +3811,7 @@ function compileClosureCall(s: RaiserCompState, node: Node): int32 {
 	let closureReg = compileExpr(s, d.callee);
 	if (calleeLiteral != null) {
 		const env = allocRef(s);
-		emitInst(s, fieldInst(s, calleeLiteral.nodeType, "env", RaiserOpcode.LoadField, RaiserOpcode.LoadSlot, env, closureReg, addConst(s, raiserConstString("env"))));
+		emitInst(s, fieldInst(s, calleeLiteral.nodeType, "env", RaiserOpcode.LoadField, RaiserOpcode.LoadSlot, env, closureReg, addConst(s, "env")));
 		emitInst(s, raiserABC(RaiserOpcode.RcInc, env, 0, 0));
 		emitInst(s, raiserABC(RaiserOpcode.Move, calleeHeld, closureReg, 0));
 	} else if (pointerHeld >= 0) {
@@ -3989,7 +3989,7 @@ function compileUpdateExpr(s: RaiserCompState, node: Node, resultUnused: boolean
 		const md = d.updateArg.data as MemberExprData;
 		const part = inlinePartOf(s, d.updateArg);
 		const objReg = memberOwner(s, d.updateArg, part);
-		const nameIdx = addConst(s, raiserConstString(md.property));
+		const nameIdx = addConst(s, md.property);
 		const oldReg = allocFor(s, d.updateArg.nodeType);
 		emitInst(s, memberInst(s, d.updateArg, part, true, oldReg, objReg, nameIdx));
 		const newReg = emitStepped(s, oldReg, d.updateOp, d.updateArg, inRange);
@@ -4050,7 +4050,7 @@ function compileObjectLiteral(s: RaiserCompState, node: Node): int32 {
 		}
 		const nullField = d.properties[i].kind == NodeKind.NullLiteral && literalType != null ? declaredFieldType(literalType, d.keys[i]) : null;
 		const valReg = nullIsZeroValue(nullField) ? emitZeroValue(s, nullField) : compileExpr(s, d.properties[i]);
-		const nameIdx = addConst(s, raiserConstString(d.keys[i]));
+		const nameIdx = addConst(s, d.keys[i]);
 		emitInst(s, fieldInst(s, literalType, d.keys[i], RaiserOpcode.StoreField, RaiserOpcode.StoreSlot, dest, nameIdx, valReg));
 	}
 	if (d.keys.length == d.properties.length) {
@@ -4280,7 +4280,7 @@ function typedArrayPayload(s: RaiserCompState, viewReg: int32, viewType: Type | 
 
 function loadFieldOf(s: RaiserCompState, objReg: int32, objType: Type | null, name: string): int32 {
 	const reg = allocFor(s, declaredFieldType(objType, name));
-	emitInst(s, fieldInst(s, objType, name, RaiserOpcode.LoadField, RaiserOpcode.LoadSlot, reg, objReg, addConst(s, raiserConstString(name))));
+	emitInst(s, fieldInst(s, objType, name, RaiserOpcode.LoadField, RaiserOpcode.LoadSlot, reg, objReg, addConst(s, name)));
 	return reg;
 }
 
@@ -4288,7 +4288,7 @@ function compileStringBytes(s: RaiserCompState, strReg: int32): int32 {
 	const dest = allocBlock(s, [RaiserRegClass.Ref, RaiserRegClass.Ref]);
 	const arg = dest + 1;
 	emitInst(s, raiserABC(RaiserOpcode.Move, arg, strReg, 0));
-	const nameIdx = addConst(s, raiserConstString("msAsBytes"));
+	const nameIdx = addConst(s, "msAsBytes");
 	emitInst(s, raiserABC(RaiserOpcode.CallHost, dest, nameIdx, 1));
 	return dest;
 }
@@ -4478,7 +4478,7 @@ function compileMemberExpr(s: RaiserCompState, node: Node): int32 {
 	const part = inlinePartOf(s, node);
 	const objReg = memberOwner(s, node, part);
 	if (part == null) emitVariantRead(s, objReg, d.object, d.property);
-	const nameIdx = addConst(s, raiserConstString(d.property));
+	const nameIdx = addConst(s, d.property);
 	const dest = allocFor(s, node.nodeType);
 	emitInst(s, memberInst(s, node, part, true, dest, objReg, nameIdx));
 	return dest;
@@ -4734,7 +4734,7 @@ function compileToStringCall(s: RaiserCompState, node: Node): int32 {
 function compileTextOf(s: RaiserCompState, obj: Node): int32 {
 	const objReg = compileStringPart(s, obj);
 	const emptyReg = allocRef(s);
-	emitLoadConst(s, emptyReg, raiserConstString(""));
+	emitLoadConst(s, emptyReg, "");
 	const dest = allocRef(s);
 	emitInst(s, raiserABC(RaiserOpcode.ConcatStr, dest, objReg, emptyReg));
 	releaseStringPart(s, obj, objReg);
@@ -4784,16 +4784,16 @@ function compileExitCall(s: RaiserCompState, node: Node): int32 {
 function compileMapFatalCall(s: RaiserCompState, node: Node): int32 {
 	const d = node.data as CallExprData;
 	const head = allocRef(s);
-	emitLoadConst(s, head, raiserConstString("fatal error: "));
+	emitLoadConst(s, head, "fatal error: ");
 	const text = allocRef(s);
 	emitInst(s, raiserABC(RaiserOpcode.ConcatStr, text, head, compileExpr(s, d.arguments[0])));
 	const newline = allocRef(s);
-	emitLoadConst(s, newline, raiserConstString("\n"));
+	emitLoadConst(s, newline, "\n");
 	emitInst(s, raiserABC(RaiserOpcode.ConcatStr, text, text, newline));
 	const written = allocBlock(s, [RaiserRegClass.Ref, RaiserRegClass.Ref]);
 	const arg = written + 1;
 	emitInst(s, raiserABC(RaiserOpcode.Move, arg, text, 0));
-	emitInst(s, raiserABC(RaiserOpcode.CallHost, written, addConst(s, raiserConstString("msWriteStderr")), 1));
+	emitInst(s, raiserABC(RaiserOpcode.CallHost, written, addConst(s, "msWriteStderr"), 1));
 	const code = allocWord(s);
 	emitLoadConst(s, code, raiserInt(2));
 	emitInst(s, raiserABC(RaiserOpcode.Halt, code, 1, 0));
@@ -4929,9 +4929,9 @@ function compileStrSliceEq(s: RaiserCompState, args: Node[]): int32 {
 // Coerce each argument (ConcatStr with "") and space-join them into one line (C/JS parity).
 function compileEchoLine(s: RaiserCompState, args: Node[]): int32 {
 	const spaceReg = allocRef(s);
-	emitLoadConst(s, spaceReg, raiserConstString(" "));
+	emitLoadConst(s, spaceReg, " ");
 	const emptyReg = allocRef(s);
-	emitLoadConst(s, emptyReg, raiserConstString(""));
+	emitLoadConst(s, emptyReg, "");
 	const acc = allocRef(s);
 	if (args.length == 0) {
 		emitInst(s, raiserABC(RaiserOpcode.Move, acc, emptyReg, 0));

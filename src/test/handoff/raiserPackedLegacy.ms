@@ -25,7 +25,7 @@ import {
 import { createRaiserFunction, createRaiserModule } from "../../raiser/module";
 import {
 	RaiserValue, RaiserValueKind, raiserInt, raiserFloat, raiserBool,
-	raiserNil, raiserConstString, bitsToFloat, slotWord,
+	raiserNil, bitsToFloat, slotWord,
 	heapObjectCellHandles, heapSeqHandles,
 } from "../../raiser/value";
 import { RaiserVM, execModule } from "../../raiser/vm";
@@ -76,7 +76,7 @@ function object(s: RaiserCompState, t: Type, values: int32[], laid: boolean): in
 		}
 		emitInst(s, fieldInst(s, laid ? t : null, t.typeNames[i],
 			RaiserOpcode.StoreField, RaiserOpcode.StoreSlot, reg,
-			addConst(s, raiserConstString(t.typeNames[i])), values[i]));
+			addConst(s, t.typeNames[i]), values[i]));
 	}
 	return reg;
 }
@@ -84,7 +84,7 @@ function object(s: RaiserCompState, t: Type, values: int32[], laid: boolean): in
 function loadField(s: RaiserCompState, reg: int32, name: string, t: Type): int32 {
 	const result = allocReg(s, regClassOf(s, t));
 	emitInst(s, fieldInst(s, null, name, RaiserOpcode.LoadField,
-		RaiserOpcode.LoadSlot, result, reg, addConst(s, raiserConstString(name))));
+		RaiserOpcode.LoadSlot, result, reg, addConst(s, name)));
 	if (s.regClasses[result] == RaiserRegClass.Ref ||
 		s.regClasses[result] == RaiserRegClass.Dyn) {
 		emitInst(s, raiserABC(RaiserOpcode.RcInc, result, 0, 0));

@@ -1,7 +1,7 @@
 // Raiser program artifact — a manifest naming each chunk by its content hash, then the chunks; read back only after every check passed.
 
 import { RaiserOpcode, RaiserInstruction, branchOffset, getSignedAx, isBranchI64 } from "./bytecode";
-import { RaiserValueKind, constStringText } from "./value";
+import { RaiserValueKind, constKindOf, constValueOf } from "./value";
 import { RaiserModule } from "./module";
 import { HostRoutines, lookupHostIn, declaredOnlyMessage } from "./hostRegistry";
 import {
@@ -53,8 +53,9 @@ function hostRefs(all: RaiserChunk[]): HostRef[] {
 			for (const inst of f.code) {
 				if (inst.op != RaiserOpcode.CallHost) continue;
 				const k = inst.b as int32;
-				if (k < 0 || k >= f.constants.length || f.constants[k].kind != RaiserValueKind.String) continue;
-				const name = constStringText(f.constants[k]);
+				if (k < 0 || k >= f.constants.length) continue;
+				const name = f.constants[k];
+				if (typeof name != "string") continue;
 				if (seen.includes(name)) continue;
 				seen.push(name);
 				let signature = "";
@@ -427,8 +428,8 @@ function verifyFunction(vs: VerifyState, ci: int32, fi: int32): string {
 	const n = f.code.length as int32;
 	if (n == 0) return `${where(c, fi, 0)}: a function with no code`;
 	for (const k of f.routineRefs) {
-		if (k >= f.constants.length || f.constants[k].kind != RaiserValueKind.Int) return `${where(c, fi, 0)}: routine reference ${k} is no integer constant`;
-		const refused = functionOperand(vs, ci, f.constants[k].intVal);
+		if (k >= f.constants.length || constKindOf(f.constants[k]) != RaiserValueKind.Int) return `${where(c, fi, 0)}: routine reference ${k} is no integer constant`;
+		const refused = functionOperand(vs, ci, constValueOf(f.constants[k]).intVal);
 		if (refused != "") return `${where(c, fi, 0)}: routine reference ${k}: ${refused}`;
 	}
 	for (const t of f.classTypes) {
@@ -465,7 +466,7 @@ function verifyFunction(vs: VerifyState, ci: int32, fi: int32): string {
 
 function constantOf(f: RaiserFunctionSource, k: int64, kind: RaiserValueKind | null): string {
 	if (k < 0 || k >= (f.constants.length as int64)) return `names constant ${k} of ${f.constants.length}`;
-	if (kind != null && f.constants[k as int32].kind != kind) return `names constant ${k} of kind ${f.constants[k as int32].kind as int32}, not ${kind as int32}`;
+	if (kind != null && constKindOf(f.constants[k as int32]) != kind) return `names constant ${k} of kind ${constKindOf(f.constants[k as int32]) as int32}, not ${kind as int32}`;
 	return "";
 }
 

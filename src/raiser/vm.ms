@@ -11,12 +11,12 @@ import {
 } from "./bytecode";
 import {
 	RaiserValue, RaiserValueKind, RaiserHeapKind, kindFitsClass, readDyn, heapAllocBox, heapBoxValue, heapBoxRc, heapBoxSetRc, heapBoxSetValue, makeHandle, handleIndex, handleHeapKind, handleTag, handleKind, handleValue, bothInternedConstants, rcDecUnlessLast, rcFreeLastPlainCell,
-	heapAllocViewAs, raiserNil, raiserInt, raiserFloat, raiserBool, raiserConstString, raiserArray, raiserToString,
+	heapAllocViewAs, raiserNil, raiserInt, raiserFloat, raiserBool, RaiserConst, raiserArray, raiserToString,
 	RaiserArrayHeap, createArrayHeap, heapAllocArray, heapAllocArrayOf, heapAllocBlockArray, heapArrayIsBlock, heapArrayAppendBlocks, arrayRefusal, arrayHoldsHandles, arrayHeldCount, arrayHeldAt, arrayHeldRemove, arrayHeldStore, arrayHeldInsert, arrayHeldReverse, arrayHeldSort, heapAllocView, heapArrayIsView, isSeqHandle, addressOfHandle, addressHandle, raiserAddress, seqCellOf, heapArrayClass, heapArrayCyclic, heapArrayUncounted, heapArrayUnowned, heapUnownedRc, heapUnownedElements, heapKeepsHusk, heapIsDeadToEdges, heapArraySetFlags, heapAllocArrayLike, heapArrayRc, heapArrayGet, heapArraySet, heapArrayPush, heapArraySetLen, heapArrayLen,
 	RaiserObjectHeap, RaiserObjectData, RaiserClassType, createClassType, fieldIndex, layOutObject, slotKind, createStructHeap, heapAllocObject, raiserObject, heapObjectGetField, raiserIsInstance, RAISER_NO_CLASS, heapSeqHandles, heapObjectCellHandles,
 	heapNewObjectCell, isInlineField, inlineHeld, holdsInlineString, swapInlineField, setClassPlacement, objectCellHandle, objectCellFieldValue, objectCellStoreField, OWNED_BY_RECEIVER_RC, isObjectCell, objectCellClass, heapObjectClass, heapObjectFieldIndex, heapObjectFieldValueAt, heapObjectFieldNameAt, heapObjectFieldCount, heapObjectFieldRefusal, heapObjectStoreFieldAt, heapObjectAppendField, heapObjectSetRc, heapObjectLaidCount,
 	raiserFuture, raiserElemAddr, raiserFieldAddrAt, fieldAddrName, heapObjectSetField, heapAllocString, heapStringText, heapStringLive, stringHandleRc, heapBoxLive,
-	rcIncref, rcDecref, holdsCount, rcIncrefHandle, rcDecrefHandle, rcDecIsLast, rcFreeHandle, rcCountOf, copyGraph, copiesAsValue, raiserToBool, constStringText, constStringCount, raiserEqual, heapStringEquals, heapStringLess, heapStringLessEq, heapStringLength, heapStringByteLength, heapStringDataAt, heapAllocStringUnfilled, heapAllocBytes, heapStringSlice, heapStringSliceEquals, heapHandleSliceEquals, heapConcat, heapAppend, heapStringHeldOnce, asciiCharString, heapConcatHandles, heapAppendHandle, heapHandleHeldOnce, heapHandleByteAt, heapHandleCharCodeAt, heapHandleLength, clearArrayHeap, clearObjectHeap, ORC_DEFAULT_THRESHOLD,
+	rcIncref, rcDecref, holdsCount, rcIncrefHandle, rcDecrefHandle, rcDecIsLast, rcFreeHandle, rcCountOf, copyGraph, copiesAsValue, raiserToBool, constStringText, raiserEqual, heapStringEquals, heapStringLess, heapStringLessEq, heapStringLength, heapStringByteLength, heapStringDataAt, heapAllocStringUnfilled, heapAllocBytes, heapStringSlice, heapStringSliceEquals, heapHandleSliceEquals, heapConcat, heapAppend, heapStringHeldOnce, asciiCharString, heapConcatHandles, heapAppendHandle, heapHandleHeldOnce, heapHandleByteAt, heapHandleCharCodeAt, heapHandleLength, clearArrayHeap, clearObjectHeap, ORC_DEFAULT_THRESHOLD,
 	RaiserFutureCounts, RaiserFutureEdges, createFutureCounts, rcForgetRoot, futureHandle, futureSlot, futureHandleLive, futureCountUp, futureCountDown, CLOSURE_LAYOUT,
 	holdsBox, classTypeAt, blockParts, blockHoldAt, blockReleaseAt, blockHoldParts, blockReleaseParts,
 } from "./value";
@@ -7422,7 +7422,7 @@ test "halt returns constant" {
 	assert vm.exitValue.intVal == 42;
 }
 
-function classedModule(code: RaiserInstruction[], constants: RaiserValue[], classes: RaiserRegClass[]): RaiserModule {
+function classedModule(code: RaiserInstruction[], constants: RaiserConst[], classes: RaiserRegClass[]): RaiserModule {
 	const func = createRaiserFunction("classed", code, constants, 0, 0, classes.length, classes);
 	return createRaiserModule("classed", [func], 0);
 }
@@ -7499,7 +7499,7 @@ test "Unbox into a ref register reads a boxed run-time string back" {
 			raiserABx(RaiserOpcode.LoadConst, 0, 0), raiserABx(RaiserOpcode.LoadConst, 1, 0), raiserABC(RaiserOpcode.ConcatStr, 2, 0, 1),
 			raiserABC(RaiserOpcode.Box, 3, 2, 0), raiserABC(RaiserOpcode.Unbox, 4, 3, 0), raiserABC(RaiserOpcode.StrLen, 5, 4, 0), raiserABC(RaiserOpcode.Halt, 5, 0, 0),
 		],
-		[raiserConstString("ab")],
+		["ab"],
 		[RaiserRegClass.Ref, RaiserRegClass.Ref, RaiserRegClass.Ref, RaiserRegClass.Dyn, RaiserRegClass.Ref, RaiserRegClass.Word]
 	), null);
 	assert vm.error == "", vm.error;
@@ -7519,7 +7519,7 @@ test "a global declared a word before its initializer ran reads as its typed zer
 	assert vm.exitValue.kind == RaiserValueKind.Int && vm.exitValue.intVal == 0;
 }
 
-function execConv(value: RaiserValue, cls: RaiserConvClass, from: int32 = -1): RaiserVM {
+function execConv(value: RaiserConst, cls: RaiserConvClass, from: int32 = -1): RaiserVM {
 	return execModule(makeTestModule(
 		[
 			raiserABx(RaiserOpcode.LoadConst, 0, 0),
@@ -7535,7 +7535,7 @@ test "a word, bool or float constant loads as its raw word, and a ref constant s
 	const f = createRaiserFunction("consts", [
 		raiserABx(RaiserOpcode.LoadConst, 0, 0), raiserABx(RaiserOpcode.LoadConst, 1, 1), raiserABx(RaiserOpcode.LoadConst, 2, 2), raiserABx(RaiserOpcode.LoadConst, 3, 3),
 		raiserABC(RaiserOpcode.Halt, 1, 0, 0),
-	], [raiserInt(-7), raiserFloat(2.5), raiserBool(true), raiserConstString("s")], 0, 0, 4, [word, RaiserRegClass.Float, RaiserRegClass.Bool, RaiserRegClass.Ref]);
+	], [raiserInt(-7), raiserFloat(2.5), raiserBool(true), "s"], 0, 0, 4, [word, RaiserRegClass.Float, RaiserRegClass.Bool, RaiserRegClass.Ref]);
 	assert f.code[0].op == RaiserOpcode.LoadConstW && f.code[1].op == RaiserOpcode.LoadConstW && f.code[2].op == RaiserOpcode.LoadConstW && f.code[3].op == RaiserOpcode.LoadConst;
 	const vm = execModule(createRaiserModule("consts", [f], 0), null);
 	assert vm.error == "" && vm.exitValue.floatVal == 2.5, `${vm.error} ${vm.exitValue.floatVal}`;
@@ -7636,7 +7636,7 @@ test "a reference converted to its identity bits is its handle, and nil is zero"
 	assert execConv(raiserObject(makeHandle(7, RaiserHeapKind.Object)), RaiserConvClass.HandleBits).exitValue.intVal == makeHandle(7, RaiserHeapKind.Object);
 	assert execConv(raiserArray(makeHandle(3, RaiserHeapKind.Object)), RaiserConvClass.HandleBits).exitValue.intVal == makeHandle(3, RaiserHeapKind.Object);
 	assert execConv(raiserNil(), RaiserConvClass.HandleBits).exitValue.intVal == 0;
-	assert execConv(raiserConstString("k"), RaiserConvClass.HandleBits).error.startsWith("no identity bits");
+	assert execConv("k", RaiserConvClass.HandleBits).error.startsWith("no identity bits");
 }
 
 test "a float in a signed integer's range converts by truncation" {
@@ -7770,7 +7770,7 @@ test "NarrowS with C = 1 stops on a value outside the unsigned width and keeps o
 	assert execUnary(RaiserOpcode.NarrowS, 0, 8, 1).exitValue.intVal == 0;
 }
 
-function execIsKind(value: RaiserValue, kind: RaiserValueKind): RaiserValue {
+function execIsKind(value: RaiserConst, kind: RaiserValueKind): RaiserValue {
 	return execModule(makeTestModule(
 		[
 			raiserABx(RaiserOpcode.LoadConst, 0, 0),
@@ -7782,10 +7782,10 @@ function execIsKind(value: RaiserValue, kind: RaiserValueKind): RaiserValue {
 }
 
 test "IsKind answers a boolean for the value kind named by C" {
-	const hit = execIsKind(raiserConstString("a"), RaiserValueKind.String);
+	const hit = execIsKind("a", RaiserValueKind.String);
 	assert hit.kind == RaiserValueKind.Bool;
 	assert hit.intVal == 1;
-	assert execIsKind(raiserConstString("a"), RaiserValueKind.Float).intVal == 0;
+	assert execIsKind("a", RaiserValueKind.Float).intVal == 0;
 	assert execIsKind(raiserFloat(2.5), RaiserValueKind.Float).intVal == 1;
 	assert execIsKind(raiserNil(), RaiserValueKind.Nil).intVal == 1;
 	assert execIsKind(raiserInt(0), RaiserValueKind.Nil).intVal == 0;
@@ -8086,7 +8086,7 @@ test "NewObject + StoreField + LoadField" {
 			raiserABC(RaiserOpcode.LoadField, 2, 0, 1),   // R2 = R0.field(K1="x")
 			raiserABC(RaiserOpcode.Halt, 2, 0, 0),
 		],
-		[raiserInt(42), raiserConstString("x")]
+		[raiserInt(42), "x"]
 	), null);
 	assert vm.exitValue.intVal == 42;
 }
@@ -8102,7 +8102,7 @@ test "multiple fields" {
 			raiserABC(RaiserOpcode.LoadField, 2, 0, 3),   // R2 = R0["y"]
 			raiserABC(RaiserOpcode.Halt, 2, 0, 0),
 		],
-		[raiserInt(10), raiserInt(20), raiserConstString("x"), raiserConstString("y")]
+		[raiserInt(10), raiserInt(20), "x", "y"]
 	), null);
 	assert vm.exitValue.intVal == 20;
 }
@@ -8118,7 +8118,7 @@ test "field update" {
 			raiserABC(RaiserOpcode.LoadField, 2, 0, 2),   // R2 = R0["x"]
 			raiserABC(RaiserOpcode.Halt, 2, 0, 0),
 		],
-		[raiserInt(1), raiserInt(99), raiserConstString("x")]
+		[raiserInt(1), raiserInt(99), "x"]
 	), null);
 	assert vm.exitValue.intVal == 99;
 }
@@ -8131,7 +8131,7 @@ test "ConcatStr: two strings" {
 			raiserABC(RaiserOpcode.ConcatStr, 2, 0, 1),    // R2 = "hello world"
 			raiserABC(RaiserOpcode.Halt, 2, 0, 0),
 		],
-		[raiserConstString("hello"), raiserConstString(" world")]
+		["hello", " world"]
 	), null);
 	assert vmText(vm, vm.exitValue) == "hello world";
 }
@@ -8144,7 +8144,7 @@ test "ConcatStr: int + string coercion" {
 			raiserABC(RaiserOpcode.ConcatStr, 2, 0, 1),    // R2 = "val: 42"
 			raiserABC(RaiserOpcode.Halt, 2, 0, 0),
 		],
-		[raiserConstString("val: "), raiserInt(42)]
+		["val: ", raiserInt(42)]
 	), null);
 	assert vmText(vm, vm.exitValue) == "val: 42";
 }
@@ -8159,7 +8159,7 @@ test "EqStr: equal strings skip" {
 			raiserABx(RaiserOpcode.LoadConst, 2, 2),       // R2 = 0 (false)
 			raiserABC(RaiserOpcode.Halt, 2, 0, 0),
 		],
-		[raiserConstString("abc"), raiserInt(1), raiserInt(0)]
+		["abc", raiserInt(1), raiserInt(0)]
 	), null);
 	assert vm.exitValue.intVal == 1;
 }
@@ -8174,7 +8174,7 @@ test "EqStr: unequal strings no skip" {
 			raiserABx(RaiserOpcode.LoadConst, 2, 3),       // R2 = 0 (false)
 			raiserABC(RaiserOpcode.Halt, 2, 0, 0),
 		],
-		[raiserConstString("abc"), raiserConstString("def"), raiserInt(1), raiserInt(0)]
+		["abc", "def", raiserInt(1), raiserInt(0)]
 	), null);
 	assert vm.exitValue.intVal == 0;
 }
@@ -8189,12 +8189,12 @@ test "NeStr: unequal strings skip" {
 			raiserABx(RaiserOpcode.LoadConst, 2, 3),       // R2 = 0 (false)
 			raiserABC(RaiserOpcode.Halt, 2, 0, 0),
 		],
-		[raiserConstString("abc"), raiserConstString("def"), raiserInt(1), raiserInt(0)]
+		["abc", "def", raiserInt(1), raiserInt(0)]
 	), null);
 	assert vm.exitValue.intVal == 1;
 }
 
-function eqValSkips(op: RaiserOpcode, a: RaiserValue, b: RaiserValue): boolean {
+function eqValSkips(op: RaiserOpcode, a: RaiserConst, b: RaiserConst): boolean {
 	const vm = execModule(makeTestModule(
 		[
 			raiserABx(RaiserOpcode.LoadConst, 0, 0),
@@ -8210,13 +8210,13 @@ function eqValSkips(op: RaiserOpcode, a: RaiserValue, b: RaiserValue): boolean {
 }
 
 test "EqVal and NeVal compare by kind and payload, a string by its text" {
-	assert eqValSkips(RaiserOpcode.EqVal, raiserConstString("ab"), raiserConstString("ab"));
-	assert !eqValSkips(RaiserOpcode.EqVal, raiserConstString("ab"), raiserConstString("xy"));
-	assert eqValSkips(RaiserOpcode.NeVal, raiserConstString("ab"), raiserConstString("xy"));
-	assert !eqValSkips(RaiserOpcode.NeVal, raiserConstString("ab"), raiserConstString("ab"));
+	assert eqValSkips(RaiserOpcode.EqVal, "ab", "ab");
+	assert !eqValSkips(RaiserOpcode.EqVal, "ab", "xy");
+	assert eqValSkips(RaiserOpcode.NeVal, "ab", "xy");
+	assert !eqValSkips(RaiserOpcode.NeVal, "ab", "ab");
 	assert !eqValSkips(RaiserOpcode.EqVal, raiserFloat(3.5), raiserFloat(4.5));
 	assert eqValSkips(RaiserOpcode.EqVal, raiserFloat(3.5), raiserFloat(3.5));
-	assert !eqValSkips(RaiserOpcode.EqVal, raiserConstString("3"), raiserInt(3));
+	assert !eqValSkips(RaiserOpcode.EqVal, "3", raiserInt(3));
 }
 
 test "StrLen: string length" {
@@ -8226,7 +8226,7 @@ test "StrLen: string length" {
 			raiserABC(RaiserOpcode.StrLen, 1, 0, 0),       // R1 = len("hello") = 5
 			raiserABC(RaiserOpcode.Halt, 1, 0, 0),
 		],
-		[raiserConstString("hello")]
+		["hello"]
 	), null);
 	assert vm.exitValue.intVal == 5;
 }
@@ -8239,7 +8239,7 @@ test "StrCharAt: get character" {
 			raiserABC(RaiserOpcode.StrCharAt, 2, 0, 1),    // R2 = "e"
 			raiserABC(RaiserOpcode.Halt, 2, 0, 0),
 		],
-		[raiserConstString("hello"), raiserInt(1)]
+		["hello", raiserInt(1)]
 	), null);
 	assert vmText(vm, vm.exitValue) == "e";
 }
@@ -8253,7 +8253,7 @@ test "StrSlice: substring" {
 			raiserABC(RaiserOpcode.StrSlice, 3, 0, 1),     // R3 = slice(R0, R1, R2)
 			raiserABC(RaiserOpcode.Halt, 3, 0, 0),
 		],
-		[raiserConstString("hello world"), raiserInt(0), raiserInt(5)]
+		["hello world", raiserInt(0), raiserInt(5)]
 	), null);
 	assert vmText(vm, vm.exitValue) == "hello";
 }
@@ -8266,7 +8266,7 @@ test "releasing the heaps leaves no register or global holding a string of the c
 			raiserABC(RaiserOpcode.ConcatStr, 2, 0, 1),
 			raiserABC(RaiserOpcode.Halt, 2, 0, 0),
 		],
-		[raiserConstString("ab"), raiserConstString("cd")]
+		["ab", "cd"]
 	), null);
 	execLoop(vm);
 	assert vm.error == "", vm.error;
@@ -8289,7 +8289,7 @@ test "StrLen: empty string" {
 			raiserABC(RaiserOpcode.StrLen, 1, 0, 0),
 			raiserABC(RaiserOpcode.Halt, 1, 0, 0),
 		],
-		[raiserConstString("")]
+		[""]
 	), null);
 	assert vm.exitValue.intVal == 0;
 }
@@ -8314,7 +8314,7 @@ test "CallIndirect basic" {
 		raiserABx(RaiserOpcode.LoadConst, 0, 0),  // R0 = 42
 		raiserABC(RaiserOpcode.Ret, 0, 0, 0),
 	];
-	const func0Consts: RaiserValue[] = [raiserInt(42)];
+	const func0Consts: RaiserConst[] = [raiserInt(42)];
 	const f0 = createRaiserFunction("func0", func0Code, func0Consts, 0, 0, 2);
 
 	const entryCode: RaiserInstruction[] = [
@@ -8322,7 +8322,7 @@ test "CallIndirect basic" {
 		raiserABC(RaiserOpcode.CallIndirect, 1, 0, 0),  // R1 = call func[R0]()
 		raiserABC(RaiserOpcode.Halt, 1, 0, 0),
 	];
-	const entryConsts: RaiserValue[] = [raiserInt(0)];
+	const entryConsts: RaiserConst[] = [raiserInt(0)];
 	const entry = createRaiserFunction("main", entryCode, entryConsts, 0, 0, 4);
 
 	const funcs: RaiserFunction[] = [f0, entry];
@@ -8338,7 +8338,7 @@ test "CallIndirect with args" {
 		raiserABC(RaiserOpcode.AddI64, 2, 0, 1),  // R2 = R0 + R1
 		raiserABC(RaiserOpcode.Ret, 2, 0, 0),
 	];
-	const func0Consts: RaiserValue[] = [];
+	const func0Consts: RaiserConst[] = [];
 	const f0 = createRaiserFunction("add", func0Code, func0Consts, 2, 0, 4);
 
 	const entryCode: RaiserInstruction[] = [
@@ -8348,7 +8348,7 @@ test "CallIndirect with args" {
 		raiserABC(RaiserOpcode.CallIndirect, 1, 0, 2),  // R1 = call func[R0](R2, R3)
 		raiserABC(RaiserOpcode.Halt, 1, 0, 0),
 	];
-	const entryConsts: RaiserValue[] = [raiserInt(0), raiserInt(10), raiserInt(20)];
+	const entryConsts: RaiserConst[] = [raiserInt(0), raiserInt(10), raiserInt(20)];
 	const entry = createRaiserFunction("main", entryCode, entryConsts, 0, 0, 6);
 
 	const funcs: RaiserFunction[] = [f0, entry];
@@ -8364,7 +8364,7 @@ test "CallIndirect return value" {
 		raiserABx(RaiserOpcode.LoadConst, 0, 0),
 		raiserABC(RaiserOpcode.Ret, 0, 0, 0),
 	];
-	const func0Consts: RaiserValue[] = [raiserInt(7)];
+	const func0Consts: RaiserConst[] = [raiserInt(7)];
 	const f0 = createRaiserFunction("seven", func0Code, func0Consts, 0, 0, 2);
 
 	const entryCode: RaiserInstruction[] = [
@@ -8374,7 +8374,7 @@ test "CallIndirect return value" {
 		raiserABC(RaiserOpcode.MulI64, 3, 1, 2),  // R3 = R1 * R2 = 42
 		raiserABC(RaiserOpcode.Halt, 3, 0, 0),
 	];
-	const entryConsts: RaiserValue[] = [raiserInt(0), raiserInt(6)];
+	const entryConsts: RaiserConst[] = [raiserInt(0), raiserInt(6)];
 	const entry = createRaiserFunction("main", entryCode, entryConsts, 0, 0, 6);
 
 	const funcs: RaiserFunction[] = [f0, entry];
@@ -8394,7 +8394,7 @@ test "two objects bidirectional link in function" {
 		raiserABC(RaiserOpcode.StoreField, 1, 2, 0),      // self."n" = n
 		raiserABC(RaiserOpcode.Ret, 1, 0, 0),
 	];
-	const mkConsts: RaiserValue[] = [raiserConstString("ref"), raiserConstString("get"), raiserConstString("n")];
+	const mkConsts: RaiserConst[] = ["ref", "get", "n"];
 	const mk = createRaiserFunction("mk", mkCode, mkConsts, 1, 0, 3);
 
 	const entryCode: RaiserInstruction[] = [
@@ -8404,7 +8404,7 @@ test "two objects bidirectional link in function" {
 		raiserABC(RaiserOpcode.LoadField, 1, 0, 1),       // R1 = R0."n"
 		raiserABC(RaiserOpcode.Halt, 1, 0, 0),
 	];
-	const entryConsts: RaiserValue[] = [raiserInt(5), raiserConstString("n")];
+	const entryConsts: RaiserConst[] = [raiserInt(5), "n"];
 	const entry = createRaiserFunction("main", entryCode, entryConsts, 0, 0, 4);
 
 	const funcs: RaiserFunction[] = [mk, entry];
@@ -8423,7 +8423,7 @@ test "iteration budget counts loop back-edges, not instructions" {
 		raiserAx(RaiserOpcode.Jump, -1),  // after fetch ip=1, -1 → stays at 0
 		raiserABC(RaiserOpcode.Halt, 0, 0, 0),
 	];
-	const consts: RaiserValue[] = [];
+	const consts: RaiserConst[] = [];
 	const func = createRaiserFunction("loop", code, consts, 0, 0, 1);
 	const funcs: RaiserFunction[] = [func];
 	const mod = createRaiserModule("test", funcs, 0);
@@ -8455,7 +8455,7 @@ test "forward jumps are free; only back-edges consume the budget" {
 	// Countdown K=3: the back-edge executes exactly 3 times; the forward
 	// Beq exit and all straight-line instructions cost nothing. Pre-fix
 	// (per-instruction counting) this program spent 20+ budget units.
-	const consts: RaiserValue[] = [raiserInt(3), raiserInt(1), raiserInt(0)];
+	const consts: RaiserConst[] = [raiserInt(3), raiserInt(1), raiserInt(0)];
 	const code: RaiserInstruction[] = [
 		raiserABx(RaiserOpcode.LoadConst, 0, 0),   // R0 = 3
 		raiserABx(RaiserOpcode.LoadConst, 1, 1),   // R1 = 1
@@ -8477,7 +8477,7 @@ test "forward jumps are free; only back-edges consume the budget" {
 
 // An opcode whose operands all name register 0 can name two classes for it; those take one register per operand.
 function opcodeModule(i: int32, b: number, c: number): RaiserModule {
-	return makeTestModule([raiserABC(i as RaiserOpcode, 0, b, c), raiserABC(RaiserOpcode.Halt, 0, 0, 0), raiserABC(RaiserOpcode.Halt, 0, 0, 0), raiserABC(RaiserOpcode.Halt, 0, 0, 0)], [raiserConstString("missingFn")]);
+	return makeTestModule([raiserABC(i as RaiserOpcode, 0, b, c), raiserABC(RaiserOpcode.Halt, 0, 0, 0), raiserABC(RaiserOpcode.Halt, 0, 0, 0), raiserABC(RaiserOpcode.Halt, 0, 0, 0)], ["missingFn"]);
 }
 
 test "every opcode reaches a branch of the dispatch" {
@@ -8502,14 +8502,14 @@ test "stack trace with function calls" {
 		raiserABx(RaiserOpcode.LoadConst, 0, 0),
 		raiserABC(RaiserOpcode.Halt, 0, 0, 0),
 	];
-	const innerConsts: RaiserValue[] = [raiserInt(42)];
+	const innerConsts: RaiserConst[] = [raiserInt(42)];
 	const inner = createRaiserFunction("inner", innerCode, innerConsts, 0, 0, 1);
 
 	const mainCode: RaiserInstruction[] = [
 		raiserABC(RaiserOpcode.Call, 0, 0, 0), // call inner
 		raiserABC(RaiserOpcode.Halt, 0, 0, 0),
 	];
-	const mainConsts: RaiserValue[] = [];
+	const mainConsts: RaiserConst[] = [];
 	const main = createRaiserFunction("main", mainCode, mainConsts, 0, 0, 1);
 
 	const funcs: RaiserFunction[] = [inner, main];
@@ -8540,7 +8540,7 @@ test "CallHost echo string roundtrip" {
 		raiserABC(RaiserOpcode.CallHost, 0, 0, 1),       // R0 = echo(R1)
 		raiserABC(RaiserOpcode.Halt, 0, 0, 0),
 	];
-	const consts: RaiserValue[] = [raiserConstString("echo"), raiserConstString("hello")];
+	const consts: RaiserConst[] = ["echo", "hello"];
 	const vm = execModule(makeTestModule(code, consts), null);
 	assert vm.error == "", vm.error;
 	assert vm.exitValue.kind == RaiserValueKind.String;
@@ -8560,7 +8560,7 @@ test "CallHost two-arg native" {
 		raiserABC(RaiserOpcode.CallHost, 0, 0, 2),       // R0 = add(R1, R2)
 		raiserABC(RaiserOpcode.Halt, 0, 0, 0),
 	];
-	const consts: RaiserValue[] = [raiserConstString("add"), raiserInt(10), raiserInt(32)];
+	const consts: RaiserConst[] = ["add", raiserInt(10), raiserInt(32)];
 	const vm = execModule(makeTestModule(code, consts), null);
 	assert vm.error == "", vm.error;
 	assert vm.exitValue.intVal == 42;
@@ -8576,7 +8576,7 @@ test "an in-place host call reads its arguments in the caller's registers and wr
 		raiserABC(RaiserOpcode.CallHost, 0, 0, 2),
 		raiserABC(RaiserOpcode.Halt, 0, 0, 0),
 	];
-	const sum = execModule(makeTestModule(add, [raiserConstString("add"), raiserInt(10), raiserInt(32)]), null);
+	const sum = execModule(makeTestModule(add, ["add", raiserInt(10), raiserInt(32)]), null);
 	assert sum.error == "", sum.error;
 	assert sum.exitValue.intVal == 42;
 	const root: RaiserInstruction[] = [
@@ -8584,7 +8584,7 @@ test "an in-place host call reads its arguments in the caller's registers and wr
 		raiserABC(RaiserOpcode.CallHost, 0, 0, 1),
 		raiserABC(RaiserOpcode.Halt, 0, 0, 0),
 	];
-	const r = execModule(makeTestModule(root, [raiserConstString("sqrt"), raiserFloat(2.25)]), null);
+	const r = execModule(makeTestModule(root, ["sqrt", raiserFloat(2.25)]), null);
 	assert r.error == "", r.error;
 	assert r.exitValue.floatVal == 1.5;
 }
@@ -8599,7 +8599,7 @@ test "an in-place host call reads an argument as the word its register holds and
 				raiserABx(RaiserOpcode.LoadConst, 1, 1),
 				raiserABC(RaiserOpcode.CallHost, 0, 0, 1),
 				raiserABC(RaiserOpcode.Halt, 0, 0, 0),
-			], [raiserConstString(name), arg]), null);
+			], [name, arg]), null);
 			assert vm.error == "", vm.error;
 			if (name == "bits") assert vm.exitValue.intVal == (arg.kind == RaiserValueKind.Float ? msFloat64Bits(arg.floatVal) : arg.intVal), `bits of kind ${arg.kind as int32}`;
 			else assert (vm.exitValue.intVal != 0) == (arg.kind == RaiserValueKind.Float), `isFloat of kind ${arg.kind as int32}`;
@@ -8612,7 +8612,7 @@ test "a boxed host routine is handed the VM that calls it, and one a nested VM c
 	const inner = makeTestModule([
 		raiserABC(RaiserOpcode.CallHost, 0, 0, 0),
 		raiserABC(RaiserOpcode.Halt, 0, 0, 0),
-	], [raiserConstString("innerPeek")]);
+	], ["innerPeek"]);
 	const seen: RaiserVM[] = [];
 	registerHostFn("innerPeek", (call: HostCall, args: RaiserValue[]): RaiserValue => {
 		seen.push(call);
@@ -8628,7 +8628,7 @@ test "a boxed host routine is handed the VM that calls it, and one a nested VM c
 	const vm = execModule(makeTestModule([
 		raiserABC(RaiserOpcode.CallHost, 0, 0, 0),
 		raiserABC(RaiserOpcode.Halt, 0, 0, 0),
-	], [raiserConstString("peek")]), null);
+	], ["peek"]), null);
 	assert vm.error == "", vm.error;
 	assert vm.exitValue.intVal == 1;
 	assert seen.length == 4;
@@ -8647,7 +8647,7 @@ test "CallHost zero-arg native" {
 		raiserABC(RaiserOpcode.CallHost, 0, 0, 0),       // R0 = seven()
 		raiserABC(RaiserOpcode.Halt, 0, 0, 0),
 	];
-	const consts: RaiserValue[] = [raiserConstString("seven")];
+	const consts: RaiserConst[] = ["seven"];
 	const vm = execModule(makeTestModule(code, consts), null);
 	assert vm.error == "", vm.error;
 	assert vm.exitValue.intVal == 7;
@@ -8659,7 +8659,7 @@ test "CallHost unknown name errors" {
 		raiserABC(RaiserOpcode.CallHost, 0, 0, 0),
 		raiserABC(RaiserOpcode.Halt, 0, 0, 0),
 	];
-	const consts: RaiserValue[] = [raiserConstString("missingFn")];
+	const consts: RaiserConst[] = ["missingFn"];
 	const vm = execModule(makeTestModule(code, consts), null);
 	assert vm.error.length > 0;
 	assert vm.halted;
@@ -8689,7 +8689,7 @@ function hostRaiseInCatchModule(): RaiserModule {
 			raiserABC(RaiserOpcode.FinallyEnd, 8, 0, 0),
 			raiserABC(RaiserOpcode.Halt, 1, 0, 0),
 		],
-		[raiserConstString("raise"), raiserConstString("finally"), raiserConstString("message")]
+		["raise", "finally", "message"]
 	);
 }
 
@@ -8749,16 +8749,16 @@ test "a recoverable host error with a new message each run adds nothing to the c
 			raiserABC(RaiserOpcode.LoadField, 1, 1, 1),
 			raiserABC(RaiserOpcode.Halt, 1, 0, 0),
 		],
-		[raiserConstString("raise"), raiserConstString("message")]
+		["raise", "message"]
 	);
-	const before = constStringCount();
+	const before = mod.constIndex.size;
 	let last = "";
 	for (let i = 0; i < 100000; i++) {
 		const vm = execModule(mod, null);
 		last = vmText(vm, vm.exitValue);
 	}
 	assert last == "host failure 100000", last;
-	assert constStringCount() == before;
+	assert mod.constIndex.size == before;
 }
 
 test "a host function returning a new string each run adds nothing to the constant table in either gc mode" {
@@ -8770,16 +8770,16 @@ test "a host function returning a new string each run adds nothing to the consta
 	});
 	const mod = makeTestModule(
 		[raiserABC(RaiserOpcode.CallHost, 0, 0, 0), raiserABC(RaiserOpcode.Halt, 0, 0, 0)],
-		[raiserConstString("mint")]
+		["mint"]
 	);
-	const before = constStringCount();
+	const before = mod.constIndex.size;
 	let last = "";
 	for (let i = 0; i < 50000; i++) {
 		const vm = execModule(mod, null);
 		last = vmText(vm, vm.exitValue);
 	}
 	assert last.startsWith("minted "), last;
-	assert constStringCount() == before;
+	assert mod.constIndex.size == before;
 }
 
 test "restricted CallHost rejects an unclassified host" {
@@ -8790,7 +8790,7 @@ test "restricted CallHost rejects an unclassified host" {
 		raiserABC(RaiserOpcode.CallHost, 0, 0, 0),
 		raiserABC(RaiserOpcode.Halt, 0, 0, 0),
 	];
-	const vm = createVM(makeTestModule(code, [raiserConstString("unsafe")]), null);
+	const vm = createVM(makeTestModule(code, ["unsafe"]), null);
 	vm.hostCallsRestricted = true;
 	vm.hostPolicySource = "/cache/evil.ms";
 	execLoop(vm);
@@ -8806,7 +8806,7 @@ test "restricted CallHost allows a classified pure host" {
 		raiserABC(RaiserOpcode.CallHost, 0, 0, 0),
 		raiserABC(RaiserOpcode.Halt, 0, 0, 0),
 	];
-	const vm = createVM(makeTestModule(code, [raiserConstString("pure")]), null);
+	const vm = createVM(makeTestModule(code, ["pure"]), null);
 	vm.hostCallsRestricted = true;
 	vm.hostPolicySource = "/cache/good.ms";
 	execLoop(vm);
@@ -8823,7 +8823,7 @@ test "CallHost site resolves its entry once and follows re-registration and rese
 	const mod = makeTestModule([
 		raiserABC(RaiserOpcode.CallHost, 0, 0, 0),
 		raiserABC(RaiserOpcode.Halt, 0, 0, 0),
-	], [raiserConstString("swap")]);
+	], ["swap"]);
 	const func = getModuleFunc(mod, 0);
 	assert func.hostCache[0] == null;
 	const first = createVM(mod, null);
@@ -8860,7 +8860,7 @@ test "a CallHost site run by two interpreters' VMs calls each one's own routine,
 		sites.push(makeTestModule([
 			raiserABC(RaiserOpcode.CallHost, 0, 0, 0),
 			raiserABC(RaiserOpcode.Halt, 0, 0, 0),
-		], [raiserConstString(name)]));
+		], [name]));
 	}
 	const ran = (mod: RaiserModule, routines: HostRoutines | null): int64 => {
 		const vm = createVM(mod, routines);
@@ -8893,7 +8893,7 @@ test "restricted CallHost refuses at a site an unrestricted run already cached" 
 	const mod = makeTestModule([
 		raiserABC(RaiserOpcode.CallHost, 0, 0, 0),
 		raiserABC(RaiserOpcode.Halt, 0, 0, 0),
-	], [raiserConstString("unsafe")]);
+	], ["unsafe"]);
 	const open = createVM(mod, null);
 	execLoop(open);
 	assert open.error == "", open.error;
@@ -8966,7 +8966,7 @@ test "a field read through nil is a nil access, not a read of a live object" {
 			raiserABC(RaiserOpcode.LoadField, 3, 2, 0),
 			raiserABC(RaiserOpcode.Halt, 3, 0, 0),
 		],
-		[raiserConstString("kind"), raiserInt(7)]
+		["kind", raiserInt(7)]
 	), null);
 	assert vm.halted;
 	assert vm.error == "attempt to access a nil address";
@@ -8981,7 +8981,7 @@ test "a field write through nil is a nil access" {
 			raiserABC(RaiserOpcode.StoreField, 1, 0, 2),
 			raiserABC(RaiserOpcode.Halt, 2, 0, 0),
 		],
-		[raiserConstString("kind"), raiserInt(7)]
+		["kind", raiserInt(7)]
 	), null);
 	assert vm.halted;
 	assert vm.error == "attempt to access a nil address";
@@ -9083,7 +9083,7 @@ test "call depth overflow" {
 		raiserABC(RaiserOpcode.Call, 0, 0, 0),  // recurse forever
 		raiserABC(RaiserOpcode.Halt, 0, 0, 0),
 	];
-	const func0Consts: RaiserValue[] = [];
+	const func0Consts: RaiserConst[] = [];
 	const f0 = createRaiserFunction("recurse", func0Code, func0Consts, 0, 0, 2);
 	const funcs: RaiserFunction[] = [f0];
 	const mod = createRaiserModule("test", funcs, 0);
@@ -9098,7 +9098,7 @@ test "vmCallFunction: trampoline call with scalar args" {
 		raiserABC(RaiserOpcode.AddI64, 2, 0, 1),
 		raiserABC(RaiserOpcode.Ret, 2, 0, 0),
 	];
-	const consts: RaiserValue[] = [];
+	const consts: RaiserConst[] = [];
 	const addFn = createRaiserFunction("add", code, consts, 2, 0, 4);
 	const funcs: RaiserFunction[] = [addFn];
 	const mod = createRaiserModule("t", funcs, 0);
@@ -9115,7 +9115,7 @@ test "vmCallFunction: reusable VM, different args, no recompile" {
 		raiserABC(RaiserOpcode.AddI64, 2, 0, 1),
 		raiserABC(RaiserOpcode.Ret, 2, 0, 0),
 	];
-	const consts: RaiserValue[] = [];
+	const consts: RaiserConst[] = [];
 	const addFn = createRaiserFunction("add", code, consts, 2, 0, 4);
 	const funcs: RaiserFunction[] = [addFn];
 	const mod = createRaiserModule("t", funcs, 0);
@@ -9139,8 +9139,8 @@ test "vmCallFunction: a failed invocation does not return the previous heap resu
 	];
 	const failed: RaiserInstruction[] = [raiserABx(RaiserOpcode.Trap, 0, 0)];
 	const empty: RaiserValue[] = [];
-	const first = createRaiserFunction("first", successful, empty, 0, 0, 2);
-	const second = createRaiserFunction("second", failed, [raiserConstString("failed invocation")], 0, 0, 2);
+	const first = createRaiserFunction("first", successful, [], 0, 0, 2);
+	const second = createRaiserFunction("second", failed, ["failed invocation"], 0, 0, 2);
 	const vm = createVM(createRaiserModule("reuse", [first, second], 0), null);
 	const before = vmCallFunction(vm, 0, empty);
 	assert before.kind == RaiserValueKind.Object;
@@ -9156,7 +9156,7 @@ test "vmCallFunction: nested Call/Ret through trampoline" {
 		raiserABC(RaiserOpcode.AddI64, 2, 0, 1),
 		raiserABC(RaiserOpcode.Ret, 2, 0, 0),
 	];
-	const f0Consts: RaiserValue[] = [raiserInt(1)];
+	const f0Consts: RaiserConst[] = [raiserInt(1)];
 	const f0 = createRaiserFunction("addOne", f0Code, f0Consts, 1, 0, 4);
 	// func1 addTwo(a): R1 = addOne(a); R1 = addOne(R1); Ret R1
 	const f1Code: RaiserInstruction[] = [
@@ -9166,7 +9166,7 @@ test "vmCallFunction: nested Call/Ret through trampoline" {
 		raiserABC(RaiserOpcode.Call, 1, 0, 1),
 		raiserABC(RaiserOpcode.Ret, 1, 0, 0),
 	];
-	const f1Consts: RaiserValue[] = [];
+	const f1Consts: RaiserConst[] = [];
 	const f1 = createRaiserFunction("addTwo", f1Code, f1Consts, 1, 0, 8);
 	const funcs: RaiserFunction[] = [f0, f1];
 	const mod = createRaiserModule("t", funcs, 0);
@@ -9184,7 +9184,7 @@ test "vmCallFunction: a host call that runs the VM again resumes the run that ma
 		raiserABC(RaiserOpcode.AddI64, 2, 0, 1),
 		raiserABC(RaiserOpcode.Ret, 2, 0, 0),
 	];
-	const innerConsts: RaiserValue[] = [raiserInt(100)];
+	const innerConsts: RaiserConst[] = [raiserInt(100)];
 	const inner = createRaiserFunction("inner", innerCode, innerConsts, 1, 0, 4);
 	const outerCode: RaiserInstruction[] = [
 		raiserABx(RaiserOpcode.LoadConst, 1, 1),
@@ -9193,7 +9193,7 @@ test "vmCallFunction: a host call that runs the VM again resumes the run that ma
 		raiserABC(RaiserOpcode.AddI64, 4, 1, 2),
 		raiserABC(RaiserOpcode.Ret, 4, 0, 0),
 	];
-	const outerConsts: RaiserValue[] = [raiserConstString("reenter"), raiserInt(7)];
+	const outerConsts: RaiserConst[] = ["reenter", raiserInt(7)];
 	const outer = createRaiserFunction("outer", outerCode, outerConsts, 1, 0, 8);
 	const funcs: RaiserFunction[] = [inner, outer];
 	const vm = createVM(createRaiserModule("t", funcs, 0), null);
@@ -9216,7 +9216,7 @@ test "a pure in-place host call that tries to run the VM again is refused on a s
 		raiserABx(RaiserOpcode.LoadConst, 1, 1),
 		raiserABC(RaiserOpcode.CallHost, 2, 0, 1),
 		raiserABC(RaiserOpcode.Ret, 2, 0, 0),
-	], [raiserConstString("reenter"), raiserInt(7)], 1, 0, 8);
+	], ["reenter", raiserInt(7)], 1, 0, 8);
 	const mod = createRaiserModule("t", [inner, outer], 0);
 	registerInPlaceHostFn("reenter", (call: HostCall): void => { hostReturnInt(call, vmCallFunction(call, 0, [raiserInt(1)]).intVal); }, HostCapability.Pure);
 	for (const run of [0, 1]) {
@@ -9235,7 +9235,7 @@ test "an in-place host call that tries to run the VM again is refused before any
 		raiserABC(RaiserOpcode.CallHost, 2, 0, 1),
 		raiserABC(RaiserOpcode.Ret, 2, 0, 0),
 	];
-	const outer = createRaiserFunction("outer", outerCode, [raiserConstString("reenter"), raiserInt(7)], 1, 0, 8);
+	const outer = createRaiserFunction("outer", outerCode, ["reenter", raiserInt(7)], 1, 0, 8);
 	const funcs: RaiserFunction[] = [inner, outer];
 	const vm = createVM(createRaiserModule("t", funcs, 0), null);
 	registerInPlaceHostFn("reenter", (call: HostCall): void => { hostReturnInt(call, vmCallFunction(call, 0, [raiserInt(1)]).intVal); });
@@ -9249,7 +9249,7 @@ function hostCallVM(name: string, fill: (vm: RaiserVM) => RaiserValue): RaiserVM
 		raiserABC(RaiserOpcode.Move, 3, 0, 0),
 		raiserABC(RaiserOpcode.CallHost, 2, 0, 1),
 		raiserABC(RaiserOpcode.Ret, 2, 0, 0),
-	], [raiserConstString(name)], 1, 0, 8);
+	], [name], 1, 0, 8);
 	const vm = createVM(createRaiserModule("t", [outer], 0), null);
 	vmCallFunction(vm, 0, [fill(vm)]);
 	return vm;
@@ -9335,7 +9335,7 @@ test "vmCallFunction: a host call made two frames deep returns through the frame
 		raiserABC(RaiserOpcode.CallHost, 2, 0, 1),
 		raiserABC(RaiserOpcode.AddI64, 4, 1, 2),
 		raiserABC(RaiserOpcode.Ret, 4, 0, 0),
-	], [raiserConstString("reenter"), raiserInt(7)], 1, 0, 8);
+	], ["reenter", raiserInt(7)], 1, 0, 8);
 	const top = createRaiserFunction("top", [
 		raiserABC(RaiserOpcode.Move, 2, 0, 0),
 		raiserABC(RaiserOpcode.Call, 1, 2, 1),
@@ -9424,7 +9424,7 @@ test "two strands interleave at Yield" {
 		raiserABC(RaiserOpcode.Print, 0, 0, 0),
 		raiserABC(RaiserOpcode.Halt, 0, 0, 0),
 	];
-	const mainConsts: RaiserValue[] = [raiserInt(1), raiserInt(3)];
+	const mainConsts: RaiserConst[] = [raiserInt(1), raiserInt(3)];
 	const workerCode: RaiserInstruction[] = [
 		raiserABx(RaiserOpcode.LoadConst, 0, 0),
 		raiserABC(RaiserOpcode.Print, 0, 0, 0),
@@ -9433,7 +9433,7 @@ test "two strands interleave at Yield" {
 		raiserABC(RaiserOpcode.Print, 0, 0, 0),
 		raiserABC(RaiserOpcode.Ret, 0, 0, 0),
 	];
-	const workerConsts: RaiserValue[] = [raiserInt(2), raiserInt(4)];
+	const workerConsts: RaiserConst[] = [raiserInt(2), raiserInt(4)];
 	const fMain = createRaiserFunction("main", mainCode, mainConsts, 0, 0, 4);
 	const fWorker = createRaiserFunction("worker", workerCode, workerConsts, 0, 0, 4);
 	const funcs: RaiserFunction[] = [fMain, fWorker];
@@ -9461,13 +9461,13 @@ test "spawned strand finishes and hands the turn back" {
 		raiserABC(RaiserOpcode.Print, 0, 0, 0),
 		raiserABC(RaiserOpcode.Halt, 0, 0, 0),
 	];
-	const mainConsts: RaiserValue[] = [raiserInt(9)];
+	const mainConsts: RaiserConst[] = [raiserInt(9)];
 	const workerCode: RaiserInstruction[] = [
 		raiserABx(RaiserOpcode.LoadConst, 0, 0),
 		raiserABC(RaiserOpcode.Print, 0, 0, 0),
 		raiserABC(RaiserOpcode.Ret, 0, 0, 0),
 	];
-	const workerConsts: RaiserValue[] = [raiserInt(7)];
+	const workerConsts: RaiserConst[] = [raiserInt(7)];
 	const fMain = createRaiserFunction("main", mainCode, mainConsts, 0, 0, 4);
 	const fWorker = createRaiserFunction("worker", workerCode, workerConsts, 0, 0, 4);
 	const funcs: RaiserFunction[] = [fMain, fWorker];
@@ -9488,12 +9488,12 @@ test "each strand keeps its own registers" {
 		raiserABC(RaiserOpcode.Yield, 0, 0, 0),
 		raiserABC(RaiserOpcode.Halt, 0, 0, 0),
 	];
-	const mainConsts: RaiserValue[] = [raiserInt(11)];
+	const mainConsts: RaiserConst[] = [raiserInt(11)];
 	const workerCode: RaiserInstruction[] = [
 		raiserABx(RaiserOpcode.LoadConst, 0, 0),
 		raiserABC(RaiserOpcode.Ret, 0, 0, 0),
 	];
-	const workerConsts: RaiserValue[] = [raiserInt(22)];
+	const workerConsts: RaiserConst[] = [raiserInt(22)];
 	const fMain = createRaiserFunction("main", mainCode, mainConsts, 0, 0, 4);
 	const fWorker = createRaiserFunction("worker", workerCode, workerConsts, 0, 0, 4);
 	const funcs: RaiserFunction[] = [fMain, fWorker];
@@ -9509,8 +9509,8 @@ test "each strand keeps its own registers" {
 
 // Builds the closure pair codegen emits for a non-capturing closure:
 // { fn: funcIdx, env: -1 } in R1, using K0=funcIdx, K1="fn", K2=-1, K3="env".
-function closurePairConsts(funcIdx: number): RaiserValue[] {
-	return [raiserInt(funcIdx as int64), raiserConstString("fn"), raiserInt(-1), raiserConstString("env")];
+function closurePairConsts(funcIdx: number): RaiserConst[] {
+	return [raiserInt(funcIdx as int64), "fn", raiserInt(-1), "env"];
 }
 
 function closurePairCode(): RaiserInstruction[] {
@@ -9542,7 +9542,7 @@ test "a closure pair built by name is called through CallClosure with and withou
 		raiserABC(RaiserOpcode.Print, 8, 0, 0),
 		raiserABC(RaiserOpcode.Halt, 8, 0, 0),
 	];
-	const mainConsts: RaiserValue[] = [raiserInt(1), raiserConstString("fn"), raiserNil(), raiserConstString("env"), raiserInt(41), raiserInt(2), raiserInt(42)];
+	const mainConsts: RaiserConst[] = [raiserInt(1), "fn", raiserNil(), "env", raiserInt(41), raiserInt(2), raiserInt(42)];
 	const plusOne: RaiserInstruction[] = [
 		raiserABC(RaiserOpcode.AddI64Imm, 1, 0, immField(1)),
 		raiserABC(RaiserOpcode.Ret, 1, 0, 0),
@@ -9556,7 +9556,7 @@ test "a closure pair built by name is called through CallClosure with and withou
 	const ref = RaiserRegClass.Ref;
 	const fMain = createRaiserFunction("main", mainCode, mainConsts, 0, 0, 11, [ref, ref, word, ref, word, word, ref, ref, word, word, ref]);
 	const fPlusOne = createRaiserFunction("plusOne", plusOne, [], 1, 1, 2, [word, word]);
-	const fViaEnv = createRaiserFunction("viaEnv", viaEnv, [raiserConstString("fn")], 2, 2, 4, [word, ref, word, word]);
+	const fViaEnv = createRaiserFunction("viaEnv", viaEnv, ["fn"], 2, 2, 4, [word, ref, word, word]);
 	const vm = execModule(createRaiserModule("t", [fMain, fPlusOne, fViaEnv], 0), null);
 	assert vm.error == "", vm.error;
 	assert vm.output == "42\n43\n", vm.output;
@@ -9572,7 +9572,7 @@ test "spawn returns a future the strand completes, await reads it" {
 		raiserABx(RaiserOpcode.LoadConst, 0, 0),
 		raiserABC(RaiserOpcode.Ret, 0, 0, 0),
 	];
-	const workerConsts: RaiserValue[] = [raiserInt(7)];
+	const workerConsts: RaiserConst[] = [raiserInt(7)];
 	const fMain = createRaiserFunction("main", mainCode, closurePairConsts(1), 0, 0, 8);
 	const fWorker = createRaiserFunction("worker", workerCode, workerConsts, 0, 0, 4);
 	const funcs: RaiserFunction[] = [fMain, fWorker];
@@ -9593,14 +9593,14 @@ test "a ref result crosses three heaps: producer, future, reader" {
 	mainCode.push(raiserABC(RaiserOpcode.Print, 5, 0, 0));
 	mainCode.push(raiserABC(RaiserOpcode.Halt, 5, 0, 0));
 	const mainConsts = closurePairConsts(1);
-	mainConsts.push(raiserConstString("v"));
+	mainConsts.push("v");
 	const workerCode: RaiserInstruction[] = [
 		raiserABC(RaiserOpcode.NewObject, 0, 0, 0),
 		raiserABx(RaiserOpcode.LoadConst, 1, 1),
 		raiserABC(RaiserOpcode.StoreField, 0, 0, 1),
 		raiserABC(RaiserOpcode.Ret, 0, 0, 0),
 	];
-	const workerConsts: RaiserValue[] = [raiserConstString("v"), raiserInt(42)];
+	const workerConsts: RaiserConst[] = ["v", raiserInt(42)];
 	const fMain = createRaiserFunction("main", mainCode, mainConsts, 0, 0, 8);
 	const fWorker = createRaiserFunction("worker", workerCode, workerConsts, 0, 0, 4);
 	const funcs: RaiserFunction[] = [fMain, fWorker];
@@ -9615,7 +9615,7 @@ test "a ref result crosses three heaps: producer, future, reader" {
 }
 
 test "a spawned strand reads its parent's captured env, not a copy" {
-	const mainConsts: RaiserValue[] = [raiserInt(1), raiserConstString("fn"), raiserConstString("env"), raiserConstString("n"), raiserInt(7)];
+	const mainConsts: RaiserConst[] = [raiserInt(1), "fn", "env", "n", raiserInt(7)];
 	const mainCode: RaiserInstruction[] = [
 		raiserABC(RaiserOpcode.NewObject, 6, 0, 0),
 		raiserABx(RaiserOpcode.LoadConst, 7, 4),
@@ -9634,7 +9634,7 @@ test "a spawned strand reads its parent's captured env, not a copy" {
 		raiserABC(RaiserOpcode.Ret, 1, 0, 0),
 	];
 	const fMain = createRaiserFunction("main", mainCode, mainConsts, 0, 0, 8);
-	const fWorker = createRaiserFunction("worker", workerCode, [raiserConstString("n")], 0, 0, 4);
+	const fWorker = createRaiserFunction("worker", workerCode, ["n"], 0, 0, 4);
 	const vm = execModule(createRaiserModule("t", [fMain, fWorker], 0), null);
 	assert vm.error == "", vm.error;
 	assert vm.output == "7\n", vm.output;
@@ -9662,7 +9662,7 @@ test "await parks the reader until the future completes" {
 		raiserABC(RaiserOpcode.Print, 0, 0, 0),
 		raiserABC(RaiserOpcode.Ret, 0, 0, 0),
 	];
-	const workerConsts: RaiserValue[] = [raiserInt(2)];
+	const workerConsts: RaiserConst[] = [raiserInt(2)];
 	const fMain = createRaiserFunction("main", mainCode, mainConsts, 0, 0, 8);
 	const fWorker = createRaiserFunction("worker", workerCode, workerConsts, 0, 0, 4);
 	const funcs: RaiserFunction[] = [fMain, fWorker];
@@ -9684,7 +9684,7 @@ test "a finished future can be read again" {
 		raiserABx(RaiserOpcode.LoadConst, 0, 0),
 		raiserABC(RaiserOpcode.Ret, 0, 0, 0),
 	];
-	const workerConsts: RaiserValue[] = [raiserInt(7)];
+	const workerConsts: RaiserConst[] = [raiserInt(7)];
 	const fMain = createRaiserFunction("main", mainCode, closurePairConsts(1), 0, 0, 8);
 	const fWorker = createRaiserFunction("worker", workerCode, workerConsts, 0, 0, 4);
 	const funcs: RaiserFunction[] = [fMain, fWorker];
@@ -9709,7 +9709,7 @@ test "main ending drains the strands it left running" {
 		raiserABC(RaiserOpcode.Print, 0, 0, 0),
 		raiserABC(RaiserOpcode.Ret, 0, 0, 0),
 	];
-	const workerConsts: RaiserValue[] = [raiserInt(2)];
+	const workerConsts: RaiserConst[] = [raiserInt(2)];
 	const fMain = createRaiserFunction("main", mainCode, mainConsts, 0, 0, 8);
 	const fWorker = createRaiserFunction("worker", workerCode, workerConsts, 0, 0, 4);
 	const funcs: RaiserFunction[] = [fMain, fWorker];
@@ -9736,7 +9736,7 @@ test "process.exit skips the drain" {
 		raiserABC(RaiserOpcode.Print, 0, 0, 0),
 		raiserABC(RaiserOpcode.Ret, 0, 0, 0),
 	];
-	const workerConsts: RaiserValue[] = [raiserInt(2)];
+	const workerConsts: RaiserConst[] = [raiserInt(2)];
 	const fMain = createRaiserFunction("main", mainCode, mainConsts, 0, 0, 8);
 	const fWorker = createRaiserFunction("worker", workerCode, workerConsts, 0, 0, 4);
 	const funcs: RaiserFunction[] = [fMain, fWorker];
@@ -9804,7 +9804,7 @@ test "a strand parked on a timer is not a deadlock, one parked on a future nobod
 		raiserABC(RaiserOpcode.Await, 5, 4, 0),
 		raiserABC(RaiserOpcode.Ret, 5, 0, 0),
 	];
-	const workerConsts: RaiserValue[] = [raiserInt(5), raiserInt(2), raiserFuture(makeHandle(0, RaiserHeapKind.Future))];
+	const workerConsts: RaiserConst[] = [raiserInt(5), raiserInt(2), raiserFuture(makeHandle(0, RaiserHeapKind.Future))];
 	const funcs: RaiserFunction[] = [
 		createRaiserFunction("main", mainCode, closurePairConsts(1), 0, 0, 8),
 		createRaiserFunction("worker", workerCode, workerConsts, 0, 0, 6),
@@ -9878,7 +9878,7 @@ test "an uncaught throw on the main strand is a VM error" {
 			raiserABC(RaiserOpcode.Throw, 0, 0, 0),
 			raiserABC(RaiserOpcode.Halt, 0, 0, 0),
 		],
-		[raiserConstString("boom")]
+		["boom"]
 	), null);
 	assert vm.output == "";
 	assert vm.error.length > 0;
@@ -9992,14 +9992,14 @@ test "a throw in a spawned strand fails its future and re-raises in the reader" 
 	mainCode.push(raiserABC(RaiserOpcode.Halt, 6, 0, 0));
 	const mainConsts = closurePairConsts(1);
 	mainConsts.push(raiserInt(0));
-	mainConsts.push(raiserConstString("message"));
+	mainConsts.push("message");
 	const workerCode: RaiserInstruction[] = [
 		raiserABx(RaiserOpcode.LoadConst, 0, 0),
 		raiserABC(RaiserOpcode.Throw, 0, 0, 0),
 		raiserABC(RaiserOpcode.Ret, 0, 0, 0),
 	];
 	const fMain = createRaiserFunction("main", mainCode, mainConsts, 0, 0, 12);
-	const fWorker = createRaiserFunction("worker", workerCode, [raiserConstString("boom")], 0, 0, 4);
+	const fWorker = createRaiserFunction("worker", workerCode, ["boom"], 0, 0, 4);
 	const funcs: RaiserFunction[] = [fMain, fWorker];
 	const vm = execModule(createRaiserModule("t", funcs, 0), null);
 	assert vm.error == "", vm.error;
@@ -10019,7 +10019,7 @@ test "a failed future nobody read is an orphan rejection" {
 		raiserABC(RaiserOpcode.Ret, 0, 0, 0),
 	];
 	const fMain = createRaiserFunction("main", mainCode, closurePairConsts(1), 0, 0, 8);
-	const fWorker = createRaiserFunction("worker", workerCode, [raiserConstString("dropped")], 0, 0, 4);
+	const fWorker = createRaiserFunction("worker", workerCode, ["dropped"], 0, 0, 4);
 	const funcs: RaiserFunction[] = [fMain, fWorker];
 	const vm = execModule(createRaiserModule("t", funcs, 0), null);
 	assert vm.error == "", vm.error;
@@ -10046,7 +10046,7 @@ test "trap opcode fails the VM with its message" {
 		raiserABx(RaiserOpcode.Trap, 0, 0),
 		raiserABC(RaiserOpcode.Halt, 0, 0, 0),
 	];
-	const consts: RaiserValue[] = [raiserConstString("compile-time-known-bad site")];
+	const consts: RaiserConst[] = ["compile-time-known-bad site"];
 	const f = createRaiserFunction("main", code, consts, 0, 0, 4);
 	const funcs: RaiserFunction[] = [f];
 	const mod = createRaiserModule("t", funcs, 0);
@@ -10061,7 +10061,7 @@ test "an indirect call through an index outside the module fails loud" {
 		raiserABC(RaiserOpcode.CallIndirect, 2, 1, 0),
 		raiserABC(RaiserOpcode.Halt, 2, 0, 0),
 	];
-	const consts: RaiserValue[] = [raiserInt(-1)];
+	const consts: RaiserConst[] = [raiserInt(-1)];
 	const f = createRaiserFunction("main", code, consts, 0, 0, 8);
 	const funcs: RaiserFunction[] = [f];
 	const mod = createRaiserModule("t", funcs, 0);
@@ -10237,7 +10237,7 @@ function runInstanceBranch(fill: RaiserInstruction[], types: RaiserClassType[], 
 	code.push(raiserABC(RaiserOpcode.BrNotInstance, 0, 0, branchField(1)));
 	code.push(raiserABC(RaiserOpcode.LoadInt, 1, immField(1), 0));
 	code.push(raiserABC(RaiserOpcode.Halt, 1, 0, 0));
-	const main = createRaiserFunction("main", code, [raiserInt(keys), raiserConstString("text")], 0, 0, 2, [RaiserRegClass.Ref, RaiserRegClass.Word]);
+	const main = createRaiserFunction("main", code, [raiserInt(keys), "text"], 0, 0, 2, [RaiserRegClass.Ref, RaiserRegClass.Word]);
 	main.classTypes = types;
 	return execModule(createRaiserModule("test", [main], 0), null);
 }
@@ -10294,7 +10294,7 @@ const dropsEverything: RaiserInstruction[] = [
 	raiserABx(RaiserOpcode.LoadConst, 7, 3),
 	raiserABC(RaiserOpcode.Halt, 7, 0, 0),
 ];
-const dropsEverythingConsts = [raiserConstString("ab"), raiserConstString("cd"), raiserConstString("f"), raiserInt(0)];
+const dropsEverythingConsts: RaiserConst[] = ["ab", "cd", "f", raiserInt(0)];
 
 
 test "a packed Ret names the refs its frame owns and whether a handler can still be open there, before any module holds it" {
@@ -10327,7 +10327,7 @@ test "Unbox with the payload flag reads the word of any boxed kind" {
 			raiserABC(RaiserOpcode.Box, 3, 2, 0), raiserABC(RaiserOpcode.Unbox, 4, 3, 1), raiserABC(RaiserOpcode.LoadNil, 5, 0, 0),
 			raiserABC(RaiserOpcode.Unbox, 6, 5, 1), raiserABC(RaiserOpcode.Halt, 4, 0, 0),
 		],
-		[raiserConstString("ab")],
+		["ab"],
 		[RaiserRegClass.Ref, RaiserRegClass.Ref, RaiserRegClass.Ref, RaiserRegClass.Dyn, RaiserRegClass.Word, RaiserRegClass.Dyn, RaiserRegClass.Word]
 	), null);
 	assert vm.error == "", vm.error;
@@ -10366,14 +10366,14 @@ function windowExpected(pattern: int32, argc: int32): int64 {
 // The caller puts argument i in R[1 + i]: a word holding (i + 1) * 10, or a string of i + 1 characters.
 function windowCaller(pattern: int32, argc: int32, indirect: boolean): RaiserFunction {
 	const classes: RaiserRegClass[] = [RaiserRegClass.Word];
-	const consts: RaiserValue[] = [];
+	const consts: RaiserConst[] = [];
 	const code: RaiserInstruction[] = [];
 	for (let i = 0; i < argc; i += 1) {
 		if (((pattern >> i) & 1) == 1) {
 			classes.push(RaiserRegClass.Ref);
 			let text = "";
 			for (let k = 0; k <= i; k += 1) text = text + "x";
-			consts.push(raiserConstString(text));
+			consts.push(text);
 			code.push(raiserABx(RaiserOpcode.LoadConst, 1 + i, consts.length - 1));
 		} else {
 			classes.push(RaiserRegClass.Word);
@@ -10435,13 +10435,13 @@ test "a spawned strand keeps its word and ref registers apart in every order" {
 	for (let argc = 0; argc <= 5; argc += 1) {
 		for (let pattern = 0; pattern < (1 << argc); pattern += 1) {
 			const classes: RaiserRegClass[] = [RaiserRegClass.Ref];
-			const workerConsts: RaiserValue[] = [];
+			const workerConsts: RaiserConst[] = [];
 			const workerCode: RaiserInstruction[] = [];
 			for (let i = 0; i < argc; i += 1) {
 				const ref = ((pattern >> i) & 1) == 1;
 				classes.push(ref ? RaiserRegClass.Ref : RaiserRegClass.Word);
 				if (ref) {
-					workerConsts.push(raiserConstString("xy"));
+					workerConsts.push("xy");
 					workerCode.push(raiserABx(RaiserOpcode.LoadConst, 1 + i, workerConsts.length - 1));
 				} else {
 					workerCode.push(raiserABC(RaiserOpcode.LoadInt, 1 + i, immField(10), 0));
@@ -10498,9 +10498,9 @@ function objectRcAt(vm: RaiserVM, k: number): number {
 	return vm.objectHeap.objects[k].rc;
 }
 
-function fieldNames(names: string[]): RaiserValue[] {
-	const out: RaiserValue[] = [];
-	for (const name of names) out.push(raiserConstString(name));
+function fieldNames(names: string[]): RaiserConst[] {
+	const out: RaiserConst[] = [];
+	for (const name of names) out.push(name);
 	return out;
 }
 
@@ -10530,17 +10530,16 @@ test "placed: RcInc and RcDec that balance free a nested object chain and leave 
 }
 
 test "placed: a program that allocates and halts without its RcDec fails the ledger audit unless it runs compile-time" {
-	const node = createClassType("Node", -1, [], ["next"], nodeClass);
-	const main = mainWithClasses([
+	const main = (): RaiserFunction => mainWithClasses([
 		raiserABC(RaiserOpcode.NewObject, 0, 1, 0),
 		raiserABC(RaiserOpcode.NewObject, 0, 1, 0),
 		raiserABC(RaiserOpcode.Halt, 0, 0, 0),
-	], [RaiserRegClass.Ref], [node], ["next"]);
-	const audited = execModule(createRaiserModule("placed", [main], 0), null, false);
+	], [RaiserRegClass.Ref], [createClassType("Node", -1, [], ["next"], nodeClass)], ["next"]);
+	const audited = execModule(createRaiserModule("placed", [main()], 0), null, false);
 	assert audited.error.indexOf("object items live after program end") >= 0, audited.error;
-	const unaudited = execModule(createRaiserModule("placed", [main], 0), null, true);
+	const unaudited = execModule(createRaiserModule("placed", [main()], 0), null, true);
 	assert unaudited.error == "", unaudited.error;
-	const declined = createVM(createRaiserModule("placed", [main], 0), null, false);
+	const declined = createVM(createRaiserModule("placed", [main()], 0), null, false);
 	declined.auditLedger = false;
 	execLoop(declined);
 	assert declined.error == "", declined.error;
@@ -10960,7 +10959,7 @@ test "placed: an exception thrown by a destroy routine unwinds its frame and sti
 
 // --- Array kernels: results the C kernels give, and the counts they keep ---
 
-function kernelVM(classes: RaiserRegClass[], code: RaiserInstruction[], consts: RaiserValue[]): RaiserVM {
+function kernelVM(classes: RaiserRegClass[], code: RaiserInstruction[], consts: RaiserConst[]): RaiserVM {
 	const main = createRaiserFunction("main", code, consts, 0, 0, classes.length, classes);
 	return createVM(createRaiserModule("placed", [main], 0), null);
 }
@@ -11112,7 +11111,7 @@ test "array kernels: pop and shift hand the element out, an empty shift gives th
 	assert vm.error.includes("index -1 out of bounds (length 0)"), vm.error;
 }
 
-function stringKernel(texts: string[], code: RaiserInstruction[], consts: RaiserValue[]): RaiserVM {
+function stringKernel(texts: string[], code: RaiserInstruction[], consts: RaiserConst[]): RaiserVM {
 	const vm = kernelVM([RaiserRegClass.Ref, RaiserRegClass.Ref, RaiserRegClass.Word, RaiserRegClass.Word, RaiserRegClass.Ref], code, consts);
 	const elems: RaiserValue[] = [];
 	for (const t of texts) elems.push(ownedString(vm, t));
@@ -11230,7 +11229,7 @@ test "array kernels: a fill with a value the element class cannot hold is refuse
 test "array kernels: object elements are shared by a slice and freed by the splice that evicts the last holder" {
 	const range = [raiserABx(RaiserOpcode.LoadConst, 2, 0), raiserABx(RaiserOpcode.LoadConst, 3, 1)];
 	const halt = raiserABC(RaiserOpcode.Halt, 0, 0, 0);
-	const make = (code: RaiserInstruction[], consts: RaiserValue[]): RaiserVM => {
+	const make = (code: RaiserInstruction[], consts: RaiserConst[]): RaiserVM => {
 		const vm = kernelVM([RaiserRegClass.Ref, RaiserRegClass.Ref, RaiserRegClass.Word, RaiserRegClass.Word, RaiserRegClass.Ref], code, consts);
 		vm.regs.slots[0] = refArray(vm, [ownedObject(vm), ownedObject(vm), ownedObject(vm)]);
 		return vm;
@@ -11474,7 +11473,7 @@ test "placed: overwriting a Dyn register frees the shell around a string and lea
 		raiserABC(RaiserOpcode.LoadNil, 3, 0, 0),
 		raiserABC(RaiserOpcode.RcDec, 2, 0, 0),
 		raiserABC(RaiserOpcode.Halt, 0, 0, 0),
-	], [raiserConstString("ab")], 0, 0, 4, [RaiserRegClass.Ref, RaiserRegClass.Ref, RaiserRegClass.Ref, RaiserRegClass.Dyn]);
+	], ["ab"], 0, 0, 4, [RaiserRegClass.Ref, RaiserRegClass.Ref, RaiserRegClass.Ref, RaiserRegClass.Dyn]);
 	const vm = execModule(createRaiserModule("placed", [main], 0), null);
 	assert vm.error == "", vm.error;
 	assert heapBoxLive(vm.arrayHeap) == 0 && heapStringLive(vm.arrayHeap) == 0, `${heapBoxLive(vm.arrayHeap)} ${heapStringLive(vm.arrayHeap)}`;
@@ -11538,7 +11537,7 @@ function frameField(op: RaiserOpcode, a: int32, b: int32, c: int32, kind: MemKin
 	return inst;
 }
 
-function execFrameData(code: RaiserInstruction[], constants: RaiserValue[], classes: RaiserRegClass[], inferred: boolean): RaiserVM {
+function execFrameData(code: RaiserInstruction[], constants: RaiserConst[], classes: RaiserRegClass[], inferred: boolean): RaiserVM {
 	const func = createRaiserFunction("frameData", code, constants, 0, 0,
 		classes.length, inferred ? null : classes);
 	return execModule(createRaiserModule("frameData", [func], 0), null);
@@ -11885,7 +11884,7 @@ test "span ABI mixed logical args preserve the borrowed Ref beyond logical arity
 	const entry = createRaiserFunction("entry", [
 		raiserABx(RaiserOpcode.LoadConst, 4, 0), call,
 		raiserABC(RaiserOpcode.Halt, 0, 0, 0),
-	], [raiserConstString("abc")], 0, 0, 5,
+	], ["abc"], 0, 0, 5,
 		[word, word, word, word, refClass]);
 	const vm = createVM(createRaiserModule("mixed", [entry, callee], 0), null);
 	vm.regs.slots[3] = 40;

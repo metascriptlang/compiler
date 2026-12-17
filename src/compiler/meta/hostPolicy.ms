@@ -79,7 +79,6 @@ test "cached dependency module is a restricted compile-time source" {
 import { createVM } from "../../raiser/vm";
 import { RaiserOpcode, RaiserInstruction, raiserABC } from "../../raiser/bytecode";
 import { makeTestModule } from "../../raiser/module";
-import { raiserConstString } from "../../raiser/value";
 import { registerHostFn, HostCapability, _resetHostRegistryForTests, RaiserHostFn } from "../../raiser/hostRegistry";
 
 test "a host call that throws leaves the host-policy flags as the caller set them" {
@@ -87,7 +86,7 @@ test "a host call that throws leaves the host-policy flags as the caller set the
 	const refuse: RaiserHostFn = (call: HostCall, args: RaiserValue[]): RaiserValue => { throw new Error("internal: test host call refused"); };
 	registerHostFn("hostPolicyTestRefuse", refuse, HostCapability.Pure);
 	const code: RaiserInstruction[] = [raiserABC(RaiserOpcode.CallHost, 0, 0, 0), raiserABC(RaiserOpcode.Halt, 0, 0, 0)];
-	const vm = createVM(makeTestModule(code, [raiserConstString("hostPolicyTestRefuse")]), null);
+	const vm = createVM(makeTestModule(code, ["hostPolicyTestRefuse"]), null);
 	vm.hostCallsRestricted = true;
 	vm.hostPolicySource = "outer";
 	vm.sandboxed = false;

@@ -6,7 +6,7 @@ import {
 } from "../../ast/node";
 import { linkExternsToExports } from "./exportLink";
 import { RaiserOpcode, raiserABC } from "../../raiser/bytecode";
-import { RaiserValue, raiserNil } from "../../raiser/value";
+import { RaiserValue, raiserNil, constValueOf } from "../../raiser/value";
 import { RaiserFunction, RaiserModule, RaiserExport } from "../../raiser/module";
 import { DynamicModulePlan, evaluationPositions } from "../../module/graph";
 import { stdModuleName } from "../../module/tiers";
@@ -457,7 +457,7 @@ function addOwnGlobals(st: ChunkState, node: Node, copyKey: string): void {
 		const key = variableKey(entry.symbol);
 		const keyed = copyKey != "" ? `${copyKey}/${symbol}/${key}` : "";
 		const t = entry.symbol.symbolType;
-		const index = pushGlobal(st, isScalarClass(regClassOf(zero, t)) ? zeroScalar(zero, t) : raiserNil(), keyed, symbol, key);
+		const index = pushGlobal(st, isScalarClass(regClassOf(zero, t)) ? constValueOf(zeroScalar(zero, t)) : raiserNil(), keyed, symbol, key);
 		const guarded = entry.initGuard >= 0 || (copyKey == "" && keptAcrossReloads(entry.symbol));
 		const initGuard = guarded ? pushGlobal(st, raiserNil(), keyed != "" ? keyed + "/guard" : "", symbol + "/guard", key) : -1;
 		st.globalSlots.set(entry.symbol, { index, initGuard });

@@ -270,9 +270,9 @@ export function _resetHostRegistryForTests(): void {
 
 // --- Tests ---
 
-import { raiserConstString, raiserInt, RaiserValueKind, heapStringText, createArrayHeap } from "./value";
+import { raiserInt, RaiserValueKind, heapStringText, createArrayHeap } from "./value";
 import { createVM } from "./vm";
-import { createRaiserModule } from "./module";
+import { createRaiserModule, raiserConstString } from "./module";
 
 function testCall(): HostCall {
 	return createVM(createRaiserModule("host", [], -1), null);
@@ -286,7 +286,8 @@ test "register and lookup host fn" {
 	registerHostFn("echo", echoFn);
 	const entry = lookupHostIn(null, "echo");
 	assert entry != null;
-	const result = entry!.fn(testCall(), [raiserConstString("hello")]);
+	const call = testCall();
+	const result = entry!.fn(call, [raiserConstString(call.mod, "hello")]);
 	assert result.kind == RaiserValueKind.String;
 	assert heapStringText(createArrayHeap(), result) == "hello";
 }

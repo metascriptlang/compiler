@@ -11,7 +11,7 @@ import {
 	raiserABC, convOperand, MAX_SLOT, MAX_PLACE_OFFSET, slotPlace, presentPlace,
 } from "../../raiser/bytecode";
 import {
-	RaiserValueKind, raiserInt, raiserFloat, raiserBool, raiserConstString,
+	RaiserValueKind, RaiserConst, raiserInt, raiserFloat, raiserBool,
 } from "../../raiser/value";
 import { VmLayouts, vmLayoutOf } from "./layout";
 import {
@@ -411,7 +411,7 @@ export function emitCountedCellPack(
 		if (storesNothing(body, body.typeChildren[i])) continue;
 		const slot = names.indexOf(name);
 		const value = allocReg(s, classes[slot]);
-		emitInst(s, slotInst(RaiserOpcode.LoadSlot, value, typed.reg, addConst(s, raiserConstString(name)), slot, slotPlaceOf(s, typed.valueType, slot)));
+		emitInst(s, slotInst(RaiserOpcode.LoadSlot, value, typed.reg, addConst(s, name), slot, slotPlaceOf(s, typed.valueType, slot)));
 		if (owned && isCountedString(body.typeChildren[i])) emitInst(s, raiserABC(RaiserOpcode.RcInc, value, 0, 0));
 		emitPackedStore(s, layouts, packedField(s, layouts, result, name), value);
 	}
@@ -434,7 +434,7 @@ export function emitCountedBlockToCell(
 			: emitPackedLoad(s, layouts, packedField(s, layouts, place, body.typeNames[i]));
 		emitInst(s, fieldInst(s, body, body.typeNames[i],
 			RaiserOpcode.StoreField, RaiserOpcode.StoreSlot, result,
-			addConst(s, raiserConstString(body.typeNames[i])), value));
+			addConst(s, body.typeNames[i]), value));
 		if (classOfReg(s, value) == RaiserRegClass.Ref) {
 			emitInst(s, raiserABC(RaiserOpcode.WasMoved, value, 0, 0));
 		}
@@ -522,7 +522,7 @@ function constant(s: RaiserCompState, value: int64): int32 {
 
 export function literalValue(s: RaiserCompState, t: Type): int32 {
 	const body = bodyOf(t);
-	const value = body.kind == TypeKind.BooleanLiteral
+	const value: RaiserConst = body.kind == TypeKind.BooleanLiteral
 		? raiserBool(body.typeName == "true")
 		: body.kind == TypeKind.EnumLiteral
 			? raiserInt(enumMemberValue(body.typeReturn!,
@@ -632,7 +632,7 @@ function packInto(
 			const field = allocDyn(s);
 			emitInst(s, fieldInst(s, null, body.typeNames[i],
 				RaiserOpcode.LoadFieldRequired, RaiserOpcode.LoadSlot, field, legacy,
-				addConst(s, raiserConstString(body.typeNames[i]))));
+				addConst(s, body.typeNames[i])));
 			if (storesNothing(body, body.typeChildren[i])) {
 				validateOmitted(s, field, body.typeChildren[i]);
 			} else {
@@ -708,7 +708,7 @@ function packBySlot(
 			continue;
 		}
 		const value = allocReg(s, classes[slot]);
-		emitInst(s, slotInst(RaiserOpcode.LoadSlot, value, cell, addConst(s, raiserConstString(name)), slot, slotPlaceOf(s, place.valueType, slot)));
+		emitInst(s, slotInst(RaiserOpcode.LoadSlot, value, cell, addConst(s, name), slot, slotPlaceOf(s, place.valueType, slot)));
 		if (vmLayoutOf(layouts, field.valueType).kind == MemKind.Block) packBySlot(s, layouts, field, value);
 		else emitPackedStore(s, layouts, field, value);
 	}
@@ -780,7 +780,7 @@ function unpack(
 				: unpack(s, layouts, packedField(s, layouts, place, body.typeNames[i]));
 			emitInst(s, fieldInst(s, body, body.typeNames[i],
 				RaiserOpcode.StoreField, RaiserOpcode.StoreSlot, result,
-				addConst(s, raiserConstString(body.typeNames[i])), value));
+				addConst(s, body.typeNames[i]), value));
 			if (classOfReg(s, value) == RaiserRegClass.Ref ||
 				classOfReg(s, value) == RaiserRegClass.Dyn) {
 				emitInst(s, raiserABC(RaiserOpcode.WasMoved, value, 0, 0));
@@ -880,7 +880,7 @@ export function emitCellMaybeLoad(
 	cell: RaiserCellMaybe, valueType: Type,
 ): RaiserFramePlace {
 	const result = allocPackedValue(s, layouts, valueType);
-	const name = addConst(s, raiserConstString(cell.name));
+	const name = addConst(s, cell.name);
 	for (const part of ["value", "present"]) {
 		const at = part == "value" ? cell.valueAt : cell.presentAt;
 		const cellKind = part == "value" ? cell.valueKind : MemKind.U8;
@@ -905,7 +905,7 @@ export function emitCellMaybeStore(
 	s: RaiserCompState, layouts: VmLayouts, objReg: int32,
 	cell: RaiserCellMaybe, source: RaiserFramePlace,
 ): void {
-	const name = addConst(s, raiserConstString(cell.name));
+	const name = addConst(s, cell.name);
 	for (const part of ["value", "present"]) {
 		const at = part == "value" ? cell.valueAt : cell.presentAt;
 		const cellKind = part == "value" ? cell.valueKind : MemKind.U8;

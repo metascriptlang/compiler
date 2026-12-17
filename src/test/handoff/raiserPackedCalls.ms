@@ -10,11 +10,11 @@ import {
 	raiserABC,
 } from "../../raiser/bytecode";
 import {
-	RaiserFunction, createRaiserFunction, createRaiserModule,
+	RaiserFunction, createRaiserFunction, createRaiserModule, raiserConstString,
 } from "../../raiser/module";
 import {
 	RaiserValue, RaiserValueKind, raiserInt, raiserBool, raiserNil,
-	raiserConstString, raiserObject, heapAllocObject, heapObjectSetField,
+	raiserObject, heapAllocObject, heapObjectSetField,
 	heapObjectGetField, heapObjectCellHandles, rcDecref, rcCountOf,
 } from "../../raiser/value";
 import { RaiserVM, createVM, vmCallFunction, execLoop } from "../../raiser/vm";
@@ -180,8 +180,8 @@ test "raiserPackedCalls: legacy bytecode caller releases returned aggregate" {
 	emitInst(s, raiserABC(RaiserOpcode.NewObject, input, 0, 0));
 	emitLoadConst(s, x, raiserInt(13));
 	emitLoadConst(s, y, raiserInt(29));
-	const xName = addConst(s, raiserConstString("x"));
-	const yName = addConst(s, raiserConstString("y"));
+	const xName = addConst(s, "x");
+	const yName = addConst(s, "y");
 	emitInst(s, raiserABC(RaiserOpcode.StoreField, input, xName, x));
 	emitInst(s, raiserABC(RaiserOpcode.StoreField, input, yName, y));
 	emitInst(s, raiserABC(RaiserOpcode.Move, arg, input, 0));
@@ -255,7 +255,7 @@ test "raiserPackedCalls: mixed scalar Ref Dyn and block parameters return scalar
 	const vm = adapted(body, [pair, wordType(), stringType(), maybe], wordType());
 	const input = object(vm, ["x", "y"], [raiserInt(10), raiserInt(20)]);
 	const result = vmCallFunction(vm, 1,
-		[input, raiserInt(12), raiserConstString("abc"), raiserBool(false)]);
+		[input, raiserInt(12), raiserConstString(vm.mod, "abc"), raiserBool(false)]);
 	assert vm.error == "" && result.intVal == 45, vm.error;
 	assert body.arity == 4 && body.paramWords == 5;
 	assert field(vm, input, "y").intVal == 20;
@@ -288,7 +288,7 @@ test "raiserPackedCalls: legacy actual aggregate stays Ref despite packed eligib
 	emitInst(s, raiserABC(RaiserOpcode.LoadField, out, 0, 0));
 	emitInst(s, raiserABC(RaiserOpcode.Ret, out, 0, 0));
 	const body = createRaiserFunction("legacyAggregate", s.code,
-		[raiserConstString("y")], 1, 0, s.regClasses.length, s.regClasses, [], {
+		["y"], 1, 0, s.regClasses.length, s.regClasses, [], {
 			params: [scalar()], result: scalar(),
 		});
 	const vm = adapted(body, [pair], wordType());

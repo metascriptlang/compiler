@@ -23,7 +23,7 @@ import { platform } from "std/process";
 import { writeToolchainLine } from "../../compiler/diagnosticSink";
 import { CheckedDecl, swapCheckedDecls, restoreCheckedDecls } from "../../transform/context";
 
-import { RaiserValueKind, RaiserValue, RaiserObjectHeap, heapObjectFieldCount, heapObjectFieldNameAt, heapObjectGetField, heapObjectGetString, heapStringText, heapStringLive, heapBoxLive, stringHandleRc, heapSeqHandles, heapObjectCellHandles, heapArrayIsView, heapArrayClass, raiserToFloat, raiserToBool, heapArrayLen, heapArrayGet, raiserConstString, raiserInt, raiserFloat, raiserNil, RaiserClassType, seqCellOf } from "../../raiser/value";
+import { RaiserValueKind, RaiserValue, RaiserObjectHeap, heapObjectFieldCount, heapObjectFieldNameAt, heapObjectGetField, heapObjectGetString, heapStringText, heapStringLive, heapBoxLive, stringHandleRc, heapSeqHandles, heapObjectCellHandles, heapArrayIsView, heapArrayClass, raiserToFloat, raiserToBool, heapArrayLen, heapArrayGet, RaiserConst, raiserInt, raiserFloat, raiserNil, RaiserClassType, seqCellOf } from "../../raiser/value";
 import { seqWidth } from "../../raiser/vmSeq";
 import { unboxFloat } from "../../raiser/marshal";
 import { RaiserInstruction, raiserABC, RaiserOpcode, RaiserRegClass, getSignedAx, branchOffset, regClassLetter, carriesSlot, ElemWidth } from "../../raiser/bytecode";
@@ -289,7 +289,7 @@ function freshEngine(dispatchRegistry: DispatchRegistry, routines: HostRoutines,
 	// Seed with a never-called Halt entry so createVM has a valid entry frame;
 	// macro functions append at index 1+.
 	const entryCode: RaiserInstruction[] = [raiserABC(RaiserOpcode.Halt, 0, 0, 0)];
-	const entryConsts: RaiserValue[] = [];
+	const entryConsts: RaiserConst[] = [];
 	const entryFn = createRaiserFunction("__engineEntry", entryCode, entryConsts, 0, 0, 2);
 	const functions: RaiserFunction[] = [entryFn];
 	const image = createRaiserModule("comptime-engine", functions, 0);
@@ -4137,7 +4137,7 @@ test "a string a host function stores in the array it builds is held by that arr
 	const routines = compileHostRoutines(null);
 	const mod = makeTestModule(
 		[raiserABC(RaiserOpcode.CallHost, 0, 0, 0), raiserABC(RaiserOpcode.Halt, 0, 0, 0)],
-		[raiserConstString("msProcessArgv")]
+		["msProcessArgv"]
 	);
 	for (const comptime of [false, true]) {
 		const vm = createVM(mod, routines, comptime);

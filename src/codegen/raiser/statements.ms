@@ -12,7 +12,7 @@ import {
 	TryCatchStmtData, ThrowStmtData,
 } from "../../ast/node";
 import { RaiserOpcode, RaiserRegClass, RaiserRole, RaiserInstruction, raiserABC, raiserABx, raiserAx, immValue, branchField, branchOffset, isBranchI64, getBx, getSignedAx, opRole, roleNamesNextRegister, opHasSite, siteArgCount, immField, FINALLY_LEAVE, inRefFile } from "../../raiser/bytecode";
-import { raiserInt, raiserConstString, RaiserValueKind } from "../../raiser/value";
+import { raiserInt, RaiserValueKind, constKindOf, constValueOf } from "../../raiser/value";
 import {
 	RaiserCompState, RaiserTryInfo, emitInst, allocReg, allocBlock, allocWord, allocDyn, classOfReg, emitLoadConst, emitRet, emitReturnNothing,
 	declareLocal, declaredSymbol, regIsFixedLocal, resetTemps, resolveLocal,
@@ -699,7 +699,7 @@ function dropEntryNilLoads(s: RaiserCompState, dead: boolean[]): boolean {
 		const first = !written.includes(inst.a);
 		written.push(inst.a);
 		if (inst.op != RaiserOpcode.LoadConst || !first || inst.a < params || !inRefFile(classOfReg(s, inst.a as int32))) continue;
-		if (s.constants[getBx(inst)].kind != RaiserValueKind.Nil) continue;
+		if (constKindOf(s.constants[getBx(inst)]) != RaiserValueKind.Nil) continue;
 		dead[pc] = true;
 		any = true;
 	}
@@ -812,8 +812,8 @@ function constantTestDestination(s: RaiserCompState, test: number, from: number,
 	if (load.op == RaiserOpcode.LoadInt) value = immValue(load.b);
 	else {
 		const k = s.constants[getBx(load)];
-		if (k.kind != RaiserValueKind.Bool && k.kind != RaiserValueKind.Int) return -1;
-		value = k.intVal as int64;
+		if (constKindOf(k) != RaiserValueKind.Bool && constKindOf(k) != RaiserValueKind.Int) return -1;
+		value = constValueOf(k).intVal as int64;
 	}
 	if (isTruthy) return value != 0 ? test + 2 : jumpDestination(code[test + 1], test + 1);
 	const taken = (value == immValue(t.b)) == (t.op == RaiserOpcode.BrEqI64Imm);
@@ -926,7 +926,7 @@ function compileForOfStmt(s: RaiserCompState, node: Node): void {
 		const callReg = allocBlock(s, [classOfReg(s, elemReg), RaiserRegClass.Ref, RaiserRegClass.Word]);
 		emitInst(s, raiserABC(RaiserOpcode.Move, callReg + 1, headReg, 0));
 		emitInst(s, raiserABC(RaiserOpcode.Move, callReg + 2, idxReg, 0));
-		emitInst(s, raiserABC(RaiserOpcode.CallHost, callReg, addConst(s, raiserConstString("msStringByteAt")), 2));
+		emitInst(s, raiserABC(RaiserOpcode.CallHost, callReg, addConst(s, "msStringByteAt"), 2));
 		emitInst(s, raiserABC(RaiserOpcode.Move, elemReg, callReg, 0));
 	} else {
 		emitInst(s, raiserABC(RaiserOpcode.LoadIndex, elemReg, arrReg, idxReg));

@@ -2168,12 +2168,12 @@ export function registerRuntimeHosts(routines: HostRoutines): void {
 
 // --- Tests ---
 
-import { raiserInt, raiserFloat, raiserConstString, RaiserValueKind } from "./value";
+import { raiserInt, raiserFloat, RaiserConst, RaiserValueKind } from "./value";
 import { lookupHostIn, _resetHostRegistryForTests, takeHostRaise, addHostRoutine } from "./hostRegistry";
 import { int64Bits } from "../utils/stdBackport";
 import { mulOverflowsI64, execModule, createVM } from "./vm";
 import { RaiserOpcode, RaiserInstruction, raiserABC, raiserABx } from "./bytecode";
-import { makeTestModule, createRaiserModule } from "./module";
+import { makeTestModule, createRaiserModule, raiserConstString } from "./module";
 
 function testCall(): HostCall {
 	return createVM(createRaiserModule("host", [], -1), null);
@@ -2183,9 +2183,9 @@ function runtimeHostsFresh(): HostRoutines {
 	return runtimeHostRoutines();
 }
 
-function callHost(routines: HostRoutines, name: string, args: RaiserValue[]): RaiserVM {
+function callHost(routines: HostRoutines, name: string, args: RaiserConst[]): RaiserVM {
 	const code: RaiserInstruction[] = [];
-	const consts: RaiserValue[] = [raiserConstString(name)];
+	const consts: RaiserConst[] = [name];
 	for (let i = 0; i < args.length; i = i + 1) {
 		code.push(raiserABx(RaiserOpcode.LoadConst, i + 1, i + 1));
 		consts.push(args[i]);
@@ -2195,7 +2195,7 @@ function callHost(routines: HostRoutines, name: string, args: RaiserValue[]): Ra
 	return execModule(makeTestModule(code, consts), routines);
 }
 
-function callHostText(routines: HostRoutines, name: string, args: RaiserValue[]): string {
+function callHostText(routines: HostRoutines, name: string, args: RaiserConst[]): string {
 	const vm = callHost(routines, name, args);
 	if (vm.error != "") throw new Error(vm.error);
 	return heapStringText(vm.arrayHeap, vm.exitValue);
@@ -2223,10 +2223,10 @@ test "string padding bridges preserve native semantics" {
 	const routines = runtimeHostsFresh();
 	assert lookupHostIn(routines, "msStringPadStart") != null;
 	assert lookupHostIn(routines, "msStringPadEnd") != null;
-	assert callHostText(routines, "msStringPadStart", [raiserConstString("42"), raiserInt(6), raiserConstString("0")]) == "000042";
-	assert callHostText(routines, "msStringPadEnd", [raiserConstString("42"), raiserInt(5), raiserConstString("ab")]) == "42aba";
-	assert callHostText(routines, "msStringPadStart", [raiserConstString("é"), raiserInt(3), raiserConstString("x")]) == "xxé";
-	assert callHostText(routines, "msStringPadEnd", [raiserConstString("same"), raiserInt(7), raiserConstString("")]) == "same";
+	assert callHostText(routines, "msStringPadStart", ["42", raiserInt(6), "0"]) == "000042";
+	assert callHostText(routines, "msStringPadEnd", ["42", raiserInt(5), "ab"]) == "42aba";
+	assert callHostText(routines, "msStringPadStart", ["é", raiserInt(3), "x"]) == "xxé";
+	assert callHostText(routines, "msStringPadEnd", ["same", raiserInt(7), ""]) == "same";
 }
 
 test "the enum range bridge raises for a float outside the range without converting it" {
@@ -2287,7 +2287,7 @@ test "two tables keep their own errno, so a failed read in one leaves the other'
 	const b = createHostRoutines();
 	registerRuntimeHosts(a);
 	registerRuntimeHosts(b);
-	a.entries.get("msFsReadFile")!.fn(call, [raiserConstString("/nonexistent/hostTable-slots")]);
+	a.entries.get("msFsReadFile")!.fn(call, [raiserConstString(call.mod, "/nonexistent/hostTable-slots")]);
 	assert a.entries.get("msFsLastErrno")!.fn(call, []).intVal != 0;
 	assert b.entries.get("msFsLastErrno")!.fn(call, []).intVal == 0;
 }
@@ -2298,7 +2298,7 @@ test "bridgeMsFsRealPath resolves the working directory to itself" {
 	const routines = runtimeHostsFresh();
 	const fn = lookupHostIn(routines, "msFsRealPath")!.fn;
 	assert fn != null;
-	const result = fn(call, [raiserConstString(".")]);
+	const result = fn(call, [raiserConstString(call.mod, ".")]);
 	assert result.kind == RaiserValueKind.String;
 	assert unboxString(call, result) == cwd(null);
 }
@@ -2309,7 +2309,7 @@ test "bridgeMsFsRealPath returns empty for a missing path" {
 	const routines = runtimeHostsFresh();
 	const fn = lookupHostIn(routines, "msFsRealPath")!.fn;
 	assert fn != null;
-	const result = fn(call, [raiserConstString("/tmp/__nope_xyz__")]);
+	const result = fn(call, [raiserConstString(call.mod, "/tmp/__nope_xyz__")]);
 	assert result.kind == RaiserValueKind.String;
 	assert unboxString(call, result) == "";
 }
@@ -2321,7 +2321,7 @@ test "bridgeMsFsExists returns 1 for present file" {
 	const fn = lookupHostIn(routines, "msFsExists")!.fn;
 	assert fn != null;
 	// README.md is in the project root, where tests run from.
-	const result = fn(call, [raiserConstString("README.md")]);
+	const result = fn(call, [raiserConstString(call.mod, "README.md")]);
 	assert result.kind == RaiserValueKind.Int;
 	assert result.intVal == 1;
 }
@@ -2331,7 +2331,7 @@ test "bridgeMsFsExists returns 0 for missing file" {
 	_resetHostRegistryForTests();
 	const routines = runtimeHostsFresh();
 	const fn = lookupHostIn(routines, "msFsExists")!.fn;
-	const result = fn(call, [raiserConstString("/tmp/__definitely_does_not_exist_xyz123__")]);
+	const result = fn(call, [raiserConstString(call.mod, "/tmp/__definitely_does_not_exist_xyz123__")]);
 	assert result.kind == RaiserValueKind.Int;
 	assert result.intVal == 0;
 }
@@ -2362,7 +2362,7 @@ test "bridgeMsProcessGetEnv missing var returns empty" {
 	_resetHostRegistryForTests();
 	const routines = runtimeHostsFresh();
 	const fn = lookupHostIn(routines, "msProcessGetEnv")!.fn;
-	const result = fn(call, [raiserConstString("__NEVER_SET_VAR_QWXTY__")]);
+	const result = fn(call, [raiserConstString(call.mod, "__NEVER_SET_VAR_QWXTY__")]);
 	assert result.kind == RaiserValueKind.String;
 	assert unboxString(call, result) == "";
 }
@@ -2375,7 +2375,7 @@ test "bridgeMsFsReadFile present file + errno 0" {
 	const routines = runtimeHostsFresh();
 	const read = lookupHostIn(routines, "msFsReadFile")!.fn;
 	const errno = lookupHostIn(routines, "msFsLastErrno")!.fn;
-	const r = read(call, [raiserConstString("README.md")]);
+	const r = read(call, [raiserConstString(call.mod, "README.md")]);
 	assert r.kind == RaiserValueKind.String;
 	assert unboxString(call, r).length > 0;
 	const e = errno(call, []);
@@ -2388,7 +2388,7 @@ test "bridgeMsFsReadFile missing file + non-zero errno" {
 	const routines = runtimeHostsFresh();
 	const read = lookupHostIn(routines, "msFsReadFile")!.fn;
 	const errno = lookupHostIn(routines, "msFsLastErrno")!.fn;
-	const r = read(call, [raiserConstString("/tmp/__missing_xyz__")]);
+	const r = read(call, [raiserConstString(call.mod, "/tmp/__missing_xyz__")]);
 	assert unboxString(call, r) == "";
 	const e = errno(call, []);
 	assert e.intVal != 0;
@@ -2399,7 +2399,7 @@ test "bridgeMsFsReadDirEntries returns newline-separated entries" {
 	_resetHostRegistryForTests();
 	const routines = runtimeHostsFresh();
 	const fn = lookupHostIn(routines, "msFsReadDirEntries")!.fn;
-	const r = fn(call, [raiserConstString(".")]);
+	const r = fn(call, [raiserConstString(call.mod, ".")]);
 	assert r.kind == RaiserValueKind.String;
 	assert unboxString(call, r).length > 0;
 }
@@ -2431,7 +2431,7 @@ test "I4 regression: msFsReadDirEntries missing path sets errno" {
 	const routines = runtimeHostsFresh();
 	const readDirFn = lookupHostIn(routines, "msFsReadDirEntries")!.fn;
 	const errno = lookupHostIn(routines, "msFsLastErrno")!.fn;
-	const r = readDirFn(call, [raiserConstString("/tmp/__never_exists_qpqp__")]);
+	const r = readDirFn(call, [raiserConstString(call.mod, "/tmp/__never_exists_qpqp__")]);
 	assert r.kind == RaiserValueKind.String;
 	assert unboxString(call, r) == "";
 	// Bug pre-fix: errno would be 0 here, masking failure
@@ -2444,7 +2444,7 @@ test "I4 regression: msFsReadDirEntries on file (not dir) sets errno" {
 	const routines = runtimeHostsFresh();
 	const readDirFn = lookupHostIn(routines, "msFsReadDirEntries")!.fn;
 	const errno = lookupHostIn(routines, "msFsLastErrno")!.fn;
-	readDirFn(call, [raiserConstString("README.md")]);  // path exists but is a file
+	readDirFn(call, [raiserConstString(call.mod, "README.md")]);  // path exists but is a file
 	assert errno(call, []).intVal != 0;
 }
 
@@ -2454,7 +2454,7 @@ test "I5 regression: bridge state reset clears errno" {
 	const routines = runtimeHostsFresh();
 	const read = lookupHostIn(routines, "msFsReadFile")!.fn;
 	const errno = lookupHostIn(routines, "msFsLastErrno")!.fn;
-	read(call, [raiserConstString("/tmp/__missing_yyy__")]);
+	read(call, [raiserConstString(call.mod, "/tmp/__missing_yyy__")]);
 	assert errno(call, []).intVal != 0;
 	_resetBridgeStateForTests(routines);
 	assert errno(call, []).intVal == 0;
@@ -2466,9 +2466,9 @@ test "errno cleared after successful read following failed read" {
 	const routines = runtimeHostsFresh();
 	const read = lookupHostIn(routines, "msFsReadFile")!.fn;
 	const errno = lookupHostIn(routines, "msFsLastErrno")!.fn;
-	read(call, [raiserConstString("/tmp/__missing_first__")]);
+	read(call, [raiserConstString(call.mod, "/tmp/__missing_first__")]);
 	assert errno(call, []).intVal != 0;
-	read(call, [raiserConstString("README.md")]);  // success — should clear errno
+	read(call, [raiserConstString(call.mod, "README.md")]);  // success — should clear errno
 	assert errno(call, []).intVal == 0;
 }
 
@@ -2496,7 +2496,7 @@ test "closeHostChildren ends every child left open and the table refuses handles
 	const heap = call.arrayHeap;
 	const argv = heapAllocArray(heap);
 	heapArrayPush(heap, argv, heapAllocStoredString(heap, "1000"));
-	const id = spawnFn(call, [raiserConstString(platform == "windows" ? "sleep" : "/bin/sleep"), raiserArray(argv), raiserConstString(""), raiserInt(0)]);
+	const id = spawnFn(call, [raiserConstString(call.mod, platform == "windows" ? "sleep" : "/bin/sleep"), raiserArray(argv), raiserConstString(call.mod, ""), raiserInt(0)]);
 	assert id.intVal == routines.slots.children.length;
 	const pid = pidFn(call, [id]).intVal;
 	assert pid > 0;

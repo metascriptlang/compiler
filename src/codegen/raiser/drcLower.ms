@@ -4,7 +4,7 @@ import { hasFlag } from "../../checker/symbol";
 import { declaresUserHook } from "../../checker/instantiate";
 import { peelToStructOrUnion, isMaybeType, isStructType, isIterator, isIteratorResult, needsValueCopy, isPlainDataType, valueCopyRepr, distinctBody, skipModifier, matchUnionBehindInstance, unwrapRefNullUnion, unwrapMaybeType } from "../../checker/types";
 import { RaiserOpcode, RaiserRegClass, inRefFile, raiserABC } from "../../raiser/bytecode";
-import { raiserConstString, raiserNil, raiserBool, RaiserValueKind } from "../../raiser/value";
+import { raiserNil, raiserBool, RaiserValueKind } from "../../raiser/value";
 import { RaiserCompState, emitInst, allocBlock, allocDyn, allocRef, allocWord, emitLoadConst, emitBranchIfFalsy, emitJumpPlaceholder, patchJumpTo, emitAbxPlaceholder, patchAbxTo, codeLen, allocBool, allocReg, classOfReg, resolveLocal, resolveGlobal, addConst } from "./context";
 import { getOpByKey, requireOpByKey, sameOpSym } from "../c/types";
 import { makeCall, makeTypedIdentResolved } from "../../transform/util";
@@ -66,7 +66,7 @@ function emitPlaceStore(s: RaiserCompState, name: string, place: Node, value: in
 		if (storeInlinePart(s, place, value)) return;
 		const d = place.data as MemberExprData;
 		const objReg = compileFieldOwner(s, d.object);
-		const nameIdx = addConst(s, raiserConstString(d.property));
+		const nameIdx = addConst(s, d.property);
 		emitInst(s, fieldInst(s, d.object.nodeType, d.property, RaiserOpcode.StoreField, RaiserOpcode.StoreSlot, objReg, nameIdx, value));
 		return;
 	} else if (place.kind == NodeKind.ArrayAccess) {
@@ -283,7 +283,7 @@ function emitAppend(s: RaiserCompState, name: string, dest: Node, tail: int32): 
 function emitAppendChar(s: RaiserCompState, name: string, dest: Node, code: Node): void {
 	if (code.kind != NodeKind.NumberLiteral) throw new Error(`internal: Raiser has no lowering for ${name} of a code that is not a literal`);
 	const tail = allocRef(s);
-	emitLoadConst(s, tail, raiserConstString(String.fromCharCode((code.data as NumberLiteralData).value as int32)));
+	emitLoadConst(s, tail, String.fromCharCode((code.data as NumberLiteralData).value as int32));
 	emitAppend(s, name, dest, tail);
 }
 
@@ -291,7 +291,7 @@ function emitAppendCodePoint(s: RaiserCompState, name: string, dest: Node, codeP
 	const point = compileExpr(s, codePoint);
 	const block = allocBlock(s, [RaiserRegClass.Ref, classOfReg(s, point)]);
 	emitInst(s, raiserABC(RaiserOpcode.Move, block + 1, point, 0));
-	emitInst(s, raiserABC(RaiserOpcode.CallHost, block, addConst(s, raiserConstString("msStringFromCodePoint")), 1));
+	emitInst(s, raiserABC(RaiserOpcode.CallHost, block, addConst(s, "msStringFromCodePoint"), 1));
 	emitAppend(s, name, dest, block);
 	emitInst(s, raiserABC(RaiserOpcode.RcDec, block, 0, 0));
 }
@@ -497,7 +497,7 @@ function freeInPlaceFieldCells(s: RaiserCompState, cell: int32, type: Type | nul
 			const fieldType = skipModifier(t.typeChildren[i]);
 			if (fieldType == null || !isValueCellType(s, fieldType)) continue;
 			const held = allocFor(s, fieldType);
-			emitInst(s, fieldInst(s, t, t.typeNames[i], RaiserOpcode.LoadField, RaiserOpcode.LoadSlot, held, cell, addConst(s, raiserConstString(t.typeNames[i]))));
+			emitInst(s, fieldInst(s, t, t.typeNames[i], RaiserOpcode.LoadField, RaiserOpcode.LoadSlot, held, cell, addConst(s, t.typeNames[i])));
 			freeInPlaceFieldCells(s, held, fieldType);
 			emitInst(s, raiserABC(RaiserOpcode.WasMoved, held, 1, 0));
 		}
@@ -628,7 +628,7 @@ function emitReleaseCountedFields(s: RaiserCompState, cell: int32, type: Type | 
 	for (let i = 0; i < t.typeNames.length; i += 1) {
 		const fieldType = skipModifier(t.typeChildren[i]);
 		if (fieldType == null || uncounted[i] || isInlineSlot(s, t, i) || !inRefFile(regClassOf(s, fieldType))) continue;
-		const name = addConst(s, raiserConstString(t.typeNames[i]));
+		const name = addConst(s, t.typeNames[i]);
 		const held = allocFor(s, fieldType);
 		emitInst(s, fieldInst(s, t, t.typeNames[i], RaiserOpcode.LoadField, RaiserOpcode.LoadSlot, held, cell, name));
 		if (isInPlaceCell(s, fieldType)) {

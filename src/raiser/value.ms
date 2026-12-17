@@ -7,7 +7,7 @@ import { RaiserRegClass, ElemWidth, regClassLetter, TYPED_SLOTS } from "./byteco
 import { VmMemory, createVmMemory, reserveSlots, st64, liveCellBlocks, refBlockOffset, ld64, ldByte, isHeapBlock, isConstMemory, cellRc, setCellRc, cellTypeIndex, disposeCell, newCell, setCellRootIdx, cellRootIdx, copyBytes, memLoad, memStore } from "./memory";
 import { MemKind, VmPlacement, NOT_MAYBE, noMaybeFields, noExtents } from "./layout";
 import { bigToString, bigIsZero } from "./bigint";
-import { EMPTY_TEXT, asciiText, constMemory, allocConstText, allocHeapText, freeHeapText, textRc, setTextRc, textLoad, textByteLength, textLength, textEquals, textLess, textLessEq, textSlice, textSliceEquals, textCharCodeAt, textByteAt, textConcat, textAppend, allocHeapTextToFill, textDataAt } from "./vmString";
+import { EMPTY_TEXT, asciiText, isFrozenText, allocConstText, allocHeapText, freeHeapText, textRc, setTextRc, textLoad, textByteLength, textLength, textEquals, textLess, textLessEq, textSlice, textSliceEquals, textCharCodeAt, textByteAt, textConcat, textAppend, allocHeapTextToFill, textDataAt } from "./vmString";
 
 @include("runtime/core/hashBits.h");
 extern function msBitsFloat64(u: int64): float64;
@@ -38,7 +38,7 @@ export enum RaiserValueKind {
 export enum RaiserHeapKind {
 	None,
 	String,       // text on the running strand's string heap
-	ConstString,  // text in the process-wide constant table
+	ConstString,  // text in its image's constant segment, or a frozen one-character text
 	Object,
 	Future,       // the VM-wide future table
 	Box,
@@ -154,11 +154,20 @@ export function raiserFloat(f: number): RaiserValue {
 	return { kind: RaiserValueKind.Float, intVal: 0, floatVal: f };
 }
 
-// A constant string: interned once for the process, never freed, readable from any heap.
-// Only code generation and module load call this, because the table never shrinks;
-// every run-time string goes through heapAllocString.
-export function raiserConstString(s: string): RaiserValue {
-	return { kind: RaiserValueKind.String, intVal: constHandle(s), floatVal: 0.0 };
+export type RaiserConst = RaiserValue | string;
+
+export function constKindOf(c: RaiserConst): RaiserValueKind {
+	return typeof c == "string" ? RaiserValueKind.String : c.kind;
+}
+
+export function constValueOf(c: RaiserConst): RaiserValue {
+	if (typeof c == "string") throw new Error(`internal: the text constant '${c}' is read as a value before its function is placed in an image`);
+	return c;
+}
+
+export function constTextOf(c: RaiserConst): string {
+	if (typeof c != "string") throw new Error(`internal: a constant of value kind ${c.kind} is read as text`);
+	return c;
 }
 
 export function raiserArray(handle: int64): RaiserValue {
@@ -182,10 +191,6 @@ export function raiserElemAddr(handle: int64, index: int64): RaiserValue {
 }
 
 // floatVal holds the field name's constant handle.
-export function raiserFieldAddr(handle: int64, name: string): RaiserValue {
-	return raiserFieldAddrAt(handle, constHandle(name));
-}
-
 export function raiserFieldAddrAt(handle: int64, nameHandle: int64): RaiserValue {
 	return { kind: RaiserValueKind.FieldAddr, intVal: handle, floatVal: nameHandle as number };
 }
@@ -213,13 +218,9 @@ export function holdsCount(kind: RaiserValueKind): boolean {
 
 // --- String Heap ---
 // A string is an msString value (len, payload) in VM memory, and its handle is the address of that value with the heap
-// kind in the low bits. A run-time string is a counted cell on the strand's VmMemory; a constant sits in the
-// process-wide constant segment, shared, append-only and never freed. Read-only operations run the string runtime on
-// the stored value in place.
-
-const constIndex: Map<string, int64> = new Map<string, int64>();
-constIndex.set("", emptyTextHandle());
-for (let byte: int64 = 0; byte < 0x80; byte += 1) constIndex.set(String.fromCharCode(byte as int32), asciiCharString(byte).intVal);
+// kind in the low bits. A run-time string is a counted cell on the strand's VmMemory; a constant sits in its image's
+// constant segment, append-only and freed with the image, or in the frozen block of one-character texts. Read-only
+// operations run the string runtime on the stored value in place.
 
 function constMemoryHandle(at: int64): int64 {
 	return at | (RaiserHeapKind.ConstString as int64);
@@ -234,21 +235,23 @@ function textAddress(handle: int64): int64 {
 	return handle - handleTag(handle);
 }
 
-function constHandle(text: string): int64 {
-	if (constIndex.has(text)) return constIndex.get(text)!;
-	const handle = constMemoryHandle(allocConstText(text));
-	constIndex.set(text, handle);
+// One handle per text in an image, so two different constant handles of one image are different texts.
+export function constTextHandle(index: Map<string, int64>, memory: VmMemory, text: string): int64 {
+	if (text.byteLength == 0) return emptyTextHandle();
+	if (text.byteLength == 1) return asciiCharString(text.charCodeAt(0) as int64).intVal;
+	const known = index.get(text);
+	if (known != null) return known;
+	const handle = constMemoryHandle(allocConstText(memory, text));
+	index.set(text, handle);
 	return handle;
+}
+
+export function isFrozenConstant(handle: int64): boolean {
+	return handleTag(handle) == (RaiserHeapKind.ConstString as int64) && isFrozenText(textAddress(handle));
 }
 
 export function asciiCharString(byte: int64): RaiserValue {
 	return { kind: RaiserValueKind.String, intVal: constMemoryHandle(asciiText(byte)), floatVal: 0.0 };
-}
-
-export function constNameIds(names: string[]): int64[] {
-	const ids: int64[] = [];
-	for (const n of names) ids.push(constHandle(n));
-	return ids;
 }
 
 @inline
@@ -296,10 +299,6 @@ export function stringBytesHandles(arr: RaiserArrayHeap): int64[] {
 export function constStringText(v: RaiserValue): string {
 	if (v.kind != RaiserValueKind.String || !isConstHandle(v.intVal)) throw new Error("internal: a module constant must be an interned string");
 	return constText(v.intVal);
-}
-
-export function constStringCount(): number {
-	return constIndex.size;
 }
 
 export function emptyTextHandle(): int64 {
@@ -551,21 +550,31 @@ export function raiserToString(arr: RaiserArrayHeap, v: RaiserValue): string {
 }
 
 // --- Tests ---
-test "a text interned twice is one constant handle, so two different constant handles are different texts" {
-	const circle = raiserConstString("circle").intVal;
-	const rect = raiserConstString("rect").intVal;
-	assert raiserConstString("circ" + "le").intVal == circle;
+function testConstant(index: Map<string, int64>, memory: VmMemory, text: string): RaiserValue {
+	return { kind: RaiserValueKind.String, intVal: constTextHandle(index, memory, text), floatVal: 0.0 };
+}
+
+test "a text interned twice in one image is one constant handle, so two different constant handles of an image are different texts" {
+	const index = new Map<string, int64>();
+	const memory = createVmMemory();
+	const circle = constTextHandle(index, memory, "circle");
+	const rect = constTextHandle(index, memory, "rect");
+	assert constTextHandle(index, memory, "circ" + "le") == circle;
 	assert circle != rect && bothInternedConstants(circle, rect);
 	const arr = createArrayHeap();
 	assert !bothInternedConstants(circle, heapAllocString(arr, "circle").intVal);
 }
 
-test "a one-character ASCII constant is the text asciiCharString hands out, and the empty constant is the empty text" {
+test "a one-character ASCII constant is the frozen text asciiCharString hands out, and the empty constant is the empty text, in every image" {
+	const index = new Map<string, int64>();
+	const memory = createVmMemory();
 	for (let byte: int64 = 0; byte < 0x80; byte += 1) {
 		const text = String.fromCharCode(byte as int32);
-		assert raiserConstString(text).intVal == asciiCharString(byte).intVal && constStringText(asciiCharString(byte)) == text;
+		assert constTextHandle(index, memory, text) == asciiCharString(byte).intVal && constStringText(asciiCharString(byte)) == text;
+		assert isFrozenConstant(asciiCharString(byte).intVal);
 	}
-	assert raiserConstString("").intVal == emptyTextHandle() && heapAllocString(createArrayHeap(), "").intVal == emptyTextHandle();
+	assert constTextHandle(index, memory, "") == emptyTextHandle() && heapAllocString(createArrayHeap(), "").intVal == emptyTextHandle();
+	assert index.size == 0 && !isFrozenConstant(constTextHandle(index, memory, "ab"));
 }
 
 test "nil" {
@@ -1268,7 +1277,7 @@ export interface RaiserClassType {
 	depth: int32;       // the number of ancestors; -1 for a layout that is no class
 	display: int64[];   // the ids of the class and its ancestors, indexed by depth, so display[depth] is the class's own
 	fields: string[];   // the layout NewObject lays out, so a field sits at the slot its type gives it
-	fieldIds: int64[];   // constNameIds(fields): the interned handle of each field name, so a cached field read compares integers
+	fieldIds: int64[];   // the handle of each field name in the image that placed the type, 0 until placed, so a cached field read compares integers
 	kinds: RaiserRegClass[];
 	maybeValues: RaiserRegClass[];
 	zeroSlots: int64[];   // the slots of a fresh object: zero bits, a nil handle, the index of each Dyn slot's value in order
@@ -1314,7 +1323,7 @@ export function createClassType(name: string, depth: int32, display: int64[], fi
 	}
 	const reused = freeClassTypeSlots.length > 0;
 	const tableIndex = reused ? freeClassTypeSlots.pop()! : classTypes.length as int32;
-	const type: RaiserClassType = { name, depth, display, fields, fieldIds: constNameIds(fields), kinds, maybeValues: dynClasses(kinds.length), zeroSlots, zeroWordSlots, zeroRefSlots, dynCount, cyclic, uncounted, destroyFn: -1, plain, ownedCycle: false, tableIndex, holders: 0, placement: packedPlacement(kinds), parts: [] };
+	const type: RaiserClassType = { name, depth, display, fields, fieldIds: fields.map((): int64 => 0), kinds, maybeValues: dynClasses(kinds.length), zeroSlots, zeroWordSlots, zeroRefSlots, dynCount, cyclic, uncounted, destroyFn: -1, plain, ownedCycle: false, tableIndex, holders: 0, placement: packedPlacement(kinds), parts: [] };
 	if (reused) classTypes[tableIndex] = type;
 	else classTypes.push(type);
 	return type;
@@ -1775,7 +1784,7 @@ test "heapObjectFieldNameAt/ValueAt follow insertion order" {
 	const heap = createStructHeap();
 	const h = heapAllocObject(heap);
 	heapObjectSetField(createArrayHeap(), heap, h, "kind", raiserInt(5));
-	heapObjectSetField(createArrayHeap(), heap, h, "left", raiserConstString("L"));
+	heapObjectSetField(createArrayHeap(), heap, h, "left", asciiCharString(76));
 	assert heapObjectFieldNameAt(heap, h, 0) == "kind";
 	assert heapObjectFieldNameAt(heap, h, 1) == "left";
 	assert heapStringText(createArrayHeap(), heapObjectFieldValueAt(createArrayHeap(), heap, h, 1)) == "L";
@@ -2361,7 +2370,8 @@ test "copyGraph copies a field address as itself: it still names the source fiel
 	const dObj = createStructHeap();
 	const owner = heapAllocObject(sObj);
 	heapObjectSetField(sArr, sObj, owner, "text", heapAllocString(sArr, "source"));
-	heapObjectSetField(sArr, sObj, owner, "pointer", raiserFieldAddr(owner, "text"));
+	const memory = createVmMemory();
+	heapObjectSetField(sArr, sObj, owner, "pointer", raiserFieldAddrAt(owner, constTextHandle(new Map<string, int64>(), memory, "text")));
 	const counted = rcCountOf(sArr, sObj, owner);
 	const copied = copyGraph(sArr, sObj, dArr, dObj, raiserObject(owner));
 	const pointer = heapObjectGetField(dArr, dObj, copied.intVal, "pointer");
@@ -2788,19 +2798,22 @@ test "a string is an msString in VM memory: the length, then a payload that open
 	const arr = createArrayHeap();
 	const v = heapAllocString(arr, "g\u00e9");
 	const at = textAddress(v.intVal);
-	assert ld64(at) == 3 && ld64(ld64(at + 8)) >= 3 && ldByte(ld64(at + 8) + 8 + 3) == 0 && isHeapBlock(arr.mem, ld64(at + 8)) && !isHeapBlock(constMemory, ld64(at + 8));
+	assert ld64(at) == 3 && ld64(ld64(at + 8)) >= 3 && ldByte(ld64(at + 8) + 8 + 3) == 0 && isHeapBlock(arr.mem, ld64(at + 8));
 	assert heapStringHandles(arr).length == 1 && heapStringHandles(arr)[0] == v.intVal;
-	const konst = raiserConstString("kept");
+	const memory = createVmMemory();
+	const konst = testConstant(new Map<string, int64>(), memory, "kept");
 	const constAt = textAddress(konst.intVal);
-	assert ld64(constAt) == 4 && (ld64(ld64(constAt + 8)) & 4611686018427387904) != 0 && isConstMemory(constMemory, constAt);
+	assert ld64(constAt) == 4 && (ld64(ld64(constAt + 8)) & 4611686018427387904) != 0 && isConstMemory(memory, constAt) && !isHeapBlock(memory, ld64(constAt + 8));
 }
 
-test "a constant string is shared by every heap and never freed" {
+test "a constant string reads the same from every heap and holds no count" {
 	const a = createArrayHeap();
 	const b = createArrayHeap();
 	const obj = createStructHeap();
-	const c = raiserConstString("shared");
-	assert handleHeapKind(c.intVal) == RaiserHeapKind.ConstString && raiserConstString("shared").intVal == c.intVal;
+	const index = new Map<string, int64>();
+	const memory = createVmMemory();
+	const c = testConstant(index, memory, "shared");
+	assert handleHeapKind(c.intVal) == RaiserHeapKind.ConstString && testConstant(index, memory, "shared").intVal == c.intVal;
 	rcIncref(a, obj, c);
 	rcDecref(a, obj, c);
 	assert heapStringText(a, c) == "shared" && heapStringText(b, c) == "shared";
@@ -2837,7 +2850,8 @@ test "a handle names its heap kind: the kind recomputed from the handle equals t
 	const arr = createArrayHeap();
 	const obj = createStructHeap();
 	const strand = heapAllocString(arr, "strand text");
-	const constant = raiserConstString("constant text");
+	const memory = createVmMemory();
+	const constant = testConstant(new Map<string, int64>(), memory, "constant text");
 	const array = raiserArray(heapAllocArray(arr));
 	const object = raiserObject(heapAllocObject(obj));
 	const future = raiserFuture(makeHandle(3, RaiserHeapKind.Future));
@@ -2883,7 +2897,8 @@ test "a graph copy into another heap keeps each value's kind and the handle that
 	const dObj = createStructHeap();
 	const holder = heapAllocObject(sObj);
 	heapObjectSetField(sArr, sObj, holder, "text", heapAllocString(sArr, "heap"));
-	heapObjectSetField(sArr, sObj, holder, "kept", raiserConstString("const"));
+	const memory = createVmMemory();
+	heapObjectSetField(sArr, sObj, holder, "kept", testConstant(new Map<string, int64>(), memory, "const"));
 	heapObjectSetField(sArr, sObj, holder, "list", raiserArray(heapAllocArray(sArr)));
 	heapObjectSetField(sArr, sObj, holder, "box", { kind: RaiserValueKind.Box, intVal: heapAllocBox(sArr, heapAllocString(sArr, "boxed")), floatVal: 0.0 });
 	heapObjectSetField(sArr, sObj, holder, "big", heapAllocBigInt(sArr, "1f"));

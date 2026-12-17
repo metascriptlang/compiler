@@ -12,13 +12,13 @@ import { isScopeBoundary } from "../../ast/shape";
 import { parseSource } from "../../parser/statements/validation";
 import { RaiserOpcode, RaiserInstruction, RaiserRegClass, raiserABC } from "../../raiser/bytecode";
 import {
-	RaiserValueKind, raiserNil, raiserInt, raiserConstString,
+	RaiserValueKind, raiserNil, raiserInt, constValueOf,
 	heapObjectGetField, heapObjectGetString, heapObjectGetObjectHandle, heapStringText,
 	heapArrayGet, heapArrayLen
 } from "../../raiser/value";
 import {
 	RaiserModule, RaiserFunction, RaiserExport,
-	createRaiserFunction, createRaiserModule
+	createRaiserFunction, createRaiserModule, placeFunction
 } from "../../raiser/module";
 import { DynamicModulePlan, evaluationPositions } from "../../module/graph";
 import { mangleModuleName, buildModuleNameRoots } from "../c/names";
@@ -513,7 +513,7 @@ function storeZeroFields(s: RaiserCompState, thisReg: int32, thisType: Type | nu
 			if (!pd.propIsStatic && isCountedInlineSlot(s, thisType, slot)) zeroInlineCountedSlot(s, thisReg, thisType, slot);
 			if (pd.propIsStatic || isInlineSlot(s, thisType, slot) || fresh && zeroedByNewObject(s, thisType, pd.propName, classBody[ci].nodeType)) continue;
 			const fieldReg = emitZeroValue(s, classBody[ci].nodeType);
-			const nameIdx = addConst(s, raiserConstString(pd.propName));
+			const nameIdx = addConst(s, pd.propName);
 			emitInst(s, fieldInst(s, thisType, pd.propName, RaiserOpcode.StoreField, RaiserOpcode.StoreSlot, thisReg, nameIdx, fieldReg));
 		}
 	}
@@ -525,7 +525,7 @@ function zeroedByNewObject(s: RaiserCompState, thisType: Type | null, name: stri
 	if (slot < 0) return false;
 	const cls = slotKindsOf(s, thisType)[slot];
 	if (cls != RaiserRegClass.Word && cls != RaiserRegClass.Float && cls != RaiserRegClass.Bool || regClassOf(s, fieldType) != cls) return false;
-	const zero = zeroScalar(s, fieldType);
+	const zero = constValueOf(zeroScalar(s, fieldType));
 	return (zero.kind == RaiserValueKind.Int || zero.kind == RaiserValueKind.Bool) && zero.intVal == 0 || zero.kind == RaiserValueKind.Float && zero.floatVal == 0.0;
 }
 
@@ -663,13 +663,22 @@ export function appendProgramToImage(image: RaiserModule, funcMap: RaiserFuncMap
 	for (let i = 0; i < reserved.length; i += 1) {
 		const r = reserved[i];
 		const func = compileFuncBody(funcMap, r.fnName, r.paramSyms, r.body, null, r.routine);
+		placeFunction(image, func);
 		image.functions[r.idx] = func;
 		const packed = funcMap.packed.get(r.idx as int32);
-		if (packed != null) image.functions[packed.entryIdx] = createLegacyEntry(funcMap, r.idx as int32, func, packed.paramTypes, packed.resultType, packed.sinkParams);
+		if (packed != null) {
+			const entry = createLegacyEntry(funcMap, r.idx as int32, func, packed.paramTypes, packed.resultType, packed.sinkParams);
+			placeFunction(image, entry);
+			image.functions[packed.entryIdx] = entry;
+		}
 	}
 	for (const c of ctors) {
-		image.functions[c.idx] = compileClassConstructor(funcMap, c.className, c.classBody, c.ctorSyms, c.ctorBody, null, c.classSym);
-		image.functions[c.initIdx] = compileClassInit(funcMap, c.className, c.classBody, c.ctorSyms, c.ctorBody);
+		const ctor = compileClassConstructor(funcMap, c.className, c.classBody, c.ctorSyms, c.ctorBody, null, c.classSym);
+		placeFunction(image, ctor);
+		image.functions[c.idx] = ctor;
+		const init = compileClassInit(funcMap, c.className, c.classBody, c.ctorSyms, c.ctorBody);
+		placeFunction(image, init);
+		image.functions[c.initIdx] = init;
 	}
 	return wantIdx;
 }
@@ -1131,7 +1140,7 @@ export function generateRaiserProject(modules: RaiserModuleInput[], globalFuncMa
 	const zeroState = createCompState(globalFuncMap);
 	for (let gi = 0; gi < globalCount; gi += 1) compiled.globalInit.push(raiserNil());
 	for (const entry of globals.items) {
-		if (isScalarClass(regClassOf(zeroState, entry.symbol.symbolType))) compiled.globalInit[entry.index] = zeroScalar(zeroState, entry.symbol.symbolType);
+		if (isScalarClass(regClassOf(zeroState, entry.symbol.symbolType))) compiled.globalInit[entry.index] = constValueOf(zeroScalar(zeroState, entry.symbol.symbolType));
 	}
 	for (let ri = 0; ri < plan.records.length; ri += 1) {
 		const path = plan.records[ri];
