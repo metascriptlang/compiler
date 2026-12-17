@@ -50,6 +50,16 @@ export const MODE_RELEASE = 1;
 export const MODE_DANGER = 2;
 export const CC_PREPARED = 3;
 
+// What a build's compile-time code read: the inputs its project record names besides its sources.
+export class CompileTimeInputs {
+	envReads: HashSet<string> = new HashSet<string>();
+	absentReads: HashSet<string> = new HashSet<string>();
+	presentReads: HashSet<string> = new HashSet<string>();
+	processRan: boolean = false;
+	nativeDeps: string[] = [];
+	nativeDepSet: HashSet<string> = new HashSet<string>();
+}
+
 export interface CliOptions {
 	command: string;
 	inputFile: string;
@@ -102,6 +112,7 @@ export interface CliOptions {
 	watch: boolean;
 	watchReplay: string;
 	eventsPath: string;        // msc run --hcr --events=<path>|-: JSON Lines of the watch session
+	compileTimeInputs: CompileTimeInputs;
 	emitSubdir: string;
 	appMode: string;           // --app=console|lib|staticlib: executable vs shared/static library
 	mainPrefix: string;        // --main-prefix=<p>: a library's exported MsMain and MsDestroyGlobals become <p>MsMain and <p>MsDestroyGlobals
@@ -254,6 +265,7 @@ export function newCliOptions(): CliOptions {
 		watch: false,
 		watchReplay: "",
 		eventsPath: "",
+		compileTimeInputs: new CompileTimeInputs(),
 		emitSubdir: "",
 		appMode: "console",
 		mainPrefix: "",

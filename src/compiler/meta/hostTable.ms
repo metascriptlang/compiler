@@ -2,7 +2,7 @@
 
 import { RaiserValue, RaiserValueKind, RaiserObjectHeap, RaiserArrayHeap, raiserNil, raiserInt, heapStringText } from "../../raiser/value";
 import { RaiserVM, addRuntimeInPlace, hostArg, hostArgCount, hostReturn, hostReturnFloat, hostReturnInt, hostReturnString, hostReturnBool } from "../../raiser/vm";
-import { HostCapability, HostRoutines, lookupHostIn, raiseFromHost, createHostRoutines } from "../../raiser/hostRegistry";
+import { HostCapability, HostRoutines, CompileTimeObserver, lookupHostIn, raiseFromHost, createHostRoutines } from "../../raiser/hostRegistry";
 import { registerRuntimeHosts, observeCompileTime } from "../../raiser/hostTable";
 import { wireGet } from "../../raiser/wire";
 import { wireLiteralIsFloat, wireLiteralInteger, wireLiteralIntegerRefusal, wireLiteralFloat, boundTypeOfObject, boundSymOfObject } from "./bridge";
@@ -10,6 +10,7 @@ import { nodeKindName } from "../../ast/fieldspec";
 import { NodeKind, TypeKind, SymbolKind } from "../../ast/node";
 import { distinctNumericBase, enumMemberValue } from "../../checker/types";
 import { registerCompileTimeRead, registerCompileTimeEnv, registerCompileTimeProcess, registerCompileTimeCapture } from "../cache";
+import { CompileTimeInputs } from "../options";
 import { System } from "../../utils/system";
 
 export { closeHostChildren, _resetBridgeStateForTests } from "../../raiser/hostTable";
@@ -129,7 +130,17 @@ export function loadCompileHosts(routines: HostRoutines): void {
 	addRuntimeInPlace(routines, "msNodeIntValue",        _bridgeMsNodeIntValue, HostCapability.Pure);
 	addRuntimeInPlace(routines, "msNodeFloatValue",      _bridgeMsNodeFloatValue, HostCapability.Pure);
 	addRuntimeInPlace(routines, "msNodeStringValue",     _bridgeMsNodeStringValue, HostCapability.Pure);
-	observeCompileTime(routines, { read: registerCompileTimeRead, env: registerCompileTimeEnv, process: registerCompileTimeProcess, capture: registerCompileTimeCapture });
+	if (routines.slots.compileTime == null) observeCompileTime(routines, compileTimeObserver(null));
+}
+
+// What compile-time code run on a table reads goes to the build that owns the table: into its project record's inputs when the build keeps one.
+export function compileTimeObserver(inputs: CompileTimeInputs | null): CompileTimeObserver {
+	return {
+		read: (path: string): void => registerCompileTimeRead(inputs, path),
+		env: (name: string): void => registerCompileTimeEnv(inputs, name),
+		process: (): void => registerCompileTimeProcess(inputs),
+		capture: (key: string, run: () => string): string => registerCompileTimeCapture(inputs, key, run),
+	};
 }
 
 test "loadCompileHosts registers the runtime and node bridges, and again after a runtime-only load" {

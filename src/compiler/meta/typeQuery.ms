@@ -23,7 +23,7 @@ import { readFile } from "std/fs";
 import { resolve } from "std/fs/path";
 import { cwd } from "std/process";
 import { recordCompileTimeDefine } from "./compileTimeReads";
-import { registerCompileTimeRead, registerCompileTimeDefine } from "../cache";
+import { registerCompileTimeRead } from "../cache";
 
 export function stillDecoratedMessage(name: string): string {
 	return `'${name}' is still being decorated - its type is not available until its decorators finish`;
@@ -287,14 +287,16 @@ function hostDefine(call: HostCall, args: RaiserValue[]): RaiserValue {
 	const name = unboxString(call, args[0]);
 	const value = definedValue(ctx.defines, name);
 	recordCompileTimeDefine(name);
-	registerCompileTimeDefine(name, value);
 	return boxString(call, value);
 }
 
 function hostReadFile(call: HostCall, args: RaiserValue[]): RaiserValue {
 	const path = unboxString(call, args[0]);
 	const read = readFile(path);
-	registerCompileTimeRead(resolve(path, cwd()));
+	const at = resolve(path, cwd());
+	const seen = call.routines != null ? call.routines!.slots.compileTime : null;
+	if (seen != null) seen.read(at);
+	else registerCompileTimeRead(null, at);
 	if (!read.ok) {
 		raiseFromHost(call, "cannot read file '" + path + "'", false);
 		return boxString(call, "");

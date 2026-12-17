@@ -56,7 +56,7 @@ import { RAISER_RUNTIME_FINGERPRINT } from "../raiser/fingerprint";
 import { createFuncMap } from "../codegen/raiser/context";
 import { takeNativeDemands, bridgeSource, isProgramModule } from "../codegen/raiser/nativeBridge";
 import { loadBridgeLibrary } from "../raiser/nativeBridge";
-import { registerNetworkHosts, runtimeHostRoutines } from "../raiser/hostTable";
+import { registerNetworkHosts, runtimeHostRoutines, observeCompileTime } from "../raiser/hostTable";
 import { HostRoutines, createHostRoutines } from "../raiser/hostRegistry";
 import { createContext as createRaiserContext, load as raiserLoad, execute as raiserExecute, RaiserContext } from "../raiser/context";
 import { RaiserModule } from "../raiser/module";
@@ -115,7 +115,7 @@ import { cloneNodeKeepSem, cloneNodeKeepSemInto } from "../monomorphize/clone";
 import { DepsSection, defaultDepsSection, loadBuildConfig, targetMemoryMode } from "./buildConfig";
 import { evaluateComptimeBlocks } from "./meta/comptime";
 import { expandMacros } from "./meta/expand";
-import { compileHostRoutines, loadCompileHosts, closeHostChildren } from "./meta/hostTable";
+import { compileHostRoutines, loadCompileHosts, closeHostChildren, compileTimeObserver } from "./meta/hostTable";
 import { CliOptions, Target, CC_PREPARED, MODE_DANGER, MODE_RELEASE, MODE_DEBUG } from "./options";
 import { emitDeclarations, DeclarationModule } from "./declarations";
 import { callsWasmWrapper, wasmFunctionNames, wasmFunctionOf, withoutWasmFunctions } from "./wasmBoundary/placement";
@@ -2061,7 +2061,7 @@ function processCompileDirectives(opts: CliOptions, directives: string, moduleDi
 				if (customFlags != "") probeFlags = appendFlag(probeFlags, customFlags);
 				const probeKey = fullCompileCmd(ccOption, mode, probeFlags, ccBinary, isCppFile(fullPath));
 				const dependencyFile = nativeDepFile(fullPath, probeKey);
-				const probeFp = computeFingerprint(fullPath, probeKey);
+				const probeFp = computeFingerprint(opts.compileTimeInputs, fullPath, probeKey);
 				const probeOFile = stableOFileFp(fullPath, probeFp);
 				if (!_compiledOFiles.has(dependencyFile)
 					&& !_compiledOFiles.has("hcr-native:" + canonicalModulePath(opts.system, fullPath))) {
@@ -2075,7 +2075,7 @@ function processCompileDirectives(opts: CliOptions, directives: string, moduleDi
 						memoHits.push({ source: fullPath, dependencyFile, oFile });
 					} else {
 						const storeKey = objectStoreKey(nativeStoreSource(fullPath), ccOption, ccBinary, isCppFile(fullPath), mode, fileFlags);
-						const stored = storeKey == "" ? "" : restoreNativeObject(fullPath, probeKey, storeKey, headerSearch(ccOption, ccBinary, isCppFile(fullPath), mode, fileFlags));
+						const stored = storeKey == "" ? "" : restoreNativeObject(opts.compileTimeInputs, fullPath, probeKey, storeKey, headerSearch(ccOption, ccBinary, isCppFile(fullPath), mode, fileFlags));
 						if (stored != "") {
 							if (verbose) verboseLog(`  @compile ${fullPath} → ${stored} ${dim("(stored)")}`);
 							oFiles.push(stored);
@@ -2149,9 +2149,9 @@ function processCompileDirectives(opts: CliOptions, directives: string, moduleDi
 			stopBuild(opts);
 		}
 		const compileCmd = fullCompileCmd(ccOption, mode, j.fileFlags, ccBinary, isCppFile(j.fullPath));
-		registerNativeDependencies(j.fullPath, compileCmd);
+		registerNativeDependencies(opts.compileTimeInputs, j.fullPath, compileCmd);
 		const dirs = headerSearch(ccOption, ccBinary, isCppFile(j.fullPath), mode, j.fileFlags);
-		const published = publishNativeObject(j.fullPath, compileCmd, j.oFile, j.fp, startMark, dirs);
+		const published = publishNativeObject(opts.compileTimeInputs, j.fullPath, compileCmd, j.oFile, j.fp, startMark, dirs);
 		if (published.ok) {
 			publishToStore(j.storeKey, published.value, j.dependencyFile, j.fullPath, dirs, [dirname(j.fullPath)]);
 			oFiles[j.slot] = published.value;
@@ -5143,6 +5143,7 @@ function buildCPhases(entryPath: string, opts: CliOptions, session: BuildSession
 	icVerifyDump = icVerifyWarmDir != "" ? icVerifyWarmDir : env.get("MSC_IC_VERIFY_DUMP");
 	icVerifyDiagnosticsFile = session.keep ? "" : env.get("MSC_IC_VERIFY_DIAGNOSTICS");
 	initCache(opts, trimRootList(opts));
+	observeCompileTime(session.check.routines, compileTimeObserver(opts.compileTimeInputs));
 	resetCompiledOFiles();
 	_directiveMemos = session.keep && opts.isHcr ? session.directiveMemos : null;
 	registerCoreParsers();
@@ -6752,11 +6753,11 @@ resetLiftedOps();
 			if (!opts.emitC && icVerifyDump == "") {
 				const modFlags = moduleFlagsOf(m.modPath, sideFlagsOf(m.modPath));
 				const baseFp = moduleCompileFpOf(record.textHash, fullCompileCmd(opts.ccCompiler, opts.mode, modFlags, opts.ccBinary));
-				const modFp = moduleObjectFp(m.modPath, baseFp);
+				const modFp = moduleObjectFp(opts.compileTimeInputs, m.modPath, baseFp);
 				let object = isCCodeCached(m.modPath, modFp) ? stableOFileFp(m.modPath, modFp) : "";
 				if (object == "") {
 					const storeKey = objectStoreKey(moduleStoreSourceOf(record.textHash, record.textBytes), opts.ccCompiler, opts.ccBinary, false, opts.mode, modFlags);
-					if (storeKey != "") object = restoreModuleObject(m.modPath, baseFp, storeKey, headerSearch(opts.ccCompiler, opts.ccBinary, false, opts.mode, modFlags));
+					if (storeKey != "") object = restoreModuleObject(opts.compileTimeInputs, m.modPath, baseFp, storeKey, headerSearch(opts.ccCompiler, opts.ccBinary, false, opts.mode, modFlags));
 				}
 				if (object != "") {
 					recordObjects.set(m.modPath, object);
@@ -7047,7 +7048,7 @@ resetLiftedOps();
 				emitMemo.compileCmd = compileCmd;
 				emitMemo.baseFp = baseFp;
 			}
-			const modFp = moduleObjectFp(p.modPath, baseFp);
+			const modFp = moduleObjectFp(opts.compileTimeInputs, p.modPath, baseFp);
 			const oFile = stableOFileFp(p.modPath, modFp);
 			if (session.keep && opts.isHcr && hcrModulePaths.includes(p.modPath)) {
 				_hcrWarmJobs.push({ cFile: stableCFileFp(p.modPath, moduleStoreSource(cCode)), oFile, modPath: p.modPath, flags: modFlags, fp: modFp, baseFp, depFile: moduleDepFile(p.modPath, baseFp), cacheKey: "", slot: -1 });
@@ -7055,7 +7056,7 @@ resetLiftedOps();
 
 			const cached = isCCodeCached(p.modPath, modFp);
 			const storeKey = cached ? "" : objectStoreKey(moduleStoreSource(cCode), opts.ccCompiler, opts.ccBinary, false, opts.mode, modFlags);
-			const stored = storeKey == "" ? "" : restoreModuleObject(p.modPath, baseFp, storeKey, headerSearch(opts.ccCompiler, opts.ccBinary, false, opts.mode, modFlags));
+			const stored = storeKey == "" ? "" : restoreModuleObject(opts.compileTimeInputs, p.modPath, baseFp, storeKey, headerSearch(opts.ccCompiler, opts.ccBinary, false, opts.mode, modFlags));
 			if (cached) {
 				oSlots.push([oFile]);
 				if (opts.verbose) verboseLog(`  cached ${p.modPath}`);
@@ -7204,7 +7205,7 @@ resetLiftedOps();
 		const code = cCodes[cji];
 		if (code == 0) {
 			const dirs = headerSearch(opts.ccCompiler, opts.ccBinary, false, opts.mode, cj.flags);
-			const published = cj.fp != "" ? publishModuleObject(cj.modPath, cj.baseFp, cj.cFile, cj.oFile, cj.fp, dirs) : cj.oFile;
+			const published = cj.fp != "" ? publishModuleObject(opts.compileTimeInputs, cj.modPath, cj.baseFp, cj.cFile, cj.oFile, cj.fp, dirs) : cj.oFile;
 			if (cj.cacheKey != "") writeCompileFingerprintFp(cj.cacheKey, cj.baseFp);
 			if (cj.storeKey != "" && !driverPlansOn()) {
 				publishToStore(cj.storeKey, published, cj.depFile, cj.cFile, dirs, []);
@@ -7233,7 +7234,7 @@ resetLiftedOps();
 		const tLink = performance.now();
 		const relinkedPaths = linkHcrImages(oSlots, moduleSlots, jobPaths, hcrCoreSlot, hcrImageSlots, hcrModulePaths, hcrModules, entryPath, outBinary, allFlags, coreBaseFlags, opts);
 		if (hcrBuildAbi != null) publishHcrBuildAbi(hcrBuildAbi, relinkedPaths);
-		writeProjectCache(projectDeps, outBinary, opts.ccCompiler, opts.ccBinary, opts.mode, buildIdentityFlags, outputSidecars(opts, outBinary));
+		writeProjectCache(opts.compileTimeInputs, projectDeps, outBinary, opts.ccCompiler, opts.ccBinary, opts.mode, buildIdentityFlags, outputSidecars(opts, outBinary));
 		if (opts.depFile != "") writeProjectDepFile(opts.depFile, outBinary, opts.ccCompiler, opts.ccBinary, opts.mode, buildIdentityFlags);
 		if (session.keep && cJobs.length <= PLANNED_COMPILE_JOBS) ensurePchs(cJobs, opts.mode, opts.ccCompiler, opts.ccBinary);
 		if (opts.showTime) printTiming("phase D (link images)", tLink);
@@ -7251,7 +7252,7 @@ resetLiftedOps();
 	let linkFlags = cliLinkFlags(allFlags, opts, false, [...globalLinkFlags()]);
 	const externalLinkInputs = linkInputs(opts);
 	for (const obj of externalLinkInputs) oFiles.push(obj);
-	const outsideLinkInputs = externalLinkInputs.concat(registerLinkedFiles(linkFlags, opts.targetOs));
+	const outsideLinkInputs = externalLinkInputs.concat(registerLinkedFiles(opts.compileTimeInputs, linkFlags, opts.targetOs));
 
 	// Link cache: skip re-link if all modules hit .c cache and link flags unchanged
 	if (modulesRecompiled == 0 && isLinkCached(oFiles, outsideLinkInputs, linkFlags, outBinary, opts.ccCompiler, opts.ccBinary)) {
@@ -7261,7 +7262,7 @@ resetLiftedOps();
 			writeDepsFile(opts, graph, entryPath, depsDir);
 		}
 		if (hcrBuildAbi != null) publishHcrBuildAbi(hcrBuildAbi, recompiledModulePaths);
-		writeProjectCache(projectDeps, outBinary, opts.ccCompiler, opts.ccBinary, opts.mode, buildIdentityFlags, outputSidecars(opts, outBinary));
+		writeProjectCache(opts.compileTimeInputs, projectDeps, outBinary, opts.ccCompiler, opts.ccBinary, opts.mode, buildIdentityFlags, outputSidecars(opts, outBinary));
 		if (opts.depFile != "") writeProjectDepFile(opts.depFile, outBinary, opts.ccCompiler, opts.ccBinary, opts.mode, buildIdentityFlags);
 		printDiag(success(`Built ${compiled} module(s) → ${bold(outBinary)}`) + dim(" (link cached)"));
 		if (opts.showTime) printTiming("built", t0);
@@ -7352,7 +7353,7 @@ resetLiftedOps();
 	}
 
 	// Reference-aligned: writeJsonBuildInstructions — persist project cache after successful build
-	writeProjectCache(projectDeps, outBinary, opts.ccCompiler, opts.ccBinary, opts.mode, buildIdentityFlags, outputSidecars(opts, outBinary));
+	writeProjectCache(opts.compileTimeInputs, projectDeps, outBinary, opts.ccCompiler, opts.ccBinary, opts.mode, buildIdentityFlags, outputSidecars(opts, outBinary));
 	if (opts.depFile != "") writeProjectDepFile(opts.depFile, outBinary, opts.ccCompiler, opts.ccBinary, opts.mode, buildIdentityFlags);
 
 	if (opts.showTime) printTiming("phase D (link)", tD);
@@ -7391,6 +7392,7 @@ resetLiftedOps();
 	setEmitEverywhere(false);
 	const fGraph = flowStart();
 	const check = createCheckSession(false, createHostRoutines(opts.system));
+	observeCompileTime(check.routines, compileTimeObserver(opts.compileTimeInputs));
 	const graph = loadAndCheckGraph(filePath, config, opts, check, opts.targetInfo, gcModeOf(opts.gcMode), true);
 	flowStop("phase.graph", fGraph);
 	const fA = flowStart();
@@ -7589,7 +7591,7 @@ resetLiftedOps();
 		if (upFlag != "") testModFlags = appendFlag(testModFlags, upFlag);
 		const compileCmd = fullCompileCmd(opts.ccCompiler, opts.mode, testModFlags, opts.ccBinary);
 		const baseFp = moduleCompileFp(cCode, compileCmd);
-		const modFp = moduleObjectFp(p.modPath, baseFp);
+		const modFp = moduleObjectFp(opts.compileTimeInputs, p.modPath, baseFp);
 		const oFile = stableOFileFp(p.modPath, modFp);
 
 		if (isCCodeCached(p.modPath, modFp)) {
@@ -7633,7 +7635,7 @@ resetLiftedOps();
 		const code = cCodes[cji];
 		if (code == 0) {
 			if (cj.cacheKey != "") writeCompileFingerprintFp(cj.cacheKey, cj.baseFp);
-			oSlots[cj.slot] = [cj.fp != "" ? publishModuleObject(cj.modPath, cj.baseFp, cj.cFile, cj.oFile, cj.fp, headerSearch(opts.ccCompiler, opts.ccBinary, false, opts.mode, cj.flags)) : cj.oFile];
+			oSlots[cj.slot] = [cj.fp != "" ? publishModuleObject(opts.compileTimeInputs, cj.modPath, cj.baseFp, cj.cFile, cj.oFile, cj.fp, headerSearch(opts.ccCompiler, opts.ccBinary, false, opts.mode, cj.flags)) : cj.oFile];
 		} else if (cj.modPath == "") {
 			printError(`compile failed for test dispatcher ${dim(`(exit ${code})`)}`);
 			testFailed = true;
@@ -7680,9 +7682,9 @@ resetLiftedOps();
 		const buildFile = opts.projectRoot != "" ? join(opts.projectRoot, "build.ms") : "";
 		if (buildFile != "" && exists(buildFile)) sources.push(buildFile);
 		const identity = `test ${testLink}`;
-		writeProjectCache(sources, testBin, opts.ccCompiler, opts.ccBinary, opts.mode, identity);
+		writeProjectCache(opts.compileTimeInputs, sources, testBin, opts.ccCompiler, opts.ccBinary, opts.mode, identity);
 		writeProjectDepFile(opts.depFile, testBin, opts.ccCompiler, opts.ccBinary, opts.mode, identity);
-		if (!exists(opts.depFile)) writeBuildDepFile(opts.depFile, testBin, sources, opts.ccCompiler, opts.ccBinary);
+		if (!exists(opts.depFile)) writeBuildDepFile(opts.compileTimeInputs, opts.depFile, testBin, sources, opts.ccCompiler, opts.ccBinary);
 	}
 	if (!exists(testBin)) {
 		printError(`test binary not found at ${testBin}: the link reported success but wrote no such file`);
