@@ -216,6 +216,7 @@ import "./raiserLogicalValueBranches";
 import "./raiserReturnLeavesTries";
 import "./raiserScopeTryFollowsInferredRaises";
 import "./raiserRequiredField";
+import "./raiserClassTypesPerImage";
 import "./raiserExportNameLink";
 import "./raiserHookedCopyRefused";
 import "./raiserRuntimeLayout";
