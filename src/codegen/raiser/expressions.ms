@@ -4490,42 +4490,65 @@ function memberCallSym(call: Node): Symbol | null {
 	return call.resolvedSym != null ? call.resolvedSym : callee.resolvedSym;
 }
 
-const ARRAY_PUSH_NATIVES: readonly string[] = ["&msGenericArrayPush", "&msNumberArrayPush", "&msStringArrayPush", "&msUint8ArrayPush"];
-const ARRAY_SET_LENGTH_NATIVES: readonly string[] = ["&msGenericArraySetLen", "&msGenericArraySetLenUninit", "&msNumberArraySetLen", "&msStringArraySetLen"];
-
 function isArrayPush(call: Node): boolean {
 	const sym = memberCallSym(call);
-	return sym != null && ARRAY_PUSH_NATIVES.includes(sym.nativeName);
+	return sym != null && match (sym.nativeName) {
+		"&msGenericArrayPush" | "&msNumberArrayPush" | "&msStringArrayPush" | "&msUint8ArrayPush" => true,
+		_ => false,
+	};
 }
 
 function isArraySetLengthCall(call: Node): boolean {
 	const sym = memberCallSym(call);
-	return sym != null && ARRAY_SET_LENGTH_NATIVES.includes(sym.nativeName);
+	return sym != null && match (sym.nativeName) {
+		"&msGenericArraySetLen" | "&msGenericArraySetLenUninit" | "&msNumberArraySetLen" | "&msStringArraySetLen" => true,
+		_ => false,
+	};
 }
 
-const ARRAY_POP_NATIVES: readonly string[] = ["&msGenericArrayPop", "&msNumberArrayPop", "&msStringArrayPop"];
-const ARRAY_TAKE_NATIVE = "&msGenericArrayTake";
-const ARRAY_SHIFT_NATIVES: readonly string[] = ["&msNumberArrayShift", "&msStringArrayShift", "&msGenericArrayShift"];
-const ARRAY_SPLICE_NATIVES: readonly string[] = ["&msNumberArraySplice", "&msStringArraySplice", "&msGenericArraySplice"];
-const ARRAY_SPLICE3_NATIVES: readonly string[] = ["&msNumberArraySplice3", "&msStringArraySplice3", "&msUint8ArraySplice3", "&msGenericArraySplice3"];
-const ARRAY_REVERSE_NATIVES: readonly string[] = ["&msNumberArrayReverse", "&msStringArrayReverse", "&msGenericArrayReverse"];
-const ARRAY_SORT_NATIVES: readonly string[] = ["&msNumberArraySort", "&msStringArraySort"];
-const ARRAY_FILL_NATIVES: readonly string[] = ["&msNumberArrayFill", "&msStringArrayFill"];
-const ARRAY_SLICE_NATIVES: readonly string[] = ["&msNumberArraySlice", "&msStringArraySlice"];
-const ARRAY_CONCAT_NATIVES: readonly string[] = ["&msNumberArrayConcat", "&msStringArrayConcat"];
+enum ArrayKernel {
+	None,
+	Pop,
+	Take,
+	Shift,
+	Splice,
+	Splice3,
+	Reverse,
+	Sort,
+	Fill,
+	Slice,
+	Concat,
+}
 
-function arrayKernelArity(native: string): int32 {
-	if (ARRAY_POP_NATIVES.includes(native) || ARRAY_SHIFT_NATIVES.includes(native)
-		|| ARRAY_REVERSE_NATIVES.includes(native) || ARRAY_SORT_NATIVES.includes(native)) return 0;
-	if (ARRAY_FILL_NATIVES.includes(native) || ARRAY_CONCAT_NATIVES.includes(native) || native == ARRAY_TAKE_NATIVE) return 1;
-	if (ARRAY_SPLICE_NATIVES.includes(native) || ARRAY_SLICE_NATIVES.includes(native)) return 2;
-	if (ARRAY_SPLICE3_NATIVES.includes(native)) return 3;
-	return -1;
+function arrayKernelOf(native: string): ArrayKernel {
+	return match (native) {
+		"&msGenericArrayPop" | "&msNumberArrayPop" | "&msStringArrayPop" => ArrayKernel.Pop,
+		"&msGenericArrayTake" => ArrayKernel.Take,
+		"&msNumberArrayShift" | "&msStringArrayShift" | "&msGenericArrayShift" => ArrayKernel.Shift,
+		"&msNumberArraySplice" | "&msStringArraySplice" | "&msGenericArraySplice" => ArrayKernel.Splice,
+		"&msNumberArraySplice3" | "&msStringArraySplice3" | "&msUint8ArraySplice3" | "&msGenericArraySplice3" => ArrayKernel.Splice3,
+		"&msNumberArrayReverse" | "&msStringArrayReverse" | "&msGenericArrayReverse" => ArrayKernel.Reverse,
+		"&msNumberArraySort" | "&msStringArraySort" => ArrayKernel.Sort,
+		"&msNumberArrayFill" | "&msStringArrayFill" => ArrayKernel.Fill,
+		"&msNumberArraySlice" | "&msStringArraySlice" => ArrayKernel.Slice,
+		"&msNumberArrayConcat" | "&msStringArrayConcat" => ArrayKernel.Concat,
+		_ => ArrayKernel.None,
+	};
+}
+
+function arrayKernelArity(kernel: ArrayKernel): int32 {
+	return match (kernel) {
+		ArrayKernel.Pop | ArrayKernel.Shift | ArrayKernel.Reverse | ArrayKernel.Sort => 0,
+		ArrayKernel.Fill | ArrayKernel.Concat | ArrayKernel.Take => 1,
+		ArrayKernel.Splice | ArrayKernel.Slice => 2,
+		ArrayKernel.Splice3 => 3,
+		ArrayKernel.None => -1,
+	};
 }
 
 function isArrayKernelCall(call: Node): boolean {
 	const sym = memberCallSym(call);
-	return sym != null && arrayKernelArity(sym.nativeName) == (call.data as CallExprData).arguments.length;
+	return sym != null && arrayKernelArity(arrayKernelOf(sym.nativeName)) == (call.data as CallExprData).arguments.length;
 }
 
 function compileWordPair(s: RaiserCompState, first: Node, second: Node): int32 {
@@ -4540,7 +4563,8 @@ function compileBlockKernelCall(s: RaiserCompState, node: Node, native: string, 
 	const d = node.data as CallExprData;
 	const md = d.callee.data as MemberExprData;
 	const element = getElementType(peelTransparentInstance(unwrapRef(md.object.nodeType!)));
-	if (ARRAY_POP_NATIVES.includes(native) || ARRAY_SHIFT_NATIVES.includes(native)) {
+	const kernel = arrayKernelOf(native);
+	if (kernel == ArrayKernel.Pop || kernel == ArrayKernel.Shift) {
 		const dest = allocFor(s, node.nodeType);
 		emitInst(s, raiserABC(RaiserOpcode.LoadNil, dest, 0, 0));
 		const len = allocWord(s);
@@ -4548,7 +4572,7 @@ function compileBlockKernelCall(s: RaiserCompState, node: Node, native: string, 
 		const toEnd = codeLen(s);
 		emitInst(s, raiserABC(RaiserOpcode.BrEqI64Imm, len, immField(0), 0));
 		const range = allocBlock(s, [RaiserRegClass.Word, RaiserRegClass.Word]);
-		if (ARRAY_POP_NATIVES.includes(native)) emitInst(s, raiserABC(RaiserOpcode.AddI64Imm, range, len, immField(-1)));
+		if (kernel == ArrayKernel.Pop) emitInst(s, raiserABC(RaiserOpcode.AddI64Imm, range, len, immField(-1)));
 		else emitLoadConst(s, range, raiserInt(0));
 		emitLoadConst(s, range + 1, raiserInt(1));
 		const at = allocWord(s);
@@ -4560,7 +4584,7 @@ function compileBlockKernelCall(s: RaiserCompState, node: Node, native: string, 
 		patchJumpTo(s, toEnd, codeLen(s));
 		return dest;
 	}
-	if (native == ARRAY_TAKE_NATIVE) {
+	if (kernel == ArrayKernel.Take) {
 		const at = allocWord(s);
 		emitInst(s, raiserABC(RaiserOpcode.Conv, at, compileExpr(s, d.arguments[0]), RaiserConvClass.I64));
 		const address = allocWord(s);
@@ -4569,31 +4593,31 @@ function compileBlockKernelCall(s: RaiserCompState, node: Node, native: string, 
 		emitPackedToAddress(s, s.layouts, address, allocPackedValue(s, s.layouts, element), true);
 		return isCountedBlock(s.funcMap.instantiation, taken.valueType) ? emitCountedBlockToCell(s, s.layouts, taken) : emitPackedToLegacy(s, s.layouts, taken).reg;
 	}
-	if (ARRAY_FILL_NATIVES.includes(native)) {
+	if (kernel == ArrayKernel.Fill) {
 		const source = compileBlockArgument(s, d.arguments[0], element, false);
 		emitInst(s, raiserABC(RaiserOpcode.ArrayFill, arrReg, emitAddressOfBlock(s, s.layouts, source), 0));
 		return arrReg;
 	}
-	if (ARRAY_REVERSE_NATIVES.includes(native)) {
+	if (kernel == ArrayKernel.Reverse) {
 		emitInst(s, raiserABC(RaiserOpcode.ArrayReverse, arrReg, 0, 0));
 		return arrReg;
 	}
-	if (ARRAY_CONCAT_NATIVES.includes(native)) {
+	if (kernel == ArrayKernel.Concat) {
 		const dest = allocRef(s);
 		emitInst(s, raiserABC(RaiserOpcode.ArrayConcat, dest, arrReg, compileExpr(s, d.arguments[0])));
 		return dest;
 	}
-	if (ARRAY_SLICE_NATIVES.includes(native)) {
+	if (kernel == ArrayKernel.Slice) {
 		const range = compileWordPair(s, d.arguments[0], d.arguments[1]);
 		const dest = allocRef(s);
 		emitInst(s, raiserABC(RaiserOpcode.ArraySliceCopy, dest, arrReg, range));
 		return dest;
 	}
-	if (ARRAY_SPLICE_NATIVES.includes(native)) {
+	if (kernel == ArrayKernel.Splice) {
 		emitInst(s, raiserABC(RaiserOpcode.ArraySplice, arrReg, 0, compileWordPair(s, d.arguments[0], d.arguments[1])));
 		return arrReg;
 	}
-	if (ARRAY_SPLICE3_NATIVES.includes(native)) {
+	if (kernel == ArrayKernel.Splice3) {
 		const item = emitAddressOfBlock(s, s.layouts, compileBlockArgument(s, d.arguments[2], element, false));
 		emitInst(s, raiserABC(RaiserOpcode.ArraySplice3, arrReg, item, compileWordPair(s, d.arguments[0], d.arguments[1])));
 		return arrReg;
@@ -4607,13 +4631,14 @@ function compileArrayKernelCall(s: RaiserCompState, node: Node): int32 {
 	const native = memberCallSym(node)!.nativeName;
 	const arrReg = compileExpr(s, (d.callee.data as MemberExprData).object);
 	if (blockStrideOfArray(s, (d.callee.data as MemberExprData).object.nodeType) > 0) return compileBlockKernelCall(s, node, native, arrReg);
-	if (ARRAY_POP_NATIVES.includes(native) || ARRAY_SHIFT_NATIVES.includes(native)) {
+	const kernel = arrayKernelOf(native);
+	if (kernel == ArrayKernel.Pop || kernel == ArrayKernel.Shift) {
 		const dest = allocFor(s, node.nodeType);
-		if (ARRAY_POP_NATIVES.includes(native)) emitInst(s, raiserABC(RaiserOpcode.ArrayPop, dest, arrReg, 0));
+		if (kernel == ArrayKernel.Pop) emitInst(s, raiserABC(RaiserOpcode.ArrayPop, dest, arrReg, 0));
 		else emitInst(s, raiserABC(RaiserOpcode.ArrayShift, dest, arrReg, native == "&msStringArrayShift" ? 1 : 0));
 		return dest;
 	}
-	if (native == ARRAY_TAKE_NATIVE) {
+	if (kernel == ArrayKernel.Take) {
 		const at = allocWord(s);
 		emitInst(s, raiserABC(RaiserOpcode.Conv, at, compileExpr(s, d.arguments[0]), RaiserConvClass.I64));
 		const dest = allocFor(s, node.nodeType);
@@ -4621,31 +4646,31 @@ function compileArrayKernelCall(s: RaiserCompState, node: Node): int32 {
 		emitInst(s, raiserABC(RaiserOpcode.StoreIndex, arrReg, at, emitZeroValue(s, node.nodeType)));
 		return dest;
 	}
-	if (ARRAY_REVERSE_NATIVES.includes(native)) {
+	if (kernel == ArrayKernel.Reverse) {
 		emitInst(s, raiserABC(RaiserOpcode.ArrayReverse, arrReg, 0, 0));
 		return arrReg;
 	}
-	if (ARRAY_SORT_NATIVES.includes(native)) {
+	if (kernel == ArrayKernel.Sort) {
 		emitInst(s, raiserABC(RaiserOpcode.ArraySort, arrReg, 0, 0));
 		return arrReg;
 	}
-	if (ARRAY_FILL_NATIVES.includes(native)) {
+	if (kernel == ArrayKernel.Fill) {
 		emitInst(s, raiserABC(RaiserOpcode.ArrayFill, arrReg, compileExpr(s, d.arguments[0]), 0));
 		return arrReg;
 	}
-	if (ARRAY_CONCAT_NATIVES.includes(native)) {
+	if (kernel == ArrayKernel.Concat) {
 		const other = compileExpr(s, d.arguments[0]);
 		const dest = allocRef(s);
 		emitInst(s, raiserABC(RaiserOpcode.ArrayConcat, dest, arrReg, other));
 		return dest;
 	}
-	if (ARRAY_SLICE_NATIVES.includes(native)) {
+	if (kernel == ArrayKernel.Slice) {
 		const range = compileWordPair(s, d.arguments[0], d.arguments[1]);
 		const dest = allocRef(s);
 		emitInst(s, raiserABC(RaiserOpcode.ArraySliceCopy, dest, arrReg, range));
 		return dest;
 	}
-	if (ARRAY_SPLICE_NATIVES.includes(native)) {
+	if (kernel == ArrayKernel.Splice) {
 		emitInst(s, raiserABC(RaiserOpcode.ArraySplice, arrReg, 0, compileWordPair(s, d.arguments[0], d.arguments[1])));
 		return arrReg;
 	}

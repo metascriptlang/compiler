@@ -339,14 +339,11 @@ function isSizedArrayType(type: Type | null): boolean {
 	return t != null && (t.kind == TypeKind.SizedArray || t.kind == TypeKind.Tuple);
 }
 
-const LIFTED_OPS: readonly AttachedOp[] = [AttachedOp.AttachedDestructor, AttachedOp.AttachedWasMoved, AttachedOp.AttachedAsgn, AttachedOp.AttachedSink];
-const USER_HOOK_OPS: readonly AttachedOp[] = [AttachedOp.AttachedDestructor, AttachedOp.AttachedWasMoved, AttachedOp.AttachedAsgn, AttachedOp.AttachedSink, AttachedOp.AttachedDup, AttachedOp.AttachedTrace];
-
 function hasHookedDistinctLayer(st: InstantiationState, type: Type | null): boolean {
 	for (let layer = skipModifier(type); layer != null && distinctBody(layer) != null; layer = skipModifier(distinctBody(layer))) {
-		for (const op of USER_HOOK_OPS) {
-			if (userHookOf(st, layer, op) != null) return true;
-		}
+		if (userHookOf(st, layer, AttachedOp.AttachedDestructor) != null || userHookOf(st, layer, AttachedOp.AttachedWasMoved) != null
+			|| userHookOf(st, layer, AttachedOp.AttachedAsgn) != null || userHookOf(st, layer, AttachedOp.AttachedSink) != null
+			|| userHookOf(st, layer, AttachedOp.AttachedDup) != null || userHookOf(st, layer, AttachedOp.AttachedTrace) != null) return true;
 	}
 	return false;
 }
@@ -393,10 +390,9 @@ function isOpOf(st: InstantiationState, type: Type, op: AttachedOp, sym: Symbol)
 function runsDistinctHook(st: InstantiationState, call: CallExprData, type: Type | null): boolean {
 	const own = skipModifier(type);
 	if (own == null || distinctBody(own) == null || !hasHookedDistinctLayer(st, own)) return false;
-	for (const op of LIFTED_OPS) {
-		if (sameOpSym(getOpByKey(own, op), call.callee.resolvedSym)) return true;
-	}
-	return false;
+	const sym = call.callee.resolvedSym;
+	return sameOpSym(getOpByKey(own, AttachedOp.AttachedDestructor), sym) || sameOpSym(getOpByKey(own, AttachedOp.AttachedWasMoved), sym)
+		|| sameOpSym(getOpByKey(own, AttachedOp.AttachedAsgn), sym) || sameOpSym(getOpByKey(own, AttachedOp.AttachedSink), sym);
 }
 
 function isCellHook(st: InstantiationState, call: CallExprData, flag: SymbolFlag): boolean {

@@ -196,8 +196,6 @@ function valueShape(t: Type | null): Type | null {
 	return t;
 }
 
-const INLINE_CHUNKS: readonly MemKind[] = [MemKind.I64, MemKind.U32, MemKind.U16, MemKind.U8];
-
 function inlineExtentOf(s: RaiserCompState, t: Type | null, slot: number): number {
 	const placement = slotPlacementOf(s, t, slotKindsOf(s, t));
 	return placement != null && slot < placement.extents.length ? placement.extents[slot] : 0;
@@ -252,10 +250,10 @@ function emitInlineBytes(s: RaiserCompState, destination: int32, source: int32, 
 }
 
 function alignedChunkAt(offset: number, left: number): MemKind {
-	for (const kind of INLINE_CHUNKS) {
-		const width = inlineChunkWidth(kind);
-		if (left >= width && offset % width == 0) return kind;
-	}
+	if (left >= 8 && offset % 8 == 0) return MemKind.I64;
+	if (left >= 4 && offset % 4 == 0) return MemKind.U32;
+	if (left >= 2 && offset % 2 == 0) return MemKind.U16;
+	if (left >= 1) return MemKind.U8;
 	throw new Error(`internal: no chunk of ${left} bytes fits offset ${offset} of an inline field`);
 }
 
