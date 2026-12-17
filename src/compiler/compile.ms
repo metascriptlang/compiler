@@ -2067,7 +2067,7 @@ function processCompileDirectives(opts: CliOptions, directives: string, moduleDi
 					const fileFlags = probeFlags;
 					const fp = probeFp;
 					const oFile = probeOFile;
-					if (isCompileCached(oFile, fp)) {
+					if (isCompileCached(opts.cacheState, oFile, fp)) {
 						if (verbose) verboseLog(`  @compile ${fullPath} → ${oFile} ${dim("(cached)")}`);
 						oFiles.push(oFile);
 						memoHits.push({ source: fullPath, dependencyFile, oFile });
@@ -2151,7 +2151,7 @@ function processCompileDirectives(opts: CliOptions, directives: string, moduleDi
 		const dirs = headerSearch(ccOption, ccBinary, isCppFile(j.fullPath), mode, j.fileFlags);
 		const published = publishNativeObject(opts.cacheState, j.fullPath, compileCmd, j.oFile, j.fp, startMark, dirs);
 		if (published.ok) {
-			publishToStore(j.storeKey, published.value, j.dependencyFile, j.fullPath, dirs, [dirname(j.fullPath)]);
+			publishToStore(opts.cacheState.startMark, j.storeKey, published.value, j.dependencyFile, j.fullPath, dirs, [dirname(j.fullPath)]);
 			oFiles[j.slot] = published.value;
 		} else {
 			printError(`@compile ${j.fullPath}: ${published.error}`);
@@ -3459,7 +3459,7 @@ function buildHcrCandidateAbi(
 function pushDispatcherJob(cJobs: ModuleCompileJob[], oSlots: string[][], key: string, source: string, flags: string, opts: CliOptions): void {
 	dumpForVerify(opts, key, source);
 	const fp = moduleCompileFp(source, fullCompileCmd(opts.ccCompiler, opts.mode, flags, opts.ccBinary));
-	if (isCCodeCached(key, fp)) {
+	if (isCCodeCached(opts.cacheState, key, fp)) {
 		oSlots.push([stableOFileFp(key, fp)]);
 		return;
 	}
@@ -3511,7 +3511,7 @@ test "HCR core image takes the target's shared-library extension, not the output
 }
 
 function linkHcrImage(objects: string[], coreInput: string, externalInputs: string[], image: string, flags: string, opts: CliOptions): boolean {
-	if (isLinkCached(objects, externalInputs, flags, image, opts.ccCompiler, opts.ccBinary, image)) {
+	if (isLinkCached(opts.cacheState, objects, externalInputs, flags, image, opts.ccCompiler, opts.ccBinary, image)) {
 		_hcrWarmLinks.push({ image, flags });
 		return false;
 	}
@@ -5218,7 +5218,7 @@ function buildCPhases(entryPath: string, opts: CliOptions, session: BuildSession
 	const unitBuild = unitBuildMode(session.keep, opts.isHcr);
 	const buildIdentityFlags = cliLinkFlags(allFlags0, opts) + defineIdentity(opts.defines) + modulePassIdentity() + frontendIdentity(entryPath, opts, config) + namedSourceIdentity(opts) + (unitBuild ? " unitBuild=1" : "");
 	const recordDecides = !session.keep && !opts.emitC && !opts.checkFull && !opts.isHcr && !opts.hcrHost && !opts.genDeps;
-	if (recordDecides && projectRecordCurrent(outBinary, opts.ccCompiler, opts.ccBinary, opts.mode, buildIdentityFlags)) {
+	if (recordDecides && projectRecordCurrent(opts.cacheState, outBinary, opts.ccCompiler, opts.ccBinary, opts.mode, buildIdentityFlags)) {
 		printDiag(success("Up to date") + " " + bold(outBinary));
 		if (opts.depFile != "") writeProjectDepFile(opts.depFile, outBinary, opts.ccCompiler, opts.ccBinary, opts.mode, buildIdentityFlags);
 		session.lastBuilt = true;
@@ -5293,7 +5293,7 @@ resetLiftedOps();
 	const writeTables = createWriteSummaries(session.check.db != null ? session.check.db!.routineDecls : createRoutineDecls(), unitBuild ? boundaryUnits : hcrModulePaths, graph.dispatchRegistry);
 	const liftTables = createWriteSummaries(createRoutineDecls(), unitBuild ? boundaryUnits : hcrModulePaths, graph.dispatchRegistry);
 	liftTables.unloweredWritesAnything = true;
-	const projectChanged = session.keep || projectCacheChanged(projectDeps, outBinary, opts.ccCompiler, opts.ccBinary, opts.mode, buildIdentityFlags);
+	const projectChanged = session.keep || projectCacheChanged(opts.cacheState, projectDeps, outBinary, opts.ccCompiler, opts.ccBinary, opts.mode, buildIdentityFlags);
 	const hcrBundleCurrent = hcrBuildAbi == null
 		|| (hcrBuildAbi.hadCurrent && hcrBundlesMatch(hcrBuildAbi.current, hcrBuildAbi.candidate));
 	// The project cache vouches for the binary only; a request for the C asks for outputs it never recorded.
@@ -6752,7 +6752,7 @@ resetLiftedOps();
 				const modFlags = moduleFlagsOf(m.modPath, sideFlagsOf(m.modPath));
 				const baseFp = moduleCompileFpOf(record.textHash, fullCompileCmd(opts.ccCompiler, opts.mode, modFlags, opts.ccBinary));
 				const modFp = moduleObjectFp(opts.cacheState, m.modPath, baseFp);
-				let object = isCCodeCached(m.modPath, modFp) ? stableOFileFp(m.modPath, modFp) : "";
+				let object = isCCodeCached(opts.cacheState, m.modPath, modFp) ? stableOFileFp(m.modPath, modFp) : "";
 				if (object == "") {
 					const storeKey = objectStoreKey(moduleStoreSourceOf(record.textHash, record.textBytes), opts.ccCompiler, opts.ccBinary, false, opts.mode, modFlags);
 					if (storeKey != "") object = restoreModuleObject(opts.cacheState, m.modPath, baseFp, storeKey, headerSearch(opts.ccCompiler, opts.ccBinary, false, opts.mode, modFlags));
@@ -7052,7 +7052,7 @@ resetLiftedOps();
 				_hcrWarmJobs.push({ cFile: stableCFileFp(p.modPath, moduleStoreSource(cCode)), oFile, modPath: p.modPath, flags: modFlags, fp: modFp, baseFp, depFile: moduleDepFile(p.modPath, baseFp), cacheKey: "", slot: -1 });
 			}
 
-			const cached = isCCodeCached(p.modPath, modFp);
+			const cached = isCCodeCached(opts.cacheState, p.modPath, modFp);
 			const storeKey = cached ? "" : objectStoreKey(moduleStoreSource(cCode), opts.ccCompiler, opts.ccBinary, false, opts.mode, modFlags);
 			const stored = storeKey == "" ? "" : restoreModuleObject(opts.cacheState, p.modPath, baseFp, storeKey, headerSearch(opts.ccCompiler, opts.ccBinary, false, opts.mode, modFlags));
 			if (cached) {
@@ -7206,7 +7206,7 @@ resetLiftedOps();
 			const published = cj.fp != "" ? publishModuleObject(opts.cacheState, cj.modPath, cj.baseFp, cj.cFile, cj.oFile, cj.fp, dirs) : cj.oFile;
 			if (cj.cacheKey != "") writeCompileFingerprintFp(cj.cacheKey, cj.baseFp);
 			if (cj.storeKey != "" && !driverPlansOn()) {
-				publishToStore(cj.storeKey, published, cj.depFile, cj.cFile, dirs, []);
+				publishToStore(opts.cacheState.startMark, cj.storeKey, published, cj.depFile, cj.cFile, dirs, []);
 			}
 			oSlots[cj.slot] = [published];
 		} else if (cj.modPath == "") {
@@ -7253,7 +7253,7 @@ resetLiftedOps();
 	const outsideLinkInputs = externalLinkInputs.concat(registerLinkedFiles(opts.cacheState, linkFlags, opts.targetOs));
 
 	// Link cache: skip re-link if all modules hit .c cache and link flags unchanged
-	if (modulesRecompiled == 0 && isLinkCached(oFiles, outsideLinkInputs, linkFlags, outBinary, opts.ccCompiler, opts.ccBinary)) {
+	if (modulesRecompiled == 0 && isLinkCached(opts.cacheState, oFiles, outsideLinkInputs, linkFlags, outBinary, opts.ccCompiler, opts.ccBinary)) {
 		if (opts.genDeps) {
 			const depsDir = outDirForMode(opts.mode);
 			ensureDir(depsDir);
@@ -7289,7 +7289,7 @@ resetLiftedOps();
 	if (opts.verbose) verboseLog("linking → " + outBinary);
 	const linkedAs = opts.appMode == "staticlib" ? "staticlib-localised" : opts.appMode;
 	const storeKey = linkStorable(opts, outBinary, hcrBuildAbi != null) ? linkStoreKey(oFiles, linkFlags, opts.ccCompiler, opts.ccBinary, opts.mode, opts.targetOs, linkedAs, outBinary) : "";
-	const restored = storeKey != "" && restoreLinked(storeKey, outBinary);
+	const restored = storeKey != "" && restoreLinked(opts.cacheState, storeKey, outBinary);
 	if (restored) {
 		if (opts.verbose) verboseLog("  restored the linked image from the store");
 	} else if (opts.appMode == "staticlib") {
@@ -7592,7 +7592,7 @@ resetLiftedOps();
 		const modFp = moduleObjectFp(opts.cacheState, p.modPath, baseFp);
 		const oFile = stableOFileFp(p.modPath, modFp);
 
-		if (isCCodeCached(p.modPath, modFp)) {
+		if (isCCodeCached(opts.cacheState, p.modPath, modFp)) {
 			oSlots.push([oFile]);
 			if (opts.verbose) verboseLog(`  cached ${p.modPath}`);
 		} else {

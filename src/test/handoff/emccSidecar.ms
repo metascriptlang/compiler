@@ -19,11 +19,11 @@ function fixture(tag: string): string {
 }
 
 function linkCurrent(dir: string): boolean {
-	return isLinkCached([], [], "-flags", `${dir}/loop.js`, 0, "cc");
+	return isLinkCached(new BuildCacheState(), [], [], "-flags", `${dir}/loop.js`, 0, "cc");
 }
 
 function projectCurrent(dir: string): boolean {
-	return projectRecordCurrent(`${dir}/loop.js`, 0, "cc", 0, "-flags");
+	return projectRecordCurrent(new BuildCacheState(), `${dir}/loop.js`, 0, "cc", 0, "-flags");
 }
 
 function recorded(dir: string): void {

@@ -50,14 +50,20 @@ export const MODE_RELEASE = 1;
 export const MODE_DANGER = 2;
 export const CC_PREPARED = 3;
 
-// What a build's compile-time code read: the inputs its project record names besides its sources.
 export class BuildCacheState {
+	forceRebuild: boolean = false;
+	startMark: number = 0;
 	envReads: HashSet<string> = new HashSet<string>();
 	absentReads: HashSet<string> = new HashSet<string>();
 	presentReads: HashSet<string> = new HashSet<string>();
 	processRan: boolean = false;
 	nativeDeps: string[] = [];
 	nativeDepSet: HashSet<string> = new HashSet<string>();
+	queryRecordDeps: string[] = [];
+	queryRecordDepSet: HashSet<string> = new HashSet<string>();
+	absentLinkInputs: HashSet<string> = new HashSet<string>();
+	lookupRecord: string = "";
+	lookupHashes: string[] = [];
 }
 
 export interface CliOptions {

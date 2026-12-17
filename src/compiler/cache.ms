@@ -238,31 +238,20 @@ function treesStamp(subject: string, dirs: string[], prefixes: string[]): string
 // ===== Cache State =====
 
 let _cacheDir = "";
-let _forceRebuild = false;
-let _buildStartMark: number = 0;
-let _projectInputKey = "";
-let _projectInputHashes: string[] = [];
-let _queryRecordDeps: string[] = [];
-let _queryRecordDepSet: HashSet<string> = new HashSet<string>();
-let _absentLinkInputs: HashSet<string> = new HashSet<string>();
 
 // Initialize cache with build mode and force flag. Must be called before any cache operations.
 // Reference-aligned: cacheSuffix (_d/_r), optForceFullMake (force bypass).
 export function initCache(opts: CliOptions, trimRoots: string[] = []): void {
 	_stemRoots = stemRootsOf(trimRoots);
-	_projectInputKey = "";
-	_projectInputHashes = [];
 	_cacheDir = localCacheDir(opts.mode >= 1);
 	ensureDir(_cacheDir);
 	if (!ensureLocalSchema()) stopBuild(opts);
-	_forceRebuild = opts.forceRebuild;
-	opts.cacheState = new BuildCacheState();
-	_queryRecordDeps = [];
-	_queryRecordDepSet = new HashSet<string>();
-	_absentLinkInputs = new HashSet<string>();
+	const state = new BuildCacheState();
+	state.forceRebuild = opts.forceRebuild;
+	opts.cacheState = state;
 	resetHeaderPresence();
 	_cacheListing = null;
-	_buildStartMark = buildStartMark();
+	state.startMark = buildStartMark();
 	toolchainStamp();
 }
 
@@ -580,12 +569,12 @@ export function computeFingerprint(state: BuildCacheState, srcPath: string, comp
 		registerNativeProjectDep(state, path);
 		result = result + `:${path}=${hashFile(path)}`;
 	}
-	return `${result}:${trackedQueryPresence(nativeDepFile(srcPath, compileCmd))}`;
+	return `${result}:${trackedQueryPresence(state, nativeDepFile(srcPath, compileCmd))}`;
 }
 
 export function publishNativeObject(state: BuildCacheState, srcPath: string, compileCmd: string, oFile: string, fp: string, startMark: number, search: HeaderSearch): Result<string, string> {
 	const dependencies = nativeDependencyPaths(srcPath, compileCmd);
-	const queries = recordQueries(nativeDepFile(srcPath, compileCmd), [srcPath], dependencies, search, [dirname(srcPath)], startMark);
+	const queries = recordQueries(state, nativeDepFile(srcPath, compileCmd), [srcPath], dependencies, search, [dirname(srcPath)], startMark);
 	let settled = dependencies.length > 0 && queries;
 	// cc read these before they are hashed here: one written since the compile started may
 	// not be what cc read (ccache's include-file-too-new rule), so it keeps the first name.
@@ -1216,11 +1205,11 @@ function writeQueryRecord(depFile: string, record: QueryRecord, settled: boolean
 	atomicWriteFile(`${depFile}.q`, text);
 }
 
-function recordQueries(depFile: string, sources: string[], deps: string[], search: HeaderSearch, includers: string[], startMark: number): boolean {
+function recordQueries(state: BuildCacheState, depFile: string, sources: string[], deps: string[], search: HeaderSearch, includers: string[], startMark: number): boolean {
 	const record = queryRecord(sources, deps, search, includers);
 	const settled = !record.bounded || newestCandidate(record) < startMark;
 	writeQueryRecord(depFile, record, settled);
-	trackQueryRecord(depFile);
+	trackQueryRecord(state, depFile);
 	return settled;
 }
 
@@ -1336,14 +1325,14 @@ function presenceOfRecord(depFile: string, text: string, key: string, remembered
 	return presence;
 }
 
-function trackQueryRecord(depFile: string): void {
-	if (_queryRecordDepSet.has(depFile)) return;
-	_queryRecordDepSet.add(depFile);
-	_queryRecordDeps.push(depFile);
+function trackQueryRecord(state: BuildCacheState, depFile: string): void {
+	if (state.queryRecordDepSet.has(depFile)) return;
+	state.queryRecordDepSet.add(depFile);
+	state.queryRecordDeps.push(depFile);
 }
 
-function trackedQueryPresence(depFile: string): string {
-	trackQueryRecord(depFile);
+function trackedQueryPresence(state: BuildCacheState, depFile: string): string {
+	trackQueryRecord(state, depFile);
 	return queryPresence(depFile);
 }
 
@@ -1357,7 +1346,7 @@ struct StoreManifest {
 	queries: QueryRecord;
 }
 
-function storeManifest(dependencyFile: string, source: string, search: HeaderSearch, includers: string[]): string {
+function storeManifest(startMark: number, dependencyFile: string, source: string, search: HeaderSearch, includers: string[]): string {
 	const own = absoluteSlashed(source);
 	const deps: string[] = [];
 	const seen = new HashSet<string>();
@@ -1368,7 +1357,7 @@ function storeManifest(dependencyFile: string, source: string, search: HeaderSea
 		deps.push(path);
 	}
 	const record = queryRecord([own], deps, search, includers);
-	if (!record.bounded || newestCandidate(record) >= _buildStartMark) return "";
+	if (!record.bounded || newestCandidate(record) >= startMark) return "";
 	const searched = searchedDirs(search.dirs, includers, deps);
 	let text = `${STORE_FORMAT}\n`;
 	for (const rel of record.rels) text = `${text}r\t${rel}\n`;
@@ -1377,7 +1366,7 @@ function storeManifest(dependencyFile: string, source: string, search: HeaderSea
 	}
 	for (const path of record.paths) text = `${text}a\t${path}\n`;
 	for (const path of deps) {
-		if (changedSinceBuild(path, _buildStartMark)) return "";
+		if (changedSinceBuild(path, startMark)) return "";
 		text = `${text}d\t${path}\t${hashFile(path)}\n`;
 	}
 	return tokensOfRoots(`${text}${presenceText(record, [])}`);
@@ -1520,10 +1509,10 @@ export function restoreModuleObject(state: BuildCacheState, modPath: string, bas
 	return oFile;
 }
 
-export function publishToStore(key: string, oFile: string, dependencyFile: string, source: string, search: HeaderSearch, includers: string[]): void {
+export function publishToStore(startMark: number, key: string, oFile: string, dependencyFile: string, source: string, search: HeaderSearch, includers: string[]): void {
 	const root = storeRoot();
 	if (root == "" || key == "") return;
-	const manifest = storeManifest(dependencyFile, source, search, includers);
+	const manifest = storeManifest(startMark, dependencyFile, source, search, includers);
 	if (manifest == "") return;
 	const dir = `${root}/${key}`;
 	const stem = hashContent(manifest);
@@ -1604,9 +1593,9 @@ function objectHolds(oFile: string, recordPath: string, fp: string): boolean {
 // linking through it right now (the old remove-on-miss raced links into
 // FileNotFound); a miss only means "this build recompiles", and the fresh
 // object is published atomically over the stale one by the compile path.
-export function isCompileCached(oFile: string, fp: string): boolean {
+export function isCompileCached(state: BuildCacheState, oFile: string, fp: string): boolean {
 	const fpFile = oFile + ".fp";
-	return !_forceRebuild && presenceTrusted(fp) && exists(oFile) && exists(fpFile) && objectHolds(oFile, fpFile, fp);
+	return !state.forceRebuild && presenceTrusted(fp) && exists(oFile) && exists(fpFile) && objectHolds(oFile, fpFile, fp);
 }
 
 // Write the fingerprint for a compiled .o. Takes fingerprint explicitly so it's
@@ -1883,13 +1872,14 @@ export function writeBuildDepFile(state: BuildCacheState, depFile: string, targe
 }
 
 export function projectRecordCurrent(
+	state: BuildCacheState,
 	outputFile: string,
 	ccOption: number,
 	ccBinary: string,
 	mode: number,
 	flags: string
 ): boolean {
-	if (_forceRebuild) return false;
+	if (state.forceRebuild) return false;
 	const command = buildCmdFingerprint(ccOption, ccBinary, mode, flags);
 	const record = readProjectRecord(projectCacheFile(outputFile, command), outputFile, command);
 	if (record == null || record.deps.length == 0) return false;
@@ -1903,6 +1893,7 @@ export function projectRecordCurrent(
 // Reference-aligned: changeDetectedViaJsonBuildInstructions.
 // Returns true if anything changed (= must rebuild). Returns false if up-to-date.
 export function projectCacheChanged(
+	state: BuildCacheState,
 	depPaths: string[],
 	outputFile: string,
 	ccOption: number,
@@ -1913,10 +1904,10 @@ export function projectCacheChanged(
 	const currentCmd = buildCmdFingerprint(ccOption, ccBinary, mode, flags);
 	const inputs = objectListKey(depPaths);
 	const cacheFile = projectCacheFile(outputFile, currentCmd);
-	_projectInputKey = cacheFile;
-	_projectInputHashes = [];
-	for (const path of depPaths) _projectInputHashes.push(hashFile(path));
-	if (_forceRebuild) return true;
+	state.lookupRecord = cacheFile;
+	state.lookupHashes = [];
+	for (const path of depPaths) state.lookupHashes.push(hashFile(path));
+	if (state.forceRebuild) return true;
 	const record = readProjectRecord(cacheFile, outputFile, currentCmd);
 	if (record == null) return true;
 	if (record.inputs != inputs) return true;
@@ -1926,7 +1917,7 @@ export function projectCacheChanged(
 	let di = 0;
 	while (di < depPaths.length) {
 		const path = depPaths[di];
-		if (storedDeps[di] != `${path}=${_projectInputHashes[di]}`) return true;
+		if (storedDeps[di] != `${path}=${state.lookupHashes[di]}`) return true;
 		di = di + 1;
 	}
 	while (di < storedDeps.length) {
@@ -1963,20 +1954,20 @@ export function writeProjectCache(
 	for (let i = 0; i < depPaths.length; i++) {
 		const path = depPaths[i];
 		const hash = hashFile(path);
-		if (_projectInputKey == record && (i >= _projectInputHashes.length || hash != _projectInputHashes[i])) return dropStaleRecord(record);
-		if (_buildStartMark > 0 && changedSinceBuild(path, _buildStartMark)) return dropStaleRecord(record);
+		if (state.lookupRecord == record && (i >= state.lookupHashes.length || hash != state.lookupHashes[i])) return dropStaleRecord(record);
+		if (state.startMark > 0 && changedSinceBuild(path, state.startMark)) return dropStaleRecord(record);
 		if (seen.has(path)) continue;
 		seen.add(path);
 		dependencies = dependencies + `${PRE_DEP}${path}=${hash}\n`;
 	}
 	for (const path of state.nativeDeps) {
 		if (seen.has(path)) continue;
-		const changed = readOnlyAbsent(state, path) || _absentLinkInputs.has(path) ? exists(path) : changedSinceBuild(path, _buildStartMark);
-		if (_buildStartMark > 0 && changed) return dropStaleRecord(record);
+		const changed = readOnlyAbsent(state, path) || state.absentLinkInputs.has(path) ? exists(path) : changedSinceBuild(path, state.startMark);
+		if (state.startMark > 0 && changed) return dropStaleRecord(record);
 		seen.add(path);
 		dependencies = dependencies + `${PRE_DEP}${path}=${hashFile(path)}\n`;
 	}
-	for (const depFile of _queryRecordDeps) {
+	for (const depFile of state.queryRecordDeps) {
 		const presence = queryPresence(depFile);
 		if (!presenceTrusted(presence)) return dropStaleRecord(record);
 		dependencies = dependencies + `${PRE_DEP}${QUERY_ENTRY}${depFile}=${presence}\n`;
@@ -1994,35 +1985,14 @@ export function writeProjectCache(
 
 function withProjectRecordFixture(name: string, body: (dir: string) => void): void {
 	const savedDir = _cacheDir;
-	const savedForce = _forceRebuild;
-	const savedStarted = _buildStartMark;
-	const savedKey = _projectInputKey;
-	const savedHashes = _projectInputHashes;
-	const savedQueryDeps = _queryRecordDeps;
-	const savedQueryDepSet = _queryRecordDepSet;
-	const savedAbsentLinkInputs = _absentLinkInputs;
 	const dir = `${getCacheDir()}/project-record-${name}-${performance.now()}`;
 	ensureDir(dir);
 	_cacheDir = dir;
-	_forceRebuild = false;
-	_buildStartMark = 0;
-	_projectInputKey = "";
-	_projectInputHashes = [];
-	_queryRecordDeps = [];
-	_queryRecordDepSet = new HashSet<string>();
-	_absentLinkInputs = new HashSet<string>();
 	try {
 		body(dir);
 	} finally {
 		removeAll(dir);
 		_cacheDir = savedDir;
-		_forceRebuild = savedForce;
-		_buildStartMark = savedStarted;
-		_projectInputKey = savedKey;
-		_projectInputHashes = savedHashes;
-		_queryRecordDeps = savedQueryDeps;
-		_queryRecordDepSet = savedQueryDepSet;
-		_absentLinkInputs = savedAbsentLinkInputs;
 	}
 }
 
@@ -2049,38 +2019,41 @@ test "a file's hash reads its bytes: two files differing only in ill-formed UTF-
 
 test "project records reject source changes between lookup and publication" {
 	withProjectRecordFixture("publication", (dir: string): void => {
+		const state = new BuildCacheState();
 		const dep = `${dir}/entry.ms`;
 		const out = `${dir}/app`;
 		writeFile(dep, "original source");
 		writeFile(out, "output from original source");
-		writeProjectCache(new BuildCacheState(), [dep], out, 0, "", 0, "-O0");
-		assert !projectCacheChanged([dep], out, 0, "", 0, "-O0");
+		writeProjectCache(state, [dep], out, 0, "", 0, "-O0");
+		assert !projectCacheChanged(state, [dep], out, 0, "", 0, "-O0");
 		writeFile(dep, "changed source");
-		writeProjectCache(new BuildCacheState(), [dep], out, 0, "", 0, "-O0");
-		assert projectCacheChanged([dep], out, 0, "", 0, "-O0");
+		writeProjectCache(state, [dep], out, 0, "", 0, "-O0");
+		assert projectCacheChanged(state, [dep], out, 0, "", 0, "-O0");
 	});
 }
 
 test "project records retain independent outputs and configurations on a miss" {
 	withProjectRecordFixture("alternate", (dir: string): void => {
+		const state = new BuildCacheState();
 		const dep = `${dir}/entry.ms`;
 		const outA = `${dir}/a`;
 		const outB = `${dir}/b`;
 		writeFile(dep, "entry");
 		writeFile(outA, "debug-output");
 		writeFile(outB, "release-output");
-		writeProjectCache(new BuildCacheState(), [dep], outA, 0, "", 0, "-O0");
-		writeProjectCache(new BuildCacheState(), [dep], outB, 0, "", 1, "-O2");
-		assert !projectCacheChanged([dep], outA, 0, "", 0, "-O0");
-		assert !projectCacheChanged([dep], outB, 0, "", 1, "-O2");
-		assert projectCacheChanged([dep], outA, 0, "", 1, "-O2");
-		assert !projectCacheChanged([dep], outA, 0, "", 0, "-O0");
-		assert !projectCacheChanged([dep], outB, 0, "", 1, "-O2");
+		writeProjectCache(state, [dep], outA, 0, "", 0, "-O0");
+		writeProjectCache(state, [dep], outB, 0, "", 1, "-O2");
+		assert !projectCacheChanged(state, [dep], outA, 0, "", 0, "-O0");
+		assert !projectCacheChanged(state, [dep], outB, 0, "", 1, "-O2");
+		assert projectCacheChanged(state, [dep], outA, 0, "", 1, "-O2");
+		assert !projectCacheChanged(state, [dep], outA, 0, "", 0, "-O0");
+		assert !projectCacheChanged(state, [dep], outB, 0, "", 1, "-O2");
 	});
 }
 
 test "project records reject changed outputs, dependencies and corrupt metadata independently" {
 	withProjectRecordFixture("invalidation", (dir: string): void => {
+		const state = new BuildCacheState();
 		const depA = `${dir}/a.ms`;
 		const depB = `${dir}/b.ms`;
 		const outA = `${dir}/a`;
@@ -2089,42 +2062,43 @@ test "project records reject changed outputs, dependencies and corrupt metadata 
 		writeFile(depB, "entry-b");
 		writeFile(outA, "output-a");
 		writeFile(outB, "output-b");
-		writeProjectCache(new BuildCacheState(), [depA], outA, 0, "", 0, "-O0");
-		writeProjectCache(new BuildCacheState(), [depB], outB, 0, "", 0, "-O0");
+		writeProjectCache(state, [depA], outA, 0, "", 0, "-O0");
+		writeProjectCache(state, [depB], outB, 0, "", 0, "-O0");
 		writeFile(outA, "tampered");
-		assert projectCacheChanged([depA], outA, 0, "", 0, "-O0");
-		assert !projectCacheChanged([depB], outB, 0, "", 0, "-O0");
+		assert projectCacheChanged(state, [depA], outA, 0, "", 0, "-O0");
+		assert !projectCacheChanged(state, [depB], outB, 0, "", 0, "-O0");
 		writeFile(outA, "output-a");
-		writeProjectCache(new BuildCacheState(), [depA], outA, 0, "", 0, "-O0");
+		writeProjectCache(state, [depA], outA, 0, "", 0, "-O0");
 		writeFile(depA, "changed-entry");
-		assert projectCacheChanged([depA], outA, 0, "", 0, "-O0");
-		assert !projectCacheChanged([depB], outB, 0, "", 0, "-O0");
+		assert projectCacheChanged(state, [depA], outA, 0, "", 0, "-O0");
+		assert !projectCacheChanged(state, [depB], outB, 0, "", 0, "-O0");
 		writeFile(depA, "entry-a");
-		assert !projectCacheChanged([depA], outA, 0, "", 0, "-O0");
+		assert !projectCacheChanged(state, [depA], outA, 0, "", 0, "-O0");
 		const record = projectCacheFile(outA, buildCmdFingerprint(0, "", 0, "-O0"));
 		writeFile(record, "corrupt");
-		assert projectCacheChanged([depA], outA, 0, "", 0, "-O0");
-		assert !projectCacheChanged([depB], outB, 0, "", 0, "-O0");
+		assert projectCacheChanged(state, [depA], outA, 0, "", 0, "-O0");
+		assert !projectCacheChanged(state, [depB], outB, 0, "", 0, "-O0");
 	});
 }
 
 test "a project record answers from its own dependency list" {
 	withProjectRecordFixture("early", (dir: string): void => {
+		const state = new BuildCacheState();
 		const entry = `${dir}/entry.ms`;
 		const imported = `${dir}/imported.ms`;
 		const out = `${dir}/app`;
 		writeFile(entry, "entry");
 		writeFile(imported, "imported");
 		writeFile(out, "output");
-		writeProjectCache(new BuildCacheState(), [entry, imported], out, 0, "", 0, "-O0");
-		assert projectRecordCurrent(out, 0, "", 0, "-O0");
-		assert !projectRecordCurrent(out, 0, "", 0, "-O0 -DOTHER");
+		writeProjectCache(state, [entry, imported], out, 0, "", 0, "-O0");
+		assert projectRecordCurrent(state, out, 0, "", 0, "-O0");
+		assert !projectRecordCurrent(state, out, 0, "", 0, "-O0 -DOTHER");
 		writeFile(imported, "imported edited");
-		assert !projectRecordCurrent(out, 0, "", 0, "-O0");
+		assert !projectRecordCurrent(state, out, 0, "", 0, "-O0");
 		writeFile(imported, "imported");
-		assert projectRecordCurrent(out, 0, "", 0, "-O0");
+		assert projectRecordCurrent(state, out, 0, "", 0, "-O0");
 		remove(imported);
-		assert !projectRecordCurrent(out, 0, "", 0, "-O0");
+		assert !projectRecordCurrent(state, out, 0, "", 0, "-O0");
 	});
 }
 
@@ -2168,7 +2142,7 @@ export function moduleObjectFp(state: BuildCacheState, modPath: string, baseFp: 
 		registerNativeProjectDep(state, path);
 		result = `${result}:${path}=${hashFile(path)}`;
 	}
-	return `${result}:${trackedQueryPresence(moduleDepFile(modPath, baseFp))}`;
+	return `${result}:${trackedQueryPresence(state, moduleDepFile(modPath, baseFp))}`;
 }
 
 export function publishModuleObject(state: BuildCacheState, modPath: string, baseFp: string, cFile: string, oFile: string, fp: string, search: HeaderSearch): string {
@@ -2179,9 +2153,9 @@ export function publishModuleObject(state: BuildCacheState, modPath: string, bas
 
 function publishObjectVersion(state: BuildCacheState, modPath: string, baseFp: string, cFile: string, oFile: string, fp: string, search: HeaderSearch): string {
 	const headers = moduleHeaderPaths(modPath, baseFp);
-	if (!recordQueries(moduleDepFile(modPath, baseFp), [cFile], headers, search, [], _buildStartMark)) return oFile;
+	if (!recordQueries(state, moduleDepFile(modPath, baseFp), [cFile], headers, search, [], state.startMark)) return oFile;
 	for (const path of headers) {
-		if (changedSinceBuild(path, _buildStartMark)) return oFile;
+		if (changedSinceBuild(path, state.startMark)) return oFile;
 	}
 	const resolvedFp = moduleObjectFp(state, modPath, baseFp);
 	if (resolvedFp == fp) {
@@ -2320,13 +2294,13 @@ export function settleModuleVersion(modPath: string, baseFp: string, objects: st
 
 // Check if generated C code matches cached version. If match, .o is up to date.
 // Takes the precomputed module fingerprint (moduleCompileFp) — the caller
-// needs the fp-keyed oFile path anyway. A miss (or _forceRebuild) must NOT
+// needs the fp-keyed oFile path anyway. A miss (or a forced rebuild) must NOT
 // remove anything: the fp-keyed physical file belongs to this config alone,
 // and a FAILED compile cleans up via invalidateCompileCache.
-export function isCCodeCached(modPath: string, fp: string): boolean {
+export function isCCodeCached(state: BuildCacheState, modPath: string, fp: string): boolean {
 	const oFile = stableOFileFp(modPath, fp);
 	const fpFile = oFile + ".cfp";
-	if (_forceRebuild || !presenceTrusted(fp)) return false;
+	if (state.forceRebuild || !presenceTrusted(fp)) return false;
 	if (!exists(oFile) || !exists(fpFile)) return false;
 	if (!objectHolds(oFile, fpFile, fp)) return false;
 	markUsed(fpFile, nowSeconds(), LIVE_REFRESH_SECONDS);
@@ -2479,7 +2453,7 @@ export function registerLinkedFiles(state: BuildCacheState, linkFlags: string, t
 	if (!tokens.ok) return [];
 	const files = linkedFilesOf(tokens.value, targetOs);
 	for (const path of files) {
-		if (!exists(path)) _absentLinkInputs.add(path);
+		if (!exists(path)) state.absentLinkInputs.add(path);
 		registerNativeProjectDep(state, path);
 	}
 	return files;
@@ -2492,8 +2466,8 @@ function externalInputKey(paths: string[]): string {
 }
 
 // Check if link step can be skipped.
-export function isLinkCached(oFiles: string[], externalInputs: string[], linkFlags: string, outputFile: string, ccOption: number, ccBinary: string, image: string = ""): boolean {
-	if (_forceRebuild) return false;
+export function isLinkCached(state: BuildCacheState, oFiles: string[], externalInputs: string[], linkFlags: string, outputFile: string, ccOption: number, ccBinary: string, image: string = ""): boolean {
+	if (state.forceRebuild) return false;
 	const cFile = linkCacheFile(image);
 	if (!exists(cFile) || !exists(outputFile)) return false;
 
@@ -2598,9 +2572,9 @@ export function linkStoreKey(oFiles: string[], linkFlags: string, ccOption: numb
 
 const LINKED_IMAGE = "image";
 
-export function restoreLinked(key: string, outBinary: string): boolean {
+export function restoreLinked(state: BuildCacheState, key: string, outBinary: string): boolean {
 	const store = stepStoreRoot();
-	if (store == "" || _forceRebuild) return false;
+	if (store == "" || state.forceRebuild) return false;
 	const stored = storedOutput(store, key);
 	if (stored == "") return false;
 	const image = `${stored}/${LINKED_IMAGE}`;
@@ -2734,7 +2708,7 @@ test "bug6: writeCSource alone does not produce a cache hit" {
 	writeCSource(modPath, fp, "int main(){return 0;}");
 	assert exists(stableCFileFp(modPath, fp));
 	assert !exists(stableOFileFp(modPath, fp) + ".cfp");
-	assert !isCCodeCached(modPath, fp);
+	assert !isCCodeCached(new BuildCacheState(), modPath, fp);
 	bug6_clearArtifacts(modPath, fp);
 }
 
@@ -2823,17 +2797,17 @@ test "a backdated dependency keeps the header manifest and the project record fr
 		assert backdated(header, "int a;\n");
 		assert writeFile(depFile, `native: ${header}\n`).ok;
 		assert writeFile(out, "output").ok;
-		_buildStartMark = nowSeconds() - 100;
-		assert storeManifest(depFile, `${dir}/entry.c`, { dirs: [], frameworks: [], complete: true }, []) == "";
+		state.startMark = nowSeconds() - 100;
+		assert storeManifest(state.startMark, depFile, `${dir}/entry.c`, { dirs: [], frameworks: [], complete: true }, []) == "";
 		writeProjectCache(state, [dep], out, 0, "", 0, "-O0");
-		assert projectCacheChanged([dep], out, 0, "", 0, "-O0");
-		_buildStartMark = 0;
+		assert projectCacheChanged(state, [dep], out, 0, "", 0, "-O0");
+		state.startMark = 0;
 		writeProjectCache(state, [dep], out, 0, "", 0, "-O0");
-		assert !projectCacheChanged([dep], out, 0, "", 0, "-O0");
+		assert !projectCacheChanged(state, [dep], out, 0, "", 0, "-O0");
 		registerNativeProjectDep(state, header);
-		_buildStartMark = nowSeconds() - 100;
+		state.startMark = nowSeconds() - 100;
 		writeProjectCache(state, [dep], out, 0, "", 0, "-O0");
-		assert projectCacheChanged([dep], out, 0, "", 0, "-O0");
+		assert projectCacheChanged(state, [dep], out, 0, "", 0, "-O0");
 	});
 }
 
@@ -2848,17 +2822,18 @@ function markAfter(path: string): number {
 test "a dependency written just before the build started keeps the project record; one written after drops it" {
 	if (platform == "windows") return;
 	withProjectRecordFixture("start-mark", (dir: string): void => {
+		const state = new BuildCacheState();
 		const dep = `${dir}/entry.ms`;
 		const out = `${dir}/app`;
 		assert writeFile(dep, "source").ok;
 		assert writeFile(out, "output").ok;
-		_buildStartMark = markAfter(dep);
-		writeProjectCache(new BuildCacheState(), [dep], out, 0, "", 0, "-O0");
-		assert !projectCacheChanged([dep], out, 0, "", 0, "-O0");
-		_projectInputKey = "";
+		state.startMark = markAfter(dep);
+		writeProjectCache(state, [dep], out, 0, "", 0, "-O0");
+		assert !projectCacheChanged(state, [dep], out, 0, "", 0, "-O0");
+		state.lookupRecord = "";
 		assert writeFile(dep, "edited").ok;
-		writeProjectCache(new BuildCacheState(), [dep], out, 0, "", 0, "-O0");
-		assert projectCacheChanged([dep], out, 0, "", 0, "-O0");
+		writeProjectCache(state, [dep], out, 0, "", 0, "-O0");
+		assert projectCacheChanged(state, [dep], out, 0, "", 0, "-O0");
 	});
 }
 
@@ -2994,9 +2969,9 @@ test "a link output rewritten to the same size at once is not taken as cached" {
 	const output = `${base}/msc-link-output-${performance.now()}.bin`;
 	writeFile(output, "first");
 	writeLinkCache([], [], "-flags", output, 0, "", output);
-	assert isLinkCached([], [], "-flags", output, 0, "", output);
+	assert isLinkCached(new BuildCacheState(), [], [], "-flags", output, 0, "", output);
 	writeFile(output, "other");
-	assert !isLinkCached([], [], "-flags", output, 0, "", output);
+	assert !isLinkCached(new BuildCacheState(), [], [], "-flags", output, 0, "", output);
 	remove(output);
 	remove(linkCacheFile(output));
 }
@@ -3009,9 +2984,9 @@ test "an HCR image link is keyed by its objects' bytes, not their paths" {
 	writeFile(`${stem}.a.o`, "object");
 	writeFile(`${stem}.b.o`, "object");
 	writeLinkCache([`${stem}.a.o`], [], "-flags", image, 0, "", image);
-	assert isLinkCached([`${stem}.b.o`], [], "-flags", image, 0, "", image);
+	assert isLinkCached(new BuildCacheState(), [`${stem}.b.o`], [], "-flags", image, 0, "", image);
 	writeFile(`${stem}.b.o`, "changed");
-	assert !isLinkCached([`${stem}.b.o`], [], "-flags", image, 0, "", image);
+	assert !isLinkCached(new BuildCacheState(), [`${stem}.b.o`], [], "-flags", image, 0, "", image);
 	for (const path of [image, `${stem}.a.o`, `${stem}.b.o`]) remove(path);
 	remove(linkCacheFile(image));
 }
@@ -3024,13 +2999,13 @@ test "a link record made by one C compiler misses under another, though the obje
 	writeFile(image, "image");
 	writeFile(`${stem}.o`, "object");
 	writeLinkCache([`${stem}.o`], [], "-flags", image, 0, "cc", image);
-	assert isLinkCached([`${stem}.o`], [], "-flags", image, 0, "cc", image);
-	assert !isLinkCached([`${stem}.o`], [], "-flags", image, 0, "clang", image);
+	assert isLinkCached(new BuildCacheState(), [`${stem}.o`], [], "-flags", image, 0, "cc", image);
+	assert !isLinkCached(new BuildCacheState(), [`${stem}.o`], [], "-flags", image, 0, "clang", image);
 	const output = `${stem}.bin`;
 	writeFile(output, "binary");
 	writeLinkCache([`${stem}.o`], [], "-flags", output, 0, "cc");
-	assert isLinkCached([`${stem}.o`], [], "-flags", output, 0, "cc");
-	assert !isLinkCached([`${stem}.o`], [], "-flags", output, 0, "clang");
+	assert isLinkCached(new BuildCacheState(), [`${stem}.o`], [], "-flags", output, 0, "cc");
+	assert !isLinkCached(new BuildCacheState(), [`${stem}.o`], [], "-flags", output, 0, "clang");
 	for (const path of [image, output, `${stem}.o`, linkCacheFile(image), linkCacheFile()]) tryRemoveFile(path);
 }
 
@@ -3043,7 +3018,7 @@ test "a link output recorded inside the settle window is identified by its conte
 		writeFile(output, "first");
 		writeLinkCache([], [], "-flags", output, 0, "", output);
 		writeFile(output, "other");
-		assert !isLinkCached([], [], "-flags", output, 0, "", output);
+		assert !isLinkCached(new BuildCacheState(), [], [], "-flags", output, 0, "", output);
 	}
 	remove(output);
 	remove(linkCacheFile(output));
@@ -3058,12 +3033,12 @@ test "a settled link output is trusted by its stamp and its record is upgraded o
 	assert contentRecord.includes(`${PRE_OUTHASH}content:`);
 	const until = performance.now() + (SETTLED_SECONDS + 1) * 1000;
 	while (performance.now() < until) {}
-	assert isLinkCached([], [], "-flags", output, 0, "", output);
+	assert isLinkCached(new BuildCacheState(), [], [], "-flags", output, 0, "", output);
 	const settledRecord = try readFile(linkCacheFile(output)) catch "";
 	assert settledRecord.includes(`${PRE_OUTHASH}settled:`);
-	assert isLinkCached([], [], "-flags", output, 0, "", output);
+	assert isLinkCached(new BuildCacheState(), [], [], "-flags", output, 0, "", output);
 	writeFile(output, "other");
-	assert !isLinkCached([], [], "-flags", output, 0, "", output);
+	assert !isLinkCached(new BuildCacheState(), [], [], "-flags", output, 0, "", output);
 	remove(output);
 	remove(linkCacheFile(output));
 }
@@ -3199,7 +3174,7 @@ test "bug6: writeCompileFingerprint after writeCSource produces a cache hit" {
 	writeFile(stableOFileFp(modPath, fp), "");
 	writeCompileFingerprint(modPath, cCode, cmd);
 	assert exists(stableOFileFp(modPath, fp) + ".cfp");
-	assert isCCodeCached(modPath, fp);
+	assert isCCodeCached(new BuildCacheState(), modPath, fp);
 	bug6_clearArtifacts(modPath, fp);
 }
 
@@ -3224,7 +3199,7 @@ test "bug6: invalidateCompileCache drops the .cfp and keeps the .o" {
 	assert exists(stableOFileFp(modPath, fp));
 	assert !exists(stableOFileFp(modPath, fp) + ".cfp");
 	// The bug6 guarantee itself is unchanged: no .cfp means no cache hit.
-	assert !isCCodeCached(modPath, fp);
+	assert !isCCodeCached(new BuildCacheState(), modPath, fp);
 	bug6_clearArtifacts(modPath, fp);
 }
 
@@ -3259,7 +3234,7 @@ test "bug6: failed-compile sequence yields no cache hit on retry" {
 	writeCSource(modPath, fp, cCode);
 	// (compileCFile would fail here — skip writeCompileFingerprint)
 	invalidateCompileCache(modPath, fp);
-	assert !isCCodeCached(modPath, fp);
+	assert !isCCodeCached(new BuildCacheState(), modPath, fp);
 	bug6_clearArtifacts(modPath, fp);
 }
 
@@ -3300,7 +3275,7 @@ test "cache miss keeps the stale object in place (no remove-on-miss)" {
 	bug6_clearArtifacts(modPath, fp);
 	writeFile(stableOFileFp(modPath, fp), "old-object");
 	writeFile(stableOFileFp(modPath, fp) + ".cfp", "stale-fp");
-	assert !isCCodeCached(modPath, fp);
+	assert !isCCodeCached(new BuildCacheState(), modPath, fp);
 	assert exists(stableOFileFp(modPath, fp));
 	assert atomicWriteFile(stableOFileFp(modPath, fp), "new-object");
 	const body = try readFile(stableOFileFp(modPath, fp)) catch "";
@@ -3625,7 +3600,7 @@ test "a cache hit refreshes its version so the publish of another version keeps 
 	settleModuleVersion(modPath, used, [v1[3]]);
 	settleModuleVersion(modPath, idle, [v2[3]]);
 	assert execFileCapture("touch", ["-t", "200001010000", ...v1, ...v2]).ok;
-	assert isCCodeCached(modPath, usedObjectFp);
+	assert isCCodeCached(new BuildCacheState(), modPath, usedObjectFp);
 	const v3 = versionFixture(modPath, next, `${next}:objects`);
 	settleModuleVersion(modPath, next, [v3[3]]);
 	for (const file of v1) assert exists(file);
@@ -3728,7 +3703,7 @@ test "a record that cannot bound its header queries settles untrusted, so a cold
 	ensureDir(dir);
 	writeFile(`${dir}/entry.c`, "int a;\n");
 	const search: HeaderSearch = { dirs: [], frameworks: [], complete: false };
-	assert recordQueries(`${dir}/entry.d`, [`${dir}/entry.c`], [], search, [], Date.now() / 1000 + 60);
+	assert recordQueries(new BuildCacheState(), `${dir}/entry.d`, [`${dir}/entry.c`], [], search, [], Date.now() / 1000 + 60);
 	assert queryPresence(`${dir}/entry.d`) == HEADER_QUERY_UNBOUNDED;
 }
 
@@ -3772,7 +3747,7 @@ test "a second identical warm run rewrites no presence memo, even when a walked 
 	writeFile(`${dir}/inc/x.h`, "int x;\n");
 	const search: HeaderSearch = { dirs: [`${dir}/inc`], frameworks: [], complete: true };
 	const depFile = `${dir}/entry.d`;
-	assert recordQueries(depFile, [`${dir}/entry.c`], [`${cwd()}/${dir}/inc/x.h`], search, [], Date.now() / 1000 + 60);
+	assert recordQueries(new BuildCacheState(), depFile, [`${dir}/entry.c`], [`${cwd()}/${dir}/inc/x.h`], search, [], Date.now() / 1000 + 60);
 	resetHeaderPresence();
 	const first = queryPresence(depFile);
 	assert presenceTrusted(first);
@@ -3801,7 +3776,7 @@ test "a build that writes into its own cache directory rewrites no presence memo
 		ageChange(dir);
 		const search: HeaderSearch = { dirs: [], frameworks: [], complete: true };
 		const depFile = `${dir}/entry.d`;
-		assert recordQueries(depFile, [`${dir}/entry.c`], [], search, [], Date.now() / 1000 + 60);
+		assert recordQueries(new BuildCacheState(), depFile, [`${dir}/entry.c`], [], search, [], Date.now() / 1000 + 60);
 		resetHeaderPresence();
 		const first = queryPresence(depFile);
 		const memo = presenceMemo(depFile);
@@ -3832,7 +3807,7 @@ test "another directory a header query names keeps its settled stamp in the memo
 	ageChange(`${dir}/inc`);
 	const search: HeaderSearch = { dirs: [`${dir}/inc`], frameworks: [], complete: true };
 	const depFile = `${dir}/entry.d`;
-	assert recordQueries(depFile, [`${dir}/entry.c`], [], search, [], Date.now() / 1000 + 60);
+	assert recordQueries(new BuildCacheState(), depFile, [`${dir}/entry.c`], [], search, [], Date.now() / 1000 + 60);
 	resetHeaderPresence();
 	const first = queryPresence(depFile);
 	const memo = presenceMemo(depFile);
