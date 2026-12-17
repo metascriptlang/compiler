@@ -19,7 +19,7 @@
 // themselves stays acyclic. An extended class without notes is cyclic, the reference non-final rule.
 
 import { Symbol, Type, TypeKind, TypeFlag, SymbolKind } from "../ast/node";
-import { NameSet, createNameSet, createSharingNameSet, nameSetTypeKey, nameSetRememberTypeKey, nameSetAdd, nameSetContains } from "./context";
+import { NameSet, CycleCaches, createCycleCaches, createNameSet, createSharingNameSet, nameSetTypeKey, nameSetRememberTypeKey, nameSetAdd, nameSetContains } from "./context";
 import { isAwaitable, unwrapRefNullUnion, isUnknownType, genericParamsOf, instantiateGenericBody, nominalTypeKey, countedEvictElement, isAtomicRef, isOwnedRef, isUnownedRef, genericOwnerOf, unwrapRef, heldBeyond, subclassesOf, isOwnedClosure, isPlainFunctionPointer, hasGenericParams, hasTypeIdentity, isStdCollection, createPrimitive, createArray, createTypeRef, numberType } from "../checker/types";
 import { anonTypeName, isAnonTypeName, typeKey } from "../codegen/c/types";
 import { monoInstanceName } from "../monomorphize/registry";
@@ -27,45 +27,15 @@ import { lowerReadsOn, lowerReadsModule, lowerSymKey, recordLowerRead, SUBCLASSE
 
 // The holder keeps a type's identity for its own lifetime: a pass that rewrites a type's
 // fields in place between two classifications of it must use a fresh cache.
-// A debug or test build keeps a class whose cycles all pass an owned edge under the collector, so a
-// garbage owned cycle is found and reported instead of leaking as it does in a release build.
-let _checkOwnedCycles = true;
-
-export function setOwnedCycleCheck(on: boolean): void {
-	_checkOwnedCycles = on;
-}
 
 // The class can form a cycle in this build only because owned edges count as plain ones here.
-export function formsOnlyOwnedCycles(t: Type): boolean {
-	if (!_checkOwnedCycles) return false;
-	_checkOwnedCycles = false;
-	try {
-		return !canFormAcycle(t, createNameSet(), createNameSet());
-	} finally {
-		_checkOwnedCycles = true;
-	}
-}
-
-// The debug classification, where owned edges count as plain ones: a type it accepts can hold a chain of any depth.
-export function canFormAcycleCountingOwned(t: Type | null, cyclicCache: NameSet, acyclicCache: NameSet): boolean {
-	const was = _checkOwnedCycles;
-	_checkOwnedCycles = true;
-	try {
-		return canFormAcycle(t, cyclicCache, acyclicCache);
-	} finally {
-		_checkOwnedCycles = was;
-	}
+export function formsOnlyOwnedCycles(t: Type, build: CycleCaches): boolean {
+	return build.ownedCycles && !canFormAcycle(t, createCycleCaches(false));
 }
 
 // The release classification, which a build-independent rule (an owned closure's environment) must use.
 export function canFormAcycleInRelease(t: Type): boolean {
-	const was = _checkOwnedCycles;
-	_checkOwnedCycles = false;
-	try {
-		return canFormAcycle(t, createNameSet(), createNameSet());
-	} finally {
-		_checkOwnedCycles = was;
-	}
+	return canFormAcycle(t, createCycleCaches(false));
 }
 
 function typeIdentity(t: Type, holder: NameSet): string {
@@ -126,27 +96,27 @@ function visitKey(key: string, sawPlainEdge: boolean): string {
 	return sawPlainEdge ? key + "+" : key;
 }
 
-function cfaAux(t: Type | null, origKey: string, withRef: boolean, sawPlainEdge: boolean, marker: NameSet, hopCounted: boolean = false): boolean {
+function cfaAux(t: Type | null, origKey: string, withRef: boolean, sawPlainEdge: boolean, owned: boolean, marker: NameSet, hopCounted: boolean = false): boolean {
 	if (t == null) return false;
 	return match (t.kind) {
 		TypeKind.Ref => {
 			if (t.typeReturn == null) return true;
 			if (isUnownedRef(t)) return false;
-			const ownedHop = !_checkOwnedCycles && isOwnedRef(t);
+			const ownedHop = !owned && isOwnedRef(t);
 			const collectionCell = t.typeReturn.kind == TypeKind.Array || isStdCollection(t.typeReturn);
-			return cfaAux(t.typeReturn, origKey, true, sawPlainEdge || !(ownedHop || collectionCell), marker, t.typeReturn.kind == TypeKind.GenericInstance);
+			return cfaAux(t.typeReturn, origKey, true, sawPlainEdge || !(ownedHop || collectionCell), owned, marker, t.typeReturn.kind == TypeKind.GenericInstance);
 		},
 		TypeKind.Function => !isOwnedClosure(t),
 		TypeKind.Unknown => true,
 		TypeKind.Struct => {
-			if (extendedWithoutNotes(t, t)) return true;
+			if (extendedWithoutNotes(t, t, owned)) return true;
 			const key = typeIdentity(t, marker);
 			if (withRef && key != "" && key == origKey) return sawPlainEdge;
 			if (key != "") {
 				if (nameSetContains(marker, visitKey(key, sawPlainEdge))) return false;
 				nameSetAdd(marker, visitKey(key, sawPlainEdge));
 			}
-			return cfaStructFields(t, t, origKey, withRef, sawPlainEdge, marker);
+			return cfaStructFields(t, t, origKey, withRef, sawPlainEdge, owned, marker);
 		},
 		TypeKind.Union => {
 			const key = typeIdentity(t, marker);
@@ -156,13 +126,13 @@ function cfaAux(t: Type | null, origKey: string, withRef: boolean, sawPlainEdge:
 				nameSetAdd(marker, visitKey(key, sawPlainEdge));
 			}
 			for (const variant of t.typeChildren) {
-				if (cfaAux(variant, origKey, withRef, sawPlainEdge, marker)) return true;
+				if (cfaAux(variant, origKey, withRef, sawPlainEdge, owned, marker)) return true;
 			}
 			return false;
 		},
 		TypeKind.Tuple => {
 			for (const child of t.typeChildren) {
-				if (cfaAux(child, origKey, withRef, sawPlainEdge, marker)) return true;
+				if (cfaAux(child, origKey, withRef, sawPlainEdge, owned, marker)) return true;
 			}
 			return false;
 		},
@@ -180,20 +150,20 @@ function cfaAux(t: Type | null, origKey: string, withRef: boolean, sawPlainEdge:
 				if (nameSetContains(marker, visitKey(key, sawPlainEdge))) return false;
 				nameSetAdd(marker, visitKey(key, sawPlainEdge));
 			}
-			return cfaInstanceBody(t.typeReturn, t, origKey, withRef, sawPlainEdge, marker, hopCounted);
+			return cfaInstanceBody(t.typeReturn, t, origKey, withRef, sawPlainEdge, owned, marker, hopCounted);
 		},
 		TypeKind.Array | TypeKind.SizedArray | TypeKind.Span => {
 			const key = typeIdentity(t, marker);
 			if (withRef && key == origKey) return sawPlainEdge;
 			if (nameSetContains(marker, visitKey(key, sawPlainEdge))) return false;
 			nameSetAdd(marker, visitKey(key, sawPlainEdge));
-			return cfaAux(t.typeReturn, origKey, withRef, sawPlainEdge, marker);
+			return cfaAux(t.typeReturn, origKey, withRef, sawPlainEdge, owned, marker);
 		},
 		TypeKind.Varargs => {
-			if (t.typeChildren.length > 0) return cfaAux(t.typeChildren[0], origKey, withRef, sawPlainEdge, marker);
+			if (t.typeChildren.length > 0) return cfaAux(t.typeChildren[0], origKey, withRef, sawPlainEdge, owned, marker);
 			return false;
 		},
-		TypeKind.Distinct | TypeKind.Alias | TypeKind.Var | TypeKind.Sink | TypeKind.Lent | TypeKind.Result => cfaAux(t.typeReturn, origKey, withRef, sawPlainEdge, marker),
+		TypeKind.Distinct | TypeKind.Alias | TypeKind.Var | TypeKind.Sink | TypeKind.Lent | TypeKind.Result => cfaAux(t.typeReturn, origKey, withRef, sawPlainEdge, owned, marker),
 		_ => holdsNoCell(t),
 	};
 }
@@ -221,17 +191,17 @@ function holdsNoCell(t: Type): boolean {
 }
 
 // A subclass holds its parent's fields flattened among its own, so its parent is no edge to walk.
-function cfaStructFields(t: Type, noted: Type, origKey: string, withRef: boolean, sawPlainEdge: boolean, marker: NameSet): boolean {
-	if (t.typeExtra != null && !t.typeFlags.has(TypeFlag.HasInheritedFields) && cfaAux(t.typeExtra, origKey, withRef, sawPlainEdge, marker)) return true;
+function cfaStructFields(t: Type, noted: Type, origKey: string, withRef: boolean, sawPlainEdge: boolean, owned: boolean, marker: NameSet): boolean {
+	if (t.typeExtra != null && !t.typeFlags.has(TypeFlag.HasInheritedFields) && cfaAux(t.typeExtra, origKey, withRef, sawPlainEdge, owned, marker)) return true;
 	for (const child of t.typeChildren) {
-		if (cfaAux(child, origKey, withRef, sawPlainEdge, marker)) return true;
+		if (cfaAux(child, origKey, withRef, sawPlainEdge, owned, marker)) return true;
 	}
-	return cfaHeldBeyond(t, noted, origKey, withRef, sawPlainEdge, marker);
+	return cfaHeldBeyond(t, noted, origKey, withRef, sawPlainEdge, owned, marker);
 }
 
-function extendedWithoutNotes(t: Type, noted: Type): boolean {
+function extendedWithoutNotes(t: Type, noted: Type, owned: boolean): boolean {
 	const holder = genericOwnerOf(noted);
-	if (holder != null && notingSubclassFacts(holder)) noteSubclassFact(WALK_OPEN, instanceArg(holder, t, noted), holder);
+	if (holder != null && notingSubclassFacts(holder)) noteSubclassFact(WALK_OPEN, owned, instanceArg(holder, t, noted), holder);
 	return t.typeFlags.has(TypeFlag.OpenClass) && subclassesOf(noted) == null;
 }
 
@@ -239,7 +209,8 @@ function extendedWithoutNotes(t: Type, noted: Type): boolean {
 export function isOpenClass(t: Type): boolean {
 	if (t.sym != null) {
 		const holder = t.sym.instantiatedFrom ?? t.sym;
-		if (notingSubclassFacts(holder)) noteSubclassFact(WALK_FLAG, instanceArg(holder, t, t), holder);
+		// The flag reads the same in either classification, so it is noted under the release one.
+		if (notingSubclassFacts(holder)) noteSubclassFact(WALK_FLAG, false, instanceArg(holder, t, t), holder);
 	}
 	return t.typeFlags.has(TypeFlag.OpenClass);
 }
@@ -271,9 +242,9 @@ export function installSubclassFactSink(sink: SubclassFactSink | null): Subclass
 	return outer;
 }
 
-function subclassPart(walk: string, args: string, noted: Type, each: (sub: Type) => boolean): boolean {
+function subclassPart(walk: string, owned: boolean, args: string, noted: Type, each: (sub: Type) => boolean): boolean {
 	const holder = genericOwnerOf(noted);
-	if (holder != null) noteSubclassFact(walk, args, holder);
+	if (holder != null) noteSubclassFact(walk, owned, args, holder);
 	const subs = subclassesOf(noted);
 	if (subs == null) return false;
 	_inPart += 1;
@@ -305,9 +276,8 @@ function takeFactsOf(module: string): void {
 	_factsTaken = new HashSet<string>();
 }
 
-function noteSubclassFact(walk: string, args: string, holder: Symbol): void {
+function noteSubclassFact(walk: string, owned: boolean, args: string, holder: Symbol): void {
 	if (!notingSubclassFacts(holder)) return;
-	const owned = _checkOwnedCycles;
 	const question = `${walk}|${owned ? "o" : "r"}|${args.length}|${args}`;
 	if (_keptFacts != null) _keptFacts(question, holder, subclassFactOf(walk, owned, args, holder), (): string => subclassFactOf(walk, owned, args, holder));
 	if (!notingFacts()) return;
@@ -387,9 +357,7 @@ function subclassFactOf(walk: string, ownedCycles: boolean, args: string, holder
 
 // The answer a fresh walk of one part gives: whether any of its members, a subclass or a held type, lets the walk's question be answered yes.
 function partFact(walk: string, ownedCycles: boolean, args: string, members: Type[] | null): string {
-	const wasMode = _checkOwnedCycles;
 	const wasRecomputing = _recomputing;
-	_checkOwnedCycles = ownedCycles;
 	_recomputing = true;
 	try {
 		const yes = (b: boolean): string => b ? "1" : "0";
@@ -398,29 +366,27 @@ function partFact(walk: string, ownedCycles: boolean, args: string, members: Typ
 			const withRef = args.charAt(0) == "1";
 			const sawPlainEdge = args.charAt(1) == "1";
 			const origKey = args.substring(2);
-			return yes(anyMember(members, (sub: Type): boolean => heldKey(sub, marker) == "" || cfaAux(sub, origKey, withRef, sawPlainEdge, marker)));
+			return yes(anyMember(members, (sub: Type): boolean => heldKey(sub, marker) == "" || cfaAux(sub, origKey, withRef, sawPlainEdge, ownedCycles, marker)));
 		}
 		if (walk == WALK_IMPL) {
-			const cyclicCache = createNameSet();
+			const caches = createCycleCaches(ownedCycles);
 			const seen = createNameSet();
 			const slots: Type[] = [];
 			const nested: boolean[] = [];
-			if (anyMember(members, (sub: Type): boolean => implementerVisit(sub, seen, slots, nested, false, cyclicCache))) return "1";
-			return yes(implementerWalk(slots, nested, seen, cyclicCache));
+			if (anyMember(members, (sub: Type): boolean => implementerVisit(sub, seen, slots, nested, false, caches))) return "1";
+			return yes(implementerWalk(slots, nested, seen, caches));
 		}
 		if (walk == WALK_REACH) {
 			const marker = createNameSet();
-			return yes(anyMember(members, (sub: Type): boolean => heldKey(sub, marker) == "" || reachesHolder(sub, args, marker)));
+			return yes(anyMember(members, (sub: Type): boolean => heldKey(sub, marker) == "" || reachesHolder(sub, args, ownedCycles, marker)));
 		}
 		if (walk == WALK_CUSTODY) {
-			const cyclicCache = createNameSet();
-			const acyclicCache = createNameSet();
-			const marker = createSharingNameSet(cyclicCache);
-			return yes(anyMember(members, (sub: Type): boolean => heldKey(sub, marker) == "" || custodyEdgeAux(sub, true, cyclicCache, acyclicCache, marker)));
+			const caches = createCycleCaches(ownedCycles);
+			const marker = createSharingNameSet(caches.cyclic);
+			return yes(anyMember(members, (sub: Type): boolean => heldKey(sub, marker) == "" || custodyEdgeAux(sub, true, caches, marker)));
 		}
 		throw new Error(`internal: a part fact of unknown walk '${walk}'`);
 	} finally {
-		_checkOwnedCycles = wasMode;
 		_recomputing = wasRecomputing;
 	}
 }
@@ -428,28 +394,28 @@ function partFact(walk: string, ownedCycles: boolean, args: string, members: Typ
 // An interface, unnamed record or extended class stands for every object type a cell of it can be;
 // a cycle can run through any of them. One with generic parameters, or with no key to mark a walk
 // by, has fields no walk can see, so it counts as closing one.
-function cfaHeldBeyond(t: Type, noted: Type, origKey: string, withRef: boolean, sawPlainEdge: boolean, marker: NameSet): boolean {
-	if (heldPart(t, (held: Type): boolean => heldKey(held, marker) == "" || cfaAux(held, origKey, withRef, sawPlainEdge, marker))) return true;
-	return subclassPart(WALK_CFA, `${withRef ? 1 : 0}${sawPlainEdge ? 1 : 0}${origKey}`, noted, (sub: Type): boolean => heldKey(sub, marker) == "" || cfaAux(sub, origKey, withRef, sawPlainEdge, marker));
+function cfaHeldBeyond(t: Type, noted: Type, origKey: string, withRef: boolean, sawPlainEdge: boolean, owned: boolean, marker: NameSet): boolean {
+	if (heldPart(t, (held: Type): boolean => heldKey(held, marker) == "" || cfaAux(held, origKey, withRef, sawPlainEdge, owned, marker))) return true;
+	return subclassPart(WALK_CFA, owned, `${withRef ? 1 : 0}${sawPlainEdge ? 1 : 0}${origKey}`, noted, (sub: Type): boolean => heldKey(sub, marker) == "" || cfaAux(sub, origKey, withRef, sawPlainEdge, owned, marker));
 }
 
-function cfaInstanceBody(body: Type | null, noted: Type, origKey: string, withRef: boolean, sawPlainEdge: boolean, marker: NameSet, hopCounted: boolean = false): boolean {
+function cfaInstanceBody(body: Type | null, noted: Type, origKey: string, withRef: boolean, sawPlainEdge: boolean, owned: boolean, marker: NameSet, hopCounted: boolean = false): boolean {
 	if (body == null) return false;
 	if (body.kind == TypeKind.Ref) {
 		if (body.typeReturn == null) return true;
-		return cfaInstanceBody(body.typeReturn, noted, origKey, true, sawPlainEdge || !hopCounted, marker);
+		return cfaInstanceBody(body.typeReturn, noted, origKey, true, sawPlainEdge || !hopCounted, owned, marker);
 	}
 	if (body.kind == TypeKind.Struct) {
-		if (extendedWithoutNotes(body, noted)) return true;
-		return cfaStructFields(body, noted, origKey, withRef, sawPlainEdge, marker);
+		if (extendedWithoutNotes(body, noted, owned)) return true;
+		return cfaStructFields(body, noted, origKey, withRef, sawPlainEdge, owned, marker);
 	}
 	if (body.kind == TypeKind.Union) {
 		for (const variant of body.typeChildren) {
-			if (cfaAux(variant, origKey, withRef, sawPlainEdge, marker)) return true;
+			if (cfaAux(variant, origKey, withRef, sawPlainEdge, owned, marker)) return true;
 		}
 		return false;
 	}
-	return cfaAux(body, origKey, withRef, sawPlainEdge, marker);
+	return cfaAux(body, origKey, withRef, sawPlainEdge, owned, marker);
 }
 
 function skipAbstract(t: Type): Type {
@@ -458,7 +424,7 @@ function skipAbstract(t: Type): Type {
 	return s;
 }
 
-export function canFormAcycle(t: Type | null, cyclicCache: NameSet, acyclicCache: NameSet): boolean {
+export function canFormAcycle(t: Type | null, caches: CycleCaches): boolean {
 	if (t == null) return false;
 	let subject: Type | null = skipAbstract(t);
 	if (subject.kind == TypeKind.Union) {
@@ -473,22 +439,22 @@ export function canFormAcycle(t: Type | null, cyclicCache: NameSet, acyclicCache
 		subject = subject.typeReturn;
 	}
 	if (subject == null) return false;
-	const key = typeIdentity(subject, cyclicCache);
+	const key = typeIdentity(subject, caches.cyclic);
 	if (key != "") {
-		if (nameSetContains(cyclicCache, key)) return true;
-		if (nameSetContains(acyclicCache, key)) return false;
+		if (nameSetContains(caches.cyclic, key)) return true;
+		if (nameSetContains(caches.acyclic, key)) return false;
 	}
-	const marker = createSharingNameSet(cyclicCache);
+	const marker = createSharingNameSet(caches.cyclic);
 	const outerPart = _inPart;
 	_inPart = 0;
 	let result = false;
 	try {
-		result = cfaAux(subject, key, false, false, marker) || implementerCanFormAcycle(subject, cyclicCache);
+		result = cfaAux(subject, key, false, false, caches.ownedCycles, marker) || implementerCanFormAcycle(subject, caches);
 	} finally {
 		_inPart = outerPart;
 	}
 	if (key != "") {
-		if (result) { nameSetAdd(cyclicCache, key); } else { nameSetAdd(acyclicCache, key); }
+		if (result) { nameSetAdd(caches.cyclic, key); } else { nameSetAdd(caches.acyclic, key); }
 	}
 	return result;
 }
@@ -496,12 +462,12 @@ export function canFormAcycle(t: Type | null, cyclicCache: NameSet, acyclicCache
 // A cell typed by an interface or an extended class is a cell of one of the types held beyond it or
 // one of its subclasses, so it can form a cycle whenever one of them can, even when no path returns
 // to the type itself.
-function implementerCanFormAcycle(t: Type, cyclicCache: NameSet): boolean {
-	return implementerWalk([t], [false], createNameSet(), cyclicCache);
+function implementerCanFormAcycle(t: Type, caches: CycleCaches): boolean {
+	return implementerWalk([t], [false], createNameSet(), caches);
 }
 
 // A slot reached through a subclass part is walked inside that part, whose answer covers it.
-function implementerWalk(slots: Type[], nested: boolean[], seen: NameSet, cyclicCache: NameSet): boolean {
+function implementerWalk(slots: Type[], nested: boolean[], seen: NameSet, caches: CycleCaches): boolean {
 	while (slots.length > 0) {
 		const slot = slots.pop()!;
 		const inPart = nested.pop()!;
@@ -510,8 +476,8 @@ function implementerWalk(slots: Type[], nested: boolean[], seen: NameSet, cyclic
 			const inst = slot.kind == TypeKind.GenericInstance ? instanceBody(slot) : slot;
 			const body = inst != null && inst.kind == TypeKind.Ref ? inst.typeReturn : inst;
 			if (body == null || body.kind != TypeKind.Struct) continue;
-			if (heldPart(body, (held: Type): boolean => implementerVisit(held, seen, slots, nested, inPart, cyclicCache))) return true;
-			if (subclassPart(WALK_IMPL, "", slot.kind == TypeKind.GenericInstance ? slot : body, (sub: Type): boolean => implementerVisit(sub, seen, slots, nested, true, cyclicCache))) return true;
+			if (heldPart(body, (held: Type): boolean => implementerVisit(held, seen, slots, nested, inPart, caches))) return true;
+			if (subclassPart(WALK_IMPL, caches.ownedCycles, "", slot.kind == TypeKind.GenericInstance ? slot : body, (sub: Type): boolean => implementerVisit(sub, seen, slots, nested, true, caches))) return true;
 		} finally {
 			if (inPart) _inPart -= 1;
 		}
@@ -519,26 +485,26 @@ function implementerWalk(slots: Type[], nested: boolean[], seen: NameSet, cyclic
 	return false;
 }
 
-function implementerVisit(held: Type, seen: NameSet, slots: Type[], nested: boolean[], inPart: boolean, cyclicCache: NameSet): boolean {
-	const key = heldKey(held, cyclicCache);
+function implementerVisit(held: Type, seen: NameSet, slots: Type[], nested: boolean[], inPart: boolean, caches: CycleCaches): boolean {
+	const key = heldKey(held, caches.cyclic);
 	if (key == "") return true;
 	if (nameSetContains(seen, key)) return false;
 	nameSetAdd(seen, key);
-	if (nameSetContains(cyclicCache, key) || cfaAux(held, key, false, false, createSharingNameSet(cyclicCache))) return true;
+	if (nameSetContains(caches.cyclic, key) || cfaAux(held, key, false, false, caches.ownedCycles, createSharingNameSet(caches.cyclic))) return true;
 	slots.push(held);
 	nested.push(inPart);
 	return false;
 }
 
 // NIM-REF AN-47: answer yes for a shape the walk cannot follow, because a no skips the keep and leaks.
-export function holderInGraphOf(holder: Type, from: Type, cyclicCache: NameSet): boolean {
+export function holderInGraphOf(holder: Type, from: Type, caches: CycleCaches): boolean {
 	const cell = cellTypeOf(holder);
 	if (cell == null) return true;
-	const marker = createSharingNameSet(cyclicCache);
+	const marker = createSharingNameSet(caches.cyclic);
 	const target = typeIdentity(cell, marker);
 	if (target == "") return true;
 	const start = cellTypeOf(from);
-	return start == null || reachesHolder(start, target, marker);
+	return start == null || reachesHolder(start, target, caches.ownedCycles, marker);
 }
 
 function cellTypeOf(t: Type): Type | null {
@@ -551,10 +517,10 @@ function cellTypeOf(t: Type): Type | null {
 	return s;
 }
 
-function reachesHolder(t: Type | null, target: string, marker: NameSet): boolean {
+function reachesHolder(t: Type | null, target: string, owned: boolean, marker: NameSet): boolean {
 	if (t == null) return false;
 	return match (t.kind) {
-		TypeKind.Ref => t.typeReturn == null || (!isUnownedRef(t) && reachesHolder(t.typeReturn, target, marker)),
+		TypeKind.Ref => t.typeReturn == null || (!isUnownedRef(t) && reachesHolder(t.typeReturn, target, owned, marker)),
 		TypeKind.Function => !isPlainFunctionPointer(t),
 		TypeKind.Unknown => true,
 		TypeKind.Struct | TypeKind.Union | TypeKind.Tuple | TypeKind.GenericInstance | TypeKind.Array | TypeKind.SizedArray | TypeKind.Span => {
@@ -564,10 +530,10 @@ function reachesHolder(t: Type | null, target: string, marker: NameSet): boolean
 				if (nameSetContains(marker, "reach:" + key)) return false;
 				nameSetAdd(marker, "reach:" + key);
 			}
-			return reachesHolderInside(t, target, marker);
+			return reachesHolderInside(t, target, owned, marker);
 		},
-		TypeKind.Varargs => t.typeChildren.length > 0 && reachesHolder(t.typeChildren[0], target, marker),
-		TypeKind.Distinct | TypeKind.Alias | TypeKind.Var | TypeKind.Sink | TypeKind.Lent | TypeKind.Result => reachesHolder(t.typeReturn, target, marker),
+		TypeKind.Varargs => t.typeChildren.length > 0 && reachesHolder(t.typeChildren[0], target, owned, marker),
+		TypeKind.Distinct | TypeKind.Alias | TypeKind.Var | TypeKind.Sink | TypeKind.Lent | TypeKind.Result => reachesHolder(t.typeReturn, target, owned, marker),
 		_ => !ownsNoCell(t),
 	};
 }
@@ -585,15 +551,15 @@ function ownsNoCell(t: Type): boolean {
 	};
 }
 
-function reachesHolderInside(t: Type, target: string, marker: NameSet): boolean {
+function reachesHolderInside(t: Type, target: string, owned: boolean, marker: NameSet): boolean {
 	if (t.kind == TypeKind.Struct) {
-		if (extendedWithoutNotes(t, t)) return true;
-		if (t.typeExtra != null && !t.typeFlags.has(TypeFlag.HasInheritedFields) && reachesHolder(t.typeExtra, target, marker)) return true;
+		if (extendedWithoutNotes(t, t, owned)) return true;
+		if (t.typeExtra != null && !t.typeFlags.has(TypeFlag.HasInheritedFields) && reachesHolder(t.typeExtra, target, owned, marker)) return true;
 		for (const child of t.typeChildren) {
-			if (reachesHolder(child, target, marker)) return true;
+			if (reachesHolder(child, target, owned, marker)) return true;
 		}
-		if (heldPart(t, (held: Type): boolean => heldKey(held, marker) == "" || reachesHolder(held, target, marker))) return true;
-		return subclassPart(WALK_REACH, target, t, (sub: Type): boolean => heldKey(sub, marker) == "" || reachesHolder(sub, target, marker));
+		if (heldPart(t, (held: Type): boolean => heldKey(held, marker) == "" || reachesHolder(held, target, owned, marker))) return true;
+		return subclassPart(WALK_REACH, owned, target, t, (sub: Type): boolean => heldKey(sub, marker) == "" || reachesHolder(sub, target, owned, marker));
 	}
 	if (t.kind == TypeKind.GenericInstance) {
 		if (isAwaitable(t)) return true;
@@ -604,25 +570,25 @@ function reachesHolderInside(t: Type, target: string, marker: NameSet): boolean 
 		const body = t.typeReturn;
 		if (body == null) return true;
 		if (body.kind == TypeKind.Struct) {
-			if (extendedWithoutNotes(body, t)) return true;
-			if (heldPart(body, (held: Type): boolean => heldKey(held, marker) == "" || reachesHolder(held, target, marker))) return true;
-			if (subclassPart(WALK_REACH, target, t, (sub: Type): boolean => heldKey(sub, marker) == "" || reachesHolder(sub, target, marker))) return true;
-			return reachesHolderInside(body, target, marker);
+			if (extendedWithoutNotes(body, t, owned)) return true;
+			if (heldPart(body, (held: Type): boolean => heldKey(held, marker) == "" || reachesHolder(held, target, owned, marker))) return true;
+			if (subclassPart(WALK_REACH, owned, target, t, (sub: Type): boolean => heldKey(sub, marker) == "" || reachesHolder(sub, target, owned, marker))) return true;
+			return reachesHolderInside(body, target, owned, marker);
 		}
-		return reachesHolder(body, target, marker);
+		return reachesHolder(body, target, owned, marker);
 	}
 	if (t.kind == TypeKind.Union || t.kind == TypeKind.Tuple) {
 		for (const child of t.typeChildren) {
-			if (reachesHolder(child, target, marker)) return true;
+			if (reachesHolder(child, target, owned, marker)) return true;
 		}
 		return false;
 	}
-	return reachesHolder(t.typeReturn, target, marker);
+	return reachesHolder(t.typeReturn, target, owned, marker);
 }
 
-export function isAcyclicRefElement(elem: Type | null, cyclicCache: NameSet, acyclicCache: NameSet): boolean {
+export function isAcyclicRefElement(elem: Type | null, caches: CycleCaches): boolean {
 	const bare = countedEvictElement(elem);
-	return bare != null && bare.kind == TypeKind.Ref && !isAtomicRef(bare) && !canFormAcycle(bare, cyclicCache, acyclicCache);
+	return bare != null && bare.kind == TypeKind.Ref && !isAtomicRef(bare) && !canFormAcycle(bare, caches);
 }
 
 // Whether the lifted trace of a cell of type `t` reaches any cell: the reference lifts a
@@ -630,31 +596,31 @@ export function isAcyclicRefElement(elem: Type | null, cyclicCache: NameSet, acy
 // a field held by value (through structs, tuples, unions and arrays) is a closure or a ref
 // whose pointee can form a cycle (NIM-REF AN-19).
 // A ref to an acyclic pointee ends the walk, as its trace does.
-export function traceReachesCycle(t: Type | null, cyclicCache: NameSet, acyclicCache: NameSet): boolean {
-	if (canFormAcycle(t, cyclicCache, acyclicCache)) return true;
+export function traceReachesCycle(t: Type | null, caches: CycleCaches): boolean {
+	if (canFormAcycle(t, caches)) return true;
 	if (t == null) return false;
 	const subject = t.kind == TypeKind.Ref ? t.typeReturn : t;
-	return traceEdgeAux(subject, true, cyclicCache, acyclicCache, createSharingNameSet(cyclicCache));
+	return traceEdgeAux(subject, true, caches, createSharingNameSet(caches.cyclic));
 }
 
-export function cellTraceHasEdge(t: Type | null, cyclicCache: NameSet, acyclicCache: NameSet): boolean {
+export function cellTraceHasEdge(t: Type | null, caches: CycleCaches): boolean {
 	if (t == null) return false;
 	const subject = t.kind == TypeKind.Ref ? t.typeReturn : t;
-	return traceEdgeAux(subject, true, cyclicCache, acyclicCache, createSharingNameSet(cyclicCache));
+	return traceEdgeAux(subject, true, caches, createSharingNameSet(caches.cyclic));
 }
 
-function traceEdgeAux(t: Type | null, top: boolean, cyclicCache: NameSet, acyclicCache: NameSet, marker: NameSet): boolean {
+function traceEdgeAux(t: Type | null, top: boolean, caches: CycleCaches, marker: NameSet): boolean {
 	if (t == null) return false;
 	if (!top && (t.kind == TypeKind.Ref || unwrapRefNullUnion(t) != null)) {
 		const ref = t.kind == TypeKind.Ref ? t : unwrapRefNullUnion(t)!;
-		if (ref.kind != TypeKind.Ref) return traceEdgeAux(ref, false, cyclicCache, acyclicCache, marker);
+		if (ref.kind != TypeKind.Ref) return traceEdgeAux(ref, false, caches, marker);
 		if (isAtomicRef(ref)) return false;
-		return canFormAcycle(ref, cyclicCache, acyclicCache);
+		return canFormAcycle(ref, caches);
 	}
 	return match (t.kind) {
 		TypeKind.Function => !isPlainFunctionPointer(t),
 		TypeKind.Unknown => true,
-		TypeKind.Struct | TypeKind.Union | TypeKind.Tuple => firstVisit(typeIdentity(t, marker), marker) && traceEdgeFields(t, cyclicCache, acyclicCache, marker),
+		TypeKind.Struct | TypeKind.Union | TypeKind.Tuple => firstVisit(typeIdentity(t, marker), marker) && traceEdgeFields(t, caches, marker),
 		TypeKind.GenericInstance => {
 			if (isAwaitable(t)) return true;
 			if (t.typeReturn == null) {
@@ -664,11 +630,11 @@ function traceEdgeAux(t: Type | null, top: boolean, cyclicCache: NameSet, acycli
 			if (!firstVisit(typeIdentity(t, marker), marker)) return false;
 			const body = t.typeReturn;
 			if (body == null) return false;
-			if (body.kind == TypeKind.Struct || body.kind == TypeKind.Union || body.kind == TypeKind.Tuple) return traceEdgeFields(body, cyclicCache, acyclicCache, marker);
-			return traceEdgeAux(body, top, cyclicCache, acyclicCache, marker);
+			if (body.kind == TypeKind.Struct || body.kind == TypeKind.Union || body.kind == TypeKind.Tuple) return traceEdgeFields(body, caches, marker);
+			return traceEdgeAux(body, top, caches, marker);
 		},
-		TypeKind.Array | TypeKind.SizedArray => traceEdgeAux(t.typeReturn, false, cyclicCache, acyclicCache, marker),
-		TypeKind.Distinct | TypeKind.Alias => traceEdgeAux(t.typeReturn, top, cyclicCache, acyclicCache, marker),
+		TypeKind.Array | TypeKind.SizedArray => traceEdgeAux(t.typeReturn, false, caches, marker),
+		TypeKind.Distinct | TypeKind.Alias => traceEdgeAux(t.typeReturn, top, caches, marker),
 		_ => holdsNoCell(t),
 	};
 }
@@ -680,11 +646,11 @@ function firstVisit(key: string, marker: NameSet): boolean {
 	return true;
 }
 
-function traceEdgeFields(t: Type, cyclicCache: NameSet, acyclicCache: NameSet, marker: NameSet): boolean {
+function traceEdgeFields(t: Type, caches: CycleCaches, marker: NameSet): boolean {
 	const base = t.kind == TypeKind.Struct && t.typeExtra != null && t.typeExtra.kind == TypeKind.Ref ? t.typeExtra.typeReturn : t.typeExtra;
-	if (t.kind == TypeKind.Struct && traceEdgeAux(base, true, cyclicCache, acyclicCache, marker)) return true;
+	if (t.kind == TypeKind.Struct && traceEdgeAux(base, true, caches, marker)) return true;
 	for (const child of t.typeChildren) {
-		if (traceEdgeAux(child, false, cyclicCache, acyclicCache, marker)) return true;
+		if (traceEdgeAux(child, false, caches, marker)) return true;
 	}
 	return false;
 }
@@ -692,11 +658,11 @@ function traceEdgeFields(t: Type, cyclicCache: NameSet, acyclicCache: NameSet, m
 // Whether the walk that takes a cell's graph out of its thread's cycle roots reaches a cell
 // that can form a cycle. Unlike the trace it goes on through a ref to an acyclic pointee:
 // such a cell is never a root, but a cyclic cell behind it can be one.
-export function custodyReaches(t: Type | null, cyclicCache: NameSet, acyclicCache: NameSet): boolean {
-	if (canFormAcycle(t, cyclicCache, acyclicCache)) return true;
+export function custodyReaches(t: Type | null, caches: CycleCaches): boolean {
+	if (canFormAcycle(t, caches)) return true;
 	if (t == null) return false;
 	const subject = t.kind == TypeKind.Ref ? t.typeReturn : t;
-	return custodyEdgeAux(subject, true, cyclicCache, acyclicCache, createSharingNameSet(cyclicCache));
+	return custodyEdgeAux(subject, true, caches, createSharingNameSet(caches.cyclic));
 }
 
 function countedRefOf(t: Type): Type | null {
@@ -710,39 +676,39 @@ function isRefLike(t: Type): boolean {
 	return t.kind == TypeKind.Ref || unwrapRefNullUnion(t) != null;
 }
 
-function custodyEdgeAux(t: Type | null, top: boolean, cyclicCache: NameSet, acyclicCache: NameSet, marker: NameSet): boolean {
+function custodyEdgeAux(t: Type | null, top: boolean, caches: CycleCaches, marker: NameSet): boolean {
 	if (t == null) return false;
 	if (!top && isRefLike(t)) {
 		const ref = countedRefOf(t);
 		if (ref == null || isActorRef(ref)) return false;
-		if (canFormAcycle(ref, cyclicCache, acyclicCache)) return true;
-		return custodyEdgeAux(ref.typeReturn, true, cyclicCache, acyclicCache, marker);
+		if (canFormAcycle(ref, caches)) return true;
+		return custodyEdgeAux(ref.typeReturn, true, caches, marker);
 	}
 	return match (t.kind) {
 		TypeKind.Function => !isPlainFunctionPointer(t),
 		TypeKind.Unknown => true,
-		TypeKind.Struct | TypeKind.Union | TypeKind.Tuple => firstVisit(typeIdentity(t, marker), marker) && custodyEdgeFields(t, t, cyclicCache, acyclicCache, marker),
+		TypeKind.Struct | TypeKind.Union | TypeKind.Tuple => firstVisit(typeIdentity(t, marker), marker) && custodyEdgeFields(t, t, caches, marker),
 		TypeKind.GenericInstance => {
 			if (isAwaitable(t)) return true;
 			const body = instanceBody(t);
 			if (body == null || !firstVisit(typeIdentity(t, marker), marker)) return false;
-			if (body.kind == TypeKind.Struct || body.kind == TypeKind.Union || body.kind == TypeKind.Tuple) return custodyEdgeFields(body, t, cyclicCache, acyclicCache, marker);
-			return custodyEdgeAux(body, top, cyclicCache, acyclicCache, marker);
+			if (body.kind == TypeKind.Struct || body.kind == TypeKind.Union || body.kind == TypeKind.Tuple) return custodyEdgeFields(body, t, caches, marker);
+			return custodyEdgeAux(body, top, caches, marker);
 		},
-		TypeKind.Array | TypeKind.SizedArray => custodyEdgeAux(t.typeReturn, false, cyclicCache, acyclicCache, marker),
-		TypeKind.Distinct | TypeKind.Alias => custodyEdgeAux(t.typeReturn, top, cyclicCache, acyclicCache, marker),
+		TypeKind.Array | TypeKind.SizedArray => custodyEdgeAux(t.typeReturn, false, caches, marker),
+		TypeKind.Distinct | TypeKind.Alias => custodyEdgeAux(t.typeReturn, top, caches, marker),
 		_ => holdsNoCell(t),
 	};
 }
 
-function custodyEdgeFields(t: Type, noted: Type, cyclicCache: NameSet, acyclicCache: NameSet, marker: NameSet): boolean {
+function custodyEdgeFields(t: Type, noted: Type, caches: CycleCaches, marker: NameSet): boolean {
 	const base = t.kind == TypeKind.Struct && t.typeExtra != null && t.typeExtra.kind == TypeKind.Ref ? t.typeExtra.typeReturn : t.typeExtra;
-	if (t.kind == TypeKind.Struct && custodyEdgeAux(base, true, cyclicCache, acyclicCache, marker)) return true;
+	if (t.kind == TypeKind.Struct && custodyEdgeAux(base, true, caches, marker)) return true;
 	for (const child of t.typeChildren) {
-		if (custodyEdgeAux(child, false, cyclicCache, acyclicCache, marker)) return true;
+		if (custodyEdgeAux(child, false, caches, marker)) return true;
 	}
-	if (heldPart(t, (held: Type): boolean => heldKey(held, marker) == "" || custodyEdgeAux(held, true, cyclicCache, acyclicCache, marker))) return true;
-	return subclassPart(WALK_CUSTODY, "", noted, (sub: Type): boolean => heldKey(sub, marker) == "" || custodyEdgeAux(sub, true, cyclicCache, acyclicCache, marker));
+	if (heldPart(t, (held: Type): boolean => heldKey(held, marker) == "" || custodyEdgeAux(held, true, caches, marker))) return true;
+	return subclassPart(WALK_CUSTODY, caches.ownedCycles, "", noted, (sub: Type): boolean => heldKey(sub, marker) == "" || custodyEdgeAux(sub, true, caches, marker));
 }
 
 function instanceBody(t: Type): Type | null {
@@ -763,62 +729,62 @@ function isActorRef(ref: Type): boolean {
 // a ref field or element pushed when its pointee is cyclic or reaches a cycle, a value field
 // walked when it reaches one, an array element looped when it can form a cycle — so a type
 // without a difference keeps its trace as its custody walk.
-export function custodyAddsEdge(t: Type | null, cyclicCache: NameSet, acyclicCache: NameSet): boolean {
-	return addsAux(t, true, cyclicCache, acyclicCache, createSharingNameSet(cyclicCache));
+export function custodyAddsEdge(t: Type | null, caches: CycleCaches): boolean {
+	return addsAux(t, true, caches, createSharingNameSet(caches.cyclic));
 }
 
-function addsAux(t: Type | null, top: boolean, cyclicCache: NameSet, acyclicCache: NameSet, marker: NameSet): boolean {
+function addsAux(t: Type | null, top: boolean, caches: CycleCaches, marker: NameSet): boolean {
 	if (t == null) return false;
 	if (!top && isRefLike(t)) {
 		const ref = countedRefOf(t);
-		if (ref == null || isActorRef(ref) || canFormAcycle(ref, cyclicCache, acyclicCache)) return false;
-		return custodyReaches(ref.typeReturn, cyclicCache, acyclicCache);
+		if (ref == null || isActorRef(ref) || canFormAcycle(ref, caches)) return false;
+		return custodyReaches(ref.typeReturn, caches);
 	}
 	return match (t.kind) {
 		TypeKind.Struct | TypeKind.Union | TypeKind.Tuple => {
-			if (!top && !custodyReaches(t, cyclicCache, acyclicCache)) return false;
-			if (!top && !traceReachesCycle(t, cyclicCache, acyclicCache)) return true;
-			return firstVisit(typeIdentity(t, marker), marker) && addsFields(t, cyclicCache, acyclicCache, marker);
+			if (!top && !custodyReaches(t, caches)) return false;
+			if (!top && !traceReachesCycle(t, caches)) return true;
+			return firstVisit(typeIdentity(t, marker), marker) && addsFields(t, caches, marker);
 		},
 		TypeKind.GenericInstance => {
 			const body = instanceBody(t);
 			if (body == null) return false;
-			if (!top && !custodyReaches(t, cyclicCache, acyclicCache)) return false;
-			if (!top && !traceReachesCycle(t, cyclicCache, acyclicCache)) return true;
+			if (!top && !custodyReaches(t, caches)) return false;
+			if (!top && !traceReachesCycle(t, caches)) return true;
 			if (!firstVisit(typeIdentity(t, marker), marker)) return false;
-			if (body.kind == TypeKind.Struct || body.kind == TypeKind.Union || body.kind == TypeKind.Tuple) return addsFields(body, cyclicCache, acyclicCache, marker);
-			return addsAux(body, top, cyclicCache, acyclicCache, marker);
+			if (body.kind == TypeKind.Struct || body.kind == TypeKind.Union || body.kind == TypeKind.Tuple) return addsFields(body, caches, marker);
+			return addsAux(body, top, caches, marker);
 		},
 		TypeKind.Array => {
 			const elem = t.typeReturn;
-			if (!custodyReaches(elem, cyclicCache, acyclicCache)) return false;
-			if (!canFormAcycle(elem, cyclicCache, acyclicCache)) return true;
-			return addsAux(elem, false, cyclicCache, acyclicCache, marker);
+			if (!custodyReaches(elem, caches)) return false;
+			if (!canFormAcycle(elem, caches)) return true;
+			return addsAux(elem, false, caches, marker);
 		},
 		TypeKind.SizedArray => {
 			const elem = t.typeReturn;
-			if (!custodyReaches(elem, cyclicCache, acyclicCache)) return false;
-			if (!traceReachesCycle(elem, cyclicCache, acyclicCache)) return true;
-			return addsAux(elem, false, cyclicCache, acyclicCache, marker);
+			if (!custodyReaches(elem, caches)) return false;
+			if (!traceReachesCycle(elem, caches)) return true;
+			return addsAux(elem, false, caches, marker);
 		},
-		TypeKind.Distinct | TypeKind.Alias => addsAux(t.typeReturn, top, cyclicCache, acyclicCache, marker),
+		TypeKind.Distinct | TypeKind.Alias => addsAux(t.typeReturn, top, caches, marker),
 		TypeKind.Function | TypeKind.Unknown => false,
 		_ => holdsNoCell(t),
 	};
 }
 
-function addsFields(t: Type, cyclicCache: NameSet, acyclicCache: NameSet, marker: NameSet): boolean {
+function addsFields(t: Type, caches: CycleCaches, marker: NameSet): boolean {
 	const base = t.kind == TypeKind.Struct && t.typeExtra != null && t.typeExtra.kind == TypeKind.Ref ? t.typeExtra.typeReturn : t.typeExtra;
-	if (t.kind == TypeKind.Struct && addsAux(base, true, cyclicCache, acyclicCache, marker)) return true;
+	if (t.kind == TypeKind.Struct && addsAux(base, true, caches, marker)) return true;
 	for (const child of t.typeChildren) {
-		if (addsAux(child, false, cyclicCache, acyclicCache, marker)) return true;
+		if (addsAux(child, false, caches, marker)) return true;
 	}
-	return heldPart(t, (held: Type): boolean => heldKey(held, marker) == "" || addsAux(held, false, cyclicCache, acyclicCache, marker));
+	return heldPart(t, (held: Type): boolean => heldKey(held, marker) == "" || addsAux(held, false, caches, marker));
 }
 
 function refusal(t: Type): string {
 	try {
-		canFormAcycle(t, createNameSet(), createNameSet());
+		canFormAcycle(t, createCycleCaches(true));
 	} catch (e) {
 		return e.message;
 	}
@@ -828,9 +794,9 @@ function refusal(t: Type): string {
 test "a kind that holds no cell is acyclic by name" {
 	for (const kind of [TypeKind.Number, TypeKind.Uint8, TypeKind.Enum, TypeKind.Cursor, TypeKind.Ptr, TypeKind.Module, TypeKind.GenericParam, TypeKind.Inferred]) {
 		assert refusal(createPrimitive(kind)) == "", kind.toString();
-		assert !canFormAcycle(createPrimitive(kind), createNameSet(), createNameSet());
+		assert !canFormAcycle(createPrimitive(kind), createCycleCaches(true));
 	}
-	assert !canFormAcycle(createArray(numberType()), createNameSet(), createNameSet());
+	assert !canFormAcycle(createArray(numberType()), createCycleCaches(true));
 }
 
 test "an unresolved kind reaching cycle classification is an internal error naming it" {

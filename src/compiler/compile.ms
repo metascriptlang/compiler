@@ -97,7 +97,6 @@ import { TransformContext, createTransformContextWithChecker, swapCheckedDecls, 
 import { resetLiftedOps, swapLiftedOps, copyLiftedOps } from "../transform/lowering/destructorLifting";
 import { offerReadNow } from "../transform/lowering/iterInline";
 import { ifaceDigest } from "./transam/digest";
-import { setOwnedCycleCheck } from "../transform/cycles";
 import { createModuleGraph, findModule, addModule, ModuleGraph, Module, createModule, ModuleError, ErrorSeverity, planDynamicModules, evaluatedAlone, evaluationOrder, evaluationPositions, DynamicModulePlan } from "../module/graph";
 import { canonicalModulePath, createFileSystemProvider, isCHeaderPath, loadModule, provideSource, SourceProvider, registerHeaderCache, useImportRecords, importRecordReport } from "../module/loader";
 import { registerStdUnitStamps } from "../checker/stdUnit";
@@ -709,7 +708,6 @@ export function installModuleNameRoots(stdPath: string, project: string): void {
 function loadAndCheckGraph(entryPath: string, config: ResolverConfig, opts: CliOptions, session: CheckSession, targetInfo: TargetInfo, gcMode: GcMode = GcMode.Drc, testBuild: boolean = false, beforeCheck: ((graph: ModuleGraph) => void) | null = null): ModuleGraph {
 	if (opts.verbose) verboseLog(`loading module graph from ${entryPath}`);
 	session.routines.loopLimit = opts.vmIterations;
-	setOwnedCycleCheck(opts.mode == MODE_DEBUG);
 	installModuleNameRoots(config.stdPath, moduleNameProjectRoot(opts.system, entryPath, opts.projectRoot));
 	const provider = createFileSystemProvider(opts.system);
 	if (opts.wasmHalf) appendWasmPlan(provider, opts);
@@ -768,7 +766,7 @@ function loadAndCheckGraph(entryPath: string, config: ResolverConfig, opts: CliO
 	// windows build's linkFlags().
 	if (beforeCheck != null) beforeCheck!(graph);
 	const fCheck = flowStart();
-	graphRegistry = checkModuleGraph(graph, config.stdPath, backendExt, opts.targetOs, targetInfo, gcMode, config, session, opts.strictNullChecks, opts.appMode);
+	graphRegistry = checkModuleGraph(graph, config.stdPath, backendExt, opts.targetOs, targetInfo, gcMode, config, session, opts.strictNullChecks, opts.appMode, opts.mode == MODE_DEBUG);
 	flowStop("graph.check", fCheck);
 	if (session.preludeStale != "") return graph;
 	graphPreludeCtx = getPreludeContext();

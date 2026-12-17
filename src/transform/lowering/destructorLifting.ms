@@ -23,7 +23,7 @@
 import { Node, NodeKind, NodeFlag, DeclKind, ProgramData, FunctionDeclData, SourceLocation, makeLoc, InterfaceDeclData, ClassDeclData, ExportDeclData, VariableDeclData, TypeAliasDeclData, IdentifierData, MemberExprData, ArrayAccessData, HiddenDerefData, BlockStmtData, ExprStmtData, WhileStmtData, DoWhileStmtData, IfStmtData, BinaryExprData, ForStmtData, ForOfStmtData, TryCatchStmtData, SwitchStmtData, SwitchCaseData, CallExprData, Type, TypeKind, TypeFlag, AttachedOp, Symbol, SymbolKind, SymbolState, CallingConvention } from "../../ast/node";
 import { InstantiationState } from "../../checker/instantiationState";
 import { forEachChild } from "../../ast/visitor";
-import { TransformContext, NameSet, nameSetContains, nameSetAdd, createNameSet, createTransformContext } from "../context";
+import { TransformContext, NameSet, CycleCaches, createCycleCaches, nameSetContains, nameSetAdd, createNameSet, createTransformContext } from "../context";
 import { attachedOpSym, isRuntimeProcSym, isRuntimeProcCall, makeIdentResolved, makeTypedIdentResolved, makeBlock, makeExprStmt, makeCall, makeMember, makeAssign, makeFnDecl, makeVarDecl, makeReturn, makeIf, makeBinary, makeUnary, makeNull, makeString, makeBool, makeNumber, makeObjectLiteral, makeHiddenAddr, makeHiddenDeref, makeHiddenSubConv, makeWhile, makeArrayAccess, runtimeRef } from "../util";
 import { isForeignPointer, isUnownedSlot, isReadonlyUnownedSlot, createReadonlyView, copyTypeShallow, isPlainFunctionPointer, int32Type, peelTransparentInstance, distinctBody, distinctLayerBody, isPrimitiveKind, isPrimitiveUnionMember, getAttachedOp, unwrapRef, unwrapRefNullUnion, hasAsgnFlag, isAllStringLiteralUnion, createArray, createPtr, createVar, createPrimitive, createRef, stringType, isStringLike, isAwaitable, isAtomicRef, isUnownedRef, instantiatedBodyCount, resetHeldBeyond, inlineVariantStruct, tupleTypeName, voidType, hasGenericParams, isTagCarriedUnion, isMaybeType, unwrapMaybeType, numberType, arrayElementNeedsCleanup, isUncountedElement, setRepr, hasTypeIdentity, classParentOf, isReadonlyView, isSendableFunction, typeCarriesRef, readonlyCountedElement, storesNothing, isNullableBigInt, propagateToOwner, swapHeldBeyond, copyHeldBeyond, HeldBeyondState, literalTagDiscriminant, peelToStruct, enumMemberValue, runtimeClassSym, typeDisplayName, booleanType, jsMemberKind } from "../../checker/types";
 import { storesUnionTag } from "../../checker/fit";
@@ -34,7 +34,7 @@ import { parseNumberLiteral } from "../../utils/string";
 import { monoInstanceName } from "../../monomorphize/registry";
 import { instanceHomeOf, lookupInstanceHook } from "../../checker/instantiate";
 import { walkNode } from "../walker";
-import { canFormAcycle, isAcyclicRefElement, traceReachesCycle, cellTraceHasEdge, custodyReaches, custodyAddsEdge, formsOnlyOwnedCycles, canFormAcycleCountingOwned } from "../cycles";
+import { canFormAcycle, isAcyclicRefElement, traceReachesCycle, cellTraceHasEdge, custodyReaches, custodyAddsEdge, formsOnlyOwnedCycles } from "../cycles";
 import { makeSymbol, setFlag, hasFlag, SymbolFlag } from "../../checker/symbol";
 import { CheckerContext, newSym, addError, instantiationOf, mintingCtx } from "../../checker/context";
 import { checkProgram } from "../../checker/checkPass";
@@ -81,10 +81,8 @@ class LiftCtx {
 	generating: NameSet;   // currently generating (cycle guard)
 	helperOps: HashMap<string, Symbol>;
 	collector: Node[];
-	cyclicCache: NameSet;     // types confirmed cyclic
-	nonCyclicCache: NameSet;  // types confirmed non-cyclic
-	chainCache: NameSet;
-	noChainCache: NameSet;
+	cycles: CycleCaches;
+	chains: CycleCaches;  // the debug classification, where owned edges count as plain ones: a type it accepts can hold a chain of any depth
 	seqTypes: Type[];
 	refCellTraces: Type[];
 	refCellCustodies: Type[];
@@ -161,11 +159,11 @@ function fieldTypeHasHooks(t: Type, typeName: string, hook: string, lctx: LiftCt
 // Determines if a type can form reference cycles (needed for =trace hook).
 
 function holdsDeepChain(t: Type | null, lctx: LiftCtx): boolean {
-	return canFormAcycleCountingOwned(t, lctx.chainCache, lctx.noChainCache);
+	return canFormAcycle(t, lctx.chains);
 }
 
 function isCyclicType(t: Type, lctx: LiftCtx, visited: NameSet): boolean {
-	return canFormAcycle(t, lctx.cyclicCache, lctx.nonCyclicCache);
+	return canFormAcycle(t, lctx.cycles);
 	return false;
 }
 
@@ -310,8 +308,8 @@ function walksCells(hook: string): boolean {
 // Whether a cell-walking hook enters a value of type `t`: the trace when it reaches a cell that
 // can form a cycle, the custody walk also through refs to acyclic cells.
 function walksValue(hook: string, t: Type | null, lctx: LiftCtx): boolean {
-	if (hook == "trace") return traceReachesCycle(t, lctx.cyclicCache, lctx.nonCyclicCache);
-	if (hook == "custody") return custodyReaches(t, lctx.cyclicCache, lctx.nonCyclicCache);
+	if (hook == "trace") return traceReachesCycle(t, lctx.cycles);
+	if (hook == "custody") return custodyReaches(t, lctx.cycles);
 	if (hook == "reach") return typeCarriesRef(t);
 	return true;
 }
@@ -563,7 +561,7 @@ function runtimeCellDestroy(elem: Type | null, canon: Type, lctx: LiftCtx): stri
 	if (elem.kind == TypeKind.Function) return isSendableFunction(elem) || isReadonlyView(canon) ? "msRoClosureArrayDestroy" : "msClosureArrayDestroy";
 	if (readonlyCountedElement(canon, elem)) return "msRoRefArrayDestroy";
 	if (isUnownedSlot(elem)) return isReadonlyView(canon) || isReadonlyUnownedSlot(elem) ? "msUnownedRoRefArrayDestroy" : "msUnownedRefArrayDestroy";
-	if (isAcyclicRefElement(elem, lctx.cyclicCache, lctx.nonCyclicCache)) return "msAcyclicRefArrayDestroy";
+	if (isAcyclicRefElement(elem, lctx.cycles)) return "msAcyclicRefArrayDestroy";
 	if (elem.kind == TypeKind.Ref || elem.kind == TypeKind.Ptr) {
 		if (elem.sym != null && elem.sym.symbolKind == SymbolKind.Actor) return "msNumberArrayDestroy";
 		if (isAtomicRef(elem)) return "msAtomicRefArrayDestroy";
@@ -669,7 +667,7 @@ function arrayOp(hook: string, elem: Type, xf: Node, yf: Node, lctx: LiftCtx, bu
 			}
 		},
 		"custody" => {
-			if (needsElemLoop && elem != null && custodyReaches(elem, lctx.cyclicCache, lctx.nonCyclicCache)) {
+			if (needsElemLoop && elem != null && custodyReaches(elem, lctx.cycles)) {
 				genArrayLoop("custody", elem, xf, yf, lctx, buf, loc);
 			}
 		},
@@ -727,7 +725,7 @@ function refOp(hook: string, xf: Node, yf: Node, empties: boolean, heldType: Typ
 			}
 		},
 		"custody" => {
-			if (!atomic && (isCyclic || custodyReaches(heldType, lctx.cyclicCache, lctx.nonCyclicCache))) {
+			if (!atomic && (isCyclic || custodyReaches(heldType, lctx.cycles))) {
 				buf.items.push(makeExprStmt(makeCall(runtimeRef("msOrcTraceRef" + flavor, loc), [makeHiddenAddr(xf, loc), yf], loc), loc));
 			}
 		},
@@ -2338,17 +2336,17 @@ function ensureHooksOf(typeName: string, objType: Type, refType: Type, orig: Typ
 	hasCycles = isCyclicType(objType, lctx, visited);
 	let trace: HookNode | null = null;
 	let traceSym: Symbol | null = null;
-	if (traceReachesCycle(objType, lctx.cyclicCache, lctx.nonCyclicCache)) {
+	if (traceReachesCycle(objType, lctx.cycles)) {
 		trace = buildHook("trace", typeName, cName, objType, orig, classType, lctx, loc);
 		traceSym = liftHook(trace, "trace", cName, objType, lctx);
-		const edgeless = !hasUserDefinedHook(orig, "trace", lctx) && !cellTraceHasEdge(objType, lctx.cyclicCache, lctx.nonCyclicCache);
+		const edgeless = !hasUserDefinedHook(orig, "trace", lctx) && !cellTraceHasEdge(objType, lctx.cycles);
 		if (!hasCycles || edgeless) setFlag(traceSym, SymbolFlag.Acyclic);
-		else if (formsOnlyOwnedCycles(objType)) setFlag(traceSym, SymbolFlag.OwnedCycle);
+		else if (formsOnlyOwnedCycles(objType, lctx.cycles)) setFlag(traceSym, SymbolFlag.OwnedCycle);
 		setOpByKey(objType, AttachedOp.AttachedTrace, traceSym);
 	}
 	let custody: HookNode | null = null;
 	let custodySym: Symbol | null = null;
-	if (!hasUserDefinedHook(orig, "trace", lctx) && custodyAddsEdge(objType, lctx.cyclicCache, lctx.nonCyclicCache)) {
+	if (!hasUserDefinedHook(orig, "trace", lctx) && custodyAddsEdge(objType, lctx.cycles)) {
 		custody = buildHook("custody", typeName, cName, objType, orig, classType, lctx, loc);
 		custodySym = liftHook(custody, "custody", cName, objType, lctx);
 		setOpByKey(objType, AttachedOp.AttachedCustody, custodySym);
@@ -2850,7 +2848,7 @@ function registerRefCellCustody(arrT: Type, lctx: LiftCtx): void {
 	const elem = arrayOpElement(arrT.typeReturn);
 	if (elem == null || isUncountedElement(elem) || hasGenericParams(arrT) || !elemNeedsLoop(elem)) return;
 	const canon = elem == arrT.typeReturn ? arrT : createArray(elem);
-	if (!custodyAddsEdge(canon, lctx.cyclicCache, lctx.nonCyclicCache)) return;
+	if (!custodyAddsEdge(canon, lctx.cycles)) return;
 	const cell = createRef(canon);
 	if (getOpByKey(cell, AttachedOp.AttachedCustody) != null) return;
 	liftedOp(cell, AttachedOp.AttachedCustody, refArrayCellName(canon) + "Custody", null);
@@ -3193,10 +3191,8 @@ function newLiftCtx(ctx: TransformContext, jsBackend: boolean): LiftCtx {
 		generating: createNameSet(),
 		helperOps: new HashMap<string, Symbol>(),
 		collector: [],
-		cyclicCache: createNameSet(),
-		nonCyclicCache: createNameSet(),
-		chainCache: createNameSet(),
-		noChainCache: createNameSet(),
+		cycles: createCycleCaches(ctx.cycles.ownedCycles),
+		chains: createCycleCaches(true),
 		seqTypes: [],
 		refCellTraces: [],
 		refCellCustodies: [],

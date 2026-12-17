@@ -233,9 +233,9 @@ export function makeValueTraceStmt(fut: Node, t: Type | null, ctx: TransformCont
 	if (t == null || !ownedInFuture(t, ctx.raiserBackend)) return null;
 	const repr = futureHeldRef(t) ?? futureRepr(t)!;
 	let proc = "";
-	if (refInFuture(t, ctx.raiserBackend) && !isAtomicRef(repr) && !(repr.sym != null && repr.sym.symbolKind == SymbolKind.Actor) && canFormAcycle(repr, ctx.cyclicCache, ctx.acyclicCache)) {
+	if (refInFuture(t, ctx.raiserBackend) && !isAtomicRef(repr) && !(repr.sym != null && repr.sym.symbolKind == SymbolKind.Actor) && canFormAcycle(repr, ctx.cycles)) {
 		proc = "msFutureValueTracedAsRef";
-	} else if (repr.kind == TypeKind.Function && canFormAcycle(repr, ctx.cyclicCache, ctx.acyclicCache)) {
+	} else if (repr.kind == TypeKind.Function && canFormAcycle(repr, ctx.cycles)) {
 		proc = "msFutureValueTracedAsClosure";
 	}
 	if (proc == "") return null;

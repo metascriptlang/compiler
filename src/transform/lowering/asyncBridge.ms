@@ -278,7 +278,7 @@ function isReleaseMarker(n: Node, releaseSym: Symbol): boolean {
 // A moved argument an actor method keeps is released with the frame's locals, before the reply is
 // disowned: a count dropped after the disown roots a cell of the reply on the actor again.
 function releaseKeptParam(sym: Symbol, loc: SourceLocation, ctx: TransformContext): Node {
-	const releaseFn = canFormAcycle(sym.symbolType, ctx.cyclicCache, ctx.acyclicCache) ? "msDecrefCyclic" : "msDecref";
+	const releaseFn = canFormAcycle(sym.symbolType, ctx.cycles) ? "msDecrefCyclic" : "msDecref";
 	return makeExprStmt(makeCall(runtimeRef(releaseFn, loc), [makeTypedIdentResolved(sym, sym.symbolType, loc)], loc), loc);
 }
 

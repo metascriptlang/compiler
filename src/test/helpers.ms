@@ -27,7 +27,6 @@ import { transformForRaiser } from "../transform/raiserLowering";
 import { evaluateComptimeBlocks } from "../compiler/meta/comptime";
 import { lowerNativeAccess } from "../transform/native/nativeLower";
 import { createTransformContextWithChecker } from "../transform/context";
-import { setOwnedCycleCheck } from "../transform/cycles";
 import { analyzeProgram } from "../analyzer/index";
 import { createRoutineDecls, createWriteSummaries } from "../analyzer/writeEffects";
 import { factInlineDecls } from "../codegen/c/forward";
@@ -116,15 +115,6 @@ function bareConfig(defines: DefineTable): ResolverConfig {
 }
 
 export function compileToC(source: string, target: TargetInfo = hostTargetInfo(), manualGc: boolean = false, lowerAccess: boolean = false, danger: boolean = false, defines: DefineTable = createDefineTable()): CompileResult {
-	setOwnedCycleCheck(!danger);
-	try {
-		return compileToCIn(source, target, manualGc, lowerAccess, danger, defines);
-	} finally {
-		setOwnedCycleCheck(true);
-	}
-}
-
-function compileToCIn(source: string, target: TargetInfo, manualGc: boolean, lowerAccess: boolean, danger: boolean, defines: DefineTable): CompileResult {
 	resetBuildState();
 	// loadModule canonicalizes the entry path to absolute (loader.ms:393) —
 	// findModule uses string equality, so we must canonicalize here too.
@@ -138,7 +128,7 @@ function compileToCIn(source: string, target: TargetInfo, manualGc: boolean, low
 	const loadErr = loadFailure(mod);
 	if (loadErr != "") return Result.err(loadErr);
 
-	checkModuleGraph(graph, "", ".cms", platform, target, GcMode.Drc, bareConfig(defines));
+	checkModuleGraph(graph, "", ".cms", platform, target, GcMode.Drc, bareConfig(defines), null, false, "console", !danger);
 
 	const unit = checkedUnit(graph, modPath);
 	if (unit == null) return Result.err(uncheckedError(mod));

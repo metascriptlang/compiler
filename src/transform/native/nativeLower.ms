@@ -280,7 +280,7 @@ export function evictHelperName(nativeName: string, elemType: Type | null, ctx: 
 		return "";
 	}
 	const atomic = isAtomicRef(bare);
-	const acyclic = isAcyclicRefElement(elemType, ctx.cyclicCache, ctx.acyclicCache);
+	const acyclic = isAcyclicRefElement(elemType, ctx.cycles);
 	if (nativeName == "msGenericArraySetLen") return atomic ? "msAtomicRefArraySetLen" : acyclic ? "msAcyclicRefArraySetLen" : "msRefArraySetLen";
 	if (nativeName == "msRefArraySplice") return atomic ? "msAtomicRefArraySplice" : "";
 	if (nativeName == "msRefArraySplice3") return atomic ? "msAtomicRefArraySplice3" : acyclic ? "msAcyclicRefArraySplice3" : "";

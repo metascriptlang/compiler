@@ -58,6 +58,7 @@ export class DispatchRegistry {
 	jsProgramScope: boolean;  // a JS bundle is one module scope, so its modules share the claim C makes over one image
 	jsProgramActors: boolean | null;  // whether any module of this JS build declares an actor, decided before any is lowered
 	takenOver: HashMap<Symbol, Node>;  // the declaration that replaced a dropped one, for its symbol: a C build's lowering fills it
+	ownedCycles: boolean;  // the build counts owned edges as plain ones when it classifies cycles (a debug or test build)
 }
 
 export function createDispatchRegistry(): DispatchRegistry {
@@ -88,6 +89,7 @@ export function createDispatchRegistry(): DispatchRegistry {
 		jsProgramScope: false,
 		jsProgramActors: null,
 		takenOver: new HashMap<Symbol, Node>(),
+		ownedCycles: true,
 	};
 }
 

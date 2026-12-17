@@ -2358,7 +2358,7 @@ function keptForItsOwnGraph(sym: Symbol, dctx: DrcContext): boolean {
 
 function handedIntoItsOwnGraph(t: Type | null, dctx: DrcContext): boolean {
 	const into = dctx.handOverInto;
-	return into != null && t != null && canFormAcycle(t, dctx.ctx.cyclicCache, dctx.ctx.acyclicCache) && holderInGraphOf(into, t, dctx.ctx.cyclicCache);
+	return into != null && t != null && canFormAcycle(t, dctx.ctx.cycles) && holderInGraphOf(into, t, dctx.ctx.cycles);
 }
 
 // A written move counts as fresh at a later crossing (PARALOCK E148), so a copy kept past it would

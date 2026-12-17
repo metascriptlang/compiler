@@ -185,7 +185,9 @@ function keptPrelude(db: TransAmDb): CheckerContext {
 // (--os=bare/solana imply Manual). Stamped on the same context and for the same
 // reason as targetOs: checks that depend on the runtime's capabilities (e.g. the
 // freestanding async gate) run inside this pass, long before applyGcMode.
-export function checkModuleGraph(graph: ModuleGraph, stdPath: string, backendExt: string = ".cms", targetOs: string = platform, targetInfo: TargetInfo = hostTargetInfo(), gcMode: GcMode = GcMode.Drc, config: ResolverConfig | null = null, session: CheckSession | null = null, strictNullChecks: boolean = false, appMode: string = "console"): ExportRegistry {
+// ownedCycles: whether the build counts owned edges toward cycles (a debug or test build), stamped on the
+// compile's registry before the checks, which already run compile-time code.
+export function checkModuleGraph(graph: ModuleGraph, stdPath: string, backendExt: string = ".cms", targetOs: string = platform, targetInfo: TargetInfo = hostTargetInfo(), gcMode: GcMode = GcMode.Drc, config: ResolverConfig | null = null, session: CheckSession | null = null, strictNullChecks: boolean = false, appMode: string = "console", ownedCycles: boolean = true): ExportRegistry {
 	shareGenericInstances(true);
 	defer shareGenericInstances(false);
 	const unitWanted = stdUnitRequested();
@@ -197,6 +199,7 @@ export function checkModuleGraph(graph: ModuleGraph, stdPath: string, backendExt
 	const db = kept != null ? kept : createTransAmDb(session != null && session.keep);
 	db.routines = session != null ? session.routines : null;
 	setDispatchRegistry(graph, db.dispatchRegistry);
+	db.dispatchRegistry.ownedCycles = ownedCycles;
 	const _tpre0 = performance.now();
 	const resolverConfig = config != null ? config : createDefaultConfig(backendOfExtension(backendExt), stdPath);
 	const holdsPrelude = graphHoldsPrelude(graph);

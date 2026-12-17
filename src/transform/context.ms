@@ -44,8 +44,7 @@ export class TransformContext {
 	keepBuiltinMemberCalls: boolean;  // backend resolves builtins natively (opcodes / native methods) — keep member-call form instead of UFCS-rewriting to direct calls (mangled-name backends like C set false)
 	pendingTupleOps: PendingTupleOp[];  // tuple ordering ops to generate (reference parity)
 	pendingUnionEqs: Type[];  // payload unions compared by == on C
-	cyclicCache: NameSet;     // canFormAcycle entry-level memo (types confirmed cyclic)
-	acyclicCache: NameSet;    // canFormAcycle entry-level memo (types confirmed acyclic)
+	cycles: CycleCaches;
 	liftCounter: number;
 	instanceLiftCounters: HashMap<string, number>;  // each generic instance numbers its lifted routines apart from its declaring module
 	liftedEnvNames: string[];
@@ -100,12 +99,13 @@ export interface EnumToStringCopy {
 }
 
 export function createTransformContext(): TransformContext {
-	return { tempCounter: 0, checkerCtx: null as unknown as CheckerContext, jsBackend: false, raiserBackend: false, reloadableModules: [], rangeChecks: true, fatalRecoverable: false, jsOverflowChecks: true, boundChecks: true, objChecks: true, keepBuiltinMemberCalls: false, pendingTupleOps: [], pendingUnionEqs: [], cyclicCache: createNameSet(), acyclicCache: createNameSet(), liftCounter: 0, instanceLiftCounters: new HashMap<string, number>(), liftedEnvNames: [], actorImpls: new HashMap<Symbol, Symbol>(), lendingImpls: new HashSet<Symbol>(), jsEnumToStrings: [], tdzFlags: new HashMap<Symbol, Symbol>(), liftTables: null, importClosure: null, frameReach: null, facts: 0 as BitSet<ModuleFact>, factsCollected: false, deferPending: false, expandTryDepth: 0, actorClasses: [], asyncBridgeNames: 0, splitDiags: [], typeofRoutines: new Map<string, Symbol>(), typeofDecls: [], convNames: [], convSyms: [], convDecls: [], textRoutines: [], yieldTemps: new HashSet<Symbol>(), conditional: null };
+	return { tempCounter: 0, checkerCtx: null as unknown as CheckerContext, jsBackend: false, raiserBackend: false, reloadableModules: [], rangeChecks: true, fatalRecoverable: false, jsOverflowChecks: true, boundChecks: true, objChecks: true, keepBuiltinMemberCalls: false, pendingTupleOps: [], pendingUnionEqs: [], cycles: createCycleCaches(true), liftCounter: 0, instanceLiftCounters: new HashMap<string, number>(), liftedEnvNames: [], actorImpls: new HashMap<Symbol, Symbol>(), lendingImpls: new HashSet<Symbol>(), jsEnumToStrings: [], tdzFlags: new HashMap<Symbol, Symbol>(), liftTables: null, importClosure: null, frameReach: null, facts: 0 as BitSet<ModuleFact>, factsCollected: false, deferPending: false, expandTryDepth: 0, actorClasses: [], asyncBridgeNames: 0, splitDiags: [], typeofRoutines: new Map<string, Symbol>(), typeofDecls: [], convNames: [], convSyms: [], convDecls: [], textRoutines: [], yieldTemps: new HashSet<Symbol>(), conditional: null };
 }
 
 export function createTransformContextWithChecker(cc: CheckerContext): TransformContext {
 	const ctx = createTransformContext();
 	ctx.checkerCtx = cc;
+	ctx.cycles = createCycleCaches(cc.dispatchRegistry.ownedCycles);
 	return ctx;
 }
 
@@ -184,6 +184,19 @@ export function nameSetAdd(ns: NameSet, name: string): void {
 		ns.index.add(name);
 		ns.items.push(name);
 	}
+}
+
+// The canFormAcycle entry-level memo of one classification: the types it found cyclic and acyclic.
+export class CycleCaches {
+	cyclic: NameSet;
+	acyclic: NameSet;
+	// A debug or test build keeps a class whose cycles all pass an owned edge under the collector, so a
+	// garbage owned cycle is found and reported instead of leaking as it does in a release build.
+	ownedCycles: boolean;
+}
+
+export function createCycleCaches(ownedCycles: boolean): CycleCaches {
+	return { cyclic: createNameSet(), acyclic: createNameSet(), ownedCycles };
 }
 
 export class SymSet {

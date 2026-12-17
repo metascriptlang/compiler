@@ -17,9 +17,10 @@ import { mangleModuleName, buildModuleNameRoots, rootedModuleKey } from "../c/na
 import { hcrSignatureKey, hcrVariableKey, hcrLayoutKey } from "../../compiler/hcrAbi";
 import { declaredTypeLayout } from "../../transform/native/hcrIndirect";
 import { isLiteralAlias } from "../../transform/native/hcrLift";
+import { CycleCaches, createCycleCaches } from "../../transform/context";
 import {
 	RaiserFuncMap, RaiserGlobalMap, RaiserGlobalEntry, RaiserFunctionSource, RaiserChunkLinks, RaiserRoutineKind,
-	CHUNK_IMPORT_BASE, RaiserCycleVerdicts, createFuncMap, createCompState, createCompiledFunction,
+	CHUNK_IMPORT_BASE, createFuncMap, createCompState, createCompiledFunction,
 	takeRaiserCompileErrors, compileInsideStd,
 	stdCallRefusal, declaredSymbol, constructorKey, classSymOfType,
 	allocBool, allocDyn, allocRef, emitInst, emitLoadConst, emitBranchIfFalsy, emitJumpPlaceholder,
@@ -121,7 +122,7 @@ interface ChunkDecls {
 	rows: ChunkDeclRows[];
 	rowsBuilt: int32;
 	buildsNative: boolean;
-	cycles: RaiserCycleVerdicts;
+	cycles: CycleCaches;  // which types can form a cycle, judged once per compile: the chunks of one compile share it
 	stdPath: string;
 }
 
@@ -313,7 +314,7 @@ function placed(decl: ChunkDecl, mi: int32): ChunkDecl {
 }
 
 function collectDecls(modules: RaiserModuleInput[], registry: DispatchRegistry, hosts: HostRoutines | null, stdPath: string, clonedFrom: HashMap<Symbol, Symbol>, heldRows: (mi: int32) => ChunkDeclRows | null): ChunkDecls {
-	const table: ChunkDecls = { modules, moduleIds: [], decls: [], routines: new HashMap<Symbol, int32>(), ctors: new HashMap<Symbol, int32>(), inits: new HashMap<Symbol, int32>(), globals: new HashMap<Symbol, int32>(), copyGlobals: new HashMap<Symbol, int32>(), copyStmts: new HashSet<Node>(), notes: [], registry, hosts, rows: [], rowsBuilt: 0, buildsNative: false, cycles: new RaiserCycleVerdicts(), stdPath };
+	const table: ChunkDecls = { modules, moduleIds: [], decls: [], routines: new HashMap<Symbol, int32>(), ctors: new HashMap<Symbol, int32>(), inits: new HashMap<Symbol, int32>(), globals: new HashMap<Symbol, int32>(), copyGlobals: new HashMap<Symbol, int32>(), copyStmts: new HashSet<Node>(), notes: [], registry, hosts, rows: [], rowsBuilt: 0, buildsNative: false, cycles: createCycleCaches(registry.ownedCycles), stdPath };
 	for (const m of modules) table.moduleIds.push(chunkModuleId(m.modulePath));
 	const keys = new HashMap<string, int32>();
 	for (let mi: int32 = 0; mi < modules.length; mi += 1) {

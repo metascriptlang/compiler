@@ -18,7 +18,7 @@ import { HostRoutines } from "../../raiser/hostRegistry";
 import { placedCtorBody, placedInstanceOf, placedInstances } from "../../checker/instantiate";
 import { ctorBodyPosition } from "../../checker/ctorRoutine";
 import { raiserRefusal, stdModuleName, tiersDeclaring } from "../../module/tiers";
-import { NameSet, createNameSet } from "../../transform/context";
+import { CycleCaches, createCycleCaches } from "../../transform/context";
 import { WriteEffects } from "../../analyzer/writeEffects";
 import { VmLayouts, createVmLayouts, isScalarClass } from "./layout";
 export { isScalarClass } from "./layout";
@@ -133,17 +133,12 @@ export interface RaiserFuncMap {
 	sources: RaiserFunctionSource[] | null;            // collects each function before layout
 	loopWrites: WriteEffects | null;                   // what each routine of the program writes, for the reads a loop hoists
 	nativeDemands: Symbol[] | null;                    // the program's own C the image calls; null when the run builds no bridge to it
-	cycles: RaiserCycleVerdicts;
+	cycles: CycleCaches;
 	stdPath: string;
 }
 
-// Which types can form a cycle, judged once per compile: the chunks of one compile share it.
-export class RaiserCycleVerdicts {
-	cyclic: NameSet = createNameSet();
-	acyclic: NameSet = createNameSet();
-}
-
-export function createFuncMap(dispatchRegistry: DispatchRegistry, routines: HostRoutines | null, stdPath: string, cycles: RaiserCycleVerdicts = new RaiserCycleVerdicts()): RaiserFuncMap {
+export function createFuncMap(dispatchRegistry: DispatchRegistry, routines: HostRoutines | null, stdPath: string, shared: CycleCaches | null = null): RaiserFuncMap {
+	const cycles = shared ?? createCycleCaches(dispatchRegistry.ownedCycles);
 	return { dispatchRegistry, instantiation: dispatchRegistry.instantiation, symbolIndices: new HashMap<Symbol, int32>(), ctorIndices: new HashMap<Symbol, int32>(), initIndices: new HashMap<Symbol, int32>(), packed: new HashMap<int32, RaiserPackedRoutine>(), routines,
 		modulePath: "", errors: [], refusalsQueued: 0, lastRefusal: "", demandBody: null, compileMissing: null, callSite: null, stdDemandDepth: 0, refusedSite: null, refusal: "", links: null, sources: null, loopWrites: null, nativeDemands: null, cycles, stdPath };
 }

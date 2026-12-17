@@ -823,7 +823,7 @@ function isViewSlot(t: Type | null): boolean {
 }
 
 export function isCyclicType(s: RaiserCompState, t: Type | null): boolean {
-	return canFormAcycle(t, s.funcMap.cycles.cyclic, s.funcMap.cycles.acyclic);
+	return canFormAcycle(t, s.funcMap.cycles);
 }
 
 export function slotCyclicOf(s: RaiserCompState, t: Type | null): boolean[] {

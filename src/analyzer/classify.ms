@@ -281,7 +281,7 @@ function classifyArray(t: Type, ctx: TransformContext, hooks: HookSymbols): RcIn
 	if (isUnownedSlot(elem)) {
 		return makeRcInfo(hooks, RcKind.Named, "", "msArrayUnownedRefDestroy", "msArrayUnownedRefCopy", "msArrayRefWasMoved", "msArrayUnownedRefSink", true);
 	}
-	if (isAcyclicRefElement(elem, ctx.cyclicCache, ctx.acyclicCache)) {
+	if (isAcyclicRefElement(elem, ctx.cycles)) {
 		return makeRcInfo(hooks, RcKind.Named, "", "msArrayAcyclicRefDestroy", "msArrayAcyclicRefCopy", "msArrayRefWasMoved", "msArrayAcyclicRefSink", true);
 	}
 	// Ref/Ptr elements (class arrays) — msRefArray (all pointers are void*)
@@ -507,7 +507,7 @@ export function classifyType(t: Type | null, ctx: TransformContext, hooks: HookS
 			// Reference atomicRefOp (liftdestructors.nim:725): cyclic ops — which unregister
 			// from the ORC rootset BEFORE the destructor (:748) — only for pointees that can
 			// be part of a cycle; plain RC otherwise.
-			return countedRefInfo(hooks, canFormAcycle(t, ctx.cyclicCache, ctx.acyclicCache), isReadonlyView(t) || isReadonlyArray(t));
+			return countedRefInfo(hooks, canFormAcycle(t, ctx.cycles), isReadonlyView(t) || isReadonlyArray(t));
 		},
 		TypeKind.GenericInstance => {
 			// Awaitables (`Promise<T>`, plain or affine) are Ref-shaped heap allocs
@@ -580,8 +580,8 @@ export function classifyType(t: Type | null, ctx: TransformContext, hooks: HookS
 				if (refInner.sym != null && refInner.sym.symbolKind == SymbolKind.Actor) return noRcInfo();
 				if (isForeignPointer(refInner)) return noRcInfo();
 				if (isAtomicRef(refInner)) return makeRcInfo(hooks, RcKind.Ref, "", "msAtomicDecref", "msAtomicIncref", "msPtrWasMoved", "", false);
-				if (isAwaitable(refInner) && !canFormAcycle(t, ctx.cyclicCache, ctx.acyclicCache)) return makeRcInfo(hooks, RcKind.Ref, "", "msDecrefFuture", "msIncref", "msPtrWasMoved", "", false);
-				return countedRefInfo(hooks, canFormAcycle(t, ctx.cyclicCache, ctx.acyclicCache), isReadonlyView(t) || isReadonlyView(refInner) || isReadonlyArray(refInner));
+				if (isAwaitable(refInner) && !canFormAcycle(t, ctx.cycles)) return makeRcInfo(hooks, RcKind.Ref, "", "msDecrefFuture", "msIncref", "msPtrWasMoved", "", false);
+				return countedRefInfo(hooks, canFormAcycle(t, ctx.cycles), isReadonlyView(t) || isReadonlyView(refInner) || isReadonlyArray(refInner));
 			}
 			// Pure string-literal union — msString at runtime (genUnionType), so the
 			// String ops apply; the Named path would fabricate <Alias>{Destroy,Copy}
@@ -590,7 +590,7 @@ export function classifyType(t: Type | null, ctx: TransformContext, hooks: HookS
 				return makeRcInfo(hooks, RcKind.String, "", "msStringDecref", "msStringCopy", "msStringWasMoved", "msStringSink", false);
 			}
 			if (ctx.raiserBackend && raiserBareUnion(t) && getOpByKey(t, AttachedOp.AttachedDestructor) == null) {
-				if (canFormAcycle(t, ctx.cyclicCache, ctx.acyclicCache)) return makeRcInfo(hooks, RcKind.Ref, "", "msDecrefCyclic", "msIncrefCyclic", "msPtrWasMoved", "", false);
+				if (canFormAcycle(t, ctx.cycles)) return makeRcInfo(hooks, RcKind.Ref, "", "msDecrefCyclic", "msIncrefCyclic", "msPtrWasMoved", "", false);
 				return makeRcInfo(hooks, RcKind.Ref, "", "msDecref", "msIncref", "msPtrWasMoved", "", false);
 			}
 			if (ctx.raiserBackend && (raiserFlatCellUnion(t) || storesUnionTag(t))) return unionCellInfo(t);

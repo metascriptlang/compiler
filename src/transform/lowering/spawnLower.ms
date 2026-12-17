@@ -140,9 +140,9 @@ export function mayHoldCycleRoot(t: Type | null, ctx: TransformContext): boolean
 	const bare = skipModifier(t);
 	if (bare == null) return false;
 	if (bare.kind == TypeKind.Function) return true;
-	if (bare.kind == TypeKind.Array) return isCountedRefTo(bare.typeReturn) && custodyReaches(bare.typeReturn, ctx.cyclicCache, ctx.acyclicCache);
-	if (isCountedRefTo(bare)) return custodyReaches(bare.kind == TypeKind.Ref ? bare : unwrapRefNullUnion(bare), ctx.cyclicCache, ctx.acyclicCache);
-	return isHeldInline(bare) && custodyReaches(bare, ctx.cyclicCache, ctx.acyclicCache);
+	if (bare.kind == TypeKind.Array) return isCountedRefTo(bare.typeReturn) && custodyReaches(bare.typeReturn, ctx.cycles);
+	if (isCountedRefTo(bare)) return custodyReaches(bare.kind == TypeKind.Ref ? bare : unwrapRefNullUnion(bare), ctx.cycles);
+	return isHeldInline(bare) && custodyReaches(bare, ctx.cycles);
 }
 
 function isHeldInline(t: Type): boolean {

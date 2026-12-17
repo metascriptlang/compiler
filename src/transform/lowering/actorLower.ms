@@ -250,7 +250,7 @@ function lentReturnOp(t: Type | null, ctx: TransformContext): int32 {
 	const inner = t.kind == TypeKind.Union ? unwrapRefNullUnion(t) : t;
 	if (inner == null || inner.kind != TypeKind.Ref || isAtomicRef(inner)) return -1;
 	if (inner.sym != null && inner.sym.symbolKind == SymbolKind.Actor) return -1;
-	const cyclic = canFormAcycle(t, ctx.cyclicCache, ctx.acyclicCache) ? LENT_CYCLIC : 0;
+	const cyclic = canFormAcycle(t, ctx.cycles) ? LENT_CYCLIC : 0;
 	return cyclic + (isReadonlyView(t) || isReadonlyView(inner) ? LENT_READONLY : 0);
 }
 
@@ -601,7 +601,7 @@ function keptReleasesBeforeDisown(method: Node, paramTypes: readonly Unowned<Typ
 		for (let ai = 1; ai < syms.length; ai += 1) {
 			const t = ai < paramTypes.length ? paramTypes[ai] : null;
 			if (t == null || !keepsMovedArgument(syms, ai)) continue;
-			const fn = canFormAcycle(t, ctx.cyclicCache, ctx.acyclicCache) ? "msDecrefCyclic" : "msDecref";
+			const fn = canFormAcycle(t, ctx.cycles) ? "msDecrefCyclic" : "msDecref";
 			out.push(makeExprStmt(makeCall(runtimeRef(fn, loc), [makeTypedIdentResolved(syms[ai], t, loc)], loc), loc));
 			out.push(makeExprStmt(makeCall(runtimeRef("msPtrWasMoved", loc), [makeTypedIdentResolved(syms[ai], t, loc)], loc), loc));
 		}
@@ -630,7 +630,7 @@ function boundaryReleases(methodName: string, params: string[], paramSyms: Symbo
 		} else if (isVoid || keepsMovedArgument(keptSyms, ai)) {
 			// Mirror the analyzer's own choice for this type (classify.ms Ref arm)
 			// so an ORC build still unregisters a cycle-capable pointee.
-			releaseFn = canFormAcycle(t, ctx.cyclicCache, ctx.acyclicCache) ? "msDecrefCyclic" : "msDecref";
+			releaseFn = canFormAcycle(t, ctx.cycles) ? "msDecrefCyclic" : "msDecref";
 		} else {
 			continue;
 		}
