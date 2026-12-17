@@ -310,6 +310,7 @@ export const DISPATCH_REGISTRY_FIELD_ROLES: { [K in keyof DispatchRegistry]-?: F
 	ctors: encodedAs("row ~: the constructor variants and their declarations; no capture or adoption runs in a graph check"),
 	reach: derivedAs("fresh, as a reading registry makes it: a memo of the types each type reaches, rebuilt on demand"),
 	forward: derivedAs("fresh, as a reading registry makes it: no forward type waits on an alias between checks (asserted at write) and no adoption runs in a graph check"),
+	moduleFlags: derivedAs("fresh, as a reading registry makes it: a compile's lowering makes module flags, never a graph check"),
 };
 
 export const DISP_METHOD_ENTRY_FIELD_ROLES: { [K in keyof DispMethodEntry]-?: FieldRole } = {

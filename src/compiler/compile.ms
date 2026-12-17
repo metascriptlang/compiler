@@ -5744,7 +5744,7 @@ resetLiftedOps();
 					replayOffers(modPath, pub.pub.offers);
 					for (const shown of pub.pub.diagnostics) renderModuleError(opts, modPath, cm.source, shown);
 					for (let h = 0; h + 1 < pub.pub.asyncHits.length; h += 2) fsAsyncHits.push({ modPath, source: cm.source, line: pub.pub.asyncHits[h], column: pub.pub.asyncHits[h + 1] });
-					for (let f = 0; f < pub.pub.flagBindings.length; f += 1) replayModuleFlag(pub.pub.flagBindings[f], pub.pub.flagSyms[f]);
+					for (let f = 0; f < pub.pub.flagBindings.length; f += 1) replayModuleFlag(graph.dispatchRegistry, pub.pub.flagBindings[f], pub.pub.flagSyms[f]);
 					const unminted = replayMints(pub.pub.mints.slice(0, pub.pub.mintsHead), (path: string): CheckerContext | null => rwCtxOf.get(path) ?? null);
 					if (unminted != "") throw new Error(`internal: lowered unit of ${modPath} counts items of ${unminted}, which this build has no context for`);
 					replayDuVariants(pub.pub.duVariants.slice(0, pub.pub.duHead));
@@ -5777,7 +5777,7 @@ resetLiftedOps();
 				const cap = new RwCapture();
 				cap.sensitive = rwSensitive(program, ctx);
 				cap.census = loweredCensus(graph.dispatchRegistry);
-				cap.flagMark = moduleFlagMark();
+				cap.flagMark = moduleFlagMark(graph.dispatchRegistry);
 				cap.duMark = duVariantMark();
 				cap.textMark = routineFlagTextMark();
 				cap.asyncAt = fsAsyncHits.length;
@@ -5807,7 +5807,7 @@ resetLiftedOps();
 					cap.pub.asyncHits.push(fsAsyncHits[h].line);
 					cap.pub.asyncHits.push(fsAsyncHits[h].column);
 				}
-				for (const pair of moduleFlagsSince(cap.flagMark)) {
+				for (const pair of moduleFlagsSince(graph.dispatchRegistry, cap.flagMark)) {
 					cap.pub.flagBindings.push(pair[0]);
 					cap.pub.flagSyms.push(pair[1]);
 					if (rw != null) rw.reg.mintedBy.set(pair[1], modPath);

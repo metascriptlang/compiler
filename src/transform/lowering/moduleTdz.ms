@@ -9,7 +9,8 @@ import { isEagerAssignOp } from "../../ast/operators";
 import { booleanType } from "../../checker/types";
 import { setFlag } from "../../checker/symbol";
 import { findModuleIndex, moduleCycleOf } from "../../module/graph";
-import { findExportedSymbol, findModuleExports, isExtensionRoutine, isLifecycleHookName } from "../../checker/context";
+import { findExportedSymbol, findModuleExports, isExtensionRoutine, isLifecycleHookName, mintingCtx } from "../../checker/context";
+import { DispatchRegistry, ModuleFlagTable } from "../../checker/dispatchRegistry";
 import { TransformContext, mintSym, reportTransformError } from "../context";
 import { mapChildren, hasEffect } from "../walker";
 import { cloneNodeKeepSem } from "../../monomorphize/clone";
@@ -284,58 +285,42 @@ function guardedWriteStmt(stmt: Node, assign: Node, ctx: TransformContext): Node
 	return makeIf(makeIdentResolved(flagOf(bd.left, ctx)!, loc), makeBlock([stmt], loc), makeBlock(otherwise, loc), loc);
 }
 
-let _moduleFlags = new HashMap<Symbol, Symbol>();
-let _moduleFlagOrder: Symbol[] = [];
-
-export function resetModuleFlags(): void {
-	_moduleFlags = new HashMap<Symbol, Symbol>();
-	_moduleFlagOrder = [];
+function moduleFlagsOf(ctx: TransformContext): ModuleFlagTable {
+	return mintingCtx(ctx.checkerCtx).dispatchRegistry.moduleFlags;
 }
 
-export class ModuleFlagsState {
-	flags: HashMap<Symbol, Symbol>;
-	order: Symbol[];
-}
-
-export function swapModuleFlags(next: ModuleFlagsState | null): ModuleFlagsState {
-	const prev: ModuleFlagsState = { flags: _moduleFlags, order: _moduleFlagOrder };
-	resetModuleFlags();
-	if (next != null) {
-		_moduleFlags = next.flags;
-		_moduleFlagOrder = next.order;
-	}
-	return prev;
-}
-
-export function moduleFlagMark(): int32 {
-	return _moduleFlagOrder.length as int32;
+export function moduleFlagMark(g: DispatchRegistry): int32 {
+	return g.moduleFlags.order.length as int32;
 }
 
 // The bindings given a flag since the mark, each with its flag, in the order they were given.
-export function moduleFlagsSince(mark: int32): Symbol[][] {
+export function moduleFlagsSince(g: DispatchRegistry, mark: int32): Symbol[][] {
+	const table = g.moduleFlags;
 	const pairs: Symbol[][] = [];
-	for (let i = mark; i < _moduleFlagOrder.length; i += 1) pairs.push([_moduleFlagOrder[i], _moduleFlags.get(_moduleFlagOrder[i])!]);
+	for (let i = mark; i < table.order.length; i += 1) pairs.push([table.order[i], table.flags.get(table.order[i])!]);
 	return pairs;
 }
 
-export function hasModuleFlag(binding: Symbol): boolean {
-	return _moduleFlags.has(binding);
+export function hasModuleFlag(g: DispatchRegistry, binding: Symbol): boolean {
+	return g.moduleFlags.flags.has(binding);
 }
 
-export function replayModuleFlag(binding: Symbol, flag: Symbol): void {
-	if (_moduleFlags.has(binding)) throw new Error(`internal: the module flag of '${binding.name}' is replayed after another was made`);
-	_moduleFlags.set(binding, flag);
-	_moduleFlagOrder.push(binding);
+export function replayModuleFlag(g: DispatchRegistry, binding: Symbol, flag: Symbol): void {
+	const table = g.moduleFlags;
+	if (table.flags.has(binding)) throw new Error(`internal: the module flag of '${binding.name}' is replayed after another was made`);
+	table.flags.set(binding, flag);
+	table.order.push(binding);
 }
 
 function moduleFlagOf(binding: Symbol, modulePath: string, ctx: TransformContext): Symbol {
-	let flag = _moduleFlags.get(binding);
+	const table = moduleFlagsOf(ctx);
+	let flag = table.flags.get(binding);
 	if (flag == null) {
 		flag = mintSym(ctx, SymbolKind.Variable, binding.name + "$init", booleanType());
 		flag.disamb = binding.disamb;
 		markModuleFlag(flag, modulePath);
-		_moduleFlags.set(binding, flag);
-		_moduleFlagOrder.push(binding);
+		table.flags.set(binding, flag);
+		table.order.push(binding);
 	}
 	ctx.tdzFlags.set(binding, flag);
 	return flag;

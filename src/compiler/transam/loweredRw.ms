@@ -1,6 +1,6 @@
 import { Node, NodeKind, Symbol } from "../../ast/node";
 import { Visit, anyDescendant } from "../../ast/visitor";
-import { CheckerContext } from "../../checker/context";
+import { CheckerContext, mintingCtx } from "../../checker/context";
 import { invokedMacroSym } from "../../checker/callResolve";
 import { hasModuleFlag } from "../../transform/lowering/moduleTdz";
 import {
@@ -212,7 +212,7 @@ export function rwLoad(rw: RwState, modPath: string, ctx: CheckerContext, readNo
 	const pub = stageTPub(open);
 	flowStop("a.rw.load.pub", fPub);
 	for (const binding of pub.pub.flagBindings) {
-		if (hasModuleFlag(binding)) {
+		if (hasModuleFlag(mintingCtx(ctx).dispatchRegistry, binding)) {
 			v.reason = "a module flag was made earlier";
 			return v;
 		}

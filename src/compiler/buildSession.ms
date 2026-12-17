@@ -9,7 +9,6 @@ import { swapLinkState, LinkState } from "../utils/linkState";
 import { swapLiftedOps, LiftedOpsState } from "../transform/lowering/destructorLifting";
 import { CheckedWrite, undoCheckedWrites } from "../transform/context";
 import { swapTakenOverDecls, TakenOverDeclsState } from "../transform/util";
-import { swapModuleFlags, ModuleFlagsState } from "../transform/lowering/moduleTdz";
 import { swapWireDeclared, WireDeclaredState } from "./meta/bridge";
 import { swapExpansionState, ExpansionState } from "./meta/expand";
 import { swapLowerKeyMemos, LowerKeyMemosState } from "./transam/lowerReads";
@@ -285,7 +284,6 @@ export class BuildState {
 	takenOver: TakenOverDeclsState;
 	lifted: LiftedOpsState;
 	opMemos: OpMemosState;
-	moduleFlags: ModuleFlagsState;
 	wire: WireDeclaredState;
 	expansion: ExpansionState;
 	lowerKeys: LowerKeyMemosState;
@@ -300,7 +298,6 @@ export function swapBuildState(next: BuildState | null): BuildState {
 		takenOver: swapTakenOverDecls(next != null ? next.takenOver : null),
 		lifted: swapLiftedOps(next != null ? next.lifted : null),
 		opMemos: swapOpMemos(next != null ? next.opMemos : null),
-		moduleFlags: swapModuleFlags(next != null ? next.moduleFlags : null),
 		wire: swapWireDeclared(next != null ? next.wire : null),
 		expansion: swapExpansionState(next != null ? next.expansion : null),
 		lowerKeys: swapLowerKeyMemos(next != null ? next.lowerKeys : null),

@@ -22,6 +22,12 @@ export interface DispatchRecords {
 	methodSyms: Symbol[];
 }
 
+// The flag each module binding read before its declaration is guarded by, in the order they were made.
+export class ModuleFlagTable {
+	flags: HashMap<Symbol, Symbol> = new HashMap<Symbol, Symbol>();
+	order: Symbol[] = [];
+}
+
 export type DispatchReadSink = (classSym: Symbol, methodName: string) => void;
 
 export class DispatchRegistry {
@@ -46,6 +52,7 @@ export class DispatchRegistry {
 	ctors: CtorTables;
 	reach: HashMap<Type, Type[]>;
 	forward: ForwardTables;
+	moduleFlags: ModuleFlagTable;
 }
 
 export function createDispatchRegistry(): DispatchRegistry {
@@ -71,6 +78,7 @@ export function createDispatchRegistry(): DispatchRegistry {
 		ctors: new CtorTables(),
 		reach: new HashMap<Type, Type[]>(),
 		forward: new ForwardTables(),
+		moduleFlags: new ModuleFlagTable(),
 	};
 }
 
