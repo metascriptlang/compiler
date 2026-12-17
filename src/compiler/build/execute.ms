@@ -13,7 +13,7 @@ import { atomicCopyFile, atomicWriteFile } from "../io";
 import { exists, isDir, readDir, readFile, writeFile, ensureDir, removeAll } from "std/fs";
 import { join, dirname, basename, isAbsolute } from "std/fs/path";
 import { platform, arch, findOnPath, env, envPairs, execFileCapture } from "std/process";
-import { compilerExe } from "../../utils/path";
+import { compilerExe, runtimeDirFor } from "../../utils/path";
 import { sha256, toHex } from "std/crypto/sha256";
 when (windows) {
 	import { childEnvironmentEntryKeys } from "std/process/windows";
@@ -389,7 +389,19 @@ function keyPath(x: Execution, path: string): string {
 	return path.startsWith(`${x.projectRoot}/`) ? path.slice(x.projectRoot.length + 1, path.length) : path;
 }
 
-function rootedPath(x: Execution, path: string): string {
+const UNDER_LIB_ROOT = "<lib>/";
+
+function underProject(x: Execution, path: string): boolean {
+	return path == x.projectRoot || path.startsWith(`${x.projectRoot}/`);
+}
+
+function readPath(x: Execution, path: string, libRoot: string): string {
+	if (libRoot != "" && !underProject(x, libRoot) && path.startsWith(`${libRoot}/`)) return `${UNDER_LIB_ROOT}${path.slice(libRoot.length + 1, path.length)}`;
+	return keyPath(x, path);
+}
+
+function rootedPath(x: Execution, path: string, libRoot: string = ""): string {
+	if (path.startsWith(UNDER_LIB_ROOT)) return join(libRoot, path.slice(UNDER_LIB_ROOT.length, path.length));
 	return isAbsolute(path) ? path : join(x.projectRoot, path);
 }
 
@@ -617,7 +629,8 @@ function runCompile(x: Execution, n: GraphNode, staticLib: boolean): Job | null 
 		x.digests.set(n.id, `dry:${n.id}`);
 		return null;
 	}
-	let key = `${STORE_FORMAT}\ncompile2\n${platform}\n${n.argv.some(isTrimpath) ? "" : x.projectRoot}\n${n.compiler >= 0 ? x.digests.get(n.compiler)! : hashFile(compilerExe)}\n${keyPath(x, entry)}\n${n.name}\n`;
+	const libRoot = runtimeDirFor(compiler, x.projectRoot);
+	let key = `${STORE_FORMAT}\ncompile3\n${platform}\n${n.argv.some(isTrimpath) ? "" : x.projectRoot}\n${n.compiler >= 0 ? x.digests.get(n.compiler)! : hashFile(compilerExe)}\n${keyPath(x, entry)}\n${n.name}\nlib:${underProject(x, libRoot) ? keyPath(x, libRoot) : "outside"}\n`;
 	for (const flag of args.slice(3, args.length)) key = `${key}${linked.includes(flag) ? "" : flag}\n`;
 	for (const libId of n.link) key = `${key}link:${x.digests.get(libId)!}\n`;
 	const lock = claimStepKey(store, key);
@@ -632,7 +645,7 @@ function runCompile(x: Execution, n: GraphNode, staticLib: boolean): Job | null 
 		unlockStep(lock);
 	};
 	try {
-		return compileHolding(x, n, args, store, key, entry, file, installed, importLib, linked, compiler, release);
+		return compileHolding(x, n, args, store, key, entry, file, installed, importLib, linked, compiler, libRoot, release);
 	} catch (e) {
 		release();
 		throw e;
@@ -640,7 +653,7 @@ function runCompile(x: Execution, n: GraphNode, staticLib: boolean): Job | null 
 }
 
 // The rest of runCompile, run while this builder holds the key: a second builder of the key waits, then reuses.
-function compileHolding(x: Execution, n: GraphNode, args: string[], store: string, key: string, entry: string, file: string, installed: string, importLib: string, linked: string[], compiler: string, release: () => void): Job | null {
+function compileHolding(x: Execution, n: GraphNode, args: string[], store: string, key: string, entry: string, file: string, installed: string, importLib: string, linked: string[], compiler: string, libRoot: string, release: () => void): Job | null {
 	resetHeaderPresence();
 	const known = storedStep(n, store, key, (path: string): string => {
 		if (path.startsWith(PROJECT_DEP_COMMENT)) {
@@ -650,8 +663,9 @@ function compileHolding(x: Execution, n: GraphNode, args: string[], store: strin
 			if (record != "") markUsed(record, nowSeconds());
 			return "current";
 		}
-		x.hashed.push(rootedPath(x, path));
-		return hashFile(rootedPath(x, path));
+		const rooted = rootedPath(x, path, libRoot);
+		x.hashed.push(rooted);
+		return hashFile(rooted);
 	});
 	if (known != "") {
 		handOut(x, n, join(known, file), installed, importLib);
@@ -668,7 +682,7 @@ function compileHolding(x: Execution, n: GraphNode, args: string[], store: strin
 	const shown = `${n.compiler >= 0 ? compiler : "msc"} ${args[0]} ${entry}`;
 	return job(n, compiler, args, x.projectRoot, shown, tmp, (j: Job): void => {
 		try {
-			finishCompile(x, n, j, store, key, tmp, file, installed, importLib, depFile, shown, built);
+			finishCompile(x, n, j, store, key, tmp, file, installed, importLib, depFile, shown, built, libRoot);
 		} finally {
 			release();
 		}
@@ -678,7 +692,7 @@ function compileHolding(x: Execution, n: GraphNode, args: string[], store: strin
 	});
 }
 
-function finishCompile(x: Execution, n: GraphNode, j: Job, store: string, key: string, tmp: string, file: string, installed: string, importLib: string, depFile: string, shown: string, built: string): void {
+function finishCompile(x: Execution, n: GraphNode, j: Job, store: string, key: string, tmp: string, file: string, installed: string, importLib: string, depFile: string, shown: string, built: string, libRoot: string): void {
 	const kept = (): void => {
 		storeKeepScratch(tmp);
 		handOut(x, n, built, installed, importLib);
@@ -690,7 +704,7 @@ function finishCompile(x: Execution, n: GraphNode, j: Job, store: string, key: s
 	}
 	x.ran.push(label(n));
 	const lines = (try readFile(depFile) catch "").split("\n");
-	const read = readSetUnchangedSinceStart(x, j, [depFile], x.projectRoot, tmp);
+	const read = readSetUnchangedSinceStart(x, j, [depFile], x.projectRoot, tmp, libRoot);
 	removeAll(depFile);
 	if (read == null || read.length == 0 || !lines.includes(PROJECT_DEP_HEADER)) return kept();
 	resetHeaderPresence();
@@ -742,14 +756,14 @@ function depFileInputs(depFile: string, cwd: string): string[] {
 	return inputs;
 }
 
-function readSetUnchangedSinceStart(x: Execution, j: Job, depFiles: string[], cwd: string, own: string): string[] | null {
+function readSetUnchangedSinceStart(x: Execution, j: Job, depFiles: string[], cwd: string, own: string, libRoot: string = ""): string[] | null {
 	const read: string[] = [];
 	for (const depFile of depFiles) {
 		for (const input of depFileInputs(depFile, cwd)) {
 			if (input.startsWith(`${own}/`)) continue;
 			x.hashed.push(input);
 			if (changedSinceBuild(input, j.startMark)) return null;
-			read.push(`${keyPath(x, input)}\t${hashFile(input)}`);
+			read.push(`${readPath(x, input, libRoot)}\t${hashFile(input)}`);
 		}
 	}
 	return read;
