@@ -1339,9 +1339,11 @@ export interface DuVariantRegistry {
 	held: HashSet<Type>;
 	marks: Type[];
 	resetMarks: int32;
+	hashNames: HashSet<string>;
+	hashed: int32;
 }
 function emptyDuVariantRegistry(): DuVariantRegistry {
-	return { items: [], held: new HashSet<Type>(), marks: [], resetMarks: 0 };
+	return { items: [], held: new HashSet<Type>(), marks: [], resetMarks: 0, hashNames: new HashSet<string>(), hashed: 0 };
 }
 let _duVariantRegistry: DuVariantRegistry = emptyDuVariantRegistry();
 function duRegAdd(reg: DuVariantRegistry, v: Type): boolean {
@@ -1352,6 +1354,10 @@ function duRegAdd(reg: DuVariantRegistry, v: Type): boolean {
 }
 export function duVariantRegistry(): Type[] {
 	return _duVariantRegistry.items;
+}
+
+export function currentDuVariants(): DuVariantRegistry {
+	return _duVariantRegistry;
 }
 
 export function resetDuVariantRegistry(): void {

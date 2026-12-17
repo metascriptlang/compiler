@@ -7,7 +7,6 @@ import { swapCtorRoutines, CtorRoutinesState } from "../checker/ctorRoutine";
 import { swapDefaultsCheckedAtDeclaration, DefaultsCheckedState } from "../checker/context";
 import { KeptRaiseWalk } from "../checker/raisesState";
 import { swapDuVariantRegistry, DuVariantRegistry, swapHeldTypes, TypeHold, swapWellKnownTypes, clearHeldNoteLog } from "../checker/types";
-import { swapDuHashes, DuHashesState } from "../analyzer/classify";
 import { swapLinkState, LinkState } from "../utils/linkState";
 import { swapLiftedOps, LiftedOpsState } from "../transform/lowering/destructorLifting";
 import { CheckedWrite, undoCheckedWrites } from "../transform/context";
@@ -287,7 +286,6 @@ export class BuildState {
 	ctorRoutines: CtorRoutinesState;
 	defaultsChecked: DefaultsCheckedState;
 	duVariants: DuVariantRegistry;
-	duHashes: DuHashesState;
 	link: LinkState;
 	takenOver: TakenOverDeclsState;
 	lifted: LiftedOpsState;
@@ -306,7 +304,6 @@ export function swapBuildState(next: BuildState | null): BuildState {
 		ctorRoutines: swapCtorRoutines(next != null ? next.ctorRoutines : null),
 		defaultsChecked: swapDefaultsCheckedAtDeclaration(next != null ? next.defaultsChecked : null),
 		duVariants: swapDuVariantRegistry(next != null ? next.duVariants : null),
-		duHashes: swapDuHashes(next != null ? next.duHashes : null),
 		link: swapLinkState(next != null ? next.link : null),
 		takenOver: swapTakenOverDecls(next != null ? next.takenOver : null),
 		lifted: swapLiftedOps(next != null ? next.lifted : null),

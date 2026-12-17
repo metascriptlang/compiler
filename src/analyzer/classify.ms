@@ -5,11 +5,11 @@
 //
 // The RcInfo result carries enough info to emit the correct AST calls.
 
-import { valueCopyRepr, isUnownedSlot, isReadonlyUnownedSlot, isPlainFunctionPointer, peelTransparentInstance, distinctBody, distinctLayerBody, isPrimitiveKind, hasAsgnFlag, isAwaitable, isAtomicRef, createPrimitive, createStruct, createArray, createFunction, createClosureType, createPtr, createRef, createUnion, createStringLiteral, numberType, stringType, booleanType, voidType, nullType, unknownType, unwrapRefNullUnion, isAllStringLiteralUnion, tupleTypeName, duVariantRegistry, isCountedRef, isForeignPointer, isUncountedElement, createPromise, isMaybeType, unwrapMaybeType, isIteratorResult, isStructType, setRepr, instantiateGenericBody, genericParamsOf, createUnionInOrder, spelled, markDuVariant, isReadonlyArray, isReadonlyView, isSendableFunction, readonlyCountedElement } from "../checker/types";
+import { valueCopyRepr, isUnownedSlot, isReadonlyUnownedSlot, isPlainFunctionPointer, peelTransparentInstance, distinctBody, distinctLayerBody, isPrimitiveKind, hasAsgnFlag, isAwaitable, isAtomicRef, createPrimitive, createStruct, createArray, createFunction, createClosureType, createPtr, createRef, createUnion, createStringLiteral, numberType, stringType, booleanType, voidType, nullType, unknownType, unwrapRefNullUnion, isAllStringLiteralUnion, tupleTypeName, currentDuVariants, isCountedRef, isForeignPointer, isUncountedElement, createPromise, isMaybeType, unwrapMaybeType, isIteratorResult, isStructType, setRepr, instantiateGenericBody, genericParamsOf, createUnionInOrder, spelled, markDuVariant, isReadonlyArray, isReadonlyView, isSendableFunction, readonlyCountedElement } from "../checker/types";
 import { InstantiationState } from "../checker/instantiationState";
 import { hasFlag, setFlag, SymbolFlag, makeSymbol } from "../checker/symbol";
 import { isSlotUnion, storesUnionTag } from "../checker/fit";
-import { TransformContext, NameSet, createNameSet, nameSetAdd, nameSetContains, createTransformContext } from "../transform/context";
+import { TransformContext, createTransformContext } from "../transform/context";
 import { attachedOpSym, generatedProcSym } from "../transform/util";
 import { makeCtx } from "../transform/testUtil";
 import { Node, NodeKind, MemberExprData, Type, TypeKind, TypeFlag, Symbol, SymbolKind, AttachedOp, CallingConvention } from "../ast/node";
@@ -333,36 +333,13 @@ function classifyArray(t: Type, ctx: TransformContext, hooks: HookSymbols): RcIn
 // The flag alone misses structurally-equal COPIES (eager per-module imports,
 // exploratory literal types) that never pass through createUnion — the hash is
 // copy-immune. Lazily ingests new registrations; the registry only grows within a build.
-let _duHashes: NameSet = null as unknown as NameSet;
-let _duHashCursor: number = 0;
-
-export function resetDuHashes(): void {
-	_duHashes = null as unknown as NameSet;
-	_duHashCursor = 0;
-}
-
-export class DuHashesState {
-	hashes: NameSet;
-	cursor: number;
-}
-
-export function swapDuHashes(next: DuHashesState | null): DuHashesState {
-	const prev: DuHashesState = { hashes: _duHashes, cursor: _duHashCursor };
-	resetDuHashes();
-	if (next != null) {
-		_duHashes = next.hashes;
-		_duHashCursor = next.cursor;
-	}
-	return prev;
-}
 function isDuVariantHashName(name: string): boolean {
-	if (_duHashes == null) _duHashes = createNameSet();
-	const reg = duVariantRegistry();
-	while (_duHashCursor < reg.length) {
-		nameSetAdd(_duHashes, anonTypeName(reg[_duHashCursor]));
-		_duHashCursor = _duHashCursor + 1;
+	const reg = currentDuVariants();
+	while (reg.hashed < reg.items.length) {
+		reg.hashNames.add(anonTypeName(reg.items[reg.hashed]));
+		reg.hashed += 1;
 	}
-	return nameSetContains(_duHashes, name);
+	return reg.hashNames.has(name);
 }
 
 function classifyObject(t: Type, ctx: TransformContext, hooks: HookSymbols): RcInfo {
