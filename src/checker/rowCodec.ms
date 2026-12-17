@@ -887,6 +887,7 @@ export const SYMBOL_FIELD_ROLES: { [K in keyof Symbol]-?: FieldRole } = {
 	staticOwner: encoded("S ownerIdx"),
 	typeParamOwner: encoded("S paramOwnerIdx"),
 	typeParams: encoded("S typeParamsCsv"),
+	heldBy: new FieldRole(FieldRoleKind.Derived, "a kept db's generation hold; a restored Symbol is held with the process"),
 };
 
 export const TYPE_FIELD_ROLES: { [K in keyof Type]-?: FieldRole } = {
@@ -911,6 +912,7 @@ export const TYPE_FIELD_ROLES: { [K in keyof Type]-?: FieldRole } = {
 	readonlyFields: encoded("T readonlyFieldsCsv"),
 	heldFields: encoded("T heldFieldsCsv"),
 	defaultsFrom: encoded("T defaultsFromIdx"),
+	heldBy: new FieldRole(FieldRoleKind.Derived, "a kept db's generation hold; a restored Type is held with the process"),
 };
 
 export const NODE_FIELD_ROLES: { [K in keyof Node]-?: FieldRole } = {

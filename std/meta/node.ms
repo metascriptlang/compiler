@@ -180,6 +180,7 @@ export class Type {
 	readonlyFields: string[] | null; // nameless Struct: the fields written `readonly name`
 	heldFields: (Unowned<Type> | null)[] | null;
 	defaultsFrom: Unowned<Symbol> | null;
+	heldBy: int32 = 0;  // the checker's: the id of the generation hold that holds this Type, 0 for the process's or a session's
 }
 
 // ===== Symbol Kind =====
@@ -442,6 +443,7 @@ export class Symbol {
 	typeParamOwner: Unowned<Symbol> | null;
 	typeParams: Type[];
 	subclasses: Type[] | null; // Class: the structs of the classes that extend it, noted when each subclass resolves; every copy of the class's type shares this symbol
+	heldBy: int32 = 0;  // the checker's: the id of the generation hold that holds this Symbol, 0 for the process's or a session's
 }
 
 // ===== Node Flags (Standard parity: TNodeFlags) =====

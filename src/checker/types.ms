@@ -233,18 +233,29 @@ export function holdType(t: Type): Type {
 	refuseTypeDuringEmission();
 	_hold.types.push(t);
 	if (_hold == processHold) _processHeld.add(t);
-	else if (_hold.id > 0) _owners.set(t, { hold: _hold, id: _hold.id });
+	else if (_hold.id > 0) ownedBy(t, _hold);
 	return t;
+}
+
+function ownedBy(t: Type, hold: TypeHold): void {
+	if (t.heldBy == 0) _ownedTypes += 1;
+	t.heldBy = hold.id;
+}
+
+function holdOf(t: Readonly<Type>): TypeHold | null {
+	if (t.heldBy == 0) return null;
+	const held = _holdsById.get(t.heldBy);
+	return held != null ? held.hold : null;
 }
 
 // An object a generation takes over from the one before (an adopted declaration, a retained named type) is held by both,
 // so it lives while either does; derived types of it are interned in the newer one.
 export function shareHeldType(t: Type): void {
 	if (_hold.id == 0) return;
-	const was = _owners.get(t);
+	const was = holdOf(t);
 	_hold.types.push(t);
-	_owners.set(t, { hold: _hold, id: _hold.id });
-	if (was != null && was.id != _hold.id) shareDerived(t, was.hold, 0);
+	ownedBy(t, _hold);
+	if (was != null && was.id != _hold.id) shareDerived(t, was, 0);
 }
 
 // The types interned from a type taken over are taken over with it, so a reader of the newer generation never reaches
@@ -253,10 +264,9 @@ function shareDerived(base: Type, from: TypeHold, depth: int32): void {
 	if (depth > 8) throw new Error(`internal: the types derived from ${base.kind.toString()} ${base.typeName} nest deeper than 8 wrappers`);
 	const take = (t: Type | null): void => {
 		if (t == null) return;
-		const owner = _owners.get(t);
-		if (owner == null || owner.id != from.id) return;
+		if (t.heldBy != from.id) return;
 		_hold.types.push(t);
-		_owners.set(t, { hold: _hold, id: _hold.id });
+		ownedBy(t, _hold);
 		shareDerived(t, from, depth + 1);
 	};
 	for (let slot = 0; slot < WRAPPER_KINDS.length; slot += 1) {
@@ -287,18 +297,19 @@ export function shareHeldSymbol(sym: Symbol): void {
 }
 
 export function noteHeldSymbol(sym: Symbol): void {
-	if (_hold.id > 0) _symbolOwners.set(sym, { hold: _hold, id: _hold.id });
+	if (_hold.id > 0) sym.heldBy = _hold.id;
 }
 
 // The generation that holds `t`, null when the process or a session holds it.
 export function typeOwner(t: Readonly<Type>): CompileArena | null {
-	const owner = _owners.get(t);
-	return owner != null ? owner.hold.arena : null;
+	const hold = holdOf(t);
+	return hold != null ? hold.arena : null;
 }
 
 export function symbolOwner(sym: Readonly<Symbol>): CompileArena | null {
-	const owner = _symbolOwners.get(sym);
-	return owner != null ? owner.hold.arena : null;
+	if (sym.heldBy == 0) return null;
+	const held = _holdsById.get(sym.heldBy);
+	return held != null ? held.hold.arena : null;
 }
 
 
@@ -403,38 +414,37 @@ export class TypeHold {
 	symbols: Symbol[] = [];               // a generation's: its Symbols, the array its generation holds them in
 }
 
-struct HeldBy {
+struct HeldHold {
 	hold: Unowned<TypeHold>;
-	id: int32;
 }
 
 const processHold = new TypeHold();
 let _hold: TypeHold = processHold;
 const _processHeld = new HashSet<Type>();
-const _owners = new HashMap<Type, HeldBy>();  // a generation's types, to the generation that holds them
-const _symbolOwners = new HashMap<Symbol, HeldBy>();
+const _holdsById = new HashMap<int32, HeldHold>();  // the live generation holds, by the id a Type's or Symbol's `heldBy` names
+let _ownedTypes: int32 = 0;
 let _generations: int32 = 0;
 
 export function openGenerationHold(hold: TypeHold): void {
 	if (hold.id != 0 || hold.types.length > 0) throw new Error(`internal: a hold that already holds ${hold.types.length} types is opened as a generation`);
 	_generations += 1;
 	hold.id = _generations;
+	_holdsById.set(hold.id, { hold });
 }
 
 export function onDestroy(this hold: TypeHold): void {
 	if (hold.id == 0) return;
+	_holdsById.delete(hold.id);
 	for (const t of hold.types) {
-		const owner = _owners.get(t);
-		if (owner != null && owner.id == hold.id) _owners.delete(t);
+		if (t.heldBy != hold.id) continue;
+		t.heldBy = 0;
+		_ownedTypes -= 1;
 	}
-	for (const sym of hold.symbols) {
-		const owner = _symbolOwners.get(sym);
-		if (owner != null && owner.id == hold.id) _symbolOwners.delete(sym);
-	}
+	for (const sym of hold.symbols) if (sym.heldBy == hold.id) sym.heldBy = 0;
 }
 
 export function generationOwnedTypes(): int32 {
-	return _owners.size as int32;
+	return _ownedTypes;
 }
 
 function derivedFrom(base: Type, derive: () => Type): Type {
@@ -456,8 +466,8 @@ function heldHolds(): TypeHold[] {
 function baseHold(base: Type | null): TypeHold {
 	if (_hold.id == 0) return _hold;
 	if (base != null) {
-		const owner = _owners.get(base);
-		if (owner != null) return owner.hold;
+		const owner = holdOf(base);
+		if (owner != null) return owner;
 	}
 	return _hold.outer.length > 0 ? _hold.outer[_hold.outer.length - 1] : processHold;
 }
@@ -465,8 +475,8 @@ function baseHold(base: Type | null): TypeHold {
 // The holds a type derived from `base` is interned in: the generation that holds the base alone, else the chain.
 function internHolds(base: Readonly<Type> | null): TypeHold[] {
 	if (_hold.id > 0 && base != null) {
-		const owner = _owners.get(base);
-		if (owner != null) return [owner.hold];
+		const owner = holdOf(base);
+		if (owner != null) return [owner];
 	}
 	return heldHolds();
 }
