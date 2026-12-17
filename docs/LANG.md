@@ -2650,6 +2650,22 @@ extern function msPromiseAny(promises: Promise<void>[]): Promise<void> from "msP
 | `Promise.allSettled` | ALL settle | Never | Resolves immediately |
 | `Promise.any` | FIRST fulfills | ALL reject | Rejects immediately |
 
+A list whose elements hold different types keeps each of them, as in TypeScript: `Promise.all` over an
+array literal resolves to a tuple, `Promise.race` and `Promise.any` to the union. An element that is a
+plain value counts as a settled promise. A list of one type resolves to an array, `T[]`.
+
+```typescript
+const [names, count] = await Promise.all([loadNames(), loadCount()]); // [string[], int32]
+const first = await Promise.race([loadCount(), loadTitle()]);         // int32 | string
+```
+
+The list has to be written where the call is. An array bound on its own (`const ps = [loadNames(), loadCount()]`)
+holds one element type, so promises of different types in it are an error, and so is a spread beside an element
+of another type, a `race` or an `any` with a `Promise<void>` beside a value, and `Promise.all` over an array of
+plain values. Pinned by the corpus programs `promiseAllOfMixedTypesResolvesToATuple`,
+`spawnGroupOfMixedTypesResolvesToATuple` and `promiseRaceOfMixedTypesResolvesToTheirUnion`, and by
+`src/test/handoff/promiseArrayElementTypes.ms`.
+
 #### Promise.resolve / Promise.reject
 
 ```typescript

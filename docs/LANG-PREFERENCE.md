@@ -1015,7 +1015,7 @@ console.log(controller.signal.aborted, controller.signal.reason);
 | Operation | Author contract |
 |---|---|
 | `Promise.resolve` / `reject` | Construct settled completion/failure; use an Error for meaningful failure handling. |
-| `Promise.all(values)` | Input-order values; an input rejection rejects it. Empty input yields an empty array. |
+| `Promise.all(values)` | Input-order values; an input rejection rejects it. Elements of different types in a written list give a tuple. Empty input yields an empty array. |
 | `Promise.race(values)` | First settlement wins; a rejection can win. Empty input never settles. It does not cancel the loser. |
 | `Promise.any(values)` | First fulfillment wins; all-rejected/empty input rejects, without a promised AggregateError API. |
 | `Promise.allSettled(values)` | Present but unsafe as its declared native result; not a recommended API on this baseline (§19). |
