@@ -41,10 +41,11 @@ export class TaText {
 	stream: boolean;
 	hash: int64;
 	length: int32;
+	refs: Symbol[] | null;
 }
 
 export function createText(): TaText {
-	return { parts: [], stream: false, hash: 5381, length: 0 };
+	return { parts: [], stream: false, hash: 5381, length: 0, refs: null };
 }
 
 export function textOf(t: TaText): string {
@@ -195,21 +196,15 @@ export function surfaceText(node: Node | null): string {
 	return textOf(hashInto(createText(), node, false));
 }
 
-let _surfaceRefs: Symbol[] | null = null;
-
 // The surface text of a declaration and, in `refs`, the symbol of every name it holds, in text order.
 export function surfaceTextAndRefs(node: Node | null, refs: Symbol[]): string {
-	const outer = _surfaceRefs;
-	_surfaceRefs = refs;
-	try {
-		return surfaceText(node);
-	} finally {
-		_surfaceRefs = outer;
-	}
+	const h = createText();
+	h.refs = refs;
+	return textOf(hashInto(h, node, false));
 }
 
-function noteRef(node: Node): void {
-	if (_surfaceRefs != null && node.resolvedSym != null) _surfaceRefs.push(node.resolvedSym);
+function noteRef(h: TaText, node: Node): void {
+	if (h.refs != null && node.resolvedSym != null) h.refs.push(node.resolvedSym);
 }
 
 const HASHED_NODE_FLAGS: BitSet<NodeFlag> = NodeFlag.Optional | NodeFlag.Accessor | NodeFlag.AutoAccessor | NodeFlag.ExportDefault | NodeFlag.ExternC | NodeFlag.Converter | NodeFlag.StaticStorage | NodeFlag.TypeModifier | NodeFlag.ValueUnion | NodeFlag.Parenthesized | NodeFlag.QuoteSplice | NodeFlag.WhenDeferred | NodeFlag.WhenRaiser | NodeFlag.WhenPicked | NodeFlag.CommaWritten | NodeFlag.ExplicitDeref;
@@ -262,7 +257,7 @@ function hashInto(h: TaText, node: Node | null, bodies: boolean): TaText {
 		// === Identifier ===
 		NodeKind.Identifier => {
 			h = hS(h, (node.data as IdentifierData).name);
-			noteRef(node);
+			noteRef(h, node);
 		},
 
 		// === Expressions ===
@@ -285,7 +280,7 @@ function hashInto(h: TaText, node: Node | null, bodies: boolean): TaText {
 		NodeKind.MemberExpr => {
 			const d = node.data as MemberExprData;
 			h = hN(h, d.object); h = hS(h, d.property); h = hB(h, d.isOptional);
-			noteRef(node);
+			noteRef(h, node);
 		},
 		NodeKind.ArrayAccess => {
 			const d = node.data as ArrayAccessData;
