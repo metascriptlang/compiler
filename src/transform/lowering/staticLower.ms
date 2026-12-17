@@ -2,7 +2,7 @@ import {
 	Node, NodeKind, createNodeAt, ClassDeclData, ActorDeclData, PropertyDeclData, BlockStmtData,
 	ExportDeclData, DecoratedDeclData, ExprStmtData, ProgramData, SymbolFlag, SymbolKind,
 } from "../../ast/node";
-import { TransformContext, keepOutOfTree } from "../context";
+import { TransformContext, keepOutOfTree, createTransformContext } from "../context";
 import { walkExpandBlocks, walkNode } from "../walker";
 import { literalTakesType } from "../../checker/constFold";
 import { makeAssign, makeMember, makeIdentResolved, makeExprStmt } from "../util";
@@ -157,7 +157,7 @@ function loweredKinds(input: string): string {
 	const result = parseInput(input);
 	if (!result.ok) return "PARSE_ERROR";
 	checkProgram(result.value);
-	const prog = lowerStaticInit(result.value, null as unknown as TransformContext);
+	const prog = lowerStaticInit(result.value, createTransformContext());
 	let out = "";
 	for (const s of getStmts(prog)) {
 		out = out + (s.kind == NodeKind.ClassDecl ? "class," : "stmt,");
@@ -181,7 +181,7 @@ test "static statements follow class-body order" {
 	const result = parseInput("function f(): int32 { return 1; }\nclass K { static { K.b = 0; }\n\tstatic a: int32 = f(); }");
 	assert result.ok;
 	checkProgram(result.value);
-	const prog = lowerStaticInit(result.value, null as unknown as TransformContext);
+	const prog = lowerStaticInit(result.value, createTransformContext());
 	const stmts = getStmts(prog);
 	assert stmts.length == 4;
 	assert stmts[2].kind == NodeKind.BlockStmt;
