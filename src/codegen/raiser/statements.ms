@@ -20,7 +20,7 @@ import {
 	emitAbxPlaceholder, patchAbxTo,
 	pushLoop, jumpTarget, currentLoop, landsPast, writesA, patchLoopBreaks, patchLoopContinues, queueRaiserCompileError, emitTrapNil, emitTrap,
 	emitClosurePair,
-	registerRaiserStmtCompiler, resolveGlobal, resolveStaticInitGuard, resolveRoutine, addConst, isScalarClass,
+	resolveGlobal, resolveStaticInitGuard, resolveRoutine, addConst, isScalarClass,
 } from "./context";
 import { compilePackedExpr, movedCountedBlock, movedCellBlock, notePackedMove, compileExpr, compileExprForEffect, condJumps, exprIsString, isStrIndexReadCall, isCountedInline, inlineCountedToCell } from "./expressions";
 import { isAssignOp } from "../../ast/operators";
@@ -139,11 +139,10 @@ export function compileStmt(s: RaiserCompState, node: Node): void {
 	};
 }
 
-registerRaiserStmtCompiler(compileStmt);
 
 function trapMissingTarget(s: RaiserCompState, node: Node, jump: string): void {
 	const msg = `cannot find the loop that '${jump}' leaves`;
-	queueRaiserCompileError(msg, node.location.line, node.location.column);
+	queueRaiserCompileError(s.funcMap, msg, node.location.line, node.location.column);
 	emitTrapNil(s, msg);
 }
 

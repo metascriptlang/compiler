@@ -5,7 +5,7 @@ import { declaresUserHook } from "../../checker/instantiate";
 import { peelToStructOrUnion, isMaybeType, isStructType, isIterator, isIteratorResult, needsValueCopy, isPlainDataType, valueCopyRepr, distinctBody, skipModifier, matchUnionBehindInstance, unwrapRefNullUnion, unwrapMaybeType } from "../../checker/types";
 import { RaiserOpcode, RaiserRegClass, inRefFile, raiserABC } from "../../raiser/bytecode";
 import { raiserConstString, raiserNil, raiserBool, RaiserValueKind } from "../../raiser/value";
-import { RaiserCompState, emitInst, allocBlock, allocDyn, allocRef, allocWord, emitLoadConst, emitBranchIfFalsy, emitJumpPlaceholder, patchJumpTo, emitAbxPlaceholder, patchAbxTo, codeLen, allocBool, allocReg, classOfReg, resolveLocal, resolveGlobal, addConst, getRaiserModulePath } from "./context";
+import { RaiserCompState, emitInst, allocBlock, allocDyn, allocRef, allocWord, emitLoadConst, emitBranchIfFalsy, emitJumpPlaceholder, patchJumpTo, emitAbxPlaceholder, patchAbxTo, codeLen, allocBool, allocReg, classOfReg, resolveLocal, resolveGlobal, addConst } from "./context";
 import { getOpByKey, requireOpByKey, sameOpSym } from "../c/types";
 import { makeCall, makeTypedIdentResolved } from "../../transform/util";
 import { raiserFlatCellUnion, raiserBareUnion, raiserStructSlotUnion, raiserPackedEligible } from "../../analyzer/classify";
@@ -23,12 +23,12 @@ function placeOf(arg: Node): Node {
 	return arg.kind == NodeKind.HiddenAddr ? placeOf((arg.data as HiddenDerefData).expr) : arg;
 }
 
-function clearedPlaceOf(arg: Node): Node {
+function clearedPlaceOf(s: RaiserCompState, arg: Node): Node {
 	const place = placeOf(arg);
 	if (place.kind != NodeKind.HiddenSubConv || !isUnionSlotLocation(place)) return place;
 	const union = (place.data as HiddenStdConvData).convExpr;
-	if (!unionHoldsItsMember(union.nodeType)) throw new Error(`internal: a move out of a union arm at ${getRaiserModulePath()}:${place.location.line}:${place.location.column} clears a union the Raiser does not hold as its member's own value`);
-	return clearedPlaceOf(union);
+	if (!unionHoldsItsMember(union.nodeType)) throw new Error(`internal: a move out of a union arm at ${s.funcMap.modulePath}:${place.location.line}:${place.location.column} clears a union the Raiser does not hold as its member's own value`);
+	return clearedPlaceOf(s, union);
 }
 
 function unionHoldsItsMember(type: Type | null): boolean {
@@ -42,7 +42,7 @@ function refRegister(s: RaiserCompState, name: string, arg: Node): int32 {
 	const place = placeOf(arg);
 	const reg = compileExpr(s, place);
 	if (inRefFile(classOfReg(s, reg))) return reg;
-	if (!holdsUnion(place.nodeType)) throw new Error(`internal: ${name} reached a ${classOfReg(s, reg).toString()} register at ${getRaiserModulePath()}:${arg.location.line}:${arg.location.column}, and Raiser lowers it only on a register of the ref file or a union slot, nullable or not, holding a scalar`);
+	if (!holdsUnion(place.nodeType)) throw new Error(`internal: ${name} reached a ${classOfReg(s, reg).toString()} register at ${s.funcMap.modulePath}:${arg.location.line}:${arg.location.column}, and Raiser lowers it only on a register of the ref file or a union slot, nullable or not, holding a scalar`);
 	const boxed = allocDyn(s);
 	emitInst(s, raiserABC(RaiserOpcode.Move, boxed, reg, 0));
 	return boxed;
@@ -98,7 +98,7 @@ function heldPastStore(s: RaiserCompState, dest: Node, held: int32): int32 {
 }
 
 function emitClear(s: RaiserCompState, name: string, arg: Node, leavesEmptyArray: boolean = true): void {
-	const place = clearedPlaceOf(arg);
+	const place = clearedPlaceOf(s, arg);
 	const local = localOfPlace(s, place);
 	if (local >= 0) {
 		emitInst(s, raiserABC(RaiserOpcode.WasMoved, local, 0, 0));

@@ -52,7 +52,7 @@ import { installBodyReadSink, installDeclReadSink } from "../checker/bodyReads";
 import { RaiserChunkSet, encodeRaiserChunk, encodeRaiserProgram } from "../raiser/chunk";
 import { encodeRaiserArtifact, loadRaiserArtifact } from "../raiser/artifact";
 import { RAISER_RUNTIME_FINGERPRINT } from "../raiser/fingerprint";
-import { takeRaiserCompileErrors } from "../codegen/raiser/context";
+import { createFuncMap } from "../codegen/raiser/context";
 import { collectNativeDemands, takeNativeDemands, bridgeSource, isProgramModule } from "../codegen/raiser/nativeBridge";
 import { loadBridgeLibrary } from "../raiser/nativeBridge";
 import { registerNetworkHosts, runtimeHostRoutines } from "../raiser/hostTable";
@@ -9249,13 +9249,13 @@ export function compileRaiser(filePath: string, opts: CliOptions, session: Build
 			raiserMod = linked.module;
 			demands = linked.nativeDemands;
 			queued = linked.diagnostics;
-			for (const e of takeRaiserCompileErrors()) queued.push(e);
 			if (opts.viaArtifact && !queued.some((e: CheckerError): boolean => e.fatal)) raiserMod = throughArtifact(built.set, opts, units.routines, demands.length == 0 ? savedArtifact : null);
 		} else {
-			raiserMod = generateRaiserProject(modules, graph.dispatchRegistry, units.routines, plan, exported, exportRoutines);
+			const funcMap = createFuncMap(graph.dispatchRegistry, units.routines);
+			raiserMod = generateRaiserProject(modules, funcMap, plan, exported, exportRoutines);
 			collectNativeDemands(false);
 			demands = takeNativeDemands();
-			queued = takeRaiserCompileErrors();
+			queued = funcMap.errors;
 		}
 	} finally {
 		units.restore();

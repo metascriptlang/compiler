@@ -4,6 +4,7 @@ import { checkModuleGraph } from "../../checker/orchestrator";
 import { hasErrors } from "../../checker/context";
 import { lookupModuleCtx, lookupModuleProgram } from "../../checker/instantiate";
 import { generateRaiserProject, lowerForRaiser, RaiserModuleInput } from "../../codegen/raiser/rgen";
+import { createFuncMap } from "../../codegen/raiser/context";
 import { RaiserValueKind, heapObjectGetField } from "../../raiser/value";
 import { unboxFloat } from "../../raiser/marshal";
 import { RaiserContext, createContext, load, execute } from "../../raiser/context";
@@ -38,7 +39,7 @@ function projectImage(codes: string[], reloadable: string[]): RaiserModule {
 		if (program == null || modCtx == null || hasErrors(modCtx)) throw new Error(`module ${path} did not check`);
 		modules.push({ modulePath: path, program: lowerForRaiser(program, modCtx, null, inlining) });
 	}
-	return generateRaiserProject(modules, graph.dispatchRegistry, null);
+	return generateRaiserProject(modules, createFuncMap(graph.dispatchRegistry, null));
 }
 
 function callsIn(mod: RaiserModule, name: string): int32 {

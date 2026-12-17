@@ -28,8 +28,6 @@ import {
 	RaiserFuncMap, RaiserGlobalMap, createFuncMap,
 	createCompState, allocPackedBlock, allocReg, emitInst, emitLoadConst, emitRet, emitImplicitReturn, allocRef, allocDyn,
 	addConst, declareLocal, declaredSymbol, constructorKey, resetTemps,
-	registerRaiserFuncDemand, clearRaiserFuncDemand,
-	setRaiserModulePath, getRaiserModulePath,
 	RaiserCompState,
 	isScalarClass, allocBool, emitBranchIfFalsy, emitJumpPlaceholder, patchJumpTo, codeLen, createCompiledFunction,
 	resolveStaticInitGuard, queueRaiserDiagnostics,
@@ -131,7 +129,7 @@ export function generateRaiser(program: Node, dispatchRegistry: DispatchRegistry
 	const input: RaiserModuleInput = { modulePath: "main", program: program };
 	const modules: RaiserModuleInput[] = [];
 	modules.push(input);
-	return generateRaiserProject(modules, dispatchRegistry, routines);
+	return generateRaiserProject(modules, createFuncMap(dispatchRegistry, routines));
 }
 
 // --- Expression-body detection ---
@@ -929,17 +927,17 @@ export function compileModuleBody(program: Node, funcMap: RaiserFuncMap, globals
 	return { init: createCompiledFunction(s, "__init" + suffix, 0), deinit: deinitFunc };
 }
 
-export function generateRaiserProject(modules: RaiserModuleInput[], dispatchRegistry: DispatchRegistry, routines: HostRoutines | null, plan: DynamicModulePlan = new DynamicModulePlan(), exported: ExportedSymInfo[] = [], keepGlobals: boolean = false): RaiserModule {
-	const outer = swapLoopWrites(projectLoopWrites(modules.map((m: RaiserModuleInput): string => m.modulePath), modules.map((m: RaiserModuleInput): Node => m.program), dispatchRegistry, []));
+export function generateRaiserProject(modules: RaiserModuleInput[], globalFuncMap: RaiserFuncMap, plan: DynamicModulePlan = new DynamicModulePlan(), exported: ExportedSymInfo[] = [], keepGlobals: boolean = false): RaiserModule {
+	const outer = swapLoopWrites(projectLoopWrites(modules.map((m: RaiserModuleInput): string => m.modulePath), modules.map((m: RaiserModuleInput): Node => m.program), globalFuncMap.dispatchRegistry, []));
 	try {
-		return generateProjectCode(modules, dispatchRegistry, routines, plan, exported, keepGlobals);
+		return generateProjectCode(modules, globalFuncMap, plan, exported, keepGlobals);
 	} finally {
 		swapLoopWrites(outer);
 	}
 }
 
-function generateProjectCode(modules: RaiserModuleInput[], dispatchRegistry: DispatchRegistry, routines: HostRoutines | null, plan: DynamicModulePlan, exported: ExportedSymInfo[], keepGlobals: boolean): RaiserModule {
-	queueRaiserDiagnostics(linkExternsToExports(modules.map((m: RaiserModuleInput): Node => m.program)));
+function generateProjectCode(modules: RaiserModuleInput[], globalFuncMap: RaiserFuncMap, plan: DynamicModulePlan, exported: ExportedSymInfo[], keepGlobals: boolean): RaiserModule {
+	queueRaiserDiagnostics(globalFuncMap, linkExternsToExports(modules.map((m: RaiserModuleInput): Node => m.program)));
 	const functions: RaiserFunction[] = [];
 	const globals: RaiserGlobalMap = { items: [] };
 	let globalCount: int32 = 0;
@@ -948,7 +946,6 @@ function generateProjectCode(modules: RaiserModuleInput[], dispatchRegistry: Dis
 	}
 
 	// --- Pass 1: Global declaration collection ---
-	const globalFuncMap = createFuncMap(dispatchRegistry, routines);
 	let funcIdx = 0;
 	const projectDecls: RaiserProjectDecl[] = [];
 	const exports: RaiserExport[] = [];
@@ -1060,8 +1057,8 @@ function generateProjectCode(modules: RaiserModuleInput[], dispatchRegistry: Dis
 		if (compiledFlags[idx]) return;
 		compiledFlags[idx] = true;
 		const dcl = projectDecls[idx];
-		const prevModule = getRaiserModulePath();
-		setRaiserModulePath(dcl.modulePath);
+		const prevModule = globalFuncMap.modulePath;
+		globalFuncMap.modulePath = dcl.modulePath;
 		if (dcl.isInit) {
 			functions[idx] = compileClassInit(globalFuncMap, dcl.className, dcl.classBody, dcl.paramSyms, dcl.ctorBody, globals);
 		} else if (dcl.isCtor) {
@@ -1071,11 +1068,10 @@ function generateProjectCode(modules: RaiserModuleInput[], dispatchRegistry: Dis
 		}
 		const packed = globalFuncMap.packed.get(idx);
 		if (packed != null) functions[packed.entryIdx] = createLegacyEntry(globalFuncMap, idx, functions[idx], packed.paramTypes, packed.resultType, packed.sinkParams);
-		setRaiserModulePath(prevModule);
+		globalFuncMap.modulePath = prevModule;
 	};
-	registerRaiserFuncDemand(demandBody);
-	defer clearRaiserFuncDemand();
-	defer setRaiserModulePath("");
+	globalFuncMap.demandBody = demandBody;
+	defer { globalFuncMap.demandBody = null; }
 
 	// --- Pass 3: Compile init functions for each module ---
 	const hostKeepsGlobals = keepGlobals || exports.length > 0;
@@ -1089,7 +1085,7 @@ function generateProjectCode(modules: RaiserModuleInput[], dispatchRegistry: Dis
 			deinitIndices.push(-1);
 			continue;
 		}
-		setRaiserModulePath(path);
+		globalFuncMap.modulePath = path;
 		const body = compileModuleBody(modules[mi].program, globalFuncMap, globals, `_${mi}`, hostKeepsGlobals);
 		if (body.deinit != null) {
 			functions.push(body.deinit!);

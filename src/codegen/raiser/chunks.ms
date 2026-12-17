@@ -20,7 +20,7 @@ import { isLiteralAlias } from "../../transform/native/hcrLift";
 import {
 	RaiserFuncMap, RaiserGlobalMap, RaiserGlobalEntry, RaiserFunctionSource, RaiserChunkLinks, RaiserRoutineKind,
 	CHUNK_IMPORT_BASE, createFuncMap, createCompState, setRaiserChunkLinks, captureFunctionSources, createCompiledFunction,
-	takeRaiserCompileErrors, restoreRaiserCompileErrors, setRaiserModulePath, currentRaiserCallSite, compileInsideStd,
+	takeRaiserCompileErrors, compileInsideStd,
 	stdCallRefusal, declaredSymbol, constructorKey, classSymOfType,
 	allocBool, allocDyn, allocRef, emitInst, emitLoadConst, emitBranchIfFalsy, emitJumpPlaceholder,
 	patchJumpTo, codeLen, emitTrap, emitReturnNothing,
@@ -494,7 +494,7 @@ function stdHomed(table: ChunkDecls, decl: ChunkDecl): boolean {
 }
 
 function noteStdCall(st: ChunkState, decl: ChunkDecl, slot: int32): void {
-	const site = currentRaiserCallSite();
+	const site = st.funcMap.callSite;
 	if (st.compilingInStd || site == null || !stdHomed(st.table, decl)) return;
 	st.stdCalls.push({ slot, routine: decl.routine ?? decl.classSym ?? decl.sym, line: site.location.line, column: site.location.column });
 }
@@ -577,7 +577,6 @@ function failedSource(name: string, message: string): RaiserFunctionSource {
 }
 
 function compileSources(st: ChunkState, local: int32, name: string, inStd: boolean, compile: () => void): RaiserFunctionSource[] {
-	const queued = takeRaiserCompileErrors();
 	const sources: RaiserFunctionSource[] = [];
 	const outer = captureFunctionSources(sources);
 	const calls = st.stdCalls;
@@ -586,7 +585,7 @@ function compileSources(st: ChunkState, local: int32, name: string, inStd: boole
 	st.compilingInStd = inStd;
 	let failed = "";
 	try {
-		if (inStd) compileInsideStd((): boolean => { compile(); return true; });
+		if (inStd) compileInsideStd(st.funcMap, (): boolean => { compile(); return true; });
 		else compile();
 	} catch (e) {
 		failed = (e as Error).message;
@@ -594,8 +593,7 @@ function compileSources(st: ChunkState, local: int32, name: string, inStd: boole
 		captureFunctionSources(outer);
 		st.compilingInStd = outerInStd;
 	}
-	const diagnostics = takeRaiserCompileErrors();
-	restoreRaiserCompileErrors(queued);
+	const diagnostics = takeRaiserCompileErrors(st.funcMap);
 	const stdCalls = st.stdCalls;
 	st.stdCalls = calls;
 	if (failed != "") {
@@ -612,7 +610,7 @@ function compileSources(st: ChunkState, local: int32, name: string, inStd: boole
 function compileDecl(st: ChunkState, at: int32): void {
 	const decl = st.table.decls[at];
 	const local = st.own.get(at)!;
-	setRaiserModulePath(st.table.modules[decl.module].modulePath);
+	st.funcMap.modulePath = st.table.modules[decl.module].modulePath;
 	let body: RaiserFunction | null = null;
 	const inStd = stdHomed(st.table, decl);
 	compileSources(st, local, decl.fnName, inStd, (): void => {
@@ -648,6 +646,7 @@ function drainCarried(st: ChunkState): void {
 }
 
 function finishChunk(st: ChunkState): void {
+	if (st.funcMap.errors.length > 0) throw new Error(`internal: chunk ${st.chunk.id} queued '${st.funcMap.errors[0].message}' outside every function`);
 	const notes: RaiserFunctionNote[] = [];
 	for (let i = 0; i < st.slots.length; i += 1) {
 		const slot = st.slots[i];
@@ -685,7 +684,7 @@ function compileModuleChunk(table: ChunkDecls, mi: int32, hostKeepsGlobals: bool
 			}
 		}
 		for (const at of owned) compileDecl(st, at);
-		setRaiserModulePath(input.modulePath);
+		st.funcMap.modulePath = input.modulePath;
 		const initAt = reserveSlot(st);
 		const globals: RaiserGlobalMap = { items: [] };
 		let deinitSource: RaiserFunctionSource | null = null;
@@ -733,7 +732,6 @@ function compileModuleChunk(table: ChunkDecls, mi: int32, hostKeepsGlobals: bool
 		return st.chunk;
 	} finally {
 		setRaiserChunkLinks(outer);
-		setRaiserModulePath("");
 	}
 }
 

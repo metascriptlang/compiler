@@ -36,12 +36,13 @@ import { SymbolFlag, classDeclNodeOf, hasFlag, makeSymbol } from "../../checker/
 import { byteViewRefusal, NO_BYTE_MEMORY, pointerOpRefusal, NO_ADDRESS_ARITHMETIC } from "../../checker/byteViews";
 import { isGenericFn } from "../../checker/context";
 import {
-	RaiserCompState, RaiserPreparedElement, localSlotShape, legacyRoutineIndex, emitLoadRoutine, emitInst, allocReg, allocBlock, allocWord, allocFloat, allocBool, convDestClass, allocRef, allocDyn, classOfReg, addConst, emitLoadConst, resolveLocal,
+	RaiserCompState, RaiserFuncMap, RaiserPreparedElement, localSlotShape, legacyRoutineIndex, emitLoadRoutine, emitInst, allocReg, allocBlock, allocWord, allocFloat, allocBool, convDestClass, allocRef, allocDyn, classOfReg, addConst, emitLoadConst, resolveLocal,
 	isLocalString, declareLocal, nilRegister,
 	emitBranchIfFalsy, emitJumpPlaceholder, patchJumpTo, patchJumpsTo, codeLen,
-	callRaiserOnDemand, queueRaiserCompileError, resolveRoutine, knownRoutineIndex, resolveConstructor, resolveClassInit, constructorKey, setRaiserCallSite, inStdDemand, stdRoutineRefusal, refusalAt,
-	callRaiserStmtCompiler, enterSite, emitTrap, emitTrapNil, emitClosurePair, RAISER_KIND_CLOSURE, RAISER_KIND_PLAIN_OBJECT, slotInst, resolveGlobal, raiserClassKey, raiserClassId, classSymOfType, landResult, emitAbxPlaceholder, patchAbxTo,
+	callRaiserOnDemand, queueRaiserCompileError, resolveRoutine, knownRoutineIndex, resolveConstructor, resolveClassInit, constructorKey, setRaiserCallSite, stdRoutineRefusal, refusalAt,
+	enterSite, emitTrap, emitTrapNil, emitClosurePair, RAISER_KIND_CLOSURE, RAISER_KIND_PLAIN_OBJECT, slotInst, resolveGlobal, raiserClassKey, raiserClassId, classSymOfType, landResult, emitAbxPlaceholder, patchAbxTo,
 } from "./context";
+import { compileStmt } from "./statements";
 import { emitBlockPushPacked } from "./packedValues";
 import { RaiserFramePlace, allocPackedValue, packedFramePlace, packedField, packedIndex, emitPackedCopy, emitPackedLoad, emitPackedStore, emitLegacyToPacked, emitTypedCellToPacked, emitPackedToLegacy, bodyOf, literalValue, cellMaybeFieldOf, emitCellMaybeLoad, emitCellMaybeStore, isCountedString, isCountedBlock, emitReleaseCounted, emitCountedCopy, emitCountedCellPack, emitCountedBlockToCell, emitAddressOfBlock, emitAddressToPacked, emitPackedToAddress, emitCountedHold } from "./packedValues";
 import { nullAccessHead } from "../../transform/maybeCarrier";
@@ -62,14 +63,14 @@ import { isNamespaceRef } from "../../transform/lowering/namespaceValueLower";
 // (transformForEngine), so resolve the bridge NOW and report a missing one
 // at the call site with a span — the procIsCallback-resolved-at-codegen
 // shape, one phase earlier than the reference needs it.
-function checkHostBridgeCoverage(routines: HostRoutines | null, sym: Symbol, callee: Node): string {
-	if (lookupHostIn(routines, sym.nativeName) != null) return "";
+function checkHostBridgeCoverage(funcMap: RaiserFuncMap, sym: Symbol, callee: Node): string {
+	if (lookupHostIn(funcMap.routines, sym.nativeName) != null) return "";
 	const native = demandNativeBridge(sym);
 	if (native == "") return "";
 	const reason = native ?? `no host bridge for '${sym.nativeName}'`;
 	let msg = reason;
-	if (!inStdDemand()) msg = stdModuleName(sym.modulePath) != "" ? stdRoutineRefusal(sym, reason) : raiserRefusal(`'${sym.name}'`, reason, []);
-	queueRaiserCompileError(msg, callee.location.line, callee.location.column, true);
+	if (funcMap.stdDemandDepth == 0) msg = stdModuleName(sym.modulePath) != "" ? stdRoutineRefusal(sym, reason) : raiserRefusal(`'${sym.name}'`, reason, []);
+	queueRaiserCompileError(funcMap, msg, callee.location.line, callee.location.column, true);
 	return msg;
 }
 
@@ -101,7 +102,7 @@ export function noteHostSignature(s: RaiserCompState, sym: Symbol, hostName: str
 	const signature = hostSignatureText(sym.symbolType);
 	if (entry != null && entry.declared && entry.signature != "" && entry.signature != signature) {
 		const at = sym.declNode;
-		queueRaiserCompileError(`the program declares host routine '${hostName}' as ${signature}; the host declared it as ${entry.signature}`, at != null ? at.location.line : 0, at != null ? at.location.column : 0, true);
+		queueRaiserCompileError(s.funcMap, `the program declares host routine '${hostName}' as ${signature}; the host declared it as ${entry.signature}`, at != null ? at.location.line : 0, at != null ? at.location.column : 0, true);
 	}
 	for (let i = 0; i < s.hostSignatures.length; i += 2) if (s.hostSignatures[i] == hostName) return;
 	s.hostSignatures.push(hostName);
@@ -828,7 +829,7 @@ function hostCallSite(s: RaiserCompState, node: Node): HostCallSite | null {
 }
 
 function emitHostCall(s: RaiserCompState, node: Node, site: HostCallSite): int32 {
-	if (site.name == site.sym.nativeName) checkHostBridgeCoverage(s.funcMap.routines, site.sym, site.callee);
+	if (site.name == site.sym.nativeName) checkHostBridgeCoverage(s.funcMap, site.sym, site.callee);
 	const closures = reserveClosureArgs(s, node, site.args);
 	const block = hostBlockShape(s, node.nodeType) != null;
 	let dest = -1;
@@ -1012,12 +1013,12 @@ function compilePackedExprRaw(s: RaiserCompState, node: Node, valueType: Type): 
 	}
 	if (node.kind == NodeKind.BlockStmt) {
 		const stmts = (node.data as BlockStmtData).statements;
-		for (let i = 0; i < stmts.length - 1; i += 1) callRaiserStmtCompiler(s, stmts[i]);
+		for (let i = 0; i < stmts.length - 1; i += 1) compileStmt(s, stmts[i]);
 		if (stmts.length > 0 && stmts[stmts.length - 1].kind == NodeKind.ExprStmt) return compilePackedExpr(s, (stmts[stmts.length - 1].data as ExprStmtData).expr, valueType);
 	}
 	if (node.kind == NodeKind.CallExpr) {
-		const outerSite = setRaiserCallSite(node);
-		defer setRaiserCallSite(outerSite);
+		const outerSite = setRaiserCallSite(s, node);
+		defer setRaiserCallSite(s, outerSite);
 		const call = node.data as CallExprData;
 		const namespace = namespaceMemberIdent(call.callee);
 		if (namespace != null) {
@@ -1607,7 +1608,7 @@ function compileExprRaw(s: RaiserCompState, node: Node): int32 {
 			}
 			const funcIdx = resolveRoutine(s, node.resolvedSym);
 			if (funcIdx >= 0) {
-				const missing = node.resolvedSym!.nativeName != "" ? checkHostBridgeCoverage(s.funcMap.routines, node.resolvedSym!, node) : "";
+				const missing = node.resolvedSym!.nativeName != "" ? checkHostBridgeCoverage(s.funcMap, node.resolvedSym!, node) : "";
 				if (missing != "") return emitTrapValue(s, missing, node.nodeType);
 				const r = allocWord(s);
 				emitLoadRoutine(s, r, legacyRoutineIndex(s, funcIdx));
@@ -1642,7 +1643,7 @@ function compileExprRaw(s: RaiserCompState, node: Node): int32 {
 			if (isVoidPointer(node.nodeType) && addressedStructOf(s, d.asExpr.nodeType) != null) return emitVoidPointer(s, compileStructAddress(s, d.asExpr), node.nodeType);
 			if (isVoidPointer(node.nodeType) && skipModifier(d.asExpr.nodeType) != null && skipModifier(d.asExpr.nodeType)!.kind == TypeKind.Struct) {
 				const msg = `cannot convert ${typeDisplayName(skipModifier(d.asExpr.nodeType)!)} to ${typeDisplayName(skipModifier(node.nodeType)!)} on the Raiser VM: only a struct of scalars has an address to give a Ptr<void>`;
-				queueRaiserCompileError(msg, node.location.line, node.location.column);
+				queueRaiserCompileError(s.funcMap, msg, node.location.line, node.location.column);
 				return emitTrapValue(s, msg, node.nodeType);
 			}
 			const reg = compileExpr(s, d.asExpr);
@@ -1729,7 +1730,7 @@ function compileExprRaw(s: RaiserCompState, node: Node): int32 {
 			}
 			let i = 0;
 			while (i < n - 1) {
-				callRaiserStmtCompiler(s, d.statements[i]);
+				compileStmt(s, d.statements[i]);
 				i = i + 1;
 			}
 			const last = d.statements[n - 1];
@@ -1737,7 +1738,7 @@ function compileExprRaw(s: RaiserCompState, node: Node): int32 {
 				const ld = last.data as ExprStmtData;
 				return compileExpr(s, ld.expr);
 			}
-			callRaiserStmtCompiler(s, last);
+			compileStmt(s, last);
 			const reg = allocRef(s);
 			emitLoadConst(s, reg, raiserNil());
 			return reg;
@@ -1745,7 +1746,7 @@ function compileExprRaw(s: RaiserCompState, node: Node): int32 {
 		_ => {
 			// Unsupported node kind: report instead of silently splicing nil.
 			const msg = `cannot compile node kind ${node.kind} at comptime: unsupported by the Raiser bytecode compiler`;
-			queueRaiserCompileError(msg, node.location.line, node.location.column);
+			queueRaiserCompileError(s.funcMap, msg, node.location.line, node.location.column);
 			return emitTrapValue(s, msg, node.nodeType);
 		},
 	};
@@ -2080,7 +2081,7 @@ function compileAddress(s: RaiserCompState, place: Node): int32 {
 		return compileExpr(s, (place.data as HiddenDerefData).expr);
 	}
 	const msg = `internal: the Raiser VM has no address for a ${place.kind.toString()}`;
-	queueRaiserCompileError(msg, place.location.line, place.location.column);
+	queueRaiserCompileError(s.funcMap, msg, place.location.line, place.location.column);
 	return emitTrapNil(s, msg);
 }
 
@@ -2091,7 +2092,7 @@ export function refuseUnboundIdentifier(s: RaiserCompState, node: Node): int32 {
 	const sym = node.resolvedSym;
 	if (sym != null && sym.symbolKind == SymbolKind.Variable && sym.symFlags.has(SymbolFlag.ImportC)) {
 		const externMsg = `cannot read extern '${name}' in the Raiser VM: an extern let or const has no host value`;
-		queueRaiserCompileError(externMsg, node.location.line, node.location.column);
+		queueRaiserCompileError(s.funcMap, externMsg, node.location.line, node.location.column);
 		return emitTrapValue(s, externMsg, node.nodeType);
 	}
 	let why = "no local, function, enum constant, or builtin binding reached the bytecode compiler";
@@ -2102,7 +2103,7 @@ export function refuseUnboundIdentifier(s: RaiserCompState, node: Node): int32 {
 	else if (sym.symFlags.has(SymbolFlag.Mutable)) why = "symbol is mutable";
 	else if ((sym.declNode.data as VariableDeclData).initializer == null) why = "declaration has no initializer";
 	const msg = `cannot evaluate '${name}' at comptime: ${why}`;
-	queueRaiserCompileError(msg, node.location.line, node.location.column);
+	queueRaiserCompileError(s.funcMap, msg, node.location.line, node.location.column);
 	return emitTrapValue(s, msg, node.nodeType);
 }
 
@@ -2110,7 +2111,7 @@ function refuseByteView(s: RaiserCompState, node: Node, source: Type | null, tar
 	const refusal = byteViewRefusal(source, target, true);
 	if (refusal == null) return -1;
 	const msg = refusal + " on the Raiser VM" + NO_BYTE_MEMORY;
-	queueRaiserCompileError(msg, node.location.line, node.location.column);
+	queueRaiserCompileError(s.funcMap, msg, node.location.line, node.location.column);
 	return emitTrapValue(s, msg, node.nodeType);
 }
 
@@ -2118,7 +2119,7 @@ function refusePointerOp(s: RaiserCompState, node: Node): int32 {
 	const refusal = pointerOpRefusal(node);
 	if (refusal == null) return -1;
 	const msg = refusal + " on the Raiser VM" + NO_ADDRESS_ARITHMETIC;
-	queueRaiserCompileError(msg, node.location.line, node.location.column);
+	queueRaiserCompileError(s.funcMap, msg, node.location.line, node.location.column);
 	return emitTrapValue(s, msg, node.nodeType);
 }
 
@@ -2146,7 +2147,7 @@ function emitObjConv(s: RaiserCompState, node: Node, reg: int32): int32 {
 	const key = classTargetKey(node.nodeType);
 	if (key == "") {
 		const msg = "internal: a checked object conversion has no class target";
-		queueRaiserCompileError(msg, node.location.line, node.location.column);
+		queueRaiserCompileError(s.funcMap, msg, node.location.line, node.location.column);
 		return emitTrapValue(s, msg, node.nodeType);
 	}
 	emitInst(s, raiserABC(RaiserOpcode.ObjConv, reg, classTargetOperand(s, node.nodeType, key), addConst(s, raiserConstString(classTargetDisplay(node.nodeType, key)))));
@@ -2291,7 +2292,7 @@ function compileInstanceOf(s: RaiserCompState, node: Node, d: BinaryExprData): i
 	const key = named != null && named.symbolKind == SymbolKind.Class ? raiserClassKey(named) : classTargetKey(d.right.nodeType);
 	if (key == "") {
 		const msg = "internal: the right side of instanceof did not resolve to a class";
-		queueRaiserCompileError(msg, node.location.line, node.location.column);
+		queueRaiserCompileError(s.funcMap, msg, node.location.line, node.location.column);
 		return emitTrapValue(s, msg, node.nodeType);
 	}
 	const held = compileExpr(s, d.left);
@@ -2545,7 +2546,7 @@ function compileBinaryExpr(s: RaiserCompState, node: Node): int32 {
 		}
 		if (isRefParamTarget(d.left)) {
 			const msg = "internal: a ref parameter reached the Raiser assignment without its deref";
-			queueRaiserCompileError(msg, node.location.line, node.location.column);
+			queueRaiserCompileError(s.funcMap, msg, node.location.line, node.location.column);
 			return emitTrapNil(s, msg);
 		}
 		if (d.left.kind == NodeKind.ArrayAccess) {
@@ -2724,7 +2725,7 @@ function compileBinaryExpr(s: RaiserCompState, node: Node): int32 {
 	}
 
 	const msg = `cannot evaluate operator '${op}' at comptime`;
-	queueRaiserCompileError(msg, node.location.line, node.location.column);
+	queueRaiserCompileError(s.funcMap, msg, node.location.line, node.location.column);
 	return emitTrapValue(s, msg, node.nodeType);
 }
 
@@ -2771,7 +2772,7 @@ function compileTypeof(s: RaiserCompState, operand: Node): int32 {
 		const variantKinds = typeofValueKinds(variant, tag);
 		if (variantKinds.length == 0 && variants.length > 1) {
 			const msg = `cannot evaluate typeof over a union with a '${tag}' variant at comptime: no Raiser value kind carries it`;
-			queueRaiserCompileError(msg, operand.location.line, operand.location.column);
+			queueRaiserCompileError(s.funcMap, msg, operand.location.line, operand.location.column);
 			return emitTrapNil(s, msg);
 		}
 		for (const kind of variantKinds) {
@@ -2781,7 +2782,7 @@ function compileTypeof(s: RaiserCompState, operand: Node): int32 {
 				tags.push(tag);
 			} else if (tags[at] != tag) {
 				const msg = `cannot evaluate typeof at comptime: '${tags[at]}' and '${tag}' variants share Raiser value kind ${kind}`;
-				queueRaiserCompileError(msg, operand.location.line, operand.location.column);
+				queueRaiserCompileError(s.funcMap, msg, operand.location.line, operand.location.column);
 				return emitTrapNil(s, msg);
 			}
 		}
@@ -3019,7 +3020,7 @@ function compileCompoundAssign(s: RaiserCompState, node: Node): int32 {
 
 	// Fallback: unsupported compound assign target
 	const caMsg = "cannot compile compound assignment target: unsupported by the Raiser bytecode compiler";
-	queueRaiserCompileError(caMsg, node.location.line, node.location.column);
+	queueRaiserCompileError(s.funcMap, caMsg, node.location.line, node.location.column);
 	return emitTrapNil(s, caMsg);
 }
 
@@ -3364,8 +3365,8 @@ function compileMaybeGetCall(s: RaiserCompState, node: Node): int32 {
 }
 
 function compileCallExpr(s: RaiserCompState, node: Node): int32 {
-	const outerSite = setRaiserCallSite(node);
-	defer setRaiserCallSite(outerSite);
+	const outerSite = setRaiserCallSite(s, node);
+	defer setRaiserCallSite(s, outerSite);
 	const d = node.data as CallExprData;
 	const sliceMark = s.argSlices.length;
 	const viewMark = s.argViews.length;
@@ -3681,7 +3682,7 @@ function compileCallExprBody(s: RaiserCompState, node: Node): int32 {
 			calleeSym = overloadAt(calleeSym, resolveOverloadWinner(calleeSym, d.resolvedOverloadIdx));
 		}
 		const funcIdx = routineIndex(s, calleeSym);
-		const refusal = funcIdx < 0 ? refusalAt(node) : "";
+		const refusal = funcIdx < 0 ? refusalAt(s, node) : "";
 		if (refusal != "") return emitTrapValue(s, refusal, node.nodeType);
 		if (funcIdx >= 0) {
 			const packed = s.funcMap.packed.get(funcIdx);
@@ -3738,12 +3739,12 @@ function compileSuperCall(s: RaiserCompState, node: Node, superSym: Symbol): int
 	}
 	if (funcIdx < 0 && parent != null) {
 		const key = constructorKey(parent, superSym);
-		if (callRaiserOnDemand(key) >= 0) funcIdx = key == parent ? resolveClassInit(s, parent) : resolveRoutine(s, superSym);
+		if (callRaiserOnDemand(s, key) >= 0) funcIdx = key == parent ? resolveClassInit(s, parent) : resolveRoutine(s, superSym);
 	}
 	const thisReg = s.receiverReg;
 	if (funcIdx < 0 || thisReg < 0) {
 		const msg = `cannot compile 'super(...)': no '${initName}' in the Raiser function table`;
-		queueRaiserCompileError(msg, node.location.line, node.location.column);
+		queueRaiserCompileError(s.funcMap, msg, node.location.line, node.location.column);
 		return emitTrapNil(s, msg);
 	}
 	const superClasses: RaiserRegClass[] = [RaiserRegClass.Ref, RaiserRegClass.Ref];
@@ -3757,7 +3758,7 @@ function compileSuperCall(s: RaiserCompState, node: Node, superSym: Symbol): int
 
 function routineIndex(s: RaiserCompState, sym: Symbol | null): int32 {
 	const funcIdx = resolveRoutine(s, sym);
-	return funcIdx < 0 && sym != null ? callRaiserOnDemand(sym) : funcIdx;
+	return funcIdx < 0 && sym != null ? callRaiserOnDemand(s, sym) : funcIdx;
 }
 
 function compileFutureThen(s: RaiserCompState, node: Node, rejectionOnly: boolean): int32 {
@@ -4004,7 +4005,7 @@ function compileUpdateExpr(s: RaiserCompState, node: Node, resultUnused: boolean
 
 	// Fallback: unsupported update target
 	const upMsg = "cannot compile update target: unsupported by the Raiser bytecode compiler";
-	queueRaiserCompileError(upMsg, node.location.line, node.location.column);
+	queueRaiserCompileError(s.funcMap, upMsg, node.location.line, node.location.column);
 	return emitTrapNil(s, upMsg);
 }
 
@@ -4077,8 +4078,8 @@ function sharedNewKind(t: Type | null, sym: Symbol | null): string {
 }
 
 function compileNewExpr(s: RaiserCompState, node: Node): int32 {
-	const outerSite = setRaiserCallSite(node);
-	defer setRaiserCallSite(outerSite);
+	const outerSite = setRaiserCallSite(s, node);
+	defer setRaiserCallSite(s, outerSite);
 	const d = node.data as NewExprData;
 
 	const arrayType = zeroArrayType(node.nodeType);
@@ -4091,12 +4092,12 @@ function compileNewExpr(s: RaiserCompState, node: Node): int32 {
 		const sym = newCallee.resolvedSym;
 		const key = sym != null ? constructorKey(sym, node.resolvedSym) : null;
 		let funcIdx = key != null ? resolveConstructor(s, key) : -1;
-		if (funcIdx < 0 && key != null) funcIdx = callRaiserOnDemand(key);
+		if (funcIdx < 0 && key != null) funcIdx = callRaiserOnDemand(s, key);
 		if (funcIdx >= 0) {
 			const knownCtorless = sym != null && !sym.symFlags.has(SymbolFlag.HasConstructor);
 			let callArgs: Node[] = d.newArguments;
 			if (knownCtorless && d.newArguments.length > 0) {
-				queueRaiserCompileError(
+				queueRaiserCompileError(s.funcMap, 
 					`new ${classId.name}: positional arguments on a class without a constructor reached codegen unlowered — they would be dropped`,
 					node.location.line, node.location.column);
 				callArgs = [];
@@ -4115,7 +4116,7 @@ function compileNewExpr(s: RaiserCompState, node: Node): int32 {
 	const newMsg = sharedKind != ""
 		? `cannot compile 'new' here: ${sharedKind} are not built on the Raiser VM yet (a strand heap is copied at spawn, so a shared cell needs the custody design)`
 		: "cannot compile 'new' here: no matching constructor in the Raiser function table";
-	queueRaiserCompileError(newMsg, node.location.line, node.location.column);
+	queueRaiserCompileError(s.funcMap, newMsg, node.location.line, node.location.column);
 	return emitTrapValue(s, newMsg, node.nodeType);
 }
 
@@ -4199,7 +4200,7 @@ function isIndexedSpreadSource(t: Type | null): boolean {
 function appendSpreadSource(s: RaiserCompState, dest: int32, source: Node, elementType: Type | null): void {
 	if (!isIndexedSpreadSource(source.nodeType)) {
 		const msg = `a spread of '${typeDisplayName(source.nodeType)}' is unsupported by the Raiser bytecode compiler`;
-		queueRaiserCompileError(msg, source.location.line, source.location.column);
+		queueRaiserCompileError(s.funcMap, msg, source.location.line, source.location.column);
 		emitTrapNil(s, msg);
 		return;
 	}
@@ -4417,7 +4418,7 @@ function compileEnumOrdinal(s: RaiserCompState, node: Node, member: Symbol): int
 			return r;
 		}
 	}
-	queueRaiserCompileError(`internal: enum member '${member.name}' has no ordinal in its enum type`, node.location.line, node.location.column);
+	queueRaiserCompileError(s.funcMap, `internal: enum member '${member.name}' has no ordinal in its enum type`, node.location.line, node.location.column);
 	return r;
 }
 
@@ -4597,7 +4598,7 @@ function compileBlockKernelCall(s: RaiserCompState, node: Node, native: string, 
 		emitInst(s, raiserABC(RaiserOpcode.ArraySplice3, arrReg, item, compileWordPair(s, d.arguments[0], d.arguments[1])));
 		return arrReg;
 	}
-	queueRaiserCompileError(`'${native}' of an array of scalar structs is not supported by the Raiser bytecode compiler`, node.location.line, node.location.column);
+	queueRaiserCompileError(s.funcMap, `'${native}' of an array of scalar structs is not supported by the Raiser bytecode compiler`, node.location.line, node.location.column);
 	return emitTrapNil(s, `unsupported array operation ${native} on an array of scalar structs`);
 }
 

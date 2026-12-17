@@ -33,7 +33,7 @@ import { ModuleGraph, createModuleGraph } from "../../module/graph";
 import { RaiserVM, HostCall, execModule, execLoop, createVM, vmReleaseHeaps, vmDumpStack, registerInPlaceHostFn, hostArgInt, hostArgFloat, hostReturnInt, hostReturnFloat, hostReturnNull } from "../../raiser/vm";
 import { registerHostFn, HostCapability, HostRoutines } from "../../raiser/hostRegistry";
 import { RaiserModule, RaiserFunction, createRaiserModule, createRaiserFunction, makeTestModule } from "../../raiser/module";
-import { RaiserFuncMap, createFuncMap, registerRaiserOnDemand, isRoutineSym, constructorKey, takeRaiserCompileErrors, restoreRaiserCompileErrors, queueRaiserCompileError } from "./context";
+import { RaiserFuncMap, createFuncMap, isRoutineSym, constructorKey, takeRaiserCompileErrors, queueRaiserCompileError } from "./context";
 import { ctorBodiesOf, isCtorSignature } from "../../checker/ctorRoutine";
 import { stdModuleName } from "../../module/tiers";
 import { moduleScopeNamed, enclosingScopeNamed, NamedSymbol, makeSymbolState, globalScope } from "../../checker/symbol";
@@ -148,8 +148,6 @@ function isCheckedRoutineDecl(decl: Node): boolean {
 }
 
 function compileCheckedBodyIntoEngine(sym: Symbol, decl: Node, engineName: string, bodyCtx: CheckerContext): int32 {
-	const previousOnDemand = registerRaiserOnDemand(ensureCompiledIntoEngine);
-	defer registerRaiserOnDemand(previousOnDemand);
 	enterEngineCompile();
 	defer leaveEngineCompile();
 	const before = _engine.image.functions.length as int32;
@@ -164,8 +162,6 @@ function compileCheckedBodyIntoEngine(sym: Symbol, decl: Node, engineName: strin
 }
 
 function compileLiftedOpIntoEngine(sym: Symbol): int32 {
-	const previousOnDemand = registerRaiserOnDemand(ensureCompiledIntoEngine);
-	defer registerRaiserOnDemand(previousOnDemand);
 	enterEngineCompile();
 	defer leaveEngineCompile();
 	const before = _engine.image.functions.length as int32;
@@ -192,7 +188,7 @@ export function evalASTFull(program: Node, routines: HostRoutines): RaiserContex
 		return ctx;
 	}
 	const guardFail = _lastEngineGuardFail!;
-	load(ctx, underLiftedOps(lifted, (): RaiserModule => generateRaiserProject([guardFail, { modulePath: "main", program: transformed }], dispatchRegistry, routines)));
+	load(ctx, underLiftedOps(lifted, (): RaiserModule => generateRaiserProject([guardFail, { modulePath: "main", program: transformed }], createFuncMap(dispatchRegistry, routines))));
 	execute(ctx);
 	return ctx;
 }
@@ -293,6 +289,7 @@ function freshEngine(dispatchRegistry: DispatchRegistry, routines: HostRoutines)
 	const functions: RaiserFunction[] = [entryFn];
 	const image = createRaiserModule("comptime-engine", functions, 0);
 	const funcMap = createFuncMap(dispatchRegistry, routines);
+	funcMap.compileMissing = ensureCompiledIntoEngine;
 	const vm = createVM(image, routines, true);
 	vm.printSink = (text: string): void => { writeToolchainLine(text); };
 	const bodyCtxs = new HashMap<CheckerContext, CheckerContext>();
@@ -639,8 +636,6 @@ function noteEngineRun(vm: RaiserVM, ran: int32[]): void {
 observeComptimeRuns(noteEngineRun);
 
 function compileProgramIntoEngine(program: Node, seeds: NamedSymbol[], exts: ExtensionMethod[], wantFn: string, ownerPath: string, wantSym: Symbol | null = null): int32 {
-	const previousOnDemand = registerRaiserOnDemand(ensureCompiledIntoEngine);
-	defer registerRaiserOnDemand(previousOnDemand);
 	enterEngineCompile();
 	defer leaveEngineCompile();
 	const before = _engine.image.functions.length as int32;
@@ -702,14 +697,14 @@ function compileIntoEngineSeeded(program: Node, token: CheckerContext, macroFnNa
 	const exts = seedExtensionsOf(declCtx, null);
 	const outerHelperErrors = _pendingHelperErrors;
 	_pendingHelperErrors = [];
-	const outerCompileErrors = takeRaiserCompileErrors();
+	const outerCompileErrors = takeRaiserCompileErrors(_engine.funcMap);
 	const funcIdx = compileProgramIntoEngine(program, seeds, exts, macroFnName, declCtx.modulePath);
 	const errors: CheckerError[] = [];
 	for (const e of _lastEngineCheckErrors) errors.push(e);
 	for (const e of _pendingHelperErrors) errors.push(e);
-	for (const e of takeRaiserCompileErrors()) errors.push(e);
+	for (const e of takeRaiserCompileErrors(_engine.funcMap)) errors.push(e);
 	_pendingHelperErrors = nested ? outerHelperErrors : [];
-	if (nested) restoreRaiserCompileErrors(outerCompileErrors);
+	if (nested) _engine.funcMap.errors = outerCompileErrors;
 	return { vm: _engine.vm, funcIdx: engineLegacyEntry(funcIdx), errors };
 }
 
@@ -887,7 +882,7 @@ function tierTwinIn(sym: Symbol, scope: Symbol[]): Symbol | null {
 	const refusal = tierShape != ""
 		? `the Raiser tier of ${stdModuleName(sym.modulePath)} declares '${sym.name}' as ${tierShape}, not as the build's ${builtShape}`
 		: `the Raiser tier of ${stdModuleName(sym.modulePath)} does not declare '${sym.name}'`;
-	queueRaiserCompileError(refusal, sym.location.line, sym.location.column, true);
+	queueRaiserCompileError(_engine.funcMap, refusal, sym.location.line, sym.location.column, true);
 	return sym;
 }
 
@@ -1062,8 +1057,6 @@ function lowerBuildCheckedHelper(sym: Symbol): int32 {
 		_buildLoweringBlockedBy = blocked;
 		return BUILD_LOWERING_BLOCKED;
 	}
-	const previousOnDemand = registerRaiserOnDemand(ensureCompiledIntoEngine);
-	defer registerRaiserOnDemand(previousOnDemand);
 	enterEngineCompile();
 	defer leaveEngineCompile();
 	const before = _engine.image.functions.length as int32;
@@ -1207,7 +1200,7 @@ function indexCtorBodiesOfTier(cls: Symbol, twin: Symbol): boolean {
 		const shape = signatureShape((body.instantiatedFrom ?? body).symbolType);
 		const declared = ctorBodiesOf(tierClass).find((b: Symbol): boolean => signatureShape(b.symbolType) == shape) ?? null;
 		if (declared == null) {
-			queueRaiserCompileError(`the Raiser tier of ${stdModuleName(twin.modulePath)} declares no constructor of '${tierClass.name}' as ${shape}`, cls.location.line, cls.location.column, true);
+			queueRaiserCompileError(_engine.funcMap, `the Raiser tier of ${stdModuleName(twin.modulePath)} declares no constructor of '${tierClass.name}' as ${shape}`, cls.location.line, cls.location.column, true);
 			return false;
 		}
 		const tierBody = twin.instantiatedFrom != null ? tierCtorBody(tierClass, twin, declared, cls) : declared;
@@ -1373,13 +1366,16 @@ function evalFull(code: string): RaiserContext {
 	return evalASTFull(parseResult.value, compileHostRoutines(null));
 }
 
-function compileLowered(code: string, routines: HostRoutines): RaiserModule {
+function compileLowered(code: string, routines: HostRoutines, queued: CheckerError[] = []): RaiserModule {
 	const parseResult = parseSource(code, createDefineTable());
 	if (!parseResult.ok) { unreachable; }
 	const program = parseResult.value;
 	const checkerCtx = checkProgram(program);
 	const lifted = freshLiftedOps();
-	return underLiftedOps(lifted, (): RaiserModule => generateRaiserProject([guardFailModule(checkerCtx, lifted, routines), { modulePath: "main", program: lowerForRaiser(program, checkerCtx, lifted, new CallInlining([], routines)) }], checkerCtx.dispatchRegistry, routines));
+	const funcMap = createFuncMap(checkerCtx.dispatchRegistry, routines);
+	const compiled = underLiftedOps(lifted, (): RaiserModule => generateRaiserProject([guardFailModule(checkerCtx, lifted, routines), { modulePath: "main", program: lowerForRaiser(program, checkerCtx, lifted, new CallInlining([], routines)) }], funcMap));
+	for (const e of funcMap.errors) queued.push(e);
+	return compiled;
 }
 
 // A guarded module binding read calls the prelude's msModuleBindingUninitialized; a program compiled on its own links that
@@ -1392,9 +1388,9 @@ function guardFailModule(checkerCtx: CheckerContext, lifted: LiftedOpsState, rou
 }
 
 // Full pipeline — returns the VM so heap state is inspectable.
-function evalVM(code: string): RaiserVM {
+function evalVM(code: string, queued: CheckerError[] = []): RaiserVM {
 	const routines = compileHostRoutines(null);
-	return execModule(compileLowered(code, routines), routines, false);
+	return execModule(compileLowered(code, routines, queued), routines, false);
 }
 
 test "engine: an extern routine read as a value calls its host bridge when stored, passed or held in an array" {
@@ -1908,15 +1904,14 @@ test "engine: super runs the parent constructor and a call through the base runs
 }
 
 test "engine: the template of a method with its own type parameters is never compiled" {
-	takeRaiserCompileErrors();
+	const warnings: CheckerError[] = [];
 	const vm = evalVM("class Owner { tag: string = \"o\";"
 		+ " wrap<T>(v: T): () => T { return (): T => v; }"
 		+ " unused<T>(v: T): int32 { const f = (): int32 => 1; const g = (): T => v; return f(); }"
 		+ " both<A, B>(a: A, b: B): () => () => string { return (): () => string => { const inner = (): string => String(a) + String(b); return inner; }; }"
 		+ " static count<T>(xs: T[]): () => int32 { return (): int32 => xs.length as int32; } }"
 		+ " const o = new Owner();"
-		+ " console.log(o.tag);");
-	const warnings = takeRaiserCompileErrors();
+		+ " console.log(o.tag);", warnings);
 	assert vm.error == "", vm.error;
 	assert warnings.length == 0, warnings.length > 0 ? warnings[0].message : "";
 	assert vm.output == "o\n", vm.output;

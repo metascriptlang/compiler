@@ -462,7 +462,7 @@ function emitZeroOf(s: RaiserCompState, valueType: Type | null, open: Type[]): i
 		for (const outer of open) {
 			if (outer == t) {
 				const message = `struct '${t.typeName}' holds itself by value, so it has no zero value`;
-				queueRaiserCompileError(message, 0, 0);
+				queueRaiserCompileError(s.funcMap, message, 0, 0);
 				return emitTrapNil(s, message);
 			}
 		}

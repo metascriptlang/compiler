@@ -28,28 +28,14 @@ export { isScalarClass } from "./layout";
 // macro engine drains it into EngineMacroResult.errors after each compile
 // (eval.ms), where expand.ms renders them with span.
 
-let _raiserCompileErrors: CheckerError[] = [];
-let _refusalsQueued: int32 = 0;
-let _lastRefusal = "";
-
-let _raiserModulePath: string = "";
-
-export function setRaiserModulePath(path: string): void {
-	_raiserModulePath = path;
-}
-
-export function getRaiserModulePath(): string {
-	return _raiserModulePath;
-}
-
-export function queueRaiserCompileError(message: string, line: int32, column: int32, refusal: boolean = false): void {
-	const fatal = refusal || (_stdDemandDepth == 0 && stdModuleName(_raiserModulePath) == "");
-	const tagged = _raiserModulePath == "" ? message : `[${_raiserModulePath}] ${message}`;
+export function queueRaiserCompileError(funcMap: RaiserFuncMap, message: string, line: int32, column: int32, refusal: boolean = false): void {
+	const fatal = refusal || (funcMap.stdDemandDepth == 0 && stdModuleName(funcMap.modulePath) == "");
+	const tagged = funcMap.modulePath == "" ? message : `[${funcMap.modulePath}] ${message}`;
 	if (fatal) {
-		_refusalsQueued += 1;
-		_lastRefusal = message;
+		funcMap.refusalsQueued += 1;
+		funcMap.lastRefusal = message;
 	}
-	_raiserCompileErrors.push({
+	funcMap.errors.push({
 		message: tagged,
 		line: line,
 		column: column,
@@ -61,24 +47,20 @@ export function queueRaiserCompileError(message: string, line: int32, column: in
 	});
 }
 
-export function takeRaiserCompileErrors(): CheckerError[] {
-	const out = _raiserCompileErrors;
-	_raiserCompileErrors = [];
+export function takeRaiserCompileErrors(funcMap: RaiserFuncMap): CheckerError[] {
+	const out = funcMap.errors;
+	funcMap.errors = [];
 	return out;
 }
 
-export function queueRaiserDiagnostics(errors: CheckerError[]): void {
+export function queueRaiserDiagnostics(funcMap: RaiserFuncMap, errors: CheckerError[]): void {
 	for (const e of errors) {
 		if (e.fatal) {
-			_refusalsQueued += 1;
-			_lastRefusal = e.message;
+			funcMap.refusalsQueued += 1;
+			funcMap.lastRefusal = e.message;
 		}
-		_raiserCompileErrors.push(e);
+		funcMap.errors.push(e);
 	}
-}
-
-export function restoreRaiserCompileErrors(errors: CheckerError[]): void {
-	_raiserCompileErrors = errors;
 }
 
 // --- Locals ---
@@ -135,10 +117,21 @@ export interface RaiserFuncMap {
 	initIndices: HashMap<Symbol, int32>;
 	packed: HashMap<int32, RaiserPackedRoutine>;
 	routines: HostRoutines | null;  // the host routine table the compiled code calls into
+	modulePath: string;             // the module whose code is being compiled, "" outside one
+	errors: CheckerError[];
+	refusalsQueued: int32;
+	lastRefusal: string;
+	demandBody: ((idx: int32) => void) | null;         // compiles the body of a routine the image names
+	compileMissing: ((sym: Symbol) => int32) | null;   // compiles a routine the image does not name yet
+	callSite: Node | null;
+	stdDemandDepth: int32;
+	refusedSite: Node | null;
+	refusal: string;
 }
 
 export function createFuncMap(dispatchRegistry: DispatchRegistry, routines: HostRoutines | null): RaiserFuncMap {
-	return { dispatchRegistry, instantiation: dispatchRegistry.instantiation, symbolIndices: new HashMap<Symbol, int32>(), ctorIndices: new HashMap<Symbol, int32>(), initIndices: new HashMap<Symbol, int32>(), packed: new HashMap<int32, RaiserPackedRoutine>(), routines };
+	return { dispatchRegistry, instantiation: dispatchRegistry.instantiation, symbolIndices: new HashMap<Symbol, int32>(), ctorIndices: new HashMap<Symbol, int32>(), initIndices: new HashMap<Symbol, int32>(), packed: new HashMap<int32, RaiserPackedRoutine>(), routines,
+		modulePath: "", errors: [], refusalsQueued: 0, lastRefusal: "", demandBody: null, compileMissing: null, callSite: null, stdDemandDepth: 0, refusedSite: null, refusal: "" };
 }
 
 export interface RaiserGlobalEntry {
@@ -220,7 +213,7 @@ export function createCompState(funcMap: RaiserFuncMap = createFuncMap(createDis
 	const loopItems: RaiserLoopInfo[] = [];
 	const loopStack: RaiserLoopStack = { items: loopItems };
 	return { code, constants, nextReg: 0, regClasses: [], layouts: createVmLayouts(), legacyRoots: new HashSet<Symbol>(), countedLocals: new HashSet<Symbol>(), resultType: null, resultShape: null, lentParam: null, locals, loopStack,
-		funcMap, copyTypes: [], copyPlans: [], classTypes: [], globals: { items: [] }, receiverReg: -1, hookMovedAt: -1, hookMovedReg: -1, moveTempAt: -1, moveTempReg: -1, moveTempSource: null, packedMoveAt: -1, packedMoveSource: null, tries: [], cellNodes: [], cellRegs: [], loopReadNodes: [], loopReadRegs: [], argSlices: [], argViews: [], site: 0, inlineSites: [], siteIds: new HashMap<InlineFrame, int32>(), defaultResult: -1, routineRefs: [], hostSignatures: [], refusalMark: _refusalsQueued, nilDyn: -1, nilRef: -1, effectAssign: null, prepared: null };
+		funcMap, copyTypes: [], copyPlans: [], classTypes: [], globals: { items: [] }, receiverReg: -1, hookMovedAt: -1, hookMovedReg: -1, moveTempAt: -1, moveTempReg: -1, moveTempSource: null, packedMoveAt: -1, packedMoveSource: null, tries: [], cellNodes: [], cellRegs: [], loopReadNodes: [], loopReadRegs: [], argSlices: [], argViews: [], site: 0, inlineSites: [], siteIds: new HashMap<InlineFrame, int32>(), defaultResult: -1, routineRefs: [], hostSignatures: [], refusalMark: funcMap.refusalsQueued, nilDyn: -1, nilRef: -1, effectAssign: null, prepared: null };
 }
 
 export function enterSite(s: RaiserCompState, node: Node): void {
@@ -288,10 +281,10 @@ export function captureFunctionSources(into: RaiserFunctionSource[] | null): Rai
 
 // A chunk keeps the code before layout, because layout's output (tagged operands, site indices) cannot be laid out again.
 export function createCompiledFunction(s: RaiserCompState, name: string, arity: number, callShape: RaiserCallShape | null = null): RaiserFunction {
-	if (_refusalsQueued > s.refusalMark) {
+	if (s.funcMap.refusalsQueued > s.refusalMark) {
 		s.code = [];
 		s.inlineSites = [];
-		emitTrap(s, _lastRefusal);
+		emitTrap(s, s.funcMap.lastRefusal);
 	}
 	refuseWrittenNilRegister(s, name);
 	const func = createRaiserFunction(name, s.code, s.constants, arity, 0, s.regClasses.length, s.regClasses, s.inlineSites, callShape);
@@ -763,50 +756,25 @@ export function jumpTarget(s: RaiserCompState, label: string): RaiserLoopInfo | 
 
 // --- Function map helpers ---
 
-type RaiserFuncDemandFn = (idx: int32) => void;
-
-let _raiserFuncDemandFn: RaiserFuncDemandFn = (_idx: int32): void => {};
-
-export function registerRaiserFuncDemand(fn: RaiserFuncDemandFn): void {
-	_raiserFuncDemandFn = fn;
-}
-
-export function clearRaiserFuncDemand(): void {
-	_raiserFuncDemandFn = (_idx: int32): void => {};
-}
-
-function demandIndex(index: int32 | null): int32 {
+function demandIndex(funcMap: RaiserFuncMap, index: int32 | null): int32 {
 	if (index == null) return -1;
-	_raiserFuncDemandFn(index);
+	if (funcMap.demandBody != null) funcMap.demandBody!(index);
 	return index;
 }
 
-let _callSite: Node | null = null;
-let _stdDemandDepth = 0;
-let _refusedSite: Node | null = null;
-let _refusal = "";
-
-export function refusalAt(site: Node): string {
-	return _refusedSite == site ? _refusal : "";
+export function refusalAt(s: RaiserCompState, site: Node): string {
+	return s.funcMap.refusedSite == site ? s.funcMap.refusal : "";
 }
 
-export function setRaiserCallSite(site: Node | null): Node | null {
-	const outer = _callSite;
-	_callSite = site;
+export function setRaiserCallSite(s: RaiserCompState, site: Node | null): Node | null {
+	const outer = s.funcMap.callSite;
+	s.funcMap.callSite = site;
 	return outer;
 }
 
-export function inStdDemand(): boolean {
-	return _stdDemandDepth > 0;
-}
-
-export function currentRaiserCallSite(): Node | null {
-	return _callSite;
-}
-
-export function compileInsideStd<T>(body: () => T): T {
-	_stdDemandDepth += 1;
-	defer { _stdDemandDepth -= 1; }
+export function compileInsideStd<T>(funcMap: RaiserFuncMap, body: () => T): T {
+	funcMap.stdDemandDepth += 1;
+	defer { funcMap.stdDemandDepth -= 1; }
 	return body();
 }
 
@@ -827,25 +795,19 @@ export function stdCallRefusal(sym: Symbol, reasons: CheckerError[]): string {
 	return stdRoutineRefusal(sym, untagged(fatal.message) + more);
 }
 
-function demandInsideStd(demand: () => int32): int32 {
-	_stdDemandDepth += 1;
-	defer { _stdDemandDepth -= 1; }
-	return demand();
-}
-
-function demandStd(sym: Symbol, demand: () => int32): int32 {
+function demandStd(funcMap: RaiserFuncMap, sym: Symbol, demand: () => int32): int32 {
 	const origin = sym.instantiatedFrom != null ? sym.instantiatedFrom : sym;
 	if (stdModuleName(origin.modulePath) == "") return demand();
-	const mark = _raiserCompileErrors.length;
-	const idx = demandInsideStd(demand);
-	const site = _callSite;
-	if (_stdDemandDepth > 0 || site == null || mark >= _raiserCompileErrors.length) return idx;
-	const refusal = stdCallRefusal(sym, _raiserCompileErrors.slice(mark));
+	const mark = funcMap.errors.length;
+	const idx = compileInsideStd(funcMap, demand);
+	const site = funcMap.callSite;
+	if (funcMap.stdDemandDepth > 0 || site == null || mark >= funcMap.errors.length) return idx;
+	const refusal = stdCallRefusal(sym, funcMap.errors.slice(mark));
 	if (refusal == "") return idx;
-	_raiserCompileErrors = _raiserCompileErrors.slice(0, mark);
-	_refusal = refusal;
-	_refusedSite = site;
-	queueRaiserCompileError(_refusal, site.location.line, site.location.column, true);
+	funcMap.errors = funcMap.errors.slice(0, mark);
+	funcMap.refusal = refusal;
+	funcMap.refusedSite = site;
+	queueRaiserCompileError(funcMap, refusal, site.location.line, site.location.column, true);
 	return idx;
 }
 
@@ -865,7 +827,7 @@ export function resolveRoutine(s: RaiserCompState, sym: Symbol | null): int32 {
 	const routine: Symbol = sym;
 	const links = _chunkLinks;
 	if (links != null) return links.routine(RaiserRoutineKind.Routine, emitted(s, routine));
-	return demandStd(routine, (): int32 => demandIndex(s.funcMap.symbolIndices.get(emitted(s, routine))));
+	return demandStd(s.funcMap, routine, (): int32 => demandIndex(s.funcMap, s.funcMap.symbolIndices.get(emitted(s, routine))));
 }
 
 export function legacyRoutineIndex(s: RaiserCompState, bodyIdx: int32): int32 {
@@ -880,13 +842,13 @@ export function constructorKey(classSym: Symbol, body: Symbol | null): Symbol {
 export function resolveConstructor(s: RaiserCompState, key: Symbol): int32 {
 	const links = _chunkLinks;
 	if (links != null) return links.routine(RaiserRoutineKind.Constructor, emitted(s, key));
-	return demandStd(key.ctorOwner ?? key, (): int32 => demandIndex(s.funcMap.ctorIndices.get(emitted(s, key))));
+	return demandStd(s.funcMap, key.ctorOwner ?? key, (): int32 => demandIndex(s.funcMap, s.funcMap.ctorIndices.get(emitted(s, key))));
 }
 
 export function resolveClassInit(s: RaiserCompState, classSym: Symbol): int32 {
 	const links = _chunkLinks;
 	if (links != null) return links.routine(RaiserRoutineKind.ClassInit, placedInstanceOf(placedInstances(s.funcMap.instantiation), classSym));
-	return demandStd(classSym, (): int32 => demandIndex(s.funcMap.initIndices.get(placedInstanceOf(placedInstances(s.funcMap.instantiation), classSym))));
+	return demandStd(s.funcMap, classSym, (): int32 => demandIndex(s.funcMap, s.funcMap.initIndices.get(placedInstanceOf(placedInstances(s.funcMap.instantiation), classSym))));
 }
 
 // --- Builtin helpers ---
@@ -960,42 +922,15 @@ export function patchLoopContinues(s: RaiserCompState): void {
 	}
 }
 
-type RaiserOnDemandFn = (sym: Symbol) => int32;
-
-let _raiserOnDemandFn: RaiserOnDemandFn = (_sym: Symbol): int32 => {
-	return -1;
-};
-
-export function registerRaiserOnDemand(fn: RaiserOnDemandFn): RaiserOnDemandFn {
-	const previous = _raiserOnDemandFn;
-	_raiserOnDemandFn = fn;
-	return previous;
-}
-
 export function isRoutineSym(sym: Symbol): boolean {
 	return sym.symbolKind == SymbolKind.Function
 		|| sym.symbolKind == SymbolKind.Method
 		|| sym.symbolKind == SymbolKind.Macro;
 }
 
-export function callRaiserOnDemand(sym: Symbol): int32 {
+export function callRaiserOnDemand(s: RaiserCompState, sym: Symbol): int32 {
 	if (!isRoutineSym(sym) && sym.symbolKind != SymbolKind.Class) return -1;
-	return demandStd(sym.ctorOwner ?? sym, (): int32 => _raiserOnDemandFn(sym));
-}
-
-type RaiserStmtCompilerFn = (s: RaiserCompState, stmt: Node) => void;
-
-let _raiserStmtCompiler: RaiserStmtCompilerFn = (_s: RaiserCompState, stmt: Node): void => {
-	queueRaiserCompileError("raiser statement compiler not registered",
-		stmt.location.line, stmt.location.column);
-};
-
-export function registerRaiserStmtCompiler(fn: RaiserStmtCompilerFn): void {
-	_raiserStmtCompiler = fn;
-}
-
-export function callRaiserStmtCompiler(s: RaiserCompState, stmt: Node): void {
-	_raiserStmtCompiler(s, stmt);
+	return demandStd(s.funcMap, sym.ctorOwner ?? sym, (): int32 => s.funcMap.compileMissing != null ? s.funcMap.compileMissing!(sym) : -1);
 }
 
 export function emitTrap(s: RaiserCompState, message: string): void {
@@ -1142,14 +1077,12 @@ export function emitReturnNothing(s: RaiserCompState): void {
 }
 
 test "a body whose compile queued a fatal refusal is laid out as a trap carrying the refusal, not as the code that refusal left broken" {
-	const outer = takeRaiserCompileErrors();
-	defer restoreRaiserCompileErrors(outer);
 	const s = createCompState();
 	const word = allocWord(s);
 	const ref = allocRef(s);
-	queueRaiserCompileError("the Raiser tier of std/probe declares 'f' otherwise", 1, 1, true);
+	queueRaiserCompileError(s.funcMap, "the Raiser tier of std/probe declares 'f' otherwise", 1, 1, true);
 	emitInst(s, raiserABC(RaiserOpcode.Move, ref, word, 0));
 	const func = createCompiledFunction(s, "probe", 0);
 	assert func.code.length == 1 && func.code[0].op == RaiserOpcode.Trap, `${func.code.length} instructions`;
-	assert takeRaiserCompileErrors().length == 1, "the refusal is no longer queued for its call site";
+	assert s.funcMap.errors.length == 1, "the refusal is no longer queued for its call site";
 }
