@@ -798,6 +798,28 @@ function runCommand(x: Execution, n: GraphNode): Job | null {
 	if (n.stdin != null) key = `${key}stdinPath:${inputHash(x, n.stdin)}\n`;
 	for (const c of n.checks) key = `${key}check:${c.stderr}:${c.exact}:${hashContent(c.text)}\n`;
 	const store = storeDir(x);
+	const storable = !n.sideEffects && !live && !x.dryRun;
+	const lock = storable ? claimStepKey(store, key) : -1;
+	if (storable && lock < 0) {
+		x.deferred = true;
+		return null;
+	}
+	let held = lock >= 0;
+	const release = (): void => {
+		if (!held) return;
+		held = false;
+		unlockStep(lock);
+	};
+	try {
+		return commandHolding(x, n, key, store, live, extra, variables, useEnvLauncher, release);
+	} catch (e) {
+		release();
+		throw e;
+	}
+}
+
+// The rest of runCommand, run while this builder holds a storable command's key: a second builder of the key waits, then reuses.
+function commandHolding(x: Execution, n: GraphNode, key: string, store: string, live: boolean, extra: string[], variables: Record<string, string> | null, useEnvLauncher: boolean, release: () => void): Job | null {
 	const known = n.sideEffects || live ? "" : storedStep(n, store, key, (path: string): string => {
 		x.hashed.push(rootedPath(x, path));
 		return hashFile(rootedPath(x, path));
@@ -806,6 +828,7 @@ function runCommand(x: Execution, n: GraphNode): Job | null {
 		x.outputs.set(n.id, known);
 		x.digests.set(n.id, basename(known));
 		reuse(x, n);
+		release();
 		return null;
 	}
 	const tmp = x.dryRun ? `${store}/tmp/dry-run` : live ? "" : storeScratch(store, key);
@@ -850,37 +873,15 @@ function runCommand(x: Execution, n: GraphNode): Job | null {
 		return null;
 	}
 	const started = job(n, exe, args, dir, shown, tmp, (j: Job): void => {
-		x.ran.push(label(n));
-		if (live) {
-			x.outputs.set(n.id, "");
-			x.digests.set(n.id, `ran:${n.id}`);
-			return;
+		try {
+			finishCommand(x, n, j, key, store, tmp, live, depFiles, dir, shown);
+		} finally {
+			release();
 		}
-		if (n.stdout) {
-			writeFile(join(tmp, "stdout"), j.out);
-			j.out = "";
-		}
-		if (n.stderr) {
-			writeFile(join(tmp, "stderr"), j.err);
-			j.err = "";
-		}
-		for (const depFile of depFiles) {
-			if (exists(depFile)) continue;
-			removeAll(tmp);
-			throw new Error(`${label(n)}: ${shown} did not write its depfile ${basename(depFile)}`);
-		}
-		const read = readSetUnchangedSinceStart(x, j, depFiles, dir, tmp);
-		if (read == null) {
-			x.outputs.set(n.id, tmp);
-			x.digests.set(n.id, `ran:${n.id}:${treeHash(tmp, [], []).slice(2)}`);
-			return;
-		}
-		const digest = treeHash(tmp, [], []).slice(2);
-		const placed = storePublish(store, key, tmp, digest, read);
-		if (placed == "") throw new Error(`${label(n)}: cannot place its output in ${store}/o`);
-		x.outputs.set(n.id, placed);
-		x.digests.set(n.id, digest);
-	}, (): void => { if (tmp != "") removeAll(tmp); });
+	}, (): void => {
+		if (tmp != "") removeAll(tmp);
+		release();
+	});
 	started.live = live;
 	started.expectExit = n.expectExit;
 	started.env = spawnEnvironment;
@@ -894,6 +895,39 @@ function runCommand(x: Execution, n: GraphNode): Job | null {
 		started.stdin = given.value;
 	}
 	return started;
+}
+
+function finishCommand(x: Execution, n: GraphNode, j: Job, key: string, store: string, tmp: string, live: boolean, depFiles: string[], dir: string, shown: string): void {
+	x.ran.push(label(n));
+	if (live) {
+		x.outputs.set(n.id, "");
+		x.digests.set(n.id, `ran:${n.id}`);
+		return;
+	}
+	if (n.stdout) {
+		writeFile(join(tmp, "stdout"), j.out);
+		j.out = "";
+	}
+	if (n.stderr) {
+		writeFile(join(tmp, "stderr"), j.err);
+		j.err = "";
+	}
+	for (const depFile of depFiles) {
+		if (exists(depFile)) continue;
+		removeAll(tmp);
+		throw new Error(`${label(n)}: ${shown} did not write its depfile ${basename(depFile)}`);
+	}
+	const read = readSetUnchangedSinceStart(x, j, depFiles, dir, tmp);
+	if (read == null) {
+		x.outputs.set(n.id, tmp);
+		x.digests.set(n.id, `ran:${n.id}:${treeHash(tmp, [], []).slice(2)}`);
+		return;
+	}
+	const digest = treeHash(tmp, [], []).slice(2);
+	const placed = storePublish(store, key, tmp, digest, read);
+	if (placed == "") throw new Error(`${label(n)}: cannot place its output in ${store}/o`);
+	x.outputs.set(n.id, placed);
+	x.digests.set(n.id, digest);
 }
 
 function runWriteFiles(x: Execution, n: GraphNode): void {
