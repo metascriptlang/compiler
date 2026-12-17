@@ -1295,8 +1295,9 @@ cannot say, measured on rtx, 2026-11-13, builder `fca3f0a80cc6`:
   The suite and the tests lane keep `gate.sh`'s own driver (`run_test_lane`): it starts another tier
   only while `MemAvailable` holds one more, and runs a part killed with 137 or 143 once again. Through
   the graph each part is one build of one node, which `-Dlanes` names in full
-  (`-Dlanes=tests.js`, `-Dlanes=tests.c1`; `-DtestShards=<n>` is the gate's shard count of the C tier,
-  and 1 gives one node `tests.c` without `--tests-shard`), and the second run of a killed part uses
+  (`-Dlanes=tests.js`, `-Dlanes=tests.c1`; a sharded tier, c, cSlow or handoff, links one test binary
+  that its nodes run with `--shard=<i>/<n>`, n its measured count in `tools/gate/lanes.ms` unless
+  `-DtestShards=<n>` gives one, and 1 gives one node `tests.c` that tests it whole), and the second run of a killed part uses
   the run name `<run>.again`, because the first log is a node that succeeded. Not run: a part killed
   for real inside a gate (`graph_lane_self_test` pins the second run's name with a stand-in).
 
