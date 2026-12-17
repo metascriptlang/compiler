@@ -68,8 +68,6 @@ interface BuildCtx {
 
 // ===== Instruction Emitters =====
 
-const nullNode = null as unknown as Node;
-
 function claims(ctx: BuildCtx, root: Symbol): boolean {
 	for (const c of ctx.claimed) { if (c == root) return true; }
 	return false;
@@ -90,7 +88,7 @@ function emitDef(ctx: BuildCtx, node: Node, root: Symbol | null): void {
 
 function emitJump(ctx: BuildCtx, kind: CfgInstrKind, dest: int32): int32 {
 	const idx = ctx.cfg.length;
-	ctx.cfg.push({ kind, dest, n: nullNode, root: null, hiddenFrom: ctx.claimed.length > 0 ? ctx.claimed.slice(0) : null });
+	ctx.cfg.push({ kind, dest, n: null as unknown as Node, root: null, hiddenFrom: ctx.claimed.length > 0 ? ctx.claimed.slice(0) : null });
 	return idx;
 }
 

@@ -31,7 +31,7 @@ import {
 } from "../transform/util";
 import { RcInfo, RcKind, isFreshExpr, noRcInfo, raiserCellFieldCounted } from "./classify";
 import {
-	DrcContext, DrcScope, VarInfo, noSym,
+	DrcContext, DrcScope, VarInfo,
 	createDrcContext, pushScope, popScope, currentScope, scopeDepth,
 	registerVar, markUninitialized, recordMove, recordMoveInContext, wasMovedInScope, varMovedInContext, clearMoveInContext, findVarInfo, findVarInfoInContext, findVarInfoInFunction, testVarSym, BorrowRead,
 	setNeedsTryAll, addPending, hasPending, clearPendingForVar, symListHas, symListAdd,
@@ -537,8 +537,8 @@ function processCall(node: Node, dctx: DrcContext, mode: DrcMode): Node {
 	assertKeptWritableViewsRefused(dctx.writes, node, keepAlive, dctx.callerDefs);
 	const keepHolder = addressedHoldersToKeep(dctx.writes, node, dctx.callerDefs);
 	const marks: Node[] = [];
-	const outerViews = viewsOfCall;
-	viewsOfCall = outerViews.concat(cd.arguments.flatMap((arg: Node): Node[] => viewSources(dctx.writes, arg, dctx.callerDefs)));
+	const outerViews = dctx.viewsOfCall;
+	dctx.viewsOfCall = outerViews.concat(cd.arguments.flatMap((arg: Node): Node[] => viewSources(dctx.writes, arg, dctx.callerDefs)));
 	const intoReceiver = isActorSendHandoff || runsVisibleBody(node) ? null : receiverCall ? receiverHolder(cd.callee) : loweredReceiverHolder(cd.arguments);
 	const outerHandOver = dctx.handOverInto;
 	for (let i = 0; i < cd.arguments.length; i += 1) {
@@ -569,7 +569,7 @@ function processCall(node: Node, dctx: DrcContext, mode: DrcMode): Node {
 		if (keepHolder[i]) keepHolderAlive(cd.arguments[i], dctx, node);
 		marks.push(markOperandEnd(dctx, node.location));
 	}
-	viewsOfCall = outerViews;
+	dctx.viewsOfCall = outerViews;
 	keepOperandOrder(cd.arguments, marks, dctx, argsByAddress(node));
 	if (lent != null) {
 		if (cd.callee.resolvedSym === node.resolvedSym) cd.callee.resolvedSym = lent;
@@ -2457,28 +2457,23 @@ function isLastReadFieldSafe(node: Node, idx: number, stmts: Node[], dctx: DrcCo
 	if (rootBorrowsItsFields) return false;
 	// Field-level CFG query with alias-aware BFS
 	if (dctx.currentFuncBody != null) {
-		return isLastReadCfgNodeCached(rootSym, node, dctx.currentFuncBody, dctx.cfgCache, viewSourcesOfReads(dctx), dctx.inEnsureMove == 0) && (dctx.inEnsureMove != 0 || !aViewArgumentReads(rootSym, node));
+		return isLastReadCfgNodeCached(rootSym, node, dctx.currentFuncBody, dctx.cfgCache, viewSourcesOfReads(dctx), dctx.inEnsureMove == 0) && (dctx.inEnsureMove != 0 || !aViewArgumentReads(rootSym, node, dctx));
 	}
 	return false;  // no CFG available → conservative
 }
 
-let viewSourcesBody: Node | null = null;
-let viewSourcesDefs: LocalDefs | null = null;
-let viewSourcesMemo: HashMap<Node, Node[]> = new HashMap<Node, Node[]>();
-let viewsOfCall: Node[] = [];
-
 function viewSourcesOfReads(dctx: DrcContext): (read: Node) => Node[] {
-	if (viewSourcesBody !== dctx.currentFuncBody || viewSourcesDefs !== dctx.callerDefs) {
-		viewSourcesBody = dctx.currentFuncBody;
-		viewSourcesDefs = dctx.callerDefs;
-		viewSourcesMemo = new HashMap<Node, Node[]>();
+	if (dctx.viewSourcesBody !== dctx.currentFuncBody || dctx.viewSourcesDefs !== dctx.callerDefs) {
+		dctx.viewSourcesBody = dctx.currentFuncBody;
+		dctx.viewSourcesDefs = dctx.callerDefs;
+		dctx.viewSourcesMemo = new HashMap<Node, Node[]>();
 	}
 	return (read: Node): Node[] => {
 		if (read.resolvedSym == null || !isViewType(read.nodeType)) return [];
-		const known = viewSourcesMemo.get(read);
+		const known = dctx.viewSourcesMemo.get(read);
 		if (known != null) return known;
 		const found = viewLocalSources(read, dctx);
-		viewSourcesMemo.set(read, found);
+		dctx.viewSourcesMemo.set(read, found);
 		return found;
 	};
 }
@@ -2492,8 +2487,8 @@ function viewLocalSources(local: Node, dctx: DrcContext): Node[] {
 	return isAnalysableFieldAccess(definition) || definition.kind == NodeKind.Identifier ? [definition] : [];
 }
 
-function aViewArgumentReads(rootSym: Symbol, node: Node): boolean {
-	return viewsOfCall.some((source: Node): boolean => getRootSym(source) === rootSym && (aliases(source, node) != AliasKind.No || aliases(node, source) != AliasKind.No));
+function aViewArgumentReads(rootSym: Symbol, node: Node, dctx: DrcContext): boolean {
+	return dctx.viewsOfCall.some((source: Node): boolean => getRootSym(source) === rootSym && (aliases(source, node) != AliasKind.No || aliases(node, source) != AliasKind.No));
 }
 
 // ===== Conditional Expression Init =====
@@ -3191,7 +3186,7 @@ function processReturnIn(stmt: Node, dctx: DrcContext, loc: SourceLocation): Nod
 		// temp for a "non-local identifier" and call passCopyToSink AGAIN,
 		// producing a double-borrow chain ($borrow_N → $borrow_N+1 → return).
 		const origKind = d.argument.kind;
-		const origSym = origKind == NodeKind.Identifier ? d.argument.resolvedSym : noSym;
+		const origSym = origKind == NodeKind.Identifier ? d.argument.resolvedSym : null;
 
 		if (dctx.resultIsCursor) {
 			d.argument = processNode(d.argument, dctx, DrcMode.Normal);
@@ -3264,21 +3259,21 @@ function processFuncDecl(stmt: Node, dctx: DrcContext, loc: SourceLocation): Nod
 function processArrow(stmt: Node, dctx: DrcContext, loc: SourceLocation): Node {
 	const d = stmt.data as ArrowFunctionData;
 	if (d.arrowBody == null) return stmt;
-	d.arrowBody = processFuncBodyWithParams(d.arrowBody, noSym, "", d.arrowParams, stmt.paramSyms, dctx, loc, stmt.nodeType!);
+	d.arrowBody = processFuncBodyWithParams(d.arrowBody, null, "", d.arrowParams, stmt.paramSyms, dctx, loc, stmt.nodeType!);
 	return stmt;
 }
 
 function processFuncExpr(stmt: Node, dctx: DrcContext, loc: SourceLocation): Node {
 	const d = stmt.data as FunctionExprData;
 	if (d.funcExprBody == null) return stmt;
-	d.funcExprBody = processFuncBodyWithParams(d.funcExprBody, noSym, "", d.funcExprParams, stmt.paramSyms, dctx, loc, stmt.nodeType!);
+	d.funcExprBody = processFuncBodyWithParams(d.funcExprBody, null, "", d.funcExprParams, stmt.paramSyms, dctx, loc, stmt.nodeType!);
 	return stmt;
 }
 
 function processTestDecl(stmt: Node, dctx: DrcContext, loc: SourceLocation): Node {
 	const d = stmt.data as TestDeclData;
 	if (d.testBody == null) return stmt;
-	d.testBody = processFuncBodyWithParams(d.testBody, noSym, "", [], [], dctx, loc, stmt.nodeType!);
+	d.testBody = processFuncBodyWithParams(d.testBody, null, "", [], [], dctx, loc, stmt.nodeType!);
 	return stmt;
 }
 
@@ -3519,7 +3514,7 @@ function processCtorMember(member: Node, dctx: DrcContext, loc: SourceLocation):
 	if (cd.ctorBody != null) {
 		const ctorParamSyms = ctorSymsWithoutReceiver(member.paramSyms);
 		if (cd.ctorBody.kind == NodeKind.BlockStmt) markFirstFieldWrites((cd.ctorBody.data as BlockStmtData).statements, member.paramSyms != null && member.paramSyms.length > 0 ? member.paramSyms[0] : null);
-		cd.ctorBody = processFuncBodyWithParams(cd.ctorBody, noSym, "constructor", cd.ctorParams, ctorParamSyms, dctx, loc, member.nodeType!, member.resolvedSym);
+		cd.ctorBody = processFuncBodyWithParams(cd.ctorBody, null, "constructor", cd.ctorParams, ctorParamSyms, dctx, loc, member.nodeType!, member.resolvedSym);
 	}
 }
 

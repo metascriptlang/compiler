@@ -1170,7 +1170,7 @@ function discoverExpr(g: CGen, p: CProc, node: Readonly<Node>, ctx: ExprEvalCtx)
 			ctx.results.push(calleeName);
 		} else {
 			// Reference parity (sym.loc.snippet): symbol-based resolution first.
-			// localNameMap fallback for DRC cleanup identifiers with noSym (avoids cascade).
+			// localNameMap fallback for DRC cleanup identifiers without a symbol (avoids cascade).
 			const isIndirect = isIndirectRef(p, idSym, d.name);
 			const safe = safeName(d.name);
 			let cName = "";

@@ -18,9 +18,6 @@ import { makeCtx } from "../transform/testUtil";
 import { makeExprStmt, makeNull, attachedOpSym } from "../transform/util";
 import { createArray, stringType } from "../checker/types";
 
-// Null symbol constant — used when DRC-generated temps have no checker symbol.
-export const noSym: Symbol | null = null;
-
 // ===== Variable Info =====
 
 export interface VarInfo {
@@ -85,6 +82,10 @@ export interface DrcContext {
 	handOverInto: Type | null;
 	ctorReceiver: Symbol | null;
 	bodySendsToAnotherThread: boolean;
+	viewSourcesBody: Node | null;
+	viewSourcesDefs: LocalDefs | null;
+	viewSourcesMemo: HashMap<Node, Node[]>;
+	viewsOfCall: Node[];
 }
 
 // ===== Constructors =====
@@ -118,6 +119,10 @@ export function createDrcContext(ctx: TransformContext, tables: WriteSummaries):
 		handOverInto: null,
 		ctorReceiver: null,
 		bodySendsToAnotherThread: false,
+		viewSourcesBody: null,
+		viewSourcesDefs: null,
+		viewSourcesMemo: new HashMap<Node, Node[]>(),
+		viewsOfCall: [],
 	};
 }
 
@@ -441,7 +446,7 @@ test "register without a symbol is an internal error" {
 	pushScope(dctx, false, true);
 	let message = "";
 	try {
-		registerVar(dctx, testStringRc(), false, noSym);
+		registerVar(dctx, testStringRc(), false, null);
 	} catch (e) {
 		message = (e as Error).message;
 	}
