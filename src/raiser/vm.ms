@@ -3343,10 +3343,10 @@ function runStrandSlice(vm: RaiserVM): void {
 	const func = getModuleFunc(vm.mod, vm.funcIdx);
 	assertPacked(func);
 	if (vm.callStack.depth == 0 && refuseShapeBoundary(vm, func, "entry/strand RaiserValue return")) return;
-	dispatch(vm, vm.regs.slots, vm.objectHeap.objects);
+	dispatch(vm, vm.regs.slots, vm.objectHeap.objects, vm.arrayHeap.types);
 }
 
-function dispatch(vm: RaiserVM, slots: Ptr<int64>, objects: RaiserObjectData[]): void {
+function dispatch(vm: RaiserVM, slots: Ptr<int64>, objects: RaiserObjectData[], types: Readonly<RaiserClassType[]>): void {
 	const mod = vm.mod;
 	let funcIdx = vm.funcIdx;
 	let func: Cursor<RaiserFunction> = mod.functions[funcIdx];
@@ -4140,8 +4140,8 @@ function dispatch(vm: RaiserVM, slots: Ptr<int64>, objects: RaiserObjectData[]):
 				const idx = packedSlotIndex(word) as int32;
 				if (handleTag(handle) == (RaiserHeapKind.Seq as int64)) {
 					const cls = ia & 7;
-					when (mode != "danger") { if (!cellSlotAgrees(vm.arrayHeap.types, handle, idx, place, cls, slotName(func, pc))) { slow = true; break; } }
-					when (mode == "danger") { const t = objectCellClass(vm.arrayHeap.types, handle); if (idx >= t.kinds.length || (t.kinds[idx] as int32) != cls || cls == CLS_DYN) { slow = true; break; } }
+					when (mode != "danger") { if (!cellSlotAgrees(types, handle, idx, place, cls, slotName(func, pc))) { slow = true; break; } }
+					when (mode == "danger") { const t = objectCellClass(types, handle); if (idx >= t.kinds.length || (t.kinds[idx] as int32) != cls || cls == CLS_DYN) { slow = true; break; } }
 					if (cls == CLS_REF) storeRefWord(slots, fb + (ia >> 3), ld64(seqCellOf(handle) + packedPlaceOffset(word)));
 					else slots[fb + (ia >> 3)] = ((packedPlaceKind(word)) == PLACE_I64 ? ld64(seqCellOf(handle) + packedPlaceOffset(word)) : loadNarrow(seqCellOf(handle) + packedPlaceOffset(word), packedPlaceKind(word)));
 				} else if (!loadSlotOfObject(vm, objects, slots, func, pc, word, fb)) {
@@ -4157,8 +4157,8 @@ function dispatch(vm: RaiserVM, slots: Ptr<int64>, objects: RaiserObjectData[]):
 				const idx = packedSlotIndex(word) as int32;
 				if (handleTag(handle) == (RaiserHeapKind.Seq as int64)) {
 					const cls = ic & 7;
-					when (mode != "danger") { if (!cellSlotAgrees(vm.arrayHeap.types, handle, idx, place, cls, slotName(func, pc))) { slow = true; break; } }
-					when (mode == "danger") { const t = objectCellClass(vm.arrayHeap.types, handle); if (idx >= t.kinds.length || (t.kinds[idx] as int32) != cls || cls == CLS_DYN) { slow = true; break; } }
+					when (mode != "danger") { if (!cellSlotAgrees(types, handle, idx, place, cls, slotName(func, pc))) { slow = true; break; } }
+					when (mode == "danger") { const t = objectCellClass(types, handle); if (idx >= t.kinds.length || (t.kinds[idx] as int32) != cls || cls == CLS_DYN) { slow = true; break; } }
 					if (cls == CLS_REF) storeCellRef(seqCellOf(handle), packedPlaceOffset(word), slots[fb + (ic >> 3)]);
 					else if ((packedPlaceKind(word)) == PLACE_I64) st64(seqCellOf(handle) + packedPlaceOffset(word), slots[fb + (ic >> 3)]);
 					else storeNarrow(seqCellOf(handle) + packedPlaceOffset(word), packedPlaceKind(word), slots[fb + (ic >> 3)]);
@@ -4174,7 +4174,7 @@ function dispatch(vm: RaiserVM, slots: Ptr<int64>, objects: RaiserObjectData[]):
 				const handle = slots[fb + ib];
 				const idx = packedSlotIndex(word) as int32;
 				if (handleTag(handle) == (RaiserHeapKind.Seq as int64)) {
-					when (mode != "danger") { if (!cellSlotAgrees(vm.arrayHeap.types, handle, idx, place, CLS_WORD, slotName(func, pc))) { slow = true; break; } }
+					when (mode != "danger") { if (!cellSlotAgrees(types, handle, idx, place, CLS_WORD, slotName(func, pc))) { slow = true; break; } }
 					slots[fb + ia] = ld64(seqCellOf(handle) + packedPlaceOffset(word));
 				} else if (!loadWordSlotOfObject(vm, objects, slots, func, pc, word, fb)) {
 					slow = true;
@@ -4188,7 +4188,7 @@ function dispatch(vm: RaiserVM, slots: Ptr<int64>, objects: RaiserObjectData[]):
 				const handle = slots[fb + ib];
 				const idx = packedSlotIndex(word) as int32;
 				if (handleTag(handle) == (RaiserHeapKind.Seq as int64)) {
-					when (mode != "danger") { if (!cellSlotAgrees(vm.arrayHeap.types, handle, idx, place, CLS_WORD, slotName(func, pc))) { slow = true; break; } }
+					when (mode != "danger") { if (!cellSlotAgrees(types, handle, idx, place, CLS_WORD, slotName(func, pc))) { slow = true; break; } }
 					slots[fb + ia] = loadNarrow(seqCellOf(handle) + packedPlaceOffset(word), packedPlaceKind(word));
 				} else if (!loadWordSlotOfObject(vm, objects, slots, func, pc, word, fb)) {
 					slow = true;
@@ -4202,7 +4202,7 @@ function dispatch(vm: RaiserVM, slots: Ptr<int64>, objects: RaiserObjectData[]):
 				const handle = slots[fb + ib];
 				const idx = packedSlotIndex(word) as int32;
 				if (handleTag(handle) == (RaiserHeapKind.Seq as int64)) {
-					when (mode != "danger") { if (!cellSlotAgrees(vm.arrayHeap.types, handle, idx, place, CLS_REF, slotName(func, pc))) { slow = true; break; } }
+					when (mode != "danger") { if (!cellSlotAgrees(types, handle, idx, place, CLS_REF, slotName(func, pc))) { slow = true; break; } }
 					storeRefWord(slots, fb + ia, ld64(seqCellOf(handle) + packedPlaceOffset(word)));
 				} else if (!loadRefSlotOfObject(vm, objects, slots, func, pc, word, fb)) {
 					slow = true;
@@ -4216,7 +4216,7 @@ function dispatch(vm: RaiserVM, slots: Ptr<int64>, objects: RaiserObjectData[]):
 				const handle = slots[fb + ia];
 				const idx = packedSlotIndex(word) as int32;
 				if (handleTag(handle) == (RaiserHeapKind.Seq as int64)) {
-					when (mode != "danger") { if (!cellSlotAgrees(vm.arrayHeap.types, handle, idx, place, CLS_WORD, slotName(func, pc))) { slow = true; break; } }
+					when (mode != "danger") { if (!cellSlotAgrees(types, handle, idx, place, CLS_WORD, slotName(func, pc))) { slow = true; break; } }
 					st64(seqCellOf(handle) + packedPlaceOffset(word), slots[fb + ic]);
 				} else if (!storeWordSlotOfObject(vm, objects, slots, func, pc, word, fb)) {
 					slow = true;
@@ -4230,7 +4230,7 @@ function dispatch(vm: RaiserVM, slots: Ptr<int64>, objects: RaiserObjectData[]):
 				const handle = slots[fb + ia];
 				const idx = packedSlotIndex(word) as int32;
 				if (handleTag(handle) == (RaiserHeapKind.Seq as int64)) {
-					when (mode != "danger") { if (!cellSlotAgrees(vm.arrayHeap.types, handle, idx, place, CLS_WORD, slotName(func, pc))) { slow = true; break; } }
+					when (mode != "danger") { if (!cellSlotAgrees(types, handle, idx, place, CLS_WORD, slotName(func, pc))) { slow = true; break; } }
 					storeNarrow(seqCellOf(handle) + packedPlaceOffset(word), packedPlaceKind(word), slots[fb + ic]);
 				} else if (!storeWordSlotOfObject(vm, objects, slots, func, pc, word, fb)) {
 					slow = true;
@@ -4244,7 +4244,7 @@ function dispatch(vm: RaiserVM, slots: Ptr<int64>, objects: RaiserObjectData[]):
 				const handle = slots[fb + ia];
 				const idx = packedSlotIndex(word) as int32;
 				if (handleTag(handle) == (RaiserHeapKind.Seq as int64)) {
-					when (mode != "danger") { if (!cellSlotAgrees(vm.arrayHeap.types, handle, idx, place, CLS_REF, slotName(func, pc))) { slow = true; break; } }
+					when (mode != "danger") { if (!cellSlotAgrees(types, handle, idx, place, CLS_REF, slotName(func, pc))) { slow = true; break; } }
 					storeCellRef(seqCellOf(handle), packedPlaceOffset(word), slots[fb + ic]);
 				} else if (!storeRefSlotOfObject(vm, objects, slots, func, pc, word, fb)) {
 					slow = true;
