@@ -140,8 +140,6 @@ function takeAssignedYieldTarget(stmts: Node[], varSym: Symbol, lifted: SymSet):
 // return val → msFutureComplete($retFut, val); return;
 // Build the msFutureCompleteT or msFutureCompleteVoid statement(s) for a return value.
 // Returns an array of statements (usually 1, but 2 for arrays due to msSinkBoxStruct expansion).
-let asyncNameCounter = 0;
-
 function makeFutureCompleteStmts(valueExprIn: Node | null, isVoid: boolean, promiseType: Type, fnReturnInner: Type | null, loc: SourceLocation, retFutSym: Symbol, ctx: TransformContext): Node[] {
 	const settledAfter: Node[] = [];
 	let valueExpr = valueExprIn;
@@ -669,8 +667,8 @@ function rewriteAwaitAsyncBody(body: Node, fnReturnInner: Type | null, keptParam
 	if (body.kind != NodeKind.BlockStmt) return body;
 
 	const loc = body.location;
-	asyncNameCounter += 1;
-	const retFutName = "$retFut" + asyncNameCounter;
+	ctx.asyncBridgeNames += 1;
+	const retFutName = "$retFut" + ctx.asyncBridgeNames;
 	// retFutType: actual typed Promise for $retFut (Promise<number> → msFuture_double*)
 	const retFutType = promiseTypeFor(fnReturnInner);
 	const retFutSym = mintSym(ctx, SymbolKind.Variable, retFutName, retFutType);
@@ -719,7 +717,7 @@ function rewriteAwaitAsyncBody(body: Node, fnReturnInner: Type | null, keptParam
 	// 4. Split at yield points (reuse generatorLower's algorithm)
 	const curExcSym = mintSym(ctx, SymbolKind.Variable, "$curExc", null);
 	setFlag(curExcSym, SymbolFlag.Mutable);
-	const sc: StateCollector = { items: [], loopStack: [], excType: stdErrorType(ctx), finallyStack: [], landings: [], stateSym, curExcSym };
+	const sc: StateCollector = { items: [], loopStack: [], excType: stdErrorType(ctx), finallyStack: [], landings: [], stateSym, curExcSym, ctx };
 	const initState = allocState(sc);
 	const doneState = -1;
 	splitStmts(bodyStmts, sc, initState, doneState, loc, null as unknown as Type);
@@ -921,8 +919,8 @@ function rewriteSimpleAsyncBody(body: Node, fnReturnInner: Type | null, ctx: Tra
 
 	const bd = body.data as BlockStmtData;
 	const loc = body.location;
-	asyncNameCounter += 1;
-	const retFutName = "$retFut" + asyncNameCounter;
+	ctx.asyncBridgeNames += 1;
+	const retFutName = "$retFut" + ctx.asyncBridgeNames;
 
 	const retFutType = promiseTypeFor(fnReturnInner);
 	const retFutSym = mintSym(ctx, SymbolKind.Variable, retFutName, retFutType);
@@ -1054,7 +1052,7 @@ function walkBridge(node: Node | null, ctx: TransformContext): void {
 // ===== Entry Point =====
 
 export function lowerAsyncBridge(program: Node, ctx: TransformContext): Node {
-	asyncNameCounter = 0;
+	ctx.asyncBridgeNames = 0;
 	walkBridge(program, ctx);
 	return program;
 }

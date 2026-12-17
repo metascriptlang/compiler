@@ -63,11 +63,9 @@ function echoCoerceArg(arg: Node, loc: SourceLocation, ctx: TransformContext): N
 	return evaluatedPlaceholder(arg, t, "<" + (t.typeName != "" ? t.typeName : "object") + ">", loc, ctx);
 }
 
-let _placeholderFnDecls: Node[] = [];
-
-export function takePlaceholderFns(): Node[] {
-	const out = _placeholderFnDecls;
-	_placeholderFnDecls = [];
+export function takePlaceholderFns(ctx: TransformContext): Node[] {
+	const out = ctx.textRoutines;
+	ctx.textRoutines = [];
 	return out;
 }
 
@@ -83,7 +81,7 @@ export function evaluatedPlaceholder(arg: Node, t: Type, text: string, loc: Sour
 		return unevaluated;
 	}
 	const slotType = nullableSlotType(arg, t);
-	const sym = mintSym(ctx, SymbolKind.Function, "$placeholder" + _placeholderFnDecls.length.toString(), null);
+	const sym = mintSym(ctx, SymbolKind.Function, "$placeholder" + ctx.textRoutines.length.toString(), null);
 	const valueSym = mintSym(ctx, SymbolKind.Parameter, "x", slotType);
 	let placeholder = makeString(text, loc);
 	placeholder.nodeType = stringType();
@@ -93,15 +91,15 @@ export function evaluatedPlaceholder(arg: Node, t: Type, text: string, loc: Sour
 		placeholder = makeConditional(makeBinary(makeTypedIdentResolved(valueSym, slotType, loc), "==", makeNull(loc), loc), absent, placeholder, loc);
 		placeholder.nodeType = stringType();
 	}
-	return callTextRoutine(sym, valueSym, slotType, placeholder, arg, loc);
+	return callTextRoutine(sym, valueSym, slotType, placeholder, arg, ctx, loc);
 }
 
 export function nullableText(arg: Node, t: Type, payloadText: (value: Node) => Node, loc: SourceLocation, ctx: TransformContext): Node {
 	if (cloneIfPure(arg) != null) return presentOrNull(arg, cloneNodeKeepSem(arg), t, payloadText, loc);
-	const sym = mintSym(ctx, SymbolKind.Function, "$nullableText" + _placeholderFnDecls.length.toString(), null);
+	const sym = mintSym(ctx, SymbolKind.Function, "$nullableText" + ctx.textRoutines.length.toString(), null);
 	const carrierSym = mintSym(ctx, SymbolKind.Parameter, "x", t);
 	const text = presentOrNull(makeTypedIdentResolved(carrierSym, t, loc), makeTypedIdentResolved(carrierSym, t, loc), t, payloadText, loc);
-	return callTextRoutine(sym, carrierSym, t, text, arg, loc);
+	return callTextRoutine(sym, carrierSym, t, text, arg, ctx, loc);
 }
 
 function presentOrNull(presenceRead: Node, payloadRead: Node, t: Type, payloadText: (value: Node) => Node, loc: SourceLocation): Node {
@@ -116,12 +114,12 @@ function presentOrNull(presenceRead: Node, payloadRead: Node, t: Type, payloadTe
 	return cond;
 }
 
-function callTextRoutine(sym: Symbol, param: Symbol, paramType: Type, text: Node, arg: Node, loc: SourceLocation): Node {
+function callTextRoutine(sym: Symbol, param: Symbol, paramType: Type, text: Node, arg: Node, ctx: TransformContext, loc: SourceLocation): Node {
 	const fnNode = makeFnDecl(sym.name, [param], ["unknown"], makeBlock([makeReturn(text, loc)], loc), "", "string", loc);
 	fnNode.nodeType = createFunction([paramType], ["x"], stringType());
 	sym.symbolType = fnNode.nodeType;
 	fnNode.resolvedSym = sym;
-	_placeholderFnDecls.push(fnNode);
+	ctx.textRoutines.push(fnNode);
 	const call = makeCall(makeTypedIdentResolved(sym, fnNode.nodeType, loc), [arg], loc);
 	call.nodeType = stringType();
 	return call;
@@ -183,14 +181,14 @@ function spreadLineText(args: Node[], loc: SourceLocation, ctx: TransformContext
 		body.push(makeWhile(more, makeBlock(each, loc), loc));
 	}
 	body.push(makeReturn(makeTypedIdentResolved(line.sym, stringType(), loc), loc));
-	const sym = mintSym(ctx, SymbolKind.Function, "$echoLine" + _placeholderFnDecls.length.toString(), null);
+	const sym = mintSym(ctx, SymbolKind.Function, "$echoLine" + ctx.textRoutines.length.toString(), null);
 	const unknowns: string[] = [];
 	for (const _ of params) unknowns.push("unknown");
 	const fnNode = makeFnDecl(sym.name, params, unknowns, makeBlock(body, loc), "", "string", loc);
 	fnNode.nodeType = createFunction(paramTypes, paramNames, stringType());
 	sym.symbolType = fnNode.nodeType;
 	fnNode.resolvedSym = sym;
-	_placeholderFnDecls.push(fnNode);
+	ctx.textRoutines.push(fnNode);
 	const call = makeCall(makeTypedIdentResolved(sym, fnNode.nodeType, loc), callArgs, loc);
 	call.nodeType = stringType();
 	return call;
@@ -206,7 +204,7 @@ export function lowerEchoSpreadsRaiser(program: Node, ctx: TransformContext): No
 		cd.arguments = [spreadLineText(cd.arguments, node.location, ctx, bigIntEchoText)];
 		return node;
 	});
-	const routines = takePlaceholderFns();
+	const routines = takePlaceholderFns(ctx);
 	if (result.kind == NodeKind.Program) {
 		for (const decl of routines) (result.data as ProgramData).programStmts.push(decl);
 	} else if (routines.length != 0) {

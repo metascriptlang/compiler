@@ -106,17 +106,15 @@ function replaceCaseStmts(node: Node, w: ExpandWalk, visit: Visitor): void {
 	if (expanded != cd.caseStmts) node.data = { caseTests: cd.caseTests, caseStmts: expanded, isDefault: cd.isDefault };
 }
 
-let expandTryDepth = 0;
-
-export function expandingInsideTry(): boolean {
-	return expandTryDepth > 0;
+export function expandingInsideTry(ctx: TransformContext): boolean {
+	return ctx.expandTryDepth > 0;
 }
 
 function walkFnBodyHooked(body: Node, w: ExpandWalk, visit: Visitor): void {
-	const outerTryDepth = expandTryDepth;
-	expandTryDepth = 0;
+	const outerTryDepth = w.ctx.expandTryDepth;
+	w.ctx.expandTryDepth = 0;
 	expandWalk(body, w, visit);
-	expandTryDepth = outerTryDepth;
+	w.ctx.expandTryDepth = outerTryDepth;
 }
 
 function expandStmtBodyHooked(node: Node, w: ExpandWalk, visit: Visitor): Node {
@@ -235,11 +233,11 @@ function expandWalk(node: Node, w: ExpandWalk, visit: Visitor): void {
 		},
 		NodeKind.TryCatchStmt => {
 			const d = node.data as TryCatchStmtData;
-			expandTryDepth += 1;
+			w.ctx.expandTryDepth += 1;
 			expandWalk(d.tryBody, w, visit);
 			expandWalk(d.catchBody, w, visit);
 			expandWalk(d.finallyBody, w, visit);
-			expandTryDepth -= 1;
+			w.ctx.expandTryDepth -= 1;
 		},
 		NodeKind.SwitchStmt => {
 			const d = node.data as SwitchStmtData;

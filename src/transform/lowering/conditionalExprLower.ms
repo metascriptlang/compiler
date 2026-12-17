@@ -930,7 +930,7 @@ function expandConditionalStmt(stmt: Node, ctx: TransformContext): Node[] {
 			if (d.argument != null && d.argument.kind == NodeKind.ConditionalExpr) {
 				return lowerTernaryInReturn(stmt, ctx);
 			}
-			if (d.argument != null && expandingInsideTry()) {
+			if (d.argument != null && expandingInsideTry(ctx)) {
 				const pre: Node[] = [];
 				d.argument = hoistRaisingCalls(d.argument, pre, ctx);
 				pre.push(stmt);

@@ -18,22 +18,18 @@ import { monoInstanceName } from "../../monomorphize/registry";
 // widens it into the target's slot for the same type. A member the target lacks
 // stops the program with the member-check error.
 
-let _convNames: string[] = [];
-let _convSyms: Symbol[] = [];
-let _convDecls: Node[] = [];
-
 export function lowerUnionConversions(program: Node, ctx: TransformContext): Node {
-	_convNames = [];
-	_convSyms = [];
-	_convDecls = [];
+	ctx.convNames = [];
+	ctx.convSyms = [];
+	ctx.convDecls = [];
 	const result = walkNode(program, (node: Node): Node => lowerConversion(node, ctx));
-	if (_convDecls.length > 0 && result.kind == NodeKind.Program) {
+	if (ctx.convDecls.length > 0 && result.kind == NodeKind.Program) {
 		const pd = result.data as ProgramData;
-		for (const decl of _convDecls) pd.programStmts.push(decl);
+		for (const decl of ctx.convDecls) pd.programStmts.push(decl);
 	}
-	_convNames = [];
-	_convSyms = [];
-	_convDecls = [];
+	ctx.convNames = [];
+	ctx.convSyms = [];
+	ctx.convDecls = [];
 	return result;
 }
 
@@ -105,11 +101,11 @@ function omitsField(arm: Type): boolean {
 
 function armRoutine(union: Type, slot: int32, arm: Type, from: Type, source: Type, ctx: TransformContext, loc: SourceLocation): Symbol {
 	const name = "msArmConv_" + hashToBase36(typeKey(from) + ">" + typeKey(union) + "." + slot);
-	const at = _convNames.indexOf(name);
-	if (at >= 0) return _convSyms[at];
+	const at = ctx.convNames.indexOf(name);
+	if (at >= 0) return ctx.convSyms[at];
 	const sym = mintSym(ctx, SymbolKind.Function, name, null);
-	_convNames.push(name);
-	_convSyms.push(sym);
+	ctx.convNames.push(name);
+	ctx.convSyms.push(sym);
 	const valueSym = mintSym(ctx, SymbolKind.Parameter, "x", from);
 	const keys: string[] = [];
 	const values: Node[] = [];
@@ -122,7 +118,7 @@ function armRoutine(union: Type, slot: int32, arm: Type, from: Type, source: Typ
 	const member = union.typeChildren[slot];
 	const literal = makeTypedObjectLiteral(keys, values, member, loc);
 	literal.flags = literal.flags.incl(NodeFlag.Sem);
-	return declareRoutine(sym, name, [valueSym], [from], member, [makeReturn(literal, loc)], loc);
+	return declareRoutine(sym, name, [valueSym], [from], member, [makeReturn(literal, loc)], ctx, loc);
 }
 
 function storeNarrowedReads(node: Node, ctx: TransformContext): void {
@@ -176,14 +172,14 @@ function lowerHeldEquality(node: Node, ctx: TransformContext): Node {
 	const ul = args[2].nodeType!;
 	const ur = args[3].nodeType!;
 	const name = "msUnionHeldEq_" + hashToBase36(typeKey(ul) + "=" + typeKey(ur));
-	const at = _convNames.indexOf(name);
+	const at = ctx.convNames.indexOf(name);
 	let sym: Symbol;
 	if (at >= 0) {
-		sym = _convSyms[at];
+		sym = ctx.convSyms[at];
 	} else {
 		sym = mintSym(ctx, SymbolKind.Function, name, null);
-		_convNames.push(name);
-		_convSyms.push(sym);
+		ctx.convNames.push(name);
+		ctx.convSyms.push(sym);
 		const l = args[2].resolvedSym!;
 		const r = args[3].resolvedSym!;
 		const orderL = armOrder(ul, ctx, loc);
@@ -206,7 +202,7 @@ function lowerHeldEquality(node: Node, ctx: TransformContext): Node {
 				body.push(makeIf(holdsMember(ul, l, vi, ctx, loc), makeBlock([makeReturn(answer, loc)], loc), null, loc));
 			}
 		}
-		declareRoutine(sym, name, [l, r], [ul, ur], booleanType(), body, loc);
+		declareRoutine(sym, name, [l, r], [ul, ur], booleanType(), body, ctx, loc);
 	}
 	const call = makeCall(makeTypedIdentResolved(sym, null, loc), [args[0], args[1]], loc);
 	call.nodeType = booleanType();
@@ -231,11 +227,11 @@ function heldIn(union: Type, valueSym: Symbol, order: int32[], vi: int32, ctx: T
 
 function comparisonRoutine(left: Type, right: Type, unionOnLeft: boolean, ctx: TransformContext, loc: SourceLocation): Symbol {
 	const name = "msUnionEq_" + hashToBase36(typeKey(left) + "=" + typeKey(right));
-	const at = _convNames.indexOf(name);
-	if (at >= 0) return _convSyms[at];
+	const at = ctx.convNames.indexOf(name);
+	if (at >= 0) return ctx.convSyms[at];
 	const sym = mintSym(ctx, SymbolKind.Function, name, null);
-	_convNames.push(name);
-	_convSyms.push(sym);
+	ctx.convNames.push(name);
+	ctx.convSyms.push(sym);
 	const x = mintSym(ctx, SymbolKind.Parameter, "x", left);
 	const y = mintSym(ctx, SymbolKind.Parameter, "y", right);
 	const union = unionOnLeft ? left : right;
@@ -251,7 +247,7 @@ function comparisonRoutine(left: Type, right: Type, unionOnLeft: boolean, ctx: T
 		body.push(makeIf(holdsMember(union, unionSym, vi, ctx, loc), makeBlock([makeReturn(same, loc)], loc), null, loc));
 	}
 	body.push(makeReturn(makeBool(false, loc), loc));
-	return declareRoutine(sym, name, [x, y], [left, right], booleanType(), body, loc);
+	return declareRoutine(sym, name, [x, y], [left, right], booleanType(), body, ctx, loc);
 }
 
 function passesUnchanged(source: Type, target: Type, ctx: TransformContext): boolean {
@@ -270,24 +266,24 @@ function passesUnchanged(source: Type, target: Type, ctx: TransformContext): boo
 
 function conversionRoutine(source: Type, target: Type, ctx: TransformContext, loc: SourceLocation): Symbol {
 	const name = "msUnionConv_" + hashToBase36(typeKey(source) + ">" + typeKey(target));
-	const at = _convNames.indexOf(name);
-	if (at >= 0) return _convSyms[at];
+	const at = ctx.convNames.indexOf(name);
+	if (at >= 0) return ctx.convSyms[at];
 	const sym = mintSym(ctx, SymbolKind.Function, name, null);
-	_convNames.push(name);
-	_convSyms.push(sym);
+	ctx.convNames.push(name);
+	ctx.convSyms.push(sym);
 	const valueSym = mintSym(ctx, SymbolKind.Parameter, "x", source);
 	const bodies = convertedUnionBodies(source, target);
 	const arms = bodies != null ? conversionArms(bodies[0], bodies[1], source, target, valueSym, ctx, loc) : conversionArms(source, target, source, target, valueSym, ctx, loc);
-	return declareRoutine(sym, name, [valueSym], [source], target, arms, loc);
+	return declareRoutine(sym, name, [valueSym], [source], target, arms, ctx, loc);
 }
 
 function nullableConversionRoutine(source: Type, target: Type, from: Type, to: Type, ctx: TransformContext, loc: SourceLocation): Symbol {
 	const name = "msUnionConvMaybe_" + hashToBase36(typeKey(source) + ">" + typeKey(target));
-	const at = _convNames.indexOf(name);
-	if (at >= 0) return _convSyms[at];
+	const at = ctx.convNames.indexOf(name);
+	if (at >= 0) return ctx.convSyms[at];
 	const sym = mintSym(ctx, SymbolKind.Function, name, null);
-	_convNames.push(name);
-	_convSyms.push(sym);
+	ctx.convNames.push(name);
+	ctx.convSyms.push(sym);
 	const valueSym = mintSym(ctx, SymbolKind.Parameter, "x", source);
 	const present = makeMember(read(valueSym, source, loc), "present", loc);
 	present.nodeType = booleanType();
@@ -299,10 +295,10 @@ function nullableConversionRoutine(source: Type, target: Type, from: Type, to: T
 	const absent = makeNull(loc);
 	absent.nodeType = target;
 	const body = [makeIf(present, makeBlock([makeReturn(held, loc)], loc), null, loc), makeReturn(absent, loc)];
-	return declareRoutine(sym, name, [valueSym], [source], target, body, loc);
+	return declareRoutine(sym, name, [valueSym], [source], target, body, ctx, loc);
 }
 
-function declareRoutine(sym: Symbol, name: string, params: Symbol[], paramTypes: Type[], target: Type, body: Node[], loc: SourceLocation): Symbol {
+function declareRoutine(sym: Symbol, name: string, params: Symbol[], paramTypes: Type[], target: Type, body: Node[], ctx: TransformContext, loc: SourceLocation): Symbol {
 	const fnNode = makeFnDecl(name, params, params.map((p: Symbol): string => "unknown"), makeBlock(body, loc), "", "unknown", loc);
 	const fnType = fnNode.nodeType;
 	if (fnType == null || fnType.typeChildren == null || fnType.typeChildren.length != params.length) {
@@ -312,7 +308,7 @@ function declareRoutine(sym: Symbol, name: string, params: Symbol[], paramTypes:
 	fnType.typeReturn = target;
 	sym.symbolType = fnType;
 	fnNode.resolvedSym = sym;
-	_convDecls.push(fnNode);
+	ctx.convDecls.push(fnNode);
 	return sym;
 }
 

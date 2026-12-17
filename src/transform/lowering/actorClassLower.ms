@@ -71,8 +71,6 @@ function pidOf(thisSym: Symbol, loc: SourceLocation): Node {
 	return pid;
 }
 
-const implDecls: Node[] = [];
-
 // The proxy takes a counted argument as `sink`, as the message does on C (keptByReply, boxedIntoMsg): the call hands
 // its count to the message, whose closure releases it once the job has run, so a `move`d argument the actor keeps
 // is owned by the actor and not also by the caller's scope.
@@ -84,7 +82,7 @@ function messageOwns(t: Type): boolean {
 	return inner.kind == TypeKind.Ref && isCountedRef(inner) && !isAtomicRef(inner);
 }
 
-function implOf(method: Node, waits: boolean, bodyRet: Type, ctx: TransformContext): Symbol {
+function implOf(method: Node, waits: boolean, bodyRet: Type, impls: Node[], ctx: TransformContext): Symbol {
 	const md = method.data as MethodDeclData;
 	const declared = method.nodeType!;
 	const implName = `${md.methodName}$impl`;
@@ -105,7 +103,7 @@ function implOf(method: Node, waits: boolean, bodyRet: Type, ctx: TransformConte
 	implNode.paramSyms = method.paramSyms;
 	const implSym = mintSym(ctx, SymbolKind.Function, implName, implNode.nodeType);
 	implNode.resolvedSym = implSym;
-	implDecls.push(implNode);
+	impls.push(implNode);
 	ctx.actorImpls.set(method.resolvedSym!, implSym);
 	return implSym;
 }
@@ -124,7 +122,7 @@ function runBody(implSym: Symbol, thisSym: Symbol, params: Symbol[], waits: bool
 	return makeBlock([isVoid ? makeExprStmt(value, loc) : makeReturn(value, loc)], loc);
 }
 
-function proxify(method: Node, ctx: TransformContext): void {
+function proxify(method: Node, impls: Node[], ctx: TransformContext): void {
 	const md = method.data as MethodDeclData;
 	const loc = method.location;
 	if (method.paramSyms == null || method.paramSyms.length == 0 || method.nodeType == null) {
@@ -136,7 +134,7 @@ function proxify(method: Node, ctx: TransformContext): void {
 	const waits = suspends(md);
 	const held = isVoid ? voidType() : (isAwaitable(declaredRet) ? awaitedType(declaredRet)! : declaredRet);
 	const bodyRet = waits ? createPromise(held) : held;
-	const implSym = implOf(method, waits, bodyRet, ctx);
+	const implSym = implOf(method, waits, bodyRet, impls, ctx);
 	const ownParams: Symbol[] = [];
 	const sunk: Type[] = [];
 	for (let i = 0; i < method.paramSyms.length; i += 1) {
@@ -220,7 +218,7 @@ function addPidField(actorSym: Symbol | null): void {
 	shape.typeChildren.push(getSysType(TypeKind.Int64));
 }
 
-function convert(node: Node, ctx: TransformContext): void {
+function convert(node: Node, impls: Node[], ctx: TransformContext): void {
 	const d = node.data as ActorDeclData;
 	const loc = node.location;
 	const pid = createNode(NodeKind.PropertyDecl, {
@@ -235,12 +233,12 @@ function convert(node: Node, ctx: TransformContext): void {
 	const body: Node[] = [pid];
 	for (const member of d.actorBody) {
 		const method = methodOf(member);
-		if (method != null && !(method.data as MethodDeclData).methodIsStatic && !isHook((method.data as MethodDeclData).methodName)) proxify(method, ctx);
+		if (method != null && !(method.data as MethodDeclData).methodIsStatic && !isHook((method.data as MethodDeclData).methodName)) proxify(method, impls, ctx);
 		body.push(member);
 	}
 	addPidField(node.resolvedSym);
 	node.resolvedSym!.symbolKind = SymbolKind.Class;
-	converted.push(node.resolvedSym!);
+	ctx.actorClasses.push(node.resolvedSym!);
 	node.kind = NodeKind.ClassDecl;
 	node.data = {
 		className: d.actorName,
@@ -257,19 +255,17 @@ function declOf(stmt: Node): Node {
 	return stmt;
 }
 
-const converted: Symbol[] = [];
-
 export function lowerActorClasses(program: Node, ctx: TransformContext): Node {
 	if (program.kind != NodeKind.Program) return program;
-	converted.shrink(0);
+	ctx.actorClasses = [];
 	const lowered: Node[] = [];
 	const data = program.data as ProgramData;
 	for (const stmt of data.programStmts) {
 		const decl = declOf(stmt);
 		if (decl != null && decl.kind == NodeKind.ActorDecl) {
-			implDecls.shrink(0);
-			convert(decl, ctx);
-			for (const impl of implDecls) lowered.push(impl);
+			const impls: Node[] = [];
+			convert(decl, impls, ctx);
+			for (const impl of impls) lowered.push(impl);
 		}
 		lowered.push(stmt);
 	}
@@ -358,7 +354,7 @@ export function registerActorTerminators(program: Node, ctx: TransformContext): 
 	if (program.kind != NodeKind.Program) return program;
 	for (const stmt of (program.data as ProgramData).programStmts) {
 		const decl = declOf(stmt);
-		if (decl != null && decl.kind == NodeKind.ClassDecl && decl.resolvedSym != null && converted.indexOf(decl.resolvedSym) >= 0) registerHooks(decl, ctx);
+		if (decl != null && decl.kind == NodeKind.ClassDecl && decl.resolvedSym != null && ctx.actorClasses.indexOf(decl.resolvedSym) >= 0) registerHooks(decl, ctx);
 	}
 	return program;
 }

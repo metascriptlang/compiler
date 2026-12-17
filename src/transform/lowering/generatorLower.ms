@@ -98,23 +98,14 @@ export interface StateCollector {
 	sentSym?: Symbol;
 	absentYield?: boolean;
 	returnedSym?: Symbol;
-	ctx?: TransformContext;
+	ctx: TransformContext;
 }
-
-interface SplitDiag {
-	message: string;
-	loc: SourceLocation;
-}
-
-let pendingSplitDiags: SplitDiag[] = [];
 
 const YIELD_IN_EXPR = "a yield or await inside an expression is not supported on the C backend yet; bind it to a variable first (`const v = await p;`)";
 
-function reportUnsplit(node: Node, message: string): void {
-	pendingSplitDiags.push({ message, loc: node.location });
+function reportUnsplit(sc: StateCollector, node: Node, message: string): void {
+	sc.ctx.splitDiags.push({ message, loc: node.location });
 }
-
-
 
 // ===== Helpers =====
 
@@ -346,7 +337,7 @@ function jumpExit(stmt: Node, sc: StateCollector, frameIdx: number, loc: SourceL
 	}
 	const frame = sc.loopStack[frameIdx];
 	if (stmt.kind == NodeKind.BreakStmt) return [makeStateAssign(frame.breakState, loc, sc.stateSym)];
-	if (!frame.isLoop) reportUnsplit(stmt, "internal: a continue targets a switch that was split into states");
+	if (!frame.isLoop) reportUnsplit(sc, stmt, "internal: a continue targets a switch that was split into states");
 	return [makeStateAssign(frame.continueState, loc, sc.stateSym)];
 }
 
@@ -618,7 +609,7 @@ function keepReturnedValue(stmt: Node, sc: StateCollector, state: number, loc: S
 	if (sc.returnedSym == null) {
 		const held = sc.genResultType != null ? stepValueType(sc.genResultType, true) : null;
 		if (held == null) throw new Error("internal: a generator's return value reached the state split without a type that finishes with one");
-		sc.returnedSym = newLoweredSym(sc.ctx!, SymbolKind.Variable, "$returned", held, true);
+		sc.returnedSym = newLoweredSym(sc.ctx, SymbolKind.Variable, "$returned", held, true);
 	}
 	const slot = sc.returnedSym!;
 	sc.items[state].stmts.push(makeExprStmt(makeAssign(makeTypedIdentResolved(slot, slot.symbolType, loc), value, loc), loc));
@@ -707,7 +698,7 @@ export function splitStmts(given: Node[], sc: StateCollector, startState: number
 				currentState = nextSt;
 				i += 1;
 			} else {
-				reportUnsplit(stmt, YIELD_IN_EXPR);
+				reportUnsplit(sc, stmt, YIELD_IN_EXPR);
 				sc.items[currentState].stmts.push(stmt);
 				i += 1;
 			}
@@ -718,7 +709,7 @@ export function splitStmts(given: Node[], sc: StateCollector, startState: number
 				const yd = vd.initializer.data as YieldExprData;
 				const nextSt = allocState(sc);
 				emitYield(sc, currentState, nextSt, yd.yieldArg, loc, resultType);
-				if (stmt.resolvedSym == null) reportUnsplit(stmt, `internal: the binding '${vd.declName}' of a yield or await reached the state machine without its symbol`);
+				if (stmt.resolvedSym == null) reportUnsplit(sc, stmt, `internal: the binding '${vd.declName}' of a yield or await reached the state machine without its symbol`);
 				sc.items[currentState].yieldVarSym = stmt.resolvedSym;
 				sc.items[currentState].yieldVarType = stmt.nodeType;
 				if (sc.sentSym != null) {
@@ -732,7 +723,7 @@ export function splitStmts(given: Node[], sc: StateCollector, startState: number
 				currentState = nextSt;
 				i += 1;
 			} else {
-				reportUnsplit(stmt, YIELD_IN_EXPR);
+				reportUnsplit(sc, stmt, YIELD_IN_EXPR);
 				sc.items[currentState].stmts.push(stmt);
 				i += 1;
 			}
@@ -789,7 +780,7 @@ export function splitStmts(given: Node[], sc: StateCollector, startState: number
 				i += 1;
 			}
 		} else {
-			reportUnsplit(stmt, `internal: a ${stmt.kind.toString()} statement that contains a yield or await cannot be split into states`);
+			reportUnsplit(sc, stmt, `internal: a ${stmt.kind.toString()} statement that contains a yield or await cannot be split into states`);
 			sc.items[currentState].stmts.push(stmt);
 			i += 1;
 		}
@@ -805,7 +796,7 @@ export function splitStmts(given: Node[], sc: StateCollector, startState: number
 // bodyStates: ... (recursive split, last transitions back to condState)
 function splitWhile(node: Node, sc: StateCollector, currentState: number, exitState: number, loc: SourceLocation, resultType: Type | null): void {
 	const wd = node.data as WhileStmtData;
-	if (containsYield(wd.whileCondition)) reportUnsplit(node, YIELD_IN_EXPR);
+	if (containsYield(wd.whileCondition)) reportUnsplit(sc, node, YIELD_IN_EXPR);
 
 	// Condition state = currentState (reuse, already allocated)
 	const condState = currentState;
@@ -831,7 +822,7 @@ function splitWhile(node: Node, sc: StateCollector, currentState: number, exitSt
 
 function splitDoWhile(node: Node, sc: StateCollector, currentState: number, exitState: number, loc: SourceLocation, resultType: Type | null): void {
 	const dd = node.data as DoWhileStmtData;
-	if (containsYield(dd.doCondition)) reportUnsplit(node, YIELD_IN_EXPR);
+	if (containsYield(dd.doCondition)) reportUnsplit(sc, node, YIELD_IN_EXPR);
 	const bodyStart = allocState(sc);
 	const condState = allocState(sc);
 	sc.items[currentState].stmts.push(makeStateAssign(bodyStart, loc, sc.stateSym));
@@ -851,7 +842,7 @@ function splitDoWhile(node: Node, sc: StateCollector, currentState: number, exit
 
 function splitSwitch(node: Node, sc: StateCollector, currentState: number, exitState: number, loc: SourceLocation, resultType: Type | null): void {
 	const sd = node.data as SwitchStmtData;
-	if (containsYield(sd.switchDisc)) reportUnsplit(node, YIELD_IN_EXPR);
+	if (containsYield(sd.switchDisc)) reportUnsplit(sc, node, YIELD_IN_EXPR);
 	const starts: number[] = [];
 	for (const c of sd.switchCases) starts.push(allocState(sc));
 	const dispatch: Node[] = [];
@@ -1088,7 +1079,7 @@ export function stdErrorType(ctx: TransformContext): Type | null {
 // elseStates: ... → joinState
 function splitIf(node: Node, sc: StateCollector, currentState: number, joinState: number, loc: SourceLocation, resultType: Type | null): void {
 	const id = node.data as IfStmtData;
-	if (containsYield(id.condition)) reportUnsplit(node, YIELD_IN_EXPR);
+	if (containsYield(id.condition)) reportUnsplit(sc, node, YIELD_IN_EXPR);
 
 	const thenStart = allocState(sc);
 	const hasElse = id.alternate != null && (id.alternate.kind != NodeKind.NullLiteral && id.alternate.kind != NodeKind.BlockStmt || (id.alternate.kind == NodeKind.BlockStmt && (id.alternate.data as BlockStmtData).statements.length > 0));
@@ -1602,10 +1593,10 @@ function walkGenerators(node: Node, ctx: TransformContext): void {
 
 export function lowerGenerator(program: Node, ctx: TransformContext): Node {
 	walkGenerators(program, ctx);
-	for (const d of pendingSplitDiags) {
+	for (const d of ctx.splitDiags) {
 		reportTransformError(ctx, d.message, d.loc);
 	}
-	pendingSplitDiags = [];
+	ctx.splitDiags = [];
 	return program;
 }
 

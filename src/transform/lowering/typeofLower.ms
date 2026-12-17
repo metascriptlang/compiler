@@ -15,18 +15,15 @@ import { cloneIfPure } from "../place";
 import { is64Kind } from "../numKinds";
 import { armOrder, holdsMember } from "./unionConvLower";
 
-let _routineSyms = new Map<string, Symbol>();
-let _routineDecls: Node[] = [];
-
 export function lowerTypeof(program: Node, ctx: TransformContext): Node {
-	_routineSyms = new Map<string, Symbol>();
-	_routineDecls = [];
+	ctx.typeofRoutines = new Map<string, Symbol>();
+	ctx.typeofDecls = [];
 	const result = lowerNode(program, ctx);
-	if (_routineDecls.length > 0 && result.kind == NodeKind.Program) {
-		for (const decl of _routineDecls) (result.data as ProgramData).programStmts.push(decl);
+	if (ctx.typeofDecls.length > 0 && result.kind == NodeKind.Program) {
+		for (const decl of ctx.typeofDecls) (result.data as ProgramData).programStmts.push(decl);
 	}
-	_routineSyms = new Map<string, Symbol>();
-	_routineDecls = [];
+	ctx.typeofRoutines = new Map<string, Symbol>();
+	ctx.typeofDecls = [];
 	return result;
 }
 
@@ -505,16 +502,16 @@ function memberAnswers(u: Type, x: Symbol, answerOf: (member: Type) => Node, ctx
 
 function nameRoutine(prefix: string, source: Type, buildBody: (x: Symbol) => Node[], returns: Type, ctx: TransformContext, loc: SourceLocation): Symbol {
 	const name = prefix + hashToBase36(typeKey(source));
-	const known = _routineSyms.get(name);
+	const known = ctx.typeofRoutines.get(name);
 	if (known != null) return known;
 	const sym = mintSym(ctx, SymbolKind.Function, name, null);
-	_routineSyms.set(name, sym);
+	ctx.typeofRoutines.set(name, sym);
 	const valueSym = mintSym(ctx, SymbolKind.Parameter, "x", source);
 	const fnNode = makeFnDecl(name, [valueSym], ["unknown"], makeBlock(buildBody(valueSym), loc), "", typeDisplayName(returns), loc);
 	const fnType = createFunction([source], [valueSym.name], returns);
 	fnNode.nodeType = fnType;
 	sym.symbolType = fnType;
 	fnNode.resolvedSym = sym;
-	_routineDecls.push(fnNode);
+	ctx.typeofDecls.push(fnNode);
 	return sym;
 }

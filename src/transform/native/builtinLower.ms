@@ -56,7 +56,7 @@ export function lowerBuiltins(program: Node, ctx: TransformContext): Node {
 	const shareFns = takeValueShareFns();
 	const unionTextFns = _unionTextFns;
 	_unionTextFns = [];
-	const placeholderFns = takePlaceholderFns();
+	const placeholderFns = takePlaceholderFns(ctx);
 	if (result.kind == NodeKind.Program) {
 		const pd = result.data as ProgramData;
 		for (const decl of shareFns) { pd.programStmts.push(decl); }
