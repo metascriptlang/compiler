@@ -27,10 +27,8 @@ import { anyDescendant, Visit } from "../../ast/visitor";
 import { stmtCountAfter, firstStmtKindAfter, parseInput, makeCtx, getStmts, checkedCtx } from "../testUtil";
 import { checkProgram } from "../../checker/checkPass";
 
-let _sp: Spiller = { ctx: null as unknown as TransformContext, has: needsSpill, lower: lowerAwaitExpr };
-
-function useCtx(ctx: TransformContext): void {
-	_sp = { ctx: ctx, has: needsSpill, lower: lowerAwaitExpr };
+function spillerOf(ctx: TransformContext): Spiller {
+	return { ctx, has: (n: Node): boolean => needsSpill(spillerOf(ctx), n), lower: (n: Node, pre: Node[]): Node => lowerAwaitExpr(spillerOf(ctx), n, pre) };
 }
 
 function isRoutine(node: Node): boolean {
@@ -40,14 +38,14 @@ function isRoutine(node: Node): boolean {
 
 // A null comparison that folds to a constant keeps its operand's evaluation only if the
 // operand runs first, so an operand with effects is spilled like an await.
-function dropsOperandEffects(node: Node): boolean {
-	if (_sp.ctx.jsBackend) return false;
-	const operand = foldedNullOperand(_sp.ctx, node);
+function dropsOperandEffects(sp: Spiller, node: Node): boolean {
+	if (sp.ctx.jsBackend) return false;
+	const operand = foldedNullOperand(sp.ctx, node);
 	return operand != null && cloneIfPure(operand) == null;
 }
 
-function dropsNamespaceObject(node: Node): boolean {
-	if (_sp.ctx.jsBackend) return false;
+function dropsNamespaceObject(sp: Spiller, node: Node): boolean {
+	if (sp.ctx.jsBackend) return false;
 	if (node.kind != NodeKind.MemberExpr) return false;
 	const object = (node.data as MemberExprData).object;
 	return isNamespaceTyped(object.nodeType) && object.kind != NodeKind.Identifier && !isNamespaceRef(object);
@@ -55,8 +53,7 @@ function dropsNamespaceObject(node: Node): boolean {
 
 // A JS extern pattern splices its arguments' source where its `#` sits, so a `#` after an
 // arrow or `function` in the pattern runs the argument inside that body: an `await` there is a
-// syntax error and an effect there runs after the call. Worked out once per extern symbol.
-let _deferredPatterns = new HashMap<Symbol, boolean>();
+// syntax error and an effect there runs after the call.
 
 function hasDeferredSplice(pattern: string): boolean {
 	let body = pattern.indexOf("=>");
@@ -75,9 +72,7 @@ function patternCalleeSym(node: Node): Symbol | null {
 
 function isDeferredPatternCall(node: Node): boolean {
 	const sym = patternCalleeSym(node);
-	if (sym == null) return false;
-	if (!_deferredPatterns.has(sym)) _deferredPatterns.set(sym, hasDeferredSplice(sym.nativeName));
-	return _deferredPatterns.get(sym) == true;
+	return sym != null && hasDeferredSplice(sym.nativeName);
 }
 
 function runsEarly(node: Node): Visit {
@@ -91,35 +86,35 @@ function isSpilledPatternArg(a: Node): boolean {
 	return anyDescendant(a, runsEarly);
 }
 
-function lowerDeferredPatternCall(e: Node, pre: Node[]): void {
+function lowerDeferredPatternCall(sp: Spiller, e: Node, pre: Node[]): void {
 	const d = e.data as CallExprData;
 	const viaMember = d.callee.kind == NodeKind.MemberExpr;
 	const ops: Node[] = [viaMember ? (d.callee.data as MemberExprData).object : null as unknown as Node];
 	for (const a of d.arguments) ops.push(a);
 	for (let i = viaMember ? 0 : 1; i < ops.length; i += 1) {
-		const lowered = lowerAwaitExpr(ops[i], pre);
+		const lowered = lowerAwaitExpr(sp, ops[i], pre);
 		ops[i] = isSpilledPatternArg(lowered)
-			? tempRef(bindTemp(_sp, lowered, DeclKind.Const, lowered.nodeType, pre, lowered.location), lowered.location)
+			? tempRef(bindTemp(sp, lowered, DeclKind.Const, lowered.nodeType, pre, lowered.location), lowered.location)
 			: lowered;
 	}
 	if (viaMember) (d.callee.data as MemberExprData).object = ops[0];
 	for (let i = 0; i < d.arguments.length; i += 1) d.arguments[i] = ops[i + 1];
 }
 
-function isSpillPoint(node: Node): boolean {
-	if (_sp.ctx.jsBackend) return isDeferredPatternCall(node);
-	return node.kind == NodeKind.AwaitExpr || dropsOperandEffects(node) || dropsNamespaceObject(node);
+function isSpillPoint(sp: Spiller, node: Node): boolean {
+	if (sp.ctx.jsBackend) return isDeferredPatternCall(node);
+	return node.kind == NodeKind.AwaitExpr || dropsOperandEffects(sp, node) || dropsNamespaceObject(sp, node);
 }
 
-function spillVerdict(node: Node): Visit {
-	if (isSpillPoint(node)) return Visit.Hit;
+function spillVerdict(sp: Spiller, node: Node): Visit {
+	if (isSpillPoint(sp, node)) return Visit.Hit;
 	if (isRoutine(node)) return Visit.Skip;
 	return Visit.Descend;
 }
 
-function needsSpill(node: Node | null): boolean {
+function needsSpill(sp: Spiller, node: Node | null): boolean {
 	if (node == null) return false;
-	return anyDescendant(node, spillVerdict);
+	return anyDescendant(node, (n: Node): Visit => spillVerdict(sp, n));
 }
 
 function isInert(e: Node): boolean {
@@ -127,132 +122,132 @@ function isInert(e: Node): boolean {
 		|| e.kind == NodeKind.StringLiteral || e.kind == NodeKind.BooleanLiteral || e.kind == NodeKind.NullLiteral;
 }
 
-function lowerShortCircuit(e: Node, pre: Node[]): Node {
+function lowerShortCircuit(sp: Spiller, e: Node, pre: Node[]): Node {
 	const d = e.data as BinaryExprData;
 	const loc = e.location;
 	const t = e.nodeType != null ? e.nodeType : booleanType();
 	const lhsType = d.left.nodeType != null ? d.left.nodeType : t;
-	const lhs = bindTemp(_sp, lowerAwaitExpr(d.left, pre), DeclKind.Const, lhsType, pre, loc);
-	const res = bindTemp(_sp, makeDefaultValue(t, loc), DeclKind.Let, t, pre, loc);
+	const lhs = bindTemp(sp, lowerAwaitExpr(sp, d.left, pre), DeclKind.Const, lhsType, pre, loc);
+	const res = bindTemp(sp, makeDefaultValue(t, loc), DeclKind.Let, t, pre, loc);
 	const rightStmts: Node[] = [];
 	if (shortCircuitRightRuns(d.operator, lhsType)) {
-		const right = lowerAwaitExpr(d.right, rightStmts);
-		rightStmts.push(makeExprStmt(makeAssign(tempRef(res, loc), fitShortCircuitArm(right, t, _sp.ctx), loc), loc));
+		const right = lowerAwaitExpr(sp, d.right, rightStmts);
+		rightStmts.push(makeExprStmt(makeAssign(tempRef(res, loc), fitShortCircuitArm(right, t, sp.ctx), loc), loc));
 	}
 	const share = shortCircuitLeftShare(d.operator, lhsType);
 	const leftStmts: Node[] = share == null ? []
-		: [makeExprStmt(makeAssign(tempRef(res, loc), shortCircuitShareArm(tempRef(lhs, loc), share, t, _sp.ctx), loc), loc)];
+		: [makeExprStmt(makeAssign(tempRef(res, loc), shortCircuitShareArm(tempRef(lhs, loc), share, t, sp.ctx), loc), loc)];
 	const isAnd = d.operator == "&&";
-	pre.push(makeIf(truthinessTest(tempRef(lhs, loc), _sp.ctx), makeBlock(isAnd ? rightStmts : leftStmts, loc), makeBlock(isAnd ? leftStmts : rightStmts, loc), loc));
+	pre.push(makeIf(truthinessTest(tempRef(lhs, loc), sp.ctx), makeBlock(isAnd ? rightStmts : leftStmts, loc), makeBlock(isAnd ? leftStmts : rightStmts, loc), loc));
 	return tempRef(res, loc);
 }
 
-function lowerConditional(e: Node, pre: Node[]): Node {
+function lowerConditional(sp: Spiller, e: Node, pre: Node[]): Node {
 	const d = e.data as ConditionalExprData;
 	const loc = e.location;
-	const cond = lowerAwaitExpr(d.ternaryCondition, pre);
-	const tmp = bindTemp(_sp, makeDefaultValue(e.nodeType, loc), DeclKind.Let, e.nodeType, pre, loc);
+	const cond = lowerAwaitExpr(sp, d.ternaryCondition, pre);
+	const tmp = bindTemp(sp, makeDefaultValue(e.nodeType, loc), DeclKind.Let, e.nodeType, pre, loc);
 	const thenStmts: Node[] = [];
-	const thenVal = lowerAwaitExpr(d.ternaryConsequent, thenStmts);
+	const thenVal = lowerAwaitExpr(sp, d.ternaryConsequent, thenStmts);
 	thenStmts.push(makeExprStmt(makeAssign(tempRef(tmp, loc), thenVal, loc), loc));
 	const elseStmts: Node[] = [];
-	const elseVal = lowerAwaitExpr(d.ternaryAlternate, elseStmts);
+	const elseVal = lowerAwaitExpr(sp, d.ternaryAlternate, elseStmts);
 	elseStmts.push(makeExprStmt(makeAssign(tempRef(tmp, loc), elseVal, loc), loc));
 	pre.push(makeIf(cond, makeBlock(thenStmts, loc), makeBlock(elseStmts, loc), loc));
 	return tempRef(tmp, loc);
 }
 
-function lowerFoldedNullOperand(e: Node, pre: Node[]): Node {
+function lowerFoldedNullOperand(sp: Spiller, e: Node, pre: Node[]): Node {
 	const d = e.data as BinaryExprData;
 	const operandOnLeft = !isNullExpr(d.left);
-	const operand = lowerAwaitExpr(operandOnLeft ? d.left : d.right, pre);
-	const bound = tempRef(bindTemp(_sp, operand, DeclKind.Const, operand.nodeType, pre, operand.location), operand.location);
+	const operand = lowerAwaitExpr(sp, operandOnLeft ? d.left : d.right, pre);
+	const bound = tempRef(bindTemp(sp, operand, DeclKind.Const, operand.nodeType, pre, operand.location), operand.location);
 	if (operandOnLeft) d.left = bound;
 	else d.right = bound;
 	return e;
 }
 
-function lowerAwaitedArgKeepingLentArgsInFrame(d: AwaitExprData, pre: Node[]): void {
-	d.awaitArg = lowerAwaitExpr(d.awaitArg, pre);
+function lowerAwaitedArgKeepingLentArgsInFrame(sp: Spiller, d: AwaitExprData, pre: Node[]): void {
+	d.awaitArg = lowerAwaitExpr(sp, d.awaitArg, pre);
 	if (!isActorCall(d.awaitArg)) return;
 	const args = (d.awaitArg.data as CallExprData).arguments;
 	for (let i = 0; i < args.length; i += 1) {
 		const a = args[i];
 		if (isInert(a) || a.kind == NodeKind.MoveExpr) continue;
-		args[i] = tempRef(bindTemp(_sp, a, DeclKind.Const, a.nodeType, pre, a.location), a.location);
+		args[i] = tempRef(bindTemp(sp, a, DeclKind.Const, a.nodeType, pre, a.location), a.location);
 	}
 }
 
-function lowerAwaitExpr(e: Node, pre: Node[]): Node {
-	if (e == null || !needsSpill(e)) return e;
+function lowerAwaitExpr(sp: Spiller, e: Node, pre: Node[]): Node {
+	if (e == null || !needsSpill(sp, e)) return e;
 	const k = e.kind;
-	if (_sp.ctx.jsBackend && isDeferredPatternCall(e)) {
-		lowerDeferredPatternCall(e, pre);
+	if (sp.ctx.jsBackend && isDeferredPatternCall(e)) {
+		lowerDeferredPatternCall(sp, e, pre);
 		return e;
 	}
-	if (_sp.ctx.jsBackend && k == NodeKind.AwaitExpr) {
+	if (sp.ctx.jsBackend && k == NodeKind.AwaitExpr) {
 		const d = e.data as AwaitExprData;
-		d.awaitArg = lowerAwaitExpr(d.awaitArg, pre);
+		d.awaitArg = lowerAwaitExpr(sp, d.awaitArg, pre);
 		return e;
 	}
 	if (k == NodeKind.AwaitExpr) {
 		const d = e.data as AwaitExprData;
-		lowerAwaitedArgKeepingLentArgsInFrame(d, pre);
+		lowerAwaitedArgKeepingLentArgsInFrame(sp, d, pre);
 		if (isVoidType(e.nodeType)) return e;
 		if (isNeverType(e.nodeType)) {
 			pre.push(makeExprStmt(e, e.location));
 			return e;
 		}
-		return tempRef(bindTemp(_sp, e, DeclKind.Const, e.nodeType, pre, e.location), e.location);
+		return tempRef(bindTemp(sp, e, DeclKind.Const, e.nodeType, pre, e.location), e.location);
 	}
 	if (k == NodeKind.BinaryExpr) {
 		const d = e.data as BinaryExprData;
-		if (dropsOperandEffects(e)) return lowerFoldedNullOperand(e, pre);
-		if (d.operator == "&&" || d.operator == "||") return lowerShortCircuit(e, pre);
-		if (isAssignOp(d.operator)) return lowerAssign(_sp, e, pre);
-		lowerOperandList(_sp, e, pre);
+		if (dropsOperandEffects(sp, e)) return lowerFoldedNullOperand(sp, e, pre);
+		if (d.operator == "&&" || d.operator == "||") return lowerShortCircuit(sp, e, pre);
+		if (isAssignOp(d.operator)) return lowerAssign(sp, e, pre);
+		lowerOperandList(sp, e, pre);
 	} else if (k == NodeKind.ConditionalExpr) {
 		if (isVoidType(e.nodeType)) return e;
-		return lowerConditional(e, pre);
-	} else if (k == NodeKind.CallExpr && dropsNamespaceObject((e.data as CallExprData).callee)) {
-		lowerAwaitExpr((e.data as CallExprData).callee, pre);
-		lowerOperandList(_sp, e, pre);
+		return lowerConditional(sp, e, pre);
+	} else if (k == NodeKind.CallExpr && dropsNamespaceObject(sp, (e.data as CallExprData).callee)) {
+		lowerAwaitExpr(sp, (e.data as CallExprData).callee, pre);
+		lowerOperandList(sp, e, pre);
 	} else if (k == NodeKind.CallExpr || k == NodeKind.NewExpr || k == NodeKind.ArrayAccess
 		|| k == NodeKind.ArrayLiteral || k == NodeKind.ObjectLiteral) {
-		lowerOperandList(_sp, e, pre);
+		lowerOperandList(sp, e, pre);
 	} else if (k == NodeKind.UnaryExpr) {
 		const d = e.data as UnaryExprData;
-		d.operand = lowerAwaitExpr(d.operand, pre);
+		d.operand = lowerAwaitExpr(sp, d.operand, pre);
 	} else if (k == NodeKind.UpdateExpr) {
 		const d = e.data as UpdateExprData;
-		d.updateArg = lowerAwaitExpr(d.updateArg, pre);
+		d.updateArg = lowerAwaitExpr(sp, d.updateArg, pre);
 	} else if (k == NodeKind.MemberExpr) {
 		const d = e.data as MemberExprData;
-		d.object = lowerAwaitExpr(d.object, pre);
-		if (dropsNamespaceObject(e)) d.object = tempRef(bindTemp(_sp, d.object, DeclKind.Const, d.object.nodeType, pre, d.object.location), d.object.location);
+		d.object = lowerAwaitExpr(sp, d.object, pre);
+		if (dropsNamespaceObject(sp, e)) d.object = tempRef(bindTemp(sp, d.object, DeclKind.Const, d.object.nodeType, pre, d.object.location), d.object.location);
 	} else if (k == NodeKind.TypeAssertion) {
 		const d = e.data as TypeAssertionData;
-		d.asExpr = lowerAwaitExpr(d.asExpr, pre);
+		d.asExpr = lowerAwaitExpr(sp, d.asExpr, pre);
 	} else if (k == NodeKind.YieldExpr) {
 		const d = e.data as YieldExprData;
-		d.yieldArg = lowerAwaitExpr(d.yieldArg, pre);
+		d.yieldArg = lowerAwaitExpr(sp, d.yieldArg, pre);
 	} else if (k == NodeKind.SpreadExpr) {
 		const d = e.data as SpreadExprData;
-		d.spreadArg = lowerAwaitExpr(d.spreadArg, pre);
+		d.spreadArg = lowerAwaitExpr(sp, d.spreadArg, pre);
 	} else if (k == NodeKind.MoveExpr) {
 		const d = e.data as MoveExprData;
-		d.moveArg = lowerAwaitExpr(d.moveArg, pre);
+		d.moveArg = lowerAwaitExpr(sp, d.moveArg, pre);
 	} else if (k == NodeKind.OutExpr) {
 		const d = e.data as OutExprData;
-		d.outArg = lowerAwaitExpr(d.outArg, pre);
+		d.outArg = lowerAwaitExpr(sp, d.outArg, pre);
 	} else if (k == NodeKind.HiddenStdConv || k == NodeKind.HiddenSubConv) {
 		const d = e.data as HiddenStdConvData;
-		d.convExpr = lowerAwaitExpr(d.convExpr, pre);
+		d.convExpr = lowerAwaitExpr(sp, d.convExpr, pre);
 	} else if (k == NodeKind.HiddenDeref || k == NodeKind.HiddenAddr) {
 		const d = e.data as HiddenDerefData;
-		d.expr = lowerAwaitExpr(d.expr, pre);
+		d.expr = lowerAwaitExpr(sp, d.expr, pre);
 	} else {
-		reportTransformError(_sp.ctx, _sp.ctx.jsBackend
+		reportTransformError(sp.ctx, sp.ctx.jsBackend
 			? `an extern pattern call inside a ${k.toString()} expression is not supported on the JS backend yet`
 			: `await inside a ${k.toString()} expression is not supported on the C backend yet`, e.location);
 	}
@@ -270,23 +265,23 @@ function cutAfterNever(stmts: Node[]): boolean {
 	return false;
 }
 
-function lowerAwaitStmts(stmts: Node[]): Node[] {
+function lowerAwaitStmts(sp: Spiller, stmts: Node[]): Node[] {
 	const out: Node[] = [];
 	for (const s of stmts) {
-		for (const r of lowerAwaitStmt(s)) out.push(r);
+		for (const r of lowerAwaitStmt(sp, s)) out.push(r);
 	}
 	return out;
 }
 
-function lowerAwaitSlot(s: Node | null): Node | null {
+function lowerAwaitSlot(sp: Spiller, s: Node | null): Node | null {
 	if (s == null) return s;
-	const list = lowerAwaitStmt(s);
+	const list = lowerAwaitStmt(sp, s);
 	if (list.length == 1) return list[0];
 	return makeBlock(list, s.location);
 }
 
-function lowerLoopBody(body: Node): Node {
-	return makeBlock(lowerAwaitStmts(extractBodyStmts(body)), body.location);
+function lowerLoopBody(sp: Spiller, body: Node): Node {
+	return makeBlock(lowerAwaitStmts(sp, extractBodyStmts(body)), body.location);
 }
 
 function isAwaitWrittenWhole(e: Node): boolean {
@@ -295,81 +290,81 @@ function isAwaitWrittenWhole(e: Node): boolean {
 	return d.operator == "=" && d.right.kind == NodeKind.AwaitExpr && !isVoidType(d.right.nodeType) && !isNeverType(d.right.nodeType);
 }
 
-function lowerAwaitStmt(s: Node): Node[] {
-	if (s == null || !needsSpill(s)) return [s];
+function lowerAwaitStmt(sp: Spiller, s: Node): Node[] {
+	if (s == null || !needsSpill(sp, s)) return [s];
 	const loc = s.location;
 	const pre: Node[] = [];
 	const k = s.kind;
 	if (k == NodeKind.BlockStmt) {
 		const d = s.data as BlockStmtData;
-		d.statements = lowerAwaitStmts(d.statements);
+		d.statements = lowerAwaitStmts(sp, d.statements);
 	} else if (k == NodeKind.ExprStmt) {
 		const d = s.data as ExprStmtData;
 		if (d.expr.kind == NodeKind.AwaitExpr) {
 			const ad = d.expr.data as AwaitExprData;
-			lowerAwaitedArgKeepingLentArgsInFrame(ad, pre);
+			lowerAwaitedArgKeepingLentArgsInFrame(sp, ad, pre);
 		} else if (isAwaitWrittenWhole(d.expr)) {
-			settleAssignTarget(_sp, d.expr, pre);
-			lowerAwaitedArgKeepingLentArgsInFrame((d.expr.data as BinaryExprData).right.data as AwaitExprData, pre);
+			settleAssignTarget(sp, d.expr, pre);
+			lowerAwaitedArgKeepingLentArgsInFrame(sp, (d.expr.data as BinaryExprData).right.data as AwaitExprData, pre);
 		} else if (d.expr.kind == NodeKind.ConditionalExpr) {
 			const cd = d.expr.data as ConditionalExprData;
-			const cond = lowerAwaitExpr(cd.ternaryCondition, pre);
+			const cond = lowerAwaitExpr(sp, cd.ternaryCondition, pre);
 			if (cutAfterNever(pre)) return pre;
-			const thenBranch = makeBlock(lowerAwaitStmt(makeExprStmt(cd.ternaryConsequent, loc)), loc);
-			const elseBranch = makeBlock(lowerAwaitStmt(makeExprStmt(cd.ternaryAlternate, loc)), loc);
+			const thenBranch = makeBlock(lowerAwaitStmt(sp, makeExprStmt(cd.ternaryConsequent, loc)), loc);
+			const elseBranch = makeBlock(lowerAwaitStmt(sp, makeExprStmt(cd.ternaryAlternate, loc)), loc);
 			pre.push(makeIf(cond, thenBranch, elseBranch, loc));
 			return pre;
 		} else {
-			d.expr = lowerAwaitExpr(d.expr, pre);
+			d.expr = lowerAwaitExpr(sp, d.expr, pre);
 			if (isInert(d.expr)) return pre;
 		}
 	} else if (k == NodeKind.VariableDecl) {
 		const d = s.data as VariableDeclData;
 		if (d.initializer.kind == NodeKind.AwaitExpr) {
 			const ad = d.initializer.data as AwaitExprData;
-			lowerAwaitedArgKeepingLentArgsInFrame(ad, pre);
+			lowerAwaitedArgKeepingLentArgsInFrame(sp, ad, pre);
 		} else {
-			d.initializer = lowerAwaitExpr(d.initializer, pre);
+			d.initializer = lowerAwaitExpr(sp, d.initializer, pre);
 		}
 	} else if (k == NodeKind.ReturnStmt) {
 		const d = s.data as ReturnStmtData;
 		const arg = d.argument!;
 		if (arg.kind == NodeKind.AwaitExpr && isVoidType(arg.nodeType)) {
 			const ad = arg.data as AwaitExprData;
-			lowerAwaitedArgKeepingLentArgsInFrame(ad, pre);
+			lowerAwaitedArgKeepingLentArgsInFrame(sp, ad, pre);
 			pre.push(makeExprStmt(arg, loc));
 			d.argument = null;
 		} else {
-			d.argument = lowerAwaitExpr(arg, pre);
+			d.argument = lowerAwaitExpr(sp, arg, pre);
 		}
 	} else if (k == NodeKind.ThrowStmt) {
 		const d = s.data as ThrowStmtData;
-		d.throwArg = lowerAwaitExpr(d.throwArg, pre);
+		d.throwArg = lowerAwaitExpr(sp, d.throwArg, pre);
 	} else if (k == NodeKind.AssertStmt) {
 		const d = s.data as AssertStmtData;
-		d.assertExpr = lowerAwaitExpr(d.assertExpr, pre);
+		d.assertExpr = lowerAwaitExpr(sp, d.assertExpr, pre);
 	} else if (k == NodeKind.ExportDecl) {
 		const ed = s.data as ExportDeclData;
 		if (ed.exportedDecl != null && ed.exportedDecl.kind == NodeKind.VariableDecl) {
 			const d = ed.exportedDecl.data as VariableDeclData;
 			if (d.initializer != null && d.initializer.kind == NodeKind.AwaitExpr) {
 				const ad = d.initializer.data as AwaitExprData;
-				lowerAwaitedArgKeepingLentArgsInFrame(ad, pre);
+				lowerAwaitedArgKeepingLentArgsInFrame(sp, ad, pre);
 			} else {
-				d.initializer = lowerAwaitExpr(d.initializer, pre);
+				d.initializer = lowerAwaitExpr(sp, d.initializer, pre);
 			}
 		}
 	} else if (k == NodeKind.IfStmt) {
 		const d = s.data as IfStmtData;
-		d.condition = lowerAwaitExpr(d.condition, pre);
-		d.consequent = lowerAwaitSlot(d.consequent)!;
-		d.alternate = lowerAwaitSlot(d.alternate)!;
+		d.condition = lowerAwaitExpr(sp, d.condition, pre);
+		d.consequent = lowerAwaitSlot(sp, d.consequent)!;
+		d.alternate = lowerAwaitSlot(sp, d.alternate)!;
 	} else if (k == NodeKind.WhileStmt) {
 		const d = s.data as WhileStmtData;
-		const body = lowerLoopBody(d.whileBody);
-		if (needsSpill(d.whileCondition)) {
+		const body = lowerLoopBody(sp, d.whileBody);
+		if (needsSpill(sp, d.whileCondition)) {
 			const head: Node[] = [];
-			const cond = lowerAwaitExpr(d.whileCondition, head);
+			const cond = lowerAwaitExpr(sp, d.whileCondition, head);
 			if (!cutAfterNever(head)) head.push(makeIf(makeUnary("!", cond, loc), makeBlock([makeBreak(loc)], loc), null, loc));
 			for (const b of (body.data as BlockStmtData).statements) head.push(b);
 			d.whileCondition = makeBool(true, loc);
@@ -379,13 +374,13 @@ function lowerAwaitStmt(s: Node): Node[] {
 		}
 	} else if (k == NodeKind.DoWhileStmt) {
 		const d = s.data as DoWhileStmtData;
-		const body = lowerLoopBody(d.doBody);
-		if (!needsSpill(d.doCondition)) {
+		const body = lowerLoopBody(sp, d.doBody);
+		if (!needsSpill(sp, d.doCondition)) {
 			d.doBody = body;
 		} else {
-			const entered = bindTemp(_sp, makeBool(false, loc), DeclKind.Let, booleanType(), pre, loc);
+			const entered = bindTemp(sp, makeBool(false, loc), DeclKind.Let, booleanType(), pre, loc);
 			const head: Node[] = [];
-			const cond = lowerAwaitExpr(d.doCondition, head);
+			const cond = lowerAwaitExpr(sp, d.doCondition, head);
 			if (!cutAfterNever(head)) head.push(makeIf(makeUnary("!", cond, loc), makeBlock([makeBreak(loc)], loc), null, loc));
 			const loopStmts: Node[] = [
 				makeIf(tempRef(entered, loc), makeBlock(head, loc), null, loc),
@@ -399,16 +394,16 @@ function lowerAwaitStmt(s: Node): Node[] {
 		}
 	} else if (k == NodeKind.SwitchStmt) {
 		const d = s.data as SwitchStmtData;
-		d.switchDisc = lowerAwaitExpr(d.switchDisc, pre);
+		d.switchDisc = lowerAwaitExpr(sp, d.switchDisc, pre);
 		for (const c of d.switchCases) {
 			const cd = c.data as SwitchCaseData;
-			cd.caseStmts = lowerAwaitStmts(cd.caseStmts);
+			cd.caseStmts = lowerAwaitStmts(sp, cd.caseStmts);
 		}
 	} else if (k == NodeKind.TryCatchStmt) {
 		const d = s.data as TryCatchStmtData;
-		d.tryBody = lowerAwaitSlot(d.tryBody)!;
-		d.catchBody = lowerAwaitSlot(d.catchBody)!;
-		d.finallyBody = lowerAwaitSlot(d.finallyBody)!;
+		d.tryBody = lowerAwaitSlot(sp, d.tryBody)!;
+		d.catchBody = lowerAwaitSlot(sp, d.catchBody)!;
+		d.finallyBody = lowerAwaitSlot(sp, d.finallyBody)!;
 	}
 	if (cutAfterNever(pre)) {
 		if (k == NodeKind.VariableDecl) {
@@ -424,18 +419,15 @@ function lowerAwaitStmt(s: Node): Node[] {
 
 
 export function spillAwaitStmt(stmt: Node, ctx: TransformContext): Node[] {
-	useCtx(ctx);
-	return lowerAwaitStmt(stmt);
+	return lowerAwaitStmt(spillerOf(ctx), stmt);
 }
 
-export function blockifyAwaitingArrows(program: Node): void {
-	blockifyArrowsReading(program, isSpillPoint);
+function blockifyAwaitingArrows(sp: Spiller, program: Node): void {
+	blockifyArrowsReading(program, (n: Node): boolean => isSpillPoint(sp, n));
 }
 
 export function lowerAwaitSpill(program: Node, ctx: TransformContext): Node {
-	useCtx(ctx);
-	_deferredPatterns = new HashMap<Symbol, boolean>();
-	blockifyAwaitingArrows(program);
+	blockifyAwaitingArrows(spillerOf(ctx), program);
 	const outer = ctx.frameReach;
 	ctx.frameReach = frameReach(program, NodeKind.AwaitExpr);
 	walkExpandBlocks(program, spillAwaitStmt, ctx);
