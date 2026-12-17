@@ -115,3 +115,15 @@ test "the prelude a kept db's first check builds belongs to no check" {
 	assert messages(db, "/p/use.ms") == "";
 	assert db.preludeCtx != null && db.preludeCtx!.generation == null;
 }
+
+const TUPLE_USE = "export const m: HashMap<string, [int32, string]> = new HashMap<string, [int32, string]>();\nexport const b: Box<[int32, string]> = new Box<[int32, string]>([1, \"x\"]);\n";
+
+test "a generic instance over a replaced check's own types leaves the instance tables with that check" {
+	const db = kept([["/h/lib.ms", LIB], ["/h/use.ms", 'import { Box } from "./lib";\n' + TUPLE_USE]], [["/h/use.ms", "/h/lib.ms"]]);
+	assert messages(db, "/h/use.ms") == "";
+	for (let k = 0; k < 6; k += 1) {
+		dbSetFileText(db, "/h/use.ms", 'import { Box } from "./lib";\n' + TUPLE_USE + `const n${k % 2}: int32 = ${k};\n`);
+		const found = messages(db, "/h/use.ms");
+		assert found == "", found;
+	}
+}
