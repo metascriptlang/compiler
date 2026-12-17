@@ -94,7 +94,7 @@ import { lookupModuleCtx, lookupModuleProgram, registerModuleProgram, drainPendi
 import { setOuterProgramForComptime, setOuterCheckContext } from "./meta/callbacks";
 import { markTypeOnlyImports } from "../checker/importElision";
 import { TransformContext, createTransformContextWithChecker, swapCheckedDecls, restoreCheckedDecls, checkedDeclMark, pointedSince, pointDeclAt, CheckedWrite, logCheckedWrites, redoCheckedWrites } from "../transform/context";
-import { resetLiftedOps, setJsProgramScope, swapLiftedOps, copyLiftedOps } from "../transform/lowering/destructorLifting";
+import { resetLiftedOps, swapLiftedOps, copyLiftedOps } from "../transform/lowering/destructorLifting";
 import { offerReadNow } from "../transform/lowering/iterInline";
 import { ifaceDigest } from "./transam/digest";
 import { setOwnedCycleCheck } from "../transform/cycles";
@@ -3032,8 +3032,8 @@ export function cmdBuildJS(entryPath: string, outputDir: string, opts: CliOption
 	const bundled: BundledModule[] = [];
 	const units: BundleUnit[] = [];
 	const helpers = createJSHelpers();
-	setJsProgramScope(true);
-	declareProgramActorsJs(unitPrograms);
+	graph.dispatchRegistry.jsProgramScope = true;
+	declareProgramActorsJs(graph.dispatchRegistry, unitPrograms);
 	for (let ui = 0; ui < unitPaths.length; ui += 1) scanJsCells(unitPrograms[ui], unitCtxs[ui]);
 	const loweredAt: int32[] = [];
 	const lowered: TransformHead[] = [];
@@ -3077,8 +3077,8 @@ export function cmdBuildJS(entryPath: string, outputDir: string, opts: CliOption
 		compiled = compiled + 1;
 	}
 
-	setJsProgramScope(false);
-	resetProgramActorsJs();
+	graph.dispatchRegistry.jsProgramScope = false;
+	resetProgramActorsJs(graph.dispatchRegistry);
 	if (opts.checkFull) {
 		printCheckedFull(graph);
 		return;
@@ -8383,7 +8383,7 @@ function emitJSModuleTree(filePath: string, opts: CliOptions, isTestBuild: boole
 	const fileForced: string[][] = [];
 	const instanceOwners: string[] = [];
 	const instanceOutRels: string[] = [];
-	declareProgramActorsJs(unitPrograms);
+	declareProgramActorsJs(graph.dispatchRegistry, unitPrograms);
 	for (let ui = 0; ui < unitPaths.length; ui += 1) scanJsCells(unitPrograms[ui], unitCtxs[ui]);
 	const moduleTestNames: string[][] = [];
 	const moduleTestFuncs: string[][] = [];
@@ -8571,7 +8571,7 @@ function emitJSModuleTree(filePath: string, opts: CliOptions, isTestBuild: boole
 	if (sourceDeclarationPackage != "") {
 		publishJsDeclarations(opts, outRoot, [{ sourcePath: "", outRel: sourceDeclarationPackage, text: '{"type":"module"}\n' }]);
 	}
-	resetProgramActorsJs();
+	resetProgramActorsJs(graph.dispatchRegistry);
 	return { outRoot, entries, sourceDeclarations, sourceDeclarationRoot, sourceDeclarationPackage, modulePaths: unitPaths, moduleOutRels: outRels, instanceOwners, instanceOutRels, declarations, dependencies, testNames: moduleTestNames, testFuncs: moduleTestFuncs };
 }
 

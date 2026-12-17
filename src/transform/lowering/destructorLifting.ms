@@ -36,21 +36,13 @@ import { instanceHomeOf, lookupInstanceHook } from "../../checker/instantiate";
 import { walkNode } from "../walker";
 import { canFormAcycle, isAcyclicRefElement, traceReachesCycle, cellTraceHasEdge, custodyReaches, custodyAddsEdge, formsOnlyOwnedCycles, canFormAcycleCountingOwned } from "../cycles";
 import { makeSymbol, setFlag, hasFlag, SymbolFlag } from "../../checker/symbol";
-import { CheckerContext, newSym, addError, instantiationOf } from "../../checker/context";
+import { CheckerContext, newSym, addError, instantiationOf, mintingCtx } from "../../checker/context";
 import { checkProgram } from "../../checker/checkPass";
 import { parseInput, checkedCtx } from "../testUtil";
 import { lowerOperators } from "./operatorLower";
 import { sizedArrayHookName, raiserBareUnion, raiserFlatCellUnion, raiserStructSlotUnion, unwrapGenericInstance, structCellInfo } from "../../analyzer/classify";
 import { cloneNodeKeepSem } from "../../monomorphize/clone";
 import { FieldSink, nodeFields } from "../../ast/fieldspec";
-
-let _jsProgramScope = false;
-
-// A JS bundle is one module scope, so its modules share the claim C makes over
-// one image; a split file sees only its own top level and keeps its own copy.
-export function setJsProgramScope(on: boolean): void {
-	_jsProgramScope = on;
-}
 
 export class LiftedOpsState {
 	hooks: HookSymsState;
@@ -2511,7 +2503,7 @@ function claimEq(t: Type, op: AttachedOp, lctx: LiftCtx): boolean {
 	const key = opKey(t, op);
 	if (nameSetContains(lctx.generated, key)) return false;
 	nameSetAdd(lctx.generated, key);
-	if (lctx.jsBackend && !_jsProgramScope) return true;
+	if (lctx.jsBackend && !mintingCtx(lctx.checkerCtx).dispatchRegistry.jsProgramScope) return true;
 	return !hasLiftedOp(t, op);
 }
 

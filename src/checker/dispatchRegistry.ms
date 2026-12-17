@@ -53,6 +53,8 @@ export class DispatchRegistry {
 	reach: HashMap<Type, Type[]>;
 	forward: ForwardTables;
 	moduleFlags: ModuleFlagTable;
+	jsProgramScope: boolean;  // a JS bundle is one module scope, so its modules share the claim C makes over one image
+	jsProgramActors: boolean | null;  // whether any module of this JS build declares an actor, decided before any is lowered
 }
 
 export function createDispatchRegistry(): DispatchRegistry {
@@ -79,6 +81,8 @@ export function createDispatchRegistry(): DispatchRegistry {
 		reach: new HashMap<Type, Type[]>(),
 		forward: new ForwardTables(),
 		moduleFlags: new ModuleFlagTable(),
+		jsProgramScope: false,
+		jsProgramActors: null,
 	};
 }
 

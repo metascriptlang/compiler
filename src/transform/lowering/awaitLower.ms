@@ -35,6 +35,8 @@ import {
 	AwaitExprData, YieldExprData, CallExprData, ObjectLiteralData, ExportDeclData, ProgramData,
 	Type, NodeData, createNodeAt, ArrayLiteralData, BinaryExprData,
 } from "../../ast/node";
+import { mintingCtx } from "../../checker/context";
+import { DispatchRegistry } from "../../checker/dispatchRegistry";
 import { TransformContext, ModuleFact, freshTempSym, freshOwnedSym, SymSet, createSymSet, symSetAdd, symSetContains, noteFact, reportTransformError } from "../context";
 import { skipsModule } from "../moduleFacts";
 import { forEachChild, anyDescendant, Visit, mapChildren } from "../../ast/visitor";
@@ -942,23 +944,22 @@ export function lowerHeldSpawns(program: Node, ctx: TransformContext): Node {
 // Decided once per JS build from every module, before any is lowered: a routine's scope can only
 // exist where some actor does, so a build with none emits no scope calls. Every JS build declares
 // it beside its `scanJsCells` pre-pass and resets it when it ends.
-let _programActorsJs: boolean | null = null;
-
 function hasActorDecl(program: Node): boolean {
 	return anyDescendant(program, (c: Node): Visit => c.kind == NodeKind.ActorDecl ? Visit.Hit : Visit.Descend);
 }
 
-export function declareProgramActorsJs(programs: Node[]): void {
-	_programActorsJs = programs.some(hasActorDecl);
+export function declareProgramActorsJs(g: DispatchRegistry, programs: Node[]): void {
+	g.jsProgramActors = programs.some(hasActorDecl);
 }
 
-export function resetProgramActorsJs(): void {
-	_programActorsJs = null;
+export function resetProgramActorsJs(g: DispatchRegistry): void {
+	g.jsProgramActors = null;
 }
 
-function programHasActorsJs(): boolean {
-	if (_programActorsJs == null) throw new Error("internal: JS await lowering ran without declareProgramActorsJs for this build");
-	return _programActorsJs;
+function programHasActorsJs(ctx: TransformContext): boolean {
+	const declared = mintingCtx(ctx.checkerCtx).dispatchRegistry.jsProgramActors;
+	if (declared == null) throw new Error("internal: JS await lowering ran without declareProgramActorsJs for this build");
+	return declared;
 }
 
 // The Raiser has no analyzer-noted lends either: it takes this walk for its actor lends only,
@@ -970,7 +971,7 @@ export function noteLendsJs(n: Node, ctx: TransformContext, raiser: boolean): No
 		return n;
 	}
 	if (raiser) return isActorLend(n) ? wrapActorLend(n, "msRaiserActorLend") : n;
-	stampPromiseHandlersJs(n);
+	stampPromiseHandlersJs(n, ctx);
 	return noteActorLendJs(n);
 }
 
@@ -994,11 +995,11 @@ function noteActorLendJs(n: Node): Node {
 
 // A `.then`, `.catch` or `.finally` handler runs under the scope it was registered in, as C's
 // `msActorStamp` stamps a callback (a no-op where no actor was running).
-function stampPromiseHandlersJs(call: Node): void {
+function stampPromiseHandlersJs(call: Node, ctx: TransformContext): void {
 	const cd = call.data as CallExprData;
 	if (cd.callee.kind != NodeKind.MemberExpr) return;
 	const member = cd.callee.data as MemberExprData;
-	if ((member.property != "then" && member.property != "catch" && member.property != "finally") || !isAwaitable(member.object.nodeType) || !programHasActorsJs()) return;
+	if ((member.property != "then" && member.property != "catch" && member.property != "finally") || !isAwaitable(member.object.nodeType) || !programHasActorsJs(ctx)) return;
 	for (let i = 0; i < cd.arguments.length; i += 1) {
 		const handler = cd.arguments[i];
 		const stamped = makeCall(runtimeRef("msScopeStamp", call.location), [handler], call.location);
@@ -1017,7 +1018,7 @@ function stampPromiseHandlersJs(call: Node): void {
 function scopeAwaitsJs(fn: Node, ctx: TransformContext): void {
 	const loc = fn.location;
 	const body = routineBodyBlock(fn);
-	if (body == null || !hasOwnAwait(body) || !programHasActorsJs()) return;
+	if (body == null || !hasOwnAwait(body) || !programHasActorsJs(ctx)) return;
 	let block = body;
 	if (body.kind != NodeKind.BlockStmt) {
 		block = makeBlock([makeReturn(body, body.location)], body.location);
