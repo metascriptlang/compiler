@@ -57,7 +57,7 @@ import { createFuncMap } from "../codegen/raiser/context";
 import { takeNativeDemands, bridgeSource, isProgramModule } from "../codegen/raiser/nativeBridge";
 import { loadBridgeLibrary } from "../raiser/nativeBridge";
 import { registerNetworkHosts, runtimeHostRoutines } from "../raiser/hostTable";
-import { HostRoutines } from "../raiser/hostRegistry";
+import { HostRoutines, createHostRoutines } from "../raiser/hostRegistry";
 import { createContext as createRaiserContext, load as raiserLoad, execute as raiserExecute, RaiserContext } from "../raiser/context";
 import { RaiserModule } from "../raiser/module";
 import { RaiserPrintSink } from "../raiser/marshal";
@@ -702,8 +702,9 @@ export function installModuleNameRoots(stdPath: string, project: string): void {
 	});
 }
 
-function loadAndCheckGraph(entryPath: string, config: ResolverConfig, opts: CliOptions, targetInfo: TargetInfo, gcMode: GcMode = GcMode.Drc, session: CheckSession | null = null, testBuild: boolean = false, beforeCheck: ((graph: ModuleGraph) => void) | null = null): ModuleGraph {
+function loadAndCheckGraph(entryPath: string, config: ResolverConfig, opts: CliOptions, session: CheckSession, targetInfo: TargetInfo, gcMode: GcMode = GcMode.Drc, testBuild: boolean = false, beforeCheck: ((graph: ModuleGraph) => void) | null = null): ModuleGraph {
 	if (opts.verbose) verboseLog(`loading module graph from ${entryPath}`);
+	session.routines.loopLimit = opts.vmIterations;
 	setOwnedCycleCheck(opts.mode == MODE_DEBUG);
 	installModuleNameRoots(config.stdPath, moduleNameProjectRoot(opts.system, entryPath, opts.projectRoot));
 	const provider = createFileSystemProvider(opts.system);
@@ -724,7 +725,7 @@ function loadAndCheckGraph(entryPath: string, config: ResolverConfig, opts: CliO
 	const backendExt = config.extensions.length > 0 ? config.extensions[0] : ".cms";
 	const _gl0 = performance.now();
 	const fLoad = flowStart();
-	const keptParses = session != null && session.keep && !testBuild && config.stdPath != "";
+	const keptParses = session.keep && !testBuild && config.stdPath != "";
 	if (config.stdPath != "") {
 		loadPreludeModules(graph, provider, config, keptParses);
 		if (testBuild) loadModule(graph, testRunnerPath(opts.system, config.stdPath), provider, config, 1);
@@ -765,7 +766,7 @@ function loadAndCheckGraph(entryPath: string, config: ResolverConfig, opts: CliO
 	const fCheck = flowStart();
 	graphRegistry = checkModuleGraph(graph, config.stdPath, backendExt, opts.targetOs, targetInfo, gcMode, config, session, opts.strictNullChecks, opts.appMode);
 	flowStop("graph.check", fCheck);
-	if (session != null && session.preludeStale != "") return graph;
+	if (session.preludeStale != "") return graph;
 	graphPreludeCtx = getPreludeContext();
 	const fErrors = flowStart();
 	reportModuleErrors(opts, graph, "type error");
@@ -784,7 +785,7 @@ function loadAndCheckGraph(entryPath: string, config: ResolverConfig, opts: CliO
 	}
 	flowStop("graph.errors", fErrors);
 	const fTypeOnly = flowStart();
-	if (session != null && session.keep) markTypeOnlyImports(graph, config.stdPath, session.runtimeUses, session.rechecked);
+	if (session.keep) markTypeOnlyImports(graph, config.stdPath, session.runtimeUses, session.rechecked);
 	else markTypeOnlyImports(graph, config.stdPath);
 	flowStop("graph.typeOnly", fTypeOnly);
 	return graph;
@@ -2931,7 +2932,8 @@ export function cmdBuildJS(entryPath: string, outputDir: string, opts: CliOption
 	entryPath = canonicalModulePath(opts.system, entryPath);
 	registerCoreParsers();
 	const config = buildResolverConfig(Target.JS, opts);
-	const graph = loadAndCheckGraph(entryPath, config, opts, opts.targetInfo);
+	const check = createCheckSession(false, createHostRoutines(opts.system));
+	const graph = loadAndCheckGraph(entryPath, config, opts, check, opts.targetInfo);
 	const outDir = outputDir != "" ? outputDir : "out";
 	const outPath = opts.outputPath != ""
 		? opts.outputPath
@@ -3268,7 +3270,8 @@ export function cmdCheckC(entryPath: string, opts: CliOptions): void {
 	const config = buildResolverConfig(opts.target, opts);
 	setGraphCheckTiming(opts.showTime);
 	setGraphLoadTiming(opts.showTime);
-	const graph = loadAndCheckGraph(entryPath, config, opts, opts.targetInfo, gcModeOf(opts.gcMode));
+	const check = createCheckSession(false, createHostRoutines(opts.system));
+	const graph = loadAndCheckGraph(entryPath, config, opts, check, opts.targetInfo, gcModeOf(opts.gcMode));
 	console.log(`${success("OK")} ${dim(`no type errors in ${graph.loadOrder.length} module(s)`)}`);
 }
 
@@ -5226,7 +5229,7 @@ function buildCPhases(entryPath: string, opts: CliOptions, session: BuildSession
 resetLiftedOps();
 	setEmitEverywhere(loweredUnitsMode() == "rw");
 	flowStop("graph.reset", fReset);
-	const graph = loadAndCheckGraph(entryPath, config, opts, opts.targetInfo, gcModeOf(opts.gcMode), session.check);
+	const graph = loadAndCheckGraph(entryPath, config, opts, session.check, opts.targetInfo, gcModeOf(opts.gcMode));
 	const fHcr = flowStart();
 	if (session.check.preludeStale != "") {
 		session.staleReason = `${session.check.preludeStale} of the prelude changed`;
@@ -7381,7 +7384,8 @@ export function cmdTest(filePath: string, opts: CliOptions): void {
 resetLiftedOps();
 	setEmitEverywhere(false);
 	const fGraph = flowStart();
-	const graph = loadAndCheckGraph(filePath, config, opts, opts.targetInfo, gcModeOf(opts.gcMode), null, true);
+	const check = createCheckSession(false, createHostRoutines(opts.system));
+	const graph = loadAndCheckGraph(filePath, config, opts, check, opts.targetInfo, gcModeOf(opts.gcMode), true);
 	flowStop("phase.graph", fGraph);
 	const fA = flowStart();
 
@@ -8206,7 +8210,8 @@ function emitJSModuleTree(filePath: string, opts: CliOptions, isTestBuild: boole
 	const config = buildResolverConfig(Target.JS, opts);
 	const entries = jsExplicitEntries(filePath, opts);
 	const sourceRoot = checkedDeclarationSourceRoot(entries, opts);
-	const graph = loadAndCheckGraph(filePath, config, opts, opts.targetInfo);
+	const check = createCheckSession(false, createHostRoutines(opts.system));
+	const graph = loadAndCheckGraph(filePath, config, opts, check, opts.targetInfo);
 
 	// Self-contained out tree rooted at the PROJECT, not the CWD: user modules
 	// mirror the source tree, std/runtime modules land under _std/, anything
@@ -9039,7 +9044,7 @@ function lowerRaiserUnits(filePath: string, opts: CliOptions, session: BuildSess
 	loadCompileHosts(routines);
 	const config = buildResolverConfig(Target.Raiser, opts, loaded);
 	const fCheck = flowStart();
-	const graph = loadAndCheckGraph(filePath, config, opts, hostTargetInfo(), GcMode.Drc, check, false, session != null && session.keep && opts.viaChunks ? (loadedGraph: ModuleGraph): void => settleChangedUnits(session, loadedGraph, canonicalModulePath(opts.system, filePath)) : null);
+	const graph = loadAndCheckGraph(filePath, config, opts, check, hostTargetInfo(), GcMode.Drc, false, session != null && session.keep && opts.viaChunks ? (loadedGraph: ModuleGraph): void => settleChangedUnits(session, loadedGraph, canonicalModulePath(opts.system, filePath)) : null);
 	flowStop("r.check", fCheck);
 	if (loaded != null) for (const modPath of graph.loadOrder) loaded.push(modPath);
 

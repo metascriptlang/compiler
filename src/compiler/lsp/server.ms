@@ -19,6 +19,7 @@ import { registrySrcPath } from "../package/cache";
 import { newCliOptions, applyProjectConfig } from "../options";
 import { buildResolverConfig, installModuleNameRoots } from "../compile";
 import { resetCancel } from "../transam/cancel";
+import { HostRoutines, createHostRoutines } from "../../raiser/hostRegistry";
 import { CompletionCache, createCompletionCache, clearCompletionCache, markDependentsStale, markDocumentOpen, markDocumentClosed, lspInvalidParams } from "./handlers/shared";
 import { buildTransitiveDiagnosticsWire } from "./handlers/diagnostics";
 import { completionResolvePath, completionDataOf } from "./handlers/completion";
@@ -62,14 +63,19 @@ export class LspServerState {
 	inputPending: (() => boolean) | null;
 	inputClosed: boolean;
 	yieldToInput: boolean;
+	routines: HostRoutines;
 }
 
-export function createServerState(): LspServerState {
+export function createServerState(loopLimit: int64 = 0): LspServerState {
+	const routines = createHostRoutines();
+	routines.loopLimit = loopLimit;
+	const db = createTransAmDb();
+	db.routines = routines;
 	return {
 		initialized: false,
 		shutdownRequested: false,
 		watchFilesThroughClient: false,
-		db: createTransAmDb(),
+		db,
 		root: "",
 		dbs: new Map<string, TransAmDb>(),
 		entries: new Map<string, Result<string, string>>(),
@@ -77,6 +83,7 @@ export function createServerState(): LspServerState {
 		inputPending: null,
 		inputClosed: false,
 		yieldToInput: false,
+		routines,
 	};
 }
 
@@ -93,6 +100,7 @@ function selectProject(state: LspServerState, root: string): string {
 	let db = state.dbs.get(root);
 	if (db == null) {
 		db = createTransAmDb();
+		db.routines = state.routines;
 		const conflicts: string[] = [];
 		dbSetResolverConfig(db, buildResolverConfig(opts.target, opts, null, conflicts));
 		for (const problem of conflicts) lspLog("build.ms: " + problem);
@@ -238,10 +246,10 @@ function isSuperseded(qm: QueuedMessage, queue: QueuedMessage[], fromIdx: int32)
 
 // ===== Main Loop =====
 
-export function lspRunServer(): void {
+export function lspRunServer(loopLimit: int64): void {
 	stdinDisableBuffering();  // Ensure select() sees all buffered data
 	lspLog("MetaScript LSP server starting");
-	const exitCode = lspServe(stdioTransport());
+	const exitCode = lspServe(stdioTransport(), loopLimit);
 	lspLog("MetaScript LSP server exiting");
 	if (exitCode != 0) process.exit(exitCode);
 }
@@ -250,8 +258,8 @@ function streamExitCode(end: FrameEnd): int32 {
 	return end == FrameEnd.Closed ? 0 : 1;
 }
 
-export function lspServe(io: LspTransport): int32 {
-	const state = createServerState();
+export function lspServe(io: LspTransport, loopLimit: int64 = 0): int32 {
+	const state = createServerState(loopLimit);
 	state.inputPending = () => !state.inputClosed && io.hasBufferedData();
 	state.db.cancelCtx.inputPending = state.inputPending;
 	let carried: QueuedMessage[] = [];

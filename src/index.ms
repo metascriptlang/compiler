@@ -156,7 +156,7 @@ export function main(): int32 {
 	match (cmd) {
 		"" | "help" => printUsage(),
 		"clean" => cmdClean(),
-		"lsp" => lspRunServer(),
+		"lsp" => lspRunServer(opts.vmIterations),
 		"init" => cmdInit(opts, opts.inputFile),
 		"version" => console.log(`${bold("Metascript")} ${green(`v${VERSION}`)}`),
 		"check" => {

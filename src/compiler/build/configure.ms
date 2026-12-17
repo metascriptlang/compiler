@@ -10,7 +10,7 @@ import { RaiserContext } from "../../raiser/context";
 import { RaiserValueKind } from "../../raiser/value";
 import { RaiserHostValue, RaiserHostFn, field, length, at, text, boxString, unboxString, unboxFloat } from "../../raiser/marshal";
 import { RaiserValue } from "../../raiser/value";
-import { storeHostIn, HostCapability, HostRoutines, unrecordedHostCallCount } from "../../raiser/hostRegistry";
+import { storeHostIn, HostCapability, HostRoutines } from "../../raiser/hostRegistry";
 import { compileHostRoutines } from "../meta/hostTable";
 import { MODE_RELEASE, MODE_DANGER } from "../options";
 import { resolve, join, dirname, basename, isAbsolute } from "std/fs/path";
@@ -570,6 +570,7 @@ function configureOptions(opts: CliOptions): CliOptions {
 	raiser.resolve = opts.resolve;
 	raiser.viaChunks = true;
 	raiser.viaArtifact = true;
+	raiser.vmIterations = opts.vmIterations;
 	seedOptionDefines(raiser);
 	return raiser;
 }
@@ -624,6 +625,7 @@ export function configure(buildFile: string, opts: CliOptions, loaded: string[] 
 	globsListed = [];
 	exeRead = false;
 	const routines = compileHostRoutines(raiser.system);
+	routines.loopLimit = raiser.vmIterations;
 	for (const h of HOST_FUNCTIONS) storeHostIn(routines, h.name, h.fn, h.capability, false);
 	const problems: ConfigureProblem[] = [];
 	raiser.structuredErrorHook = (file: string, e: ModuleError): void => {
@@ -633,13 +635,12 @@ export function configure(buildFile: string, opts: CliOptions, loaded: string[] 
 	let compiled = savedConfigurer(buildFile, raiser, loaded, routines);
 	if (compiled == null) {
 		const artifact: uint8[][] = [];
-		const unrecordedBefore = unrecordedHostCallCount();
 		try {
 			compiled = compileRaiser(buildFile, raiser, null, true, false, loaded, routines, artifact);
 		} catch (e) {
 			if (e.message != BUILD_STOPPED) problems.push({ file: buildFile, line: 0, message: `internal: ${e.message}` });
 		}
-		const foldsReadTheCommandLine = unrecordedHostCallCount() != unrecordedBefore;
+		const foldsReadTheCommandLine = routines.unrecordedCalls != 0;
 		if (compiled != null && artifact.length == 1 && !foldsReadTheCommandLine) saveConfigurer(buildFile, raiser, loaded, artifact[0]);
 	}
 	if (compiled == null) return Result.err(problems);

@@ -84,6 +84,8 @@ export interface HostRoutines {
 	stamp: int32;
 	slots: HostSlots;
 	runtimeLoaded: boolean;  // registerRuntimeHosts filled it
+	loopLimit: int64;        // --max-vm-iterations of the compile this table serves; 0 leaves the VM's own budget
+	unrecordedCalls: int32;  // compile-time host calls whose input no build records
 }
 
 let _routineStamps = Atomic.create<int32>(0);
@@ -93,7 +95,7 @@ function nextRoutineStamp(): int32 {
 }
 
 export function createHostRoutines(system: System | null = null): HostRoutines {
-	return { entries: new Map<string, HostEntry>(), stamp: nextRoutineStamp(), slots: createHostSlots(system), runtimeLoaded: false };
+	return { entries: new Map<string, HostEntry>(), stamp: nextRoutineStamp(), slots: createHostSlots(system), runtimeLoaded: false, loopLimit: 0, unrecordedCalls: 0 };
 }
 
 export function hostRoutinesSystem(routines: HostRoutines | null): System | null {
@@ -207,16 +209,10 @@ export function lookupHostIn(routines: HostRoutines | null, name: string): HostE
 	return _registry.entries.get(name)!;
 }
 
-let _unrecordedHostCalls: int32 = 0;
+const UNRECORDED_PURE_HOSTS: readonly string[] = ["msMetaGetImpl", "msBuildOption", "msBuildGlob", "msBuildMscExe", "msBuildSystemIntegration"];
 
-export function unrecordedHostCallCount(): int32 {
-	return _unrecordedHostCalls;
-}
-
-const UNRECORDED_PURE_HOSTS = ["msMetaGetImpl", "msBuildOption", "msBuildGlob", "msBuildMscExe", "msBuildSystemIntegration"];
-
-export function noteComptimeHostCall(capability: HostCapability, name: string): void {
-	if (capability != HostCapability.Pure || UNRECORDED_PURE_HOSTS.includes(name)) _unrecordedHostCalls += 1;
+export function noteComptimeHostCall(routines: HostRoutines | null, capability: HostCapability, name: string): void {
+	if (routines != null && (capability != HostCapability.Pure || UNRECORDED_PURE_HOSTS.includes(name))) routines.unrecordedCalls += 1;
 }
 
 export function hostEntryAllowedInRestrictedMode(entry: HostEntry): boolean {
@@ -293,6 +289,16 @@ test "register and lookup host fn" {
 	const result = entry!.fn(testCall(), [raiserConstString("hello")]);
 	assert result.kind == RaiserValueKind.String;
 	assert heapStringText(createArrayHeap(), result) == "hello";
+}
+
+test "each table counts the compile-time host calls with no recorded input that reach it" {
+	const a = createHostRoutines();
+	const b = createHostRoutines();
+	noteComptimeHostCall(a, HostCapability.Pure, "msBuildOption");
+	noteComptimeHostCall(a, HostCapability.FileRead, "msFsReadFile");
+	noteComptimeHostCall(a, HostCapability.Pure, "msMathSqrt");
+	noteComptimeHostCall(null, HostCapability.Unsafe, "msProcessSpawn");
+	assert a.unrecordedCalls == 2 && b.unrecordedCalls == 0;
 }
 
 test "lookup missing returns null" {

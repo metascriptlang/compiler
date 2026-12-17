@@ -5,6 +5,7 @@
 
 import "./helpers";
 import "./hostRoutinesOffThread";
+import "./vmLoopLimitPerCompile";
 import "./heldBeyondKeptSession";
 import "./transformSharing";
 import "./checkerTypes";

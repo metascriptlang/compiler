@@ -33,3 +33,29 @@ test "hostRoutinesOffThread: a spawn thunk may declare a host routine in a table
 	const found = diagnostics(declaredInTask);
 	assert found.length == 0, found.join("\n");
 }
+
+function readInTask(imports: string, expr: string): string {
+	return `${imports}\nconst n = await spawn((): int64 => ${expr});\nconsole.log(\`\${n}\`);\n`;
+}
+
+test "hostRoutinesOffThread: a spawn thunk may take a one-character string of the VM" {
+	const found = diagnostics(readInTask(`import { asciiCharString } from "./raiser/value";`, "asciiCharString(65).intVal"));
+	assert found.length == 0, found.join("\n");
+}
+
+test "hostRoutinesOffThread: a spawn thunk may read the operand kinds of an opcode" {
+	const found = diagnostics(readInTask(`import { operandKind, RaiserOpcode } from "./raiser/bytecode";`, "operandKind(RaiserOpcode.Halt, 0) as int64"));
+	assert found.length == 0, found.join("\n");
+}
+
+test "hostRoutinesOffThread: a spawn thunk may note a host call in a table of its own" {
+	const found = diagnostics("import { HostCapability, createHostRoutines, noteComptimeHostCall } from \"./raiser/hostRegistry\";\n"
+		+ "function noted(): int32 {\n"
+		+ "\tconst r = createHostRoutines();\n"
+		+ "\tnoteComptimeHostCall(r, HostCapability.Pure, \"msBuildOption\");\n"
+		+ "\treturn r.unrecordedCalls;\n"
+		+ "}\n"
+		+ "const n = await spawn(() => noted());\n"
+		+ "console.log(`${n}`);\n");
+	assert found.length == 0, found.join("\n");
+}

@@ -24,7 +24,6 @@ import {
 	BuildConfig, BuildSection, DefinesSection, ResolveSection, defaultBuildSection, defaultResolveSection, loadBuildConfig, validateCacheDirectory,
 } from "./buildConfig";
 import { ProjectConfig, newProjectConfig, installProjectConfig, addGlobalImport, addModulePass, hasModulePass, extraGlobalImports, setExtraGlobalImports } from "../checker/prelude";
-import { setDefaultLoopLimit } from "../raiser/vm";
 import { TargetInfo, hostTargetInfo, floatInt64Align } from "../checker/types";
 import { ModuleError } from "../module/graph";
 import { System } from "../utils/system";
@@ -645,9 +644,6 @@ export function applyArgs(opts: CliOptions, args: string[], argStart: int32): Re
 			opts.errorMax = (try wholeNumberFlag(arg, "--error-max=", " of errors", 0, INT32_HIGH)) as int32;
 		} else if (arg.startsWith("--max-vm-iterations=")) {
 			opts.vmIterations = try wholeNumberFlag(arg, "--max-vm-iterations=", " of loop back-edges", 1, INT64_HIGH);
-			// Applied at parse time: the comptime engine builds its VM lazily
-			// long after parsing, and createVM reads this default.
-			setDefaultLoopLimit(opts.vmIterations);
 		} else if (arg == "--via-chunks") {
 			opts.viaChunks = true;
 		} else if (arg == "--via-artifact") {

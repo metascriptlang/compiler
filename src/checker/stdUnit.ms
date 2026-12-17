@@ -2794,6 +2794,7 @@ function decodeUnit(u: UnitIn, db: TransAmDb, graph: ModuleGraph): StdUnitLoaded
 		ctx.currentModule = mod;
 		ctx.exportRegistry = db.exportRegistry;
 		ctx.cancelCtx = db.cancelCtx;
+		ctx.routines = db.routines;
 		ctx.preludeCtx = base;
 		ctx.compilerFuncs = base.compilerFuncs;
 		m.ctx = ctx;

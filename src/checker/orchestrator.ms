@@ -256,7 +256,7 @@ export function checkModuleGraph(graph: ModuleGraph, stdPath: string, backendExt
 	}
 	const writePlan = plan != null && loaded == null ? plan : null;
 	let unitWritten = false;
-	const segments = plan != null && (session == null || !session.keep) && segmentsRequested() ? new GraphSegments(db, graph, baseCtx, plan.keyText) : null;
+	const segments = plan != null && session != null && !session.keep && segmentsRequested() ? new GraphSegments(db, graph, baseCtx, plan.keyText) : null;
 	if (segments != null && loaded != null) segments.homeLoadedBase(baseCtx, loaded.symbols);
 
 	flowAddMs("check.unit", performance.now() - _tu0);

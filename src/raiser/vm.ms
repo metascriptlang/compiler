@@ -440,17 +440,13 @@ function startFrame(regs: RaiserRegFile, base: number, callee: RaiserFunction): 
 // A per-instruction budget penalized MS-implemented std by the loop BODY
 // length: identical comptime startsWith folded or blew the budget depending
 // on which tier supplied it (15x measured, 2026-09-04). CLI override:
-// --max-vm-iterations=<n> (options.ms calls setDefaultLoopLimit).
-const DEFAULT_LOOP_LIMIT = 10000000;
-let vmLoopLimitDefault: int64 = DEFAULT_LOOP_LIMIT;
-let vmLoopLimitChosen = false;
+// --max-vm-iterations=<n>, carried by the compile's host routine table (`HostRoutines.loopLimit`).
+const DEFAULT_LOOP_LIMIT: int64 = 10000000;
 const NO_LOOP_LIMIT: int64 = 9223372036854775807;
 
-export function setDefaultLoopLimit(n: int64): void {
-	if (n > 0) {
-		vmLoopLimitDefault = n;
-		vmLoopLimitChosen = true;
-	}
+function loopLimitOf(routines: HostRoutines | null, comptime: boolean): int64 {
+	if (routines != null && routines.loopLimit > 0) return routines.loopLimit;
+	return comptime ? DEFAULT_LOOP_LIMIT : NO_LOOP_LIMIT;
 }
 
 export function createVM(mod: RaiserModule, routines: HostRoutines | null, comptime: boolean = true): RaiserVM {
@@ -476,7 +472,7 @@ export function createVM(mod: RaiserModule, routines: HostRoutines | null, compt
 	const thenRuns: RaiserThen[] = [];
 	const sched: RaiserSched = { strands, futures, timers, hostHeld: [] as int64[], hostAnswered: [] as RaiserHostAnswer[], nextStrandId: 1, modules: createModuleEval(mod), thenRuns, readyOrder: [] as number[], idleWait: false, ticked: [] as number[], freeStrands: [] as number[], spareRegs: [] as RaiserRegFile[] };
 	const safePoints: number[] = [];
-	const vm: RaiserVM = { mod, globals, regs, ip: 0, halted: false, exitValue: nilVal, output: "", printSink: null, sinkOnly: false, funcIdx: mod.entry as int32, base: 0, callStack, arrayHeap, objectHeap, loopCount: 0, loopLimit: comptime || vmLoopLimitChosen ? vmLoopLimitDefault : NO_LOOP_LIMIT, error: "", errorTrace: "", comptime, auditLedger: true, hostTurns: false, disposing: [], dropped: [], dropNest: 0, dropMark: -1, finishHeld: new HashMap<int64, int64>(), sched, current: 0, yielded: false, safePoints, currentException: raiserNil(), diagMessage: "", diagLine: 0, diagColumn: 0, diagEndLine: 0, diagEndColumn: 0, hostCallsRestricted: false, hostPolicySource: "", sandboxed: hostRoutinesSandboxed(routines), routines, nowHost: null, nowHostBy: 0, restrictedReads: 0, programArgv: null, selfCommand: null, floor: 0, suspendedRuns: [], unsettled: false, hostArgsAt: 0, hostResult: 0, hostResultWords: 1, floorPending: false, inPlaceHost: -1, hostRaise: null, hostRaiseFatal: false, hostRaised: false, hostCalling: false };
+	const vm: RaiserVM = { mod, globals, regs, ip: 0, halted: false, exitValue: nilVal, output: "", printSink: null, sinkOnly: false, funcIdx: mod.entry as int32, base: 0, callStack, arrayHeap, objectHeap, loopCount: 0, loopLimit: loopLimitOf(routines, comptime), error: "", errorTrace: "", comptime, auditLedger: true, hostTurns: false, disposing: [], dropped: [], dropNest: 0, dropMark: -1, finishHeld: new HashMap<int64, int64>(), sched, current: 0, yielded: false, safePoints, currentException: raiserNil(), diagMessage: "", diagLine: 0, diagColumn: 0, diagEndLine: 0, diagEndColumn: 0, hostCallsRestricted: false, hostPolicySource: "", sandboxed: hostRoutinesSandboxed(routines), routines, nowHost: null, nowHostBy: 0, restrictedReads: 0, programArgv: null, selfCommand: null, floor: 0, suspendedRuns: [], unsettled: false, hostArgsAt: 0, hostResult: 0, hostResultWords: 1, floorPending: false, inPlaceHost: -1, hostRaise: null, hostRaiseFatal: false, hostRaised: false, hostCalling: false };
 	return vm;
 }
 
@@ -3530,7 +3526,7 @@ function dispatch(vm: RaiserVM, slots: Ptr<int64>, objects: RaiserObjectData[]):
 					slow = true;
 					break;
 				}
-				if (vm.comptime) noteComptimeHostCall(entry.capability, entry.name);
+				if (vm.comptime) noteComptimeHostCall(vm.routines, entry.capability, entry.name);
 				vm.ip = ip; vm.funcIdx = funcIdx; vm.base = fb;
 				vm.hostArgsAt = (((word >> 40) & 65535) as int32) + 3;
 				vm.hostResult = func.regOps[((word >> 8) & 65535) as int32];
@@ -7012,7 +7008,7 @@ function vmHandleCallHost(vm: RaiserVM, ia: int32, ib: int32, ic: int32): void {
 		return;
 	}
 	if (vm.hostCallsRestricted && entry.capability == HostCapability.FileRead) vm.restrictedReads += 1;
-	if (vm.comptime) noteComptimeHostCall(entry.capability, entry.name);
+	if (vm.comptime) noteComptimeHostCall(vm.routines, entry.capability, entry.name);
 	if (vm.comptime && hostEntrySpawnsChild(entry)) {
 		vmError(vm, "spawn is not available in compile-time evaluation: the child process would outlive the build");
 		return;

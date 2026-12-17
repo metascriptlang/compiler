@@ -34,7 +34,7 @@ import { markUsed, nowSeconds } from "../utils/stampDirs";
 import { readFile } from "std/fs";
 import { env } from "std/process";
 import { compileTimeReadCount } from "../compiler/meta/compileTimeReads";
-import { unrecordedHostCallCount } from "../raiser/hostRegistry";
+import { HostCapability, createHostRoutines, noteComptimeHostCall } from "../raiser/hostRegistry";
 
 export class SegmentGroups {
 	members: string[][] = [];
@@ -202,7 +202,7 @@ export function tableMarks(db: TransAmDb): string[] {
 	return [
 		`${hookChangeMark(db.dispatchRegistry.instantiation)}`,
 		`${linkFlags().size + linkObjects().size}`, `${wellKnownShape()}`,
-		`${db.exportRegistry.cTags.size}`, `${compileTimeReadCount()}/${unrecordedHostCallCount()}`, `${db.externalReads.paths.length}`, `${localGenericCount(db.dispatchRegistry.instantiation)}`, `${forwardTablesPending()}`,
+		`${db.exportRegistry.cTags.size}`, `${compileTimeReadCount()}/${db.routines != null ? db.routines.unrecordedCalls : 0}`, `${db.externalReads.paths.length}`, `${localGenericCount(db.dispatchRegistry.instantiation)}`, `${forwardTablesPending()}`,
 		`${ctorVariantRoutines().length}`,
 	];
 }
@@ -710,6 +710,7 @@ function readLinked(seg: SegmentIn, db: TransAmDb, graph: ModuleGraph, base: Che
 	ctx.currentModule = mod;
 	ctx.exportRegistry = db.exportRegistry;
 	ctx.cancelCtx = db.cancelCtx;
+	ctx.routines = db.routines;
 	ctx.preludeCtx = base;
 	ctx.compilerFuncs = base.compilerFuncs;
 	ctx.targetInfo = base.targetInfo;
@@ -1422,6 +1423,15 @@ test "a check that moves a table no segment carries is named by the table" {
 	assert movedTable(before, after) == "";
 	after[0] = `${hookChangeMark(pair.db.dispatchRegistry.instantiation) + 1}`;
 	assert movedTable(before, after) == "an instance hook or its mark";
+}
+
+test "a compile-time host call with no recorded input moves a table no segment carries" {
+	const pair = new CheckedPair();
+	const routines = createHostRoutines();
+	pair.db.routines = routines;
+	const before = tableMarks(pair.db);
+	noteComptimeHostCall(routines, HostCapability.Pure, "msBuildOption");
+	assert movedTable(before, tableMarks(pair.db)) == "a compile-time read or a host call with no recorded input";
 }
 
 const ENUM_SOURCE = "export enum Color { Red, Green }";
