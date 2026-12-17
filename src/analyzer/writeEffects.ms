@@ -281,7 +281,7 @@ function unitOwnerSymbols(program: Node): Symbol[] {
 		let decl = unpackDecl(stmt);
 		if (decl != null && decl.kind == NodeKind.ExportDecl) decl = unpackDecl((decl.data as ExportDeclData).exportedDecl);
 		const sym = decl != null ? decl.resolvedSym : null;
-		if (sym != null && OWNER_KINDS.includes(sym.symbolKind)) owners.push(sym);
+		if (sym != null && isOwnerKind(sym.symbolKind)) owners.push(sym);
 	}
 	return owners;
 }
@@ -304,7 +304,12 @@ export function noteUnitDeclSymbols(tables: WriteSummaries, unit: string, routin
 	for (const sym of owners) tables.unkeyedTypes.push(sym);
 }
 
-const OWNER_KINDS: readonly SymbolKind[] = [SymbolKind.Class, SymbolKind.Actor, SymbolKind.Interface, SymbolKind.Struct, SymbolKind.Enum];
+function isOwnerKind(kind: SymbolKind): boolean {
+	return match (kind) {
+		SymbolKind.Class | SymbolKind.Actor | SymbolKind.Interface | SymbolKind.Struct | SymbolKind.Enum => true,
+		_ => false,
+	};
+}
 
 function unitOf(w: WriteEffects, s: WriteSummary): string {
 	if (s.kind == SummaryKind.Hooks) return s.hooksUnit;
@@ -868,16 +873,17 @@ function writeTarget(w: WriteEffects, s: WriteSummary, target: Node | null, para
 	};
 }
 
-const LOWERED_ELEMENT_READS: readonly string[] = ["msArrayAccess", "msArrayAccessUnchecked", "msRefArrayAccess", "msRefArrayAccessUnchecked", "msSizedArrayAccess",
-	"msSizedArrayAccessUnchecked", "msSpanAccess", "msSpanAccessUnchecked", "msNumberArrayAccess", "msStringArrayAccess", "msUint8ArrayAccess"];
-const LOWERED_INLINE_READS: readonly string[] = ["msVariantAccess", "msVariantAccessVal", "msVariantObject", "msVariantObjectVal", "msMaybeVariantObject", "msMaybeAccess", "msMaybeAccessVal", "msMaybeGet", "msUnionRead", "msUnionReadMaybe"];
 
 function loweredAccessStep(call: Node): string | null {
 	const sym = call.resolvedSym;
 	if (sym == null || (call.data as CallExprData).arguments.length == 0) return null;
 	if (!isGeneratedProc(sym) && !hasFlag(sym, SymbolFlag.CompilerProc)) return null;
-	if (LOWERED_ELEMENT_READS.includes(sym.name)) return ELEMENT_SLOT;
-	return LOWERED_INLINE_READS.includes(sym.name) ? "" : null;
+	return match (sym.name) {
+		"msArrayAccess" | "msArrayAccessUnchecked" | "msRefArrayAccess" | "msRefArrayAccessUnchecked" | "msSizedArrayAccess"
+			| "msSizedArrayAccessUnchecked" | "msSpanAccess" | "msSpanAccessUnchecked" | "msNumberArrayAccess" | "msStringArrayAccess" | "msUint8ArrayAccess" => ELEMENT_SLOT,
+		"msVariantAccess" | "msVariantAccessVal" | "msVariantObject" | "msVariantObjectVal" | "msMaybeVariantObject" | "msMaybeAccess" | "msMaybeAccessVal" | "msMaybeGet" | "msUnionRead" | "msUnionReadMaybe" => "",
+		_ => null,
+	};
 }
 
 function loweredElementWrite(w: WriteEffects, s: WriteSummary, access: Node, params: Symbol[] | null): boolean {
@@ -1083,11 +1089,16 @@ function envStoresOf(w: WriteEffects, unit: string, env: Type): HashMap<string, 
 	return byEnv.get(env) ?? new HashMap<string, Node[]>();
 }
 
-const JS_ARRAY_RESIZERS: readonly string[] = ["push", "pop", "shift", "unshift", "splice", "setLength", "shrink"];
+function isJsArrayResizer(name: string): boolean {
+	return match (name) {
+		"push" | "pop" | "shift" | "unshift" | "splice" | "setLength" | "shrink" => true,
+		_ => false,
+	};
+}
 
 function jsArrayResize(w: WriteEffects, s: WriteSummary, call: Node, sym: Symbol, stores: Node[] | null, appends: Node[] | null): boolean {
 	const generic = sym.instantiatedFrom ?? sym;
-	if (!w.tables.jsArrayResizes || !JS_ARRAY_RESIZERS.includes(generic.name) || !generic.modulePath.includes("core/array")) return false;
+	if (!w.tables.jsArrayResizes || !isJsArrayResizer(generic.name) || !generic.modulePath.includes("core/array")) return false;
 	const args = (call.data as CallExprData).arguments;
 	const passed = receiverOf(call) ?? (args.length > 0 ? args[0] : null);
 	const array = passed != null ? jsBoxedVariable(passed) ?? passed : null;
@@ -2530,7 +2541,9 @@ function partsMayWrite(w: WriteEffects, parts: WriteSummary[], slots: string[]):
 	return false;
 }
 
-const SUBMITS_JOINED_BEFORE_FRAME_EXIT: readonly string[] = ["msSpawnSlotSubmit", "msSpawnTaskSubmit", "msSpawnHeldSubmit", "msSpawnIntoHeldSubmit"];
+function submitsJoinedBeforeFrameExit(sym: Symbol | null): boolean {
+	return isRuntimeProcSym(sym, "msSpawnSlotSubmit") || isRuntimeProcSym(sym, "msSpawnTaskSubmit") || isRuntimeProcSym(sym, "msSpawnHeldSubmit") || isRuntimeProcSym(sym, "msSpawnIntoHeldSubmit");
+}
 
 const ARG_RETAINED: int32 = -1;
 const ARG_NOT_RETAINED: int32 = -2;
@@ -2540,7 +2553,7 @@ const ARG_NOT_RETAINED: int32 = -2;
 function retentionFormal(call: Node, ai: int32): int32 {
 	const called = call.resolvedSym;
 	if (!isRoutineSym(called)) return ARG_RETAINED;
-	if (SUBMITS_JOINED_BEFORE_FRAME_EXIT.some((name: string): boolean => isRuntimeProcSym(called, name))) return ARG_NOT_RETAINED;
+	if (submitsJoinedBeforeFrameExit(called)) return ARG_NOT_RETAINED;
 	const sym = findOverloadImpl(called!) ?? called!;
 	const fi = ai + (call.flags.has(NodeFlag.ExtCall) ? 1 : 0);
 	const formals = sym.symbolType != null && sym.symbolType.kind == TypeKind.Function ? sym.symbolType.typeChildren : null;
@@ -3476,7 +3489,9 @@ export function assertKeptWritableViewsRefused(w: WriteEffects, call: Node, keep
 	}
 }
 
-const UNOWNED_EDGE_STORES: readonly string[] = ["msUnownedAssign", "msUnownedAssignRo", "msUnownedTake", "msUnownedTakeRo"];
+function isUnownedEdgeStore(sym: Symbol | null): boolean {
+	return isRuntimeProcSym(sym, "msUnownedAssign") || isRuntimeProcSym(sym, "msUnownedAssignRo") || isRuntimeProcSym(sym, "msUnownedTake") || isRuntimeProcSym(sym, "msUnownedTakeRo");
+}
 
 // An Unowned<T> target's owner is a location the read never names (NIM-REF AN-41), so a read through
 // the edge stays a view only where nothing can release a value that owns a T, not only where its slots stay unwritten.
@@ -3489,7 +3504,7 @@ export function readsArrayData(n: Node | null): boolean {
 }
 
 export function storesUnownedEdge(n: Node | null): boolean {
-	return n != null && n.kind == NodeKind.CallExpr && UNOWNED_EDGE_STORES.some((name: string): boolean => isRuntimeProcSym(n.resolvedSym, name));
+	return n != null && n.kind == NodeKind.CallExpr && isUnownedEdgeStore(n.resolvedSym);
 }
 
 export function holdsUnownedRead(n: Node | null): boolean {
@@ -3662,16 +3677,18 @@ function holdsValueOf(w: WriteEffects, location: Type | null, t: Type | null, de
 	};
 }
 
-const UNOWNED_EDGE_READS: readonly string[] = ["msUnownedPeek", "msUnownedPeekRo", "msUnownedGive", "msUnownedGiveRo"];
+function isUnownedEdgeRead(sym: Symbol | null): boolean {
+	return isRuntimeProcSym(sym, "msUnownedPeek") || isRuntimeProcSym(sym, "msUnownedPeekRo") || isRuntimeProcSym(sym, "msUnownedGive") || isRuntimeProcSym(sym, "msUnownedGiveRo");
+}
 
 function edgeReadsOf(call: Node): Type[] {
 	const out: Type[] = [];
 	const sym = call.resolvedSym;
-	if (UNOWNED_EDGE_READS.some((name: string): boolean => isRuntimeProcSym(sym, name))) {
+	if (isUnownedEdgeRead(sym)) {
 		if (call.nodeType != null) out.push(call.nodeType);
 		return out;
 	}
-	if (UNOWNED_EDGE_STORES.some((name: string): boolean => isRuntimeProcSym(sym, name))) return out;
+	if (isUnownedEdgeStore(sym)) return out;
 	const d = call.data as CallExprData;
 	const handed: (Node | null)[] = d.callee != null && d.callee.kind == NodeKind.MemberExpr ? [(d.callee.data as MemberExprData).object] : [];
 	for (const a of d.arguments) handed.push(a);
@@ -3889,7 +3906,7 @@ function readsEdgeInto(w: WriteEffects, site: Node, owner: Type, defs: LocalDefs
 		if (canOwn(w, t, owner)) return true;
 	}
 	const sym = site.resolvedSym;
-	if (isLifecycleOp(w, site) || UNOWNED_EDGE_READS.some((name: string): boolean => isRuntimeProcSym(sym, name)) || UNOWNED_EDGE_STORES.some((name: string): boolean => isRuntimeProcSym(sym, name))) return false;
+	if (isLifecycleOp(w, site) || isUnownedEdgeRead(sym) || isUnownedEdgeStore(sym)) return false;
 	return runsCallbacks(w, site) || partsReadEdgeInto(w, callWriteParts(w, site, defs), owner);
 }
 
