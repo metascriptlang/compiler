@@ -652,7 +652,7 @@ function readLinked(seg: SegmentIn, db: TransAmDb, graph: ModuleGraph, base: Che
 			const owner = u.getSym();
 			const type = u.getType();
 			if (owner == null || type == null) u.miss("an instance scan names no owner or type");
-			else records.scans.push({ owner, type });
+			else records.scans.push({ owner, type, generations: [] });
 		}
 		u.close();
 	}

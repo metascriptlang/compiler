@@ -18,10 +18,13 @@ export class CompileArena {
 		_live += 1;
 		_serials += 1;
 		this.serial = _serials;
+		_liveSerials.add(this.serial);
 	}
 }
 
 let _serials: int32 = 0;
+const _liveSerials = new HashSet<int32>();
+let _deaths: int32 = 0;
 
 struct LiveGeneration {
 	gen: Unowned<CompileArena>;
@@ -32,6 +35,8 @@ const _moduleGenerations = new HashMap<string, HashMap<int32, LiveGeneration>>()
 
 export function onDestroy(this gen: CompileArena): void {
 	_live -= 1;
+	_liveSerials.delete(gen.serial);
+	_deaths += 1;
 	if (_audit) _auditHolds.delete(gen.serial);
 	const gens = _moduleGenerations.get(gen.modulePath);
 	if (gens == null) return;
@@ -41,6 +46,27 @@ export function onDestroy(this gen: CompileArena): void {
 
 export function liveGenerations(): int32 {
 	return _live;
+}
+
+// Counts generations freed so far: a table that outlives a check forgets the entries of a freed one when this moves.
+export function generationDeaths(): int32 {
+	return _deaths;
+}
+
+// The generations holding `types`, by serial: an entry of a table that outlives a check names its Types only while
+// these live, because a freed generation leaves the Types the entry holds with dead Unowned edges.
+export function generationsNaming(types: readonly Unowned<Type>[]): int32[] {
+	const serials: int32[] = [];
+	for (const t of types) {
+		const owner = typeOwner(t);
+		if (owner != null && !serials.includes(owner.serial)) serials.push(owner.serial);
+	}
+	return serials;
+}
+
+export function generationsLive(serials: readonly int32[]): boolean {
+	for (const serial of serials) if (!_liveSerials.has(serial)) return false;
+	return true;
 }
 
 export function openGeneration(modulePath: string = ""): CompileArena {

@@ -32,6 +32,7 @@ export interface InstanceHook {
 	op: AttachedOp;
 	sym: Symbol;
 	host: string;
+	generations: int32[];  // in a kept db, the generations holding `concreteTypes`; the hook is forgotten when one is freed
 }
 
 export interface HostedHook {
@@ -49,11 +50,13 @@ export interface ScannedInstance {
 	type: Type;
 	host: string;
 	hooked: boolean;
+	generations: int32[];  // in a kept db, the generations holding `type` and its arguments
 }
 
 export interface HookScan {
 	owner: Symbol;
 	type: Type;
+	generations: int32[];
 }
 
 export class InstantiationProfile {
@@ -76,6 +79,8 @@ export class InstantiationState {
 	hooks: HashMap<Symbol, InstanceHook[]> = new HashMap<Symbol, InstanceHook[]>();
 	hookScannedInstances: HashMap<Symbol, ScannedInstance[]> = new HashMap<Symbol, ScannedInstance[]>();
 	hookInstanceTypes: HashMap<Symbol, Type[]> = new HashMap<Symbol, Type[]>();
+	hookInstanceGenerations: HashMap<Symbol, int32[][]> = new HashMap<Symbol, int32[][]>(); // beside each of `hookInstanceTypes`
+	hooksForgottenAt: int32 = 0;  // the count of freed generations when the hook tables last forgot their entries
 	hookScans: HookScan[] = [];
 	hookChanges: int32 = 0;
 	hookTouches: int32 = 0;
