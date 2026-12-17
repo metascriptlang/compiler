@@ -196,6 +196,13 @@ export interface RaiserCompState {
 	nilDyn: int32;
 	nilRef: int32;
 	effectAssign: Node | null;
+	prepared: RaiserPreparedElement | null;
+}
+
+export interface RaiserPreparedElement {
+	element: Node;
+	arrayReg: int32;
+	indexReg: int32;
 }
 
 export interface RaiserTryInfo {
@@ -213,7 +220,7 @@ export function createCompState(funcMap: RaiserFuncMap = createFuncMap(createDis
 	const loopItems: RaiserLoopInfo[] = [];
 	const loopStack: RaiserLoopStack = { items: loopItems };
 	return { code, constants, nextReg: 0, regClasses: [], layouts: createVmLayouts(), legacyRoots: new HashSet<Symbol>(), countedLocals: new HashSet<Symbol>(), resultType: null, resultShape: null, lentParam: null, locals, loopStack,
-		funcMap, copyTypes: [], copyPlans: [], classTypes: [], globals: { items: [] }, receiverReg: -1, hookMovedAt: -1, hookMovedReg: -1, moveTempAt: -1, moveTempReg: -1, moveTempSource: null, packedMoveAt: -1, packedMoveSource: null, tries: [], cellNodes: [], cellRegs: [], loopReadNodes: [], loopReadRegs: [], argSlices: [], argViews: [], site: 0, inlineSites: [], siteIds: new HashMap<InlineFrame, int32>(), defaultResult: -1, routineRefs: [], hostSignatures: [], refusalMark: _refusalsQueued, nilDyn: -1, nilRef: -1, effectAssign: null };
+		funcMap, copyTypes: [], copyPlans: [], classTypes: [], globals: { items: [] }, receiverReg: -1, hookMovedAt: -1, hookMovedReg: -1, moveTempAt: -1, moveTempReg: -1, moveTempSource: null, packedMoveAt: -1, packedMoveSource: null, tries: [], cellNodes: [], cellRegs: [], loopReadNodes: [], loopReadRegs: [], argSlices: [], argViews: [], site: 0, inlineSites: [], siteIds: new HashMap<InlineFrame, int32>(), defaultResult: -1, routineRefs: [], hostSignatures: [], refusalMark: _refusalsQueued, nilDyn: -1, nilRef: -1, effectAssign: null, prepared: null };
 }
 
 export function enterSite(s: RaiserCompState, node: Node): void {

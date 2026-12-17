@@ -36,7 +36,7 @@ import { SymbolFlag, classDeclNodeOf, hasFlag, makeSymbol } from "../../checker/
 import { byteViewRefusal, NO_BYTE_MEMORY, pointerOpRefusal, NO_ADDRESS_ARITHMETIC } from "../../checker/byteViews";
 import { isGenericFn } from "../../checker/context";
 import {
-	RaiserCompState, localSlotShape, legacyRoutineIndex, emitLoadRoutine, emitInst, allocReg, allocBlock, allocWord, allocFloat, allocBool, convDestClass, allocRef, allocDyn, classOfReg, addConst, emitLoadConst, resolveLocal,
+	RaiserCompState, RaiserPreparedElement, localSlotShape, legacyRoutineIndex, emitLoadRoutine, emitInst, allocReg, allocBlock, allocWord, allocFloat, allocBool, convDestClass, allocRef, allocDyn, classOfReg, addConst, emitLoadConst, resolveLocal,
 	isLocalString, declareLocal, nilRegister,
 	emitBranchIfFalsy, emitJumpPlaceholder, patchJumpTo, patchJumpsTo, codeLen,
 	callRaiserOnDemand, queueRaiserCompileError, resolveRoutine, knownRoutineIndex, resolveConstructor, resolveClassInit, constructorKey, setRaiserCallSite, inStdDemand, stdRoutineRefusal, refusalAt,
@@ -2577,10 +2577,11 @@ function compileBinaryExpr(s: RaiserCompState, node: Node): int32 {
 			const part = inlinePartOf(s, d.left);
 			const root = part == null ? blockRootOf(s, d.left) : null;
 			if (root != null) {
-				prepareBlockRoot(s, root, writesLocals(d.right));
+				const prepared = prepareBlockRoot(s, root, writesLocals(d.right));
 				const srcReg = compileExpr(s, d.right);
+				s.prepared = prepared;
 				const objReg = memberOwner(s, d.left, null);
-				preparedElement = null;
+				s.prepared = null;
 				emitInst(s, memberInst(s, d.left, null, false, objReg, addConst(s, raiserConstString(md.property)), srcReg));
 				return srcReg;
 			}
@@ -2964,7 +2965,8 @@ function compileCompoundAssign(s: RaiserCompState, node: Node): int32 {
 		const md = d.left.data as MemberExprData;
 		const part = inlinePartOf(s, d.left);
 		const root = part == null ? blockRootOf(s, d.left) : null;
-		if (root != null) prepareBlockRoot(s, root, writesLocals(d.right));
+		const prepared = root != null ? prepareBlockRoot(s, root, writesLocals(d.right)) : null;
+		s.prepared = prepared;
 		let objReg = memberOwner(s, d.left, part);
 		const nameIdx = addConst(s, raiserConstString(md.property));
 		const tmpReg = allocFor(s, d.left.nodeType);
@@ -2978,12 +2980,13 @@ function compileCompoundAssign(s: RaiserCompState, node: Node): int32 {
 			} else {
 				emitCompoundArith(s, op, tmpReg, tmpReg, rhsReg, d.left);
 			}
+			s.prepared = prepared;
 			objReg = memberOwner(s, d.left, part);
-			preparedElement = null;
+			s.prepared = null;
 			emitInst(s, memberInst(s, d.left, part, false, objReg, nameIdx, tmpReg));
 			return tmpReg;
 		}
-		preparedElement = null;
+		s.prepared = null;
 		if (compoundImmStep(s, op, d)) {
 			emitCompoundImm(s, node, op, tmpReg, d);
 			emitInst(s, memberInst(s, d.left, part, false, objReg, nameIdx, tmpReg));
@@ -4342,12 +4345,6 @@ export function blockElementAccess(s: RaiserCompState, node: Node): ArrayAccessD
 	return heldInCell(s, node) ? d : null;
 }
 
-// An element address is only good until the array next grows, so a write through one reads its array and index first, evaluates the
-// value, and forms the address after: the element `preparedElement` names has its array and index already in these registers.
-let preparedElement: Node | null = null;
-let preparedArray: int32 = -1;
-let preparedIndex: int32 = -1;
-
 // The element of a block array a member expression's owner chain starts at, `a[i]` of `a[i].p.x`, else null.
 function blockRootOf(s: RaiserCompState, member: Node): Node | null {
 	let cur = (member.data as MemberExprData).object;
@@ -4355,19 +4352,21 @@ function blockRootOf(s: RaiserCompState, member: Node): Node | null {
 	return blockElementAccess(s, cur) != null ? cur : null;
 }
 
-function prepareBlockRoot(s: RaiserCompState, root: Node, writes: boolean): void {
+// An element address is only good until the array next grows, so a write through one reads its array and index first, evaluates the
+// value, and forms the address after: the store sets `s.prepared` again once its value is compiled, because the value may hold a store of its own.
+function prepareBlockRoot(s: RaiserCompState, root: Node, writes: boolean): RaiserPreparedElement {
 	const ad = root.data as ArrayAccessData;
-	preparedArray = keepAcross(s, compileExpr(s, ad.array), writes);
-	preparedIndex = keepAcross(s, compileIndex(s, ad.index), writes);
-	preparedElement = root;
+	const arrayReg = keepAcross(s, compileExpr(s, ad.array), writes);
+	const indexReg = keepAcross(s, compileIndex(s, ad.index), writes);
+	return { element: root, arrayReg, indexReg };
 }
 
 // The Word register that holds the address of element `a[i]` of a block array, bounds checked.
 function compileBlockElementAddress(s: RaiserCompState, node: Node): int32 {
 	const d = node.data as ArrayAccessData;
-	const prepared = preparedElement == node;
-	const arrReg = prepared ? preparedArray : compileExpr(s, d.array);
-	const idxReg = prepared ? preparedIndex : compileIndex(s, d.index);
+	const prepared = s.prepared != null && s.prepared!.element == node ? s.prepared : null;
+	const arrReg = prepared != null ? prepared.arrayReg : compileExpr(s, d.array);
+	const idxReg = prepared != null ? prepared.indexReg : compileIndex(s, d.index);
 	const dest = allocWord(s);
 	emitInst(s, raiserABC(RaiserOpcode.AddrElem, dest, arrReg, idxReg));
 	return dest;
