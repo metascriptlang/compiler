@@ -55,7 +55,7 @@ import {
 	linkNodes,
 } from "./rowCodec";
 import { compilerExe } from "../utils/path";
-import { stdModuleNameRoots } from "../codegen/c/names";
+import { ModuleNameRoots, buildModuleNameRoots, setModuleNameRoots, stdModuleNameRoots } from "../codegen/c/names";
 import { globalCacheRoot } from "../utils/cachePaths";
 import { DefineTable, defineIdentity, createDefineTable, defineSymbol } from "../compiler/defines";
 import { defaultGlobalImports, setExtraGlobalImports } from "./prelude";
@@ -1265,4 +1265,35 @@ test "a pack unused for a day is collected with a deps record an older compiler 
 		env.set("MSC_GLOBAL_CACHE_DIR", saved);
 		removeAll(root);
 	}
+}
+
+function packedModulePath(writerRoots: ModuleNameRoots, readerRoots: ModuleNameRoots): string {
+	const prevHome = pkEnterPrivateCache();
+	const saved = buildModuleNameRoots();
+	try {
+		const stdPath = "/pk-roots/msc/std";
+		const ctx = pkCtxWithOneSym();
+		const sym = ctx.table.current.symbols.get(getIdentId(ctx.table.identCache, "pkStampFn"));
+		if (sym == null) return "no symbol to pack";
+		sym.modulePath = `${stdPath}/core/system/index.ms`;
+		const key = preludePackKey(stdPath, ".test", createDefineTable());
+		setModuleNameRoots(writerRoots);
+		writePreludePack(key, PK_STAMP, stdPath, ctx, emptyPreludeTables());
+		setModuleNameRoots(readerRoots);
+		const loaded = tryLoadPreludePack(key, PK_STAMP, stdPath);
+		if (loaded == null) return "the pack did not load";
+		const back = loaded.table.current.symbols.get(getIdentId(loaded.table.identCache, "pkStampFn"));
+		return back == null ? "the packed symbol is gone" : back.modulePath;
+	} finally {
+		setModuleNameRoots(saved);
+		pkLeavePrivateCache(prevHome);
+	}
+}
+
+test "a pack written after a compile set the module-name roots reads in a process that set none" {
+	assert packedModulePath(stdModuleNameRoots("/pk-roots/msc/std"), stdModuleNameRoots("")) == "/pk-roots/msc/std/core/system/index.ms";
+}
+
+test "a pack written under another compile's root reads its std module back under the pack's own std path" {
+	assert packedModulePath(stdModuleNameRoots("/pk-roots/std"), stdModuleNameRoots("/pk-roots/msc/std")) == "/pk-roots/msc/std/core/system/index.ms";
 }
