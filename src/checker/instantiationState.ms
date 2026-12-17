@@ -75,4 +75,7 @@ export class InstantiationState {
 	profile: InstantiationProfile = new InstantiationProfile();
 	templateDepth: int32 = 0;
 	gensymCounter: int32 = 0;
+	// Types the destructor lift walked and found reaching no array of a distinct type, while no body was instantiated since.
+	freeOfDistinctArrays: HashSet<Type> = new HashSet<Type>();
+	freeOfDistinctArraysEpoch: int32 = -1;
 }

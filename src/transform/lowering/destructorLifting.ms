@@ -3008,13 +3008,11 @@ function scanForAnonStructTypes(program: Node, lctx: LiftCtx): void {
 	});
 }
 
-let _freeOfDistinctArraysEpoch: int32 = -1;
-let _freeOfDistinctArrays = new HashSet<Type>();
-
-function keepDistinctMarksCurrent(): void {
-	if (_freeOfDistinctArraysEpoch == instantiatedBodyCount()) return;
-	_freeOfDistinctArraysEpoch = instantiatedBodyCount();
-	_freeOfDistinctArrays = new HashSet<Type>();
+function keepDistinctMarksCurrent(lctx: LiftCtx): void {
+	const st = lctx.instantiation;
+	if (st.freeOfDistinctArraysEpoch == instantiatedBodyCount()) return;
+	st.freeOfDistinctArraysEpoch = instantiatedBodyCount();
+	st.freeOfDistinctArrays = new HashSet<Type>();
 }
 
 interface DistinctWalk {
@@ -3024,7 +3022,7 @@ interface DistinctWalk {
 }
 
 function hookedDistinctElement(t: Type | null, lctx: LiftCtx, walk: DistinctWalk): Type | null {
-	if (t == null || walk.seen.has(t) || _freeOfDistinctArrays.has(t)) return null;
+	if (t == null || walk.seen.has(t) || lctx.instantiation.freeOfDistinctArrays.has(t)) return null;
 	if (lctx.hookFreeTypes.has(t)) {
 		walk.reachesDistinctArray = true;
 		return null;
@@ -3045,11 +3043,11 @@ function hookedDistinctElement(t: Type | null, lctx: LiftCtx, walk: DistinctWalk
 
 function refuseArrayOfHookedDistinct(t: Type, lctx: LiftCtx, loc: SourceLocation): void {
 	if (lctx.jsBackend || lctx.checkerCtx == null) return;
-	keepDistinctMarksCurrent();
+	keepDistinctMarksCurrent(lctx);
 	const walk: DistinctWalk = { seen: new HashSet<Type>(), order: [], reachesDistinctArray: false };
 	const elem = hookedDistinctElement(t, lctx, walk);
 	if (!walk.reachesDistinctArray) {
-		for (const free of walk.order) _freeOfDistinctArrays.add(free);
+		for (const free of walk.order) lctx.instantiation.freeOfDistinctArrays.add(free);
 	}
 	if (elem == null) {
 		for (const free of walk.order) lctx.hookFreeTypes.add(free);
