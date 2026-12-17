@@ -1,8 +1,9 @@
 // Clones of a place expression: a name, a field chain, an index, a deref, so a
 // lowering can read or write the same location a second time.
 
-import { Node, NodeKind, NodeData, StringLiteralData, createNodeAt, TypeAssertionData, MemberExprData, ArrayAccessData, CallExprData, NumberLiteralData, BigIntLiteralData, HiddenDerefData, HiddenStdConvData, SourceLocation, TypeKind } from "../ast/node";
+import { Node, NodeKind, NodeData, StringLiteralData, createNodeAt, TypeAssertionData, ConditionalExprData, MemberExprData, ArrayAccessData, CallExprData, NumberLiteralData, BigIntLiteralData, HiddenDerefData, HiddenStdConvData, SourceLocation, TypeKind } from "../ast/node";
 import { isMaybeType } from "../checker/types";
+import { cloneNodeKeepSem } from "../monomorphize/clone";
 import { makeCall, cloneIdent, makeMember, makeArrayAccess, makeNumber, makeHiddenDeref, makeHiddenAddr, isRuntimeProcCall } from "./util";
 
 // A second read of the lvalue is only safe when re-evaluating it cannot call
@@ -82,7 +83,7 @@ function cloneReread(node: Node, throughCasts: boolean, throughNonNull: boolean 
 		c.flags = node.flags;
 		return c;
 	}
-	if (throughCasts && isVariantRead(node)) {
+	if (isVariantRead(node)) {
 		const d = node.data as HiddenStdConvData;
 		const inner = cloneReread(d.convExpr, throughCasts, throughNonNull);
 		if (inner == null) return null;
@@ -92,6 +93,7 @@ function cloneReread(node: Node, throughCasts: boolean, throughNonNull: boolean 
 		c.variantSlot = node.variantSlot;
 		return c;
 	}
+	if (isCheckedVariant(node)) return cloneReread((node.data as ConditionalExprData).ternaryConsequent, throughCasts, throughNonNull) == null ? null : cloneNodeKeepSem(node);
 	if (node.kind == NodeKind.CallExpr && isCompilerCheckCall(node)) {
 		const d = node.data as CallExprData;
 		const args: Node[] = [];
@@ -113,6 +115,10 @@ function cloneReread(node: Node, throughCasts: boolean, throughNonNull: boolean 
 function isCompilerCheckCall(node: Node): boolean {
 	return isRuntimeProcCall(node, "msChkIndex") || isRuntimeProcCall(node, "msChkArray")
 		|| isRuntimeProcCall(node, "msArrayAt") || isRuntimeProcCall(node, "msSpanAt") || isRuntimeProcCall(node, "msMaybeGet");
+}
+
+function isCheckedVariant(node: Node): boolean {
+	return node.kind == NodeKind.ConditionalExpr && isRuntimeProcCall((node.data as ConditionalExprData).ternaryAlternate, "msFieldError");
 }
 
 export function isVariantRead(node: Node): boolean {
