@@ -1,6 +1,6 @@
 import { env } from "std/process";
 import { Node, NodeKind, Symbol, Type, TypeFlag, TypeKind, InlineFrame } from "../../ast/node";
-import { CheckerContext, moduleItemId, mapMintRowPaths, instantiationOf } from "../../checker/context";
+import { CheckerContext, moduleItemId, mapMintRowPaths, instantiationOf, mintingCtx } from "../../checker/context";
 import { identName, getIdentId } from "../../checker/idents";
 import { wellKnownTypes, isNominalKind, isReadonlyView, isPlainWrapper } from "../../checker/types";
 import { RowWriter, RowReader, rowLinksAre, escapeP, unescapeP, startRow, closeOver, emitObjectRows, readObjectRow, linkTypesAndSymbols, linkNodes, materializeNodes, materializeNodesFrom, settleOwnTypes, HomeTable, DefinedNames, ownedSymCount, definedNames, homeDefined, homeSymbols, isCtorVariantMintedAtUse, isKeyedAtHome, copyLinkedSym, copyLinkedType } from "../../checker/rowCodec";
@@ -581,7 +581,7 @@ function encodeLoweredOf(modPath: string, tree: Node, ctx: CheckerContext, reg: 
 	if (stageT) for (let i = 0; i < owned; i += 1) {
 		const s = w.syms[i];
 		if (s.declNode == null) continue;
-		const held = takenOverDecl(s);
+		const held = takenOverDecl(mintingCtx(ctx).dispatchRegistry, s);
 		const at = w.idxNode(held != null ? held : s.declNode);
 		if (at >= 0) {
 			out.declPairs.push(i as int32);

@@ -3,10 +3,11 @@
 
 import { Node, NodeKind, NodeFlag, ForStmtData, ArrayAccessData, DeclKind, SourceLocation, createNode, makeLoc, Symbol, AttachedOp, BlockStmtData, VariableDeclData, IdentifierData, BinaryExprData, UpdateExprData, UnaryExprData, NumberLiteralData, IfStmtData, WhileStmtData, ArrayLiteralData, Type, TypeKind, SymbolKind, CallExprData, MemberExprData, ExprStmtData, TypeAssertionData, HiddenStdConvData, noFieldDecorators, BuiltinKind, isEmptyBlock } from "../ast/node";
 import { makeSymbol, setFlag, hasFlag, SymbolFlag } from "../checker/symbol";
-import { stdSymbol } from "../checker/context";
+import { stdSymbol, mintingCtx } from "../checker/context";
+import { DispatchRegistry } from "../checker/dispatchRegistry";
 import { canFormAcycle } from "./cycles";
 import { isAtomicRef, literalBase, isOrdinalEnum, createFunction, createStruct, createArray, createPtr, numberType, int32Type, charType, stringType, booleanType, voidType, nullType, noneType, getSysType, isResult, getResultOkType, getResultErrType, setRepr, spelled, isAffineAwaitable, createClosureType, createVar, unwrapRefNullUnion, literalUnionBase, distinctBody, isNumeric, peelTransparentInstance, peelToRepr } from "../checker/types";
-import { TransformContext, mintSym } from "./context";
+import { TransformContext, mintSym, mintingChecker } from "./context";
 import { requireOpByKey } from "../codegen/c/types";
 import { forEachChild } from "../ast/visitor";
 import { isFloatKind } from "./numKinds";
@@ -653,32 +654,13 @@ export function makeVarDecl(varName: string, init: Node, declKind: DeclKind, loc
 	return n;
 }
 
-let _takenOverDecls = new HashMap<Symbol, Node>();
-
 // A declaration that replaces a dropped one is noted for its symbol and the symbol is left alone: its back-pointer names the checked declaration, which the checked tree, the macro VM and the diagnostics still read after the lowered tree is gone. A lowered unit pairs the symbol with the declaration that holds it now.
-export function takeOverDecl(decl: Node | null, sym: Symbol | null): void {
-	if (decl != null && sym != null && sym.declNode != null) _takenOverDecls.set(sym, decl);
+export function takeOverDecl(ctx: TransformContext, decl: Node | null, sym: Symbol | null): void {
+	if (decl != null && sym != null && sym.declNode != null) mintingCtx(mintingChecker(ctx, sym.name)).dispatchRegistry.takenOver.set(sym, decl);
 }
 
-export function takenOverDecl(sym: Symbol): Node | null {
-	return _takenOverDecls.get(sym) ?? null;
-}
-
-export function resetTakenOverDecls(): void {
-	_takenOverDecls = new HashMap<Symbol, Node>();
-}
-
-export class TakenOverDeclsState {
-	decls: HashMap<Symbol, Node>;
-}
-
-export function swapTakenOverDecls(next: TakenOverDeclsState | null): TakenOverDeclsState {
-	const prev: TakenOverDeclsState = { decls: _takenOverDecls };
-	resetTakenOverDecls();
-	if (next != null) {
-		_takenOverDecls = next.decls;
-	}
-	return prev;
+export function takenOverDecl(g: DispatchRegistry, sym: Symbol): Node | null {
+	return g.takenOver.get(sym) ?? null;
 }
 
 export function makeExprStmt(exprNode: Node, loc: SourceLocation): Node {

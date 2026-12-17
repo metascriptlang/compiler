@@ -1525,7 +1525,7 @@ function transformGeneratorFn(params: string[], paramTypes: string[], body: Node
 		const dtIdx = lookupDeclIdx(dtSyms, sym);
 		const decl = makeVarDecl(sym.name, dtIdx >= 0 ? makeDefaultValue(dtTypes[dtIdx], loc) : makeNull(loc), DeclKind.Let, loc);
 		decl.resolvedSym = sym;
-		takeOverDecl(decl, sym);
+		takeOverDecl(ctx, decl, sym);
 		if (dtIdx >= 0) decl.nodeType = dtTypes[dtIdx];
 		newBodyStmts.push(decl);
 	}

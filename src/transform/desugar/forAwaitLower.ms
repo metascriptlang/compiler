@@ -26,14 +26,14 @@ function awaitOf(arg: Node, resultType: Type, loc: SourceLocation, ctx: Transfor
 	return call;
 }
 
-function bindElement(d: ForOfStmtData, sym: Symbol | null, value: Node, loc: SourceLocation): Node {
+function bindElement(d: ForOfStmtData, sym: Symbol | null, value: Node, loc: SourceLocation, ctx: TransformContext): Node {
 	if (d.forOfPattern != null) {
 		return createNodeAt(NodeKind.DestructuringDecl, { destrPattern: d.forOfPattern, destrInit: value, destrIsConst: d.forOfIsConst, destrType: "" }, loc);
 	}
 	if (sym == null) throw new Error("internal: a for-await binding reached the lowering with no symbol");
 	const decl = makeVarDecl(d.forOfBinding, value, d.forOfIsConst ? DeclKind.Const : DeclKind.Let, loc);
 	decl.resolvedSym = sym;
-	takeOverDecl(decl, sym);
+	takeOverDecl(ctx, decl, sym);
 	return decl;
 }
 
@@ -55,7 +55,7 @@ function awaitEachElement(stmt: Node, d: ForOfStmtData, loc: SourceLocation, ctx
 	}
 	const rawSym = freshOwnedSym(ctx, "awaitEach", rawType);
 	const value = awaitOf(makeIdentResolved(rawSym, loc), awaitedType(rawType)!, loc, ctx);
-	const body = makeBlock([bindElement(d, stmt.resolvedSym, value, loc), d.forOfBody], loc);
+	const body = makeBlock([bindElement(d, stmt.resolvedSym, value, loc, ctx), d.forOfBody], loc);
 	const loop = createNodeAt(NodeKind.ForOfStmt, {
 		forOfBinding: rawSym.name, forOfIsConst: true, forOfIterable: d.forOfIterable, forOfBody: body,
 		forOfPattern: null as unknown as Node, bindingLocation: d.bindingLocation, forOfLabel: d.forOfLabel, forOfAwait: false,
@@ -97,7 +97,7 @@ function stepAsyncIterator(stmt: Node, d: ForOfStmtData, iterType: Type, loc: So
 		resultDecl,
 		makeIf(done, makeBlock([makeBreak(loc)], loc), null as unknown as Node, loc),
 		setClosing(true),
-		bindElement(d, stmt.resolvedSym, value, loc),
+		bindElement(d, stmt.resolvedSym, value, loc, ctx),
 		d.forOfBody,
 	], loc);
 	const loop = makeWhile(makeBool(true, loc), loopBody, loc);

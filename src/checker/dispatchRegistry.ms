@@ -1,4 +1,4 @@
-import { Symbol, Type } from "../ast/node";
+import { Node, Symbol, Type } from "../ast/node";
 import { EffectsState, createEffectsState } from "./effectsState";
 import { RaisesState, createRaisesState } from "./raisesState";
 import { FlowMemos } from "./flowMemos";
@@ -55,6 +55,7 @@ export class DispatchRegistry {
 	moduleFlags: ModuleFlagTable;
 	jsProgramScope: boolean;  // a JS bundle is one module scope, so its modules share the claim C makes over one image
 	jsProgramActors: boolean | null;  // whether any module of this JS build declares an actor, decided before any is lowered
+	takenOver: HashMap<Symbol, Node>;  // the declaration that replaced a dropped one, for its symbol: a C build's lowering fills it
 }
 
 export function createDispatchRegistry(): DispatchRegistry {
@@ -83,6 +84,7 @@ export function createDispatchRegistry(): DispatchRegistry {
 		moduleFlags: new ModuleFlagTable(),
 		jsProgramScope: false,
 		jsProgramActors: null,
+		takenOver: new HashMap<Symbol, Node>(),
 	};
 }
 

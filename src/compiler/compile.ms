@@ -5231,6 +5231,8 @@ function buildCPhases(entryPath: string, opts: CliOptions, session: BuildSession
 
 // Before the graph check: enum toString ops register during checking, and this resets the op tables.
 resetLiftedOps();
+	// A kept session's registry outlives the build, and each C build takes declarations over afresh.
+	if (session.check.db != null) session.check.db!.dispatchRegistry.takenOver = new HashMap<Symbol, Node>();
 	setEmitEverywhere(loweredUnitsMode() == "rw");
 	flowStop("graph.reset", fReset);
 	const graph = loadAndCheckGraph(entryPath, config, opts, session.check, opts.targetInfo, gcModeOf(opts.gcMode));

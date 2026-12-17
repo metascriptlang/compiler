@@ -1003,7 +1003,7 @@ function lowerTernaryInVar(stmt: Node, ctx: TransformContext): Node[] {
 	const initial = resultPlaceholder(tempType, loc);
 	const letDecl = makeVarDecl(vd.declName, initial, DeclKind.Let, loc);
 	letDecl.resolvedSym = stmt.resolvedSym;
-	takeOverDecl(letDecl, stmt.resolvedSym);
+	takeOverDecl(ctx, letDecl, stmt.resolvedSym);
 	letDecl.nodeType = tempType;
 	result.push(letDecl);
 	const declared = stmt.resolvedSym;

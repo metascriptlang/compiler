@@ -118,7 +118,7 @@ export function expandArrayRet(
 					const restDecl = makeVarDecl(id.name, restValue, declKind, loc);
 					if (!ctx.jsBackend) restDecl.nodeType = restType;
 					restDecl.resolvedSym = idNode.resolvedSym;
-					takeOverDecl(restDecl, idNode.resolvedSym);
+					takeOverDecl(ctx, restDecl, idNode.resolvedSym);
 					items.push(restDecl);
 				}
 			}
@@ -157,7 +157,7 @@ export function expandArrayRet(
 				const elemDecl = makeVarDecl(id.name, init, declKind, loc);
 				elemDecl.resolvedSym = elem.resolvedSym;
 				bindVoidSlot(elemDecl);
-				takeOverDecl(elemDecl, elem.resolvedSym);
+				takeOverDecl(ctx, elemDecl, elem.resolvedSym);
 				items.push(elemDecl);
 			}
 		}
@@ -179,11 +179,11 @@ function restIdentifier(apd: ArrayPatternData, i: int32): Node | null {
 	return elem.kind == NodeKind.SpreadExpr ? (elem.data as SpreadExprData).spreadArg : elem;
 }
 
-function declareBinding(target: Node, value: Node, declKind: DeclKind, loc: SourceLocation, out: Node[]): void {
+function declareBinding(target: Node, value: Node, declKind: DeclKind, loc: SourceLocation, ctx: TransformContext, out: Node[]): void {
 	const decl = makeVarDecl((target.data as IdentifierData).name, value, declKind, loc);
 	decl.resolvedSym = target.resolvedSym;
 	bindVoidSlot(decl);
-	takeOverDecl(decl, target.resolvedSym);
+	takeOverDecl(ctx, decl, target.resolvedSym);
 	out.push(decl);
 }
 
@@ -202,7 +202,7 @@ function expandIteratorPattern(
 			const named = (restTarget.data as IdentifierData).name != "_";
 			rest = {
 				bind: (value: Node, out: Node[]): void => {
-					if (named) declareBinding(restTarget, value, declKind, loc, out);
+					if (named) declareBinding(restTarget, value, declKind, loc, ctx, out);
 				},
 			};
 			continue;
@@ -223,7 +223,7 @@ function expandIteratorPattern(
 		elements.push({
 			bound: true, name, fallback, bindingMayThrow: defaultMayThrow(fallback),
 			fallbackType: fallback != null && elem.resolvedSym != null ? elem.resolvedSym.symbolType : null,
-			bind: (value: Node, out: Node[]): void => declareBinding(elem, value, declKind, loc, out),
+			bind: (value: Node, out: Node[]): void => declareBinding(elem, value, declKind, loc, ctx, out),
 		});
 	}
 	lowerIteratorPattern(base, elements, rest, loc, ctx, items);
@@ -261,7 +261,7 @@ export function expandObjectRet(
 			const restDecl = makeVarDecl(restId.name, makeTypedObjectLiteral(restNames, restValues, restType, loc), declKind, loc);
 			restDecl.nodeType = restType;
 			restDecl.resolvedSym = inner.resolvedSym;
-			takeOverDecl(restDecl, inner.resolvedSym);
+			takeOverDecl(ctx, restDecl, inner.resolvedSym);
 			items.push(restDecl);
 			continue;
 		}
@@ -284,7 +284,7 @@ export function expandObjectRet(
 			const propDecl = makeVarDecl(id.name, init, declKind, loc);
 			propDecl.resolvedSym = p.propAlias.resolvedSym;
 			bindVoidSlot(propDecl);
-			takeOverDecl(propDecl, p.propAlias.resolvedSym);
+			takeOverDecl(ctx, propDecl, p.propAlias.resolvedSym);
 			items.push(propDecl);
 		}
 	}
@@ -505,7 +505,7 @@ function bindLiteralElements(pattern: Node, init: Node, declKind: DeclKind, loc:
 		}
 		const decl = makeVarDecl(name, elements[i], declKind, loc);
 		decl.resolvedSym = target.resolvedSym;
-		takeOverDecl(decl, target.resolvedSym);
+		takeOverDecl(ctx, decl, target.resolvedSym);
 		items.push(decl);
 	}
 }

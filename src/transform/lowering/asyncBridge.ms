@@ -569,7 +569,7 @@ function buildAsyncStateDispatch(sc: StateCollector, yfs: YieldFuture[], lifted:
 				const resumeDecl = makeVarDecl(varSym.name, makeDefaultValue(varType!, loc), DeclKind.Let, loc);
 				resumeDecl.nodeType = varType;
 				resumeDecl.resolvedSym = varSym;
-				takeOverDecl(resumeDecl, varSym);
+				takeOverDecl(ctx, resumeDecl, varSym);
 				stateStmts.push(resumeDecl);
 			}
 			const takeStmt = makeExprStmt(makeAssign(written, readExpr, loc), loc);
@@ -838,7 +838,7 @@ function rewriteAwaitAsyncBody(body: Node, fnReturnInner: Type | null, keptParam
 			localDecl.nodeType = origType;
 		}
 		localDecl.resolvedSym = sym;
-		takeOverDecl(localDecl, sym);
+		takeOverDecl(ctx, localDecl, sym);
 		outerStmts.push(localDecl);
 	}
 

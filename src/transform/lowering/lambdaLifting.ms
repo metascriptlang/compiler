@@ -254,7 +254,7 @@ function buildRoutineClosuresAtUse(state: LiftState, stmts: Node[], si: number):
 	for (let k = si + 1; k < stmts.length; k += 1) {
 		stmts[k] = rewriteFrameRoutineUses(stmts[k], info.sym, (ref: Node): Node => routineClosure(info.liftedSym, envVarRef(envVarSym, envType, ref.location), ref));
 	}
-	takeOverDecl(info.liftedSym.declNode, info.sym);
+	takeOverDecl(state.ctx, info.liftedSym.declNode, info.sym);
 	return true;
 }
 
@@ -548,7 +548,7 @@ function walkLiftStmtList(stmts: Node[], state: LiftState, isTopLevel: boolean):
 			const loopEnv = loopEnvOf(state, declSym);
 			if (loopEnv != null) {
 				keepOutOfTree(state.ctx, stmts[si]);
-				takeOverDecl(hoistedDeclOf(state, loopEnv.envVarSym), declSym);
+				takeOverDecl(state.ctx, hoistedDeclOf(state, loopEnv.envVarSym), declSym);
 			}
 			if (loopEnv != null && vd.initializer == null) {
 				stmts[si] = makeBlock([], stmts[si].location);
@@ -595,7 +595,7 @@ function walkLiftStmtList(stmts: Node[], state: LiftState, isTopLevel: boolean):
 				else if (stmts[si].nodeType != null) lhs.nodeType = stmts[si].nodeType;
 				const init = (vd.initializer != null) ? vd.initializer : makeDefaultValue(declSym.symbolType, stmtLoc);
 				keepOutOfTree(state.ctx, stmts[si]);
-				takeOverDecl(hoistedDeclOf(state, state.sharedEnvVarSym), declSym);
+				takeOverDecl(state.ctx, hoistedDeclOf(state, state.sharedEnvVarSym), declSym);
 				stmts[si] = makeExprStmt(makeAssign(lhs, init, stmtLoc), stmtLoc);
 			}
 		}

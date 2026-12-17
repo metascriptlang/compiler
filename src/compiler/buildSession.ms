@@ -8,7 +8,6 @@ import { swapDuVariantRegistry, DuVariantRegistry, swapHeldTypes, TypeHold, swap
 import { swapLinkState, LinkState } from "../utils/linkState";
 import { swapLiftedOps, LiftedOpsState } from "../transform/lowering/destructorLifting";
 import { CheckedWrite, undoCheckedWrites } from "../transform/context";
-import { swapTakenOverDecls, TakenOverDeclsState } from "../transform/util";
 import { swapWireDeclared, WireDeclaredState } from "./meta/bridge";
 import { swapExpansionState, ExpansionState } from "./meta/expand";
 import { swapLowerKeyMemos, LowerKeyMemosState } from "./transam/lowerReads";
@@ -281,7 +280,6 @@ export function createBuildSession(keep: boolean, routines: HostRoutines = creat
 export class BuildState {
 	duVariants: DuVariantRegistry;
 	link: LinkState;
-	takenOver: TakenOverDeclsState;
 	lifted: LiftedOpsState;
 	opMemos: OpMemosState;
 	wire: WireDeclaredState;
@@ -295,7 +293,6 @@ export function swapBuildState(next: BuildState | null): BuildState {
 	return {
 		duVariants: swapDuVariantRegistry(next != null ? next.duVariants : null),
 		link: swapLinkState(next != null ? next.link : null),
-		takenOver: swapTakenOverDecls(next != null ? next.takenOver : null),
 		lifted: swapLiftedOps(next != null ? next.lifted : null),
 		opMemos: swapOpMemos(next != null ? next.opMemos : null),
 		wire: swapWireDeclared(next != null ? next.wire : null),

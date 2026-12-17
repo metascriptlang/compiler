@@ -149,7 +149,7 @@ function lowerMatchExprInVar(stmt: Node, ctx: TransformContext): Node[] {
 	const placeholder = resultPlaceholder(stmt.nodeType, loc);
 	const letDecl = makeVarDecl(varData.declName, placeholder, DeclKind.Let, loc);
 	letDecl.resolvedSym = stmt.resolvedSym;
-	takeOverDecl(letDecl, stmt.resolvedSym);
+	takeOverDecl(ctx, letDecl, stmt.resolvedSym);
 	if (stmt.nodeType != null) {
 		letDecl.nodeType = stmt.nodeType;
 	}

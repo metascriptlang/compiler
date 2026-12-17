@@ -313,6 +313,7 @@ export const DISPATCH_REGISTRY_FIELD_ROLES: { [K in keyof DispatchRegistry]-?: F
 	forward: derivedAs("fresh, as a reading registry makes it: no forward type waits on an alias between checks (asserted at write) and no adoption runs in a graph check"),
 	moduleFlags: derivedAs("fresh, as a reading registry makes it: a compile's lowering makes module flags, never a graph check"),
 	jsProgramScope: derivedAs("false, as a reading registry makes it: only a JS bundle build sets it, after the checks"),
+	takenOver: derivedAs("fresh, as a reading registry makes it: a compile's lowering takes declarations over, never a graph check"),
 	jsProgramActors: derivedAs("null, as a reading registry makes it: only a JS build declares it, after the checks"),
 };
 
