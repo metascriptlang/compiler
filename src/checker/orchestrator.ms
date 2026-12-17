@@ -4,7 +4,7 @@
 import { platform } from "std/process";
 import { HostRoutines, createHostRoutines } from "../raiser/hostRegistry";
 import { Node, NodeKind, VariableDeclData, Symbol, ClassDeclData, Type, TypeKind } from "../ast/node";
-import { CheckerContext, Severity, GcMode, ExportRegistry, collectExports, isStaticExtensionSym, moduleItemId, findExportedSymbol, extensionsOf } from "./context";
+import { CheckerContext, Severity, GcMode, ExportRegistry, stdPathOf, collectExports, isStaticExtensionSym, moduleItemId, findExportedSymbol, extensionsOf } from "./context";
 import { forEachChild } from "../ast/visitor";
 import { lookupLocal, moduleScopeSymbols, SymbolFlag, hasFlag } from "./symbol";
 import { ModuleGraph, Module, findModule, createModuleError, ErrorSeverity, setDispatchRegistry } from "../module/graph";
@@ -378,7 +378,7 @@ export function checkModuleGraph(graph: ModuleGraph, stdPath: string, backendExt
 		console.log(`    getProperty: n=${gp[0]} | findVariantByFieldName: n=${fvb[0]} | findAllExtByName: n=${fae[0]}`);
 	}
 	const _tj0 = performance.now();
-	judgeGraphModuleConsts(graph, resolverConfig.stdPath, checkedUnits(graph), session != null && session.keep ? (u: CheckedModuleUnit, judge: () => string, keep: boolean): void => dbJudgeConsts(db, u.path, u.program, judge, keep, (): Symbol[] => immutableModuleConsts(u)) : null);
+	judgeGraphModuleConsts(graph, stdPathOf(baseCtx), checkedUnits(graph), session != null && session.keep ? (u: CheckedModuleUnit, judge: () => string, keep: boolean): void => dbJudgeConsts(db, u.path, u.program, judge, keep, (): Symbol[] => immutableModuleConsts(u)) : null);
 	flowAddMs("check.consts", performance.now() - _tj0);
 	const _tr0 = performance.now();
 	refuseWrittenSharedTypes();

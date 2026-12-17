@@ -4774,6 +4774,7 @@ function buildPreludeUnderDefines(stdPath: string, backendExt: string, dispatchR
 	}
 	if (ctx == null) throw new Error("internal: prelude build produced no context");
 	ctx.defines = defines;
+	ctx.loadedStdRoot = ctx.stdRoot;
 	// Always write (best-effort): the pack captures whatever scope the fresh
 	// check produced — including its silently-ignored baseCtx errors (e.g. the
 	// pre-existing `Map.set` unresolved-extension diagnostics); the key already
@@ -5202,6 +5203,7 @@ function packContentView(shared: CheckerContext, dispatchRegistry: DispatchRegis
 	view.preludeInterf = shared.preludeInterf;
 	view.preludeExports = shared.preludeExports;
 	view.preludeModuleScopes = shared.preludeModuleScopes;
+	view.loadedStdRoot = shared.loadedStdRoot;
 	view.interf = shared.interf;
 	view.interfSet = shared.interfSet;
 	view.interfNames = shared.interfNames;

@@ -113,6 +113,7 @@ export const CHECKER_CONTEXT_FIELD_ROLES: { [K in keyof CheckerContext]-?: Field
 	defines: derivedAs("the base's define table, stamped by checkModuleGraph and copied into each module context as targetInfo is; the unit key names its identity"),
 	appMode: encodedAs("scalar row 0"),
 	stdRoot: encodedAs("scalar row 0"),
+	loadedStdRoot: derivedAs("set on the prelude from its stdRoot when the prelude is built or loaded, and copied into its views; a module context reads its prelude's"),
 	currentFunction: encodedAs("reference row 1"),
 	currentActor: encodedAs("reference row 1"),
 	instantiationSites: encodedAs("row 3"),

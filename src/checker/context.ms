@@ -1803,6 +1803,7 @@ export class CheckerContext {
 	defines: DefineTable;          // the compile's define table (-d switches, backend, os, cpu), stamped on the base like targetInfo
 	appMode: string;
 	stdRoot: string;
+	loadedStdRoot: string;
 	currentFunction: Symbol | null;   // innermost function (for return type validation)
 	currentActor: Symbol | null;
 	instantiationSites: string[];
@@ -1928,6 +1929,7 @@ export function createContext(dispatchRegistry: DispatchRegistry = createDispatc
 		defines: createDefineTable(),
 		appMode: "console",
 		stdRoot: "",
+		loadedStdRoot: "",
 		currentFunction: null,
 		currentActor: null,
 		instantiationSites: [],
@@ -2181,11 +2183,12 @@ export function nextDisamb(ctx: CheckerContext, modulePath: string, name: string
 }
 
 export function stdPathOf(ctx: CheckerContext): string {
-	return ctx.preludeCtx != null ? ctx.preludeCtx.stdRoot : ctx.stdRoot;
+	const prelude = ctx.preludeCtx ?? ctx;
+	return prelude.loadedStdRoot != "" ? prelude.loadedStdRoot : prelude.stdRoot;
 }
 
 export function isOutsideResolvedStd(ctx: CheckerContext, path: string): boolean {
-	const root = stdPathOf(ctx);
+	const root = ctx.preludeCtx != null ? ctx.preludeCtx.stdRoot : ctx.stdRoot;
 	return root != "" && !path.startsWith(root.endsWith("/") ? root : root + "/");
 }
 
