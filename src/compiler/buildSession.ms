@@ -164,7 +164,8 @@ export class RaiserUnitMemo {
 }
 
 // A generation lives while a memo it lowered or a later generation that reused one of its memos lives: anything that
-// names its Symbols, Types or nodes across builds must hold it the same way. The check's stay in the session's hold.
+// names its Symbols, Types or nodes across builds must hold it the same way. A check's objects live in its context's
+// generation, which a memo holds through the context it lowered.
 export function beginLoweringGeneration(session: BuildSession): void {
 	const gen = openGeneration();
 	gen.types.outer = [session.arena.types];
