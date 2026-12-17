@@ -57,17 +57,23 @@ function value(r: Result<RaiserHostValue, string>): RaiserHostValue {
 	return r.value;
 }
 
+function failure(r: Result<RaiserHostValue, string>): string {
+	return r.ok ? "" : r.error;
+}
+
 function text(r: Result<RaiserHostValue, string>): string {
 	return r.ok ? r.value.text() : `refused: ${r.error}`;
 }
 
-function keptPastItsProgram(): RaiserHostValue {
+function keptPastItsProgram(): Result<RaiserHostValue, string> {
 	const first = running(loadProgram(bytesOf(FIRST)));
-	return value(called(first, "make", [hostValue(boxInt(7))]));
+	return called(first, "make", [hostValue(boxInt(7))]);
 }
 
 test "a class instance a host keeps past its program reads its own fields after another program loads" {
-	const kept = keptPastItsProgram();
+	const made = keptPastItsProgram();
+	assert made.ok, failure(made);
+	const kept = made.value;
 	const second = running(loadProgram(bytesOf(SECOND)));
 	const other = value(called(second, "make", [hostValue(boxInt(9))]));
 	assert kept.field("a").root.intVal == 7 && kept.field("label").text() == "held", `a=${kept.field("a").root.intVal}`;
@@ -76,7 +82,9 @@ test "a class instance a host keeps past its program reads its own fields after 
 
 test "a class instance a host keeps goes back into its own program, and into a twin of it, as an instance of its class" {
 	const first = running(loadProgram(bytesOf(FIRST)));
-	const kept = value(called(first, "make", [hostValue(boxInt(5))]));
+	const made = called(first, "make", [hostValue(boxInt(5))]);
+	assert made.ok, failure(made);
+	const kept = made.value;
 	assert text(called(first, "read", [kept])) == "5 held", text(called(first, "read", [kept]));
 	const twin = running(spawnProgram(first));
 	assert text(called(twin, "read", [kept])) == "5 held", text(called(twin, "read", [kept]));
@@ -85,7 +93,9 @@ test "a class instance a host keeps goes back into its own program, and into a t
 test "a class instance or a closure passed into another program is refused, naming the class and the struct or plain object to pass" {
 	const first = running(loadProgram(bytesOf(FIRST)));
 	const second = running(loadProgram(bytesOf(SECOND)));
-	const holder = value(called(first, "make", [hostValue(boxInt(5))]));
+	const made = called(first, "make", [hostValue(boxInt(5))]);
+	assert made.ok, failure(made);
+	const holder = made.value;
 	const refused = text(called(second, "readAny", [holder]));
 	assert refused.includes("an instance of class 'Holder' cannot be passed into another program") && refused.includes("pass a struct or plain object"), refused;
 	const wrapped = text(called(second, "readAny", [hostObject(["inner"], [holder])]));
@@ -107,5 +117,6 @@ test "a host value refuses an instance whose class has an onDestroy hook, naming
 	const first = running(loadProgram(bytesOf(FIRST)));
 	const hooked = called(first, "hooked", [hostValue(boxInt(1))]);
 	assert !hooked.ok && hooked.error.includes("a host value cannot keep an instance of class 'Hooked'") && hooked.error.includes("onDestroy"), hooked.ok ? "copied" : hooked.error;
-	assert value(called(first, "make", [hostValue(boxInt(2))])).field("a").root.intVal == 2;
+	const plain = called(first, "make", [hostValue(boxInt(2))]);
+	assert plain.ok && plain.value.field("a").root.intVal == 2, failure(plain);
 }
