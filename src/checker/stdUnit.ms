@@ -75,7 +75,7 @@ import { ModuleGraph, findModule } from "../module/graph";
 import { ResolverConfig } from "../module/resolver";
 import { defineIdentity } from "../compiler/defines";
 import { globalCacheRoot } from "../utils/cachePaths";
-import { resolveRuntimeDir } from "../utils/path";
+import { runtimeRootOfStd } from "../utils/path";
 import { Atomic } from "std/atomic";
 import { markUsed, nowSeconds, publishRows, checkedRowPayload, ROW_SEAL_BYTES } from "../utils/stampDirs";
 export { publishRows, checkedRowPayload } from "../utils/stampDirs";
@@ -466,7 +466,7 @@ export function engineMark(): string {
 export function stdUnitKeyText(graph: ModuleGraph, config: ResolverConfig, targetOs: string, targetInfo: TargetInfo, gcMode: GcMode, strictNullChecks: boolean, appMode: string): string {
 	const toolFn = _toolStampFn;
 	if (toolFn == null || config.stdPath == "") return "";
-	const runtimeRoot = resolveRuntimeDir();
+	const runtimeRoot = runtimeRootOfStd(config.stdPath);
 	const roots = buildModuleNameRoots();
 	const modules: string[] = [];
 	for (const path of graph.loadOrder) {

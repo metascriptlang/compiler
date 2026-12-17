@@ -9,6 +9,7 @@ import { headerModuleSource, createFileSystemProvider, registerHeaderCache } fro
 import { HeaderFacts } from "../../module/cimport/emit";
 import { headerModuleKey, lookupHeaderModule, storeHeaderModule } from "../../compiler/cache";
 import { preludePackStamp } from "../../checker/preludePack";
+import { resolveRuntimeDir } from "../../utils/path";
 
 function treeDir(tag: string): string {
 	const dir = join(cwd(), `out/test/preludeStamp${tag}`);
@@ -62,10 +63,10 @@ const RUN_TAG = hashContent(`${Date.now()}`).slice(0, 16);
 
 function headerHitsOfTwoLoads(path: string, between: () => void): int32 {
 	registerHeaderCache(headerModuleKey, lookupHeaderModule, storeHeaderModule);
-	headerModuleSource(path, createDefineTable(), createFileSystemProvider(), null, new HeaderFacts(), []);
+	headerModuleSource(path, createDefineTable(), resolveRuntimeDir(), createFileSystemProvider(), null, new HeaderFacts(), []);
 	between();
 	const again = createFileSystemProvider();
-	headerModuleSource(path, createDefineTable(), again, null, new HeaderFacts(), []);
+	headerModuleSource(path, createDefineTable(), resolveRuntimeDir(), again, null, new HeaderFacts(), []);
 	return again.headers.hits;
 }
 

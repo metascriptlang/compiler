@@ -31,7 +31,7 @@ import {
 	allocShapedCall, shapedArgumentBase, emitShapedCall, createLegacyEntry,
 } from "../../codegen/raiser/packedCalls";
 
-function fixtureFuncs(): RaiserFuncMap { return createFuncMap(createDispatchRegistry(), null); }
+function fixtureFuncs(): RaiserFuncMap { return createFuncMap(createDispatchRegistry(), null, ""); }
 function wordType(): Type { return createPrimitive(TypeKind.Int64); }
 function pairType(): Type {
 	return createStruct("",  ["x", "y"], [wordType(), wordType()], true);

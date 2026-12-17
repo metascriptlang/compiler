@@ -2180,8 +2180,12 @@ export function nextDisamb(ctx: CheckerContext, modulePath: string, name: string
 	return next;
 }
 
+export function stdPathOf(ctx: CheckerContext): string {
+	return ctx.preludeCtx != null ? ctx.preludeCtx.stdRoot : ctx.stdRoot;
+}
+
 export function isOutsideResolvedStd(ctx: CheckerContext, path: string): boolean {
-	const root = ctx.preludeCtx != null ? ctx.preludeCtx.stdRoot : ctx.stdRoot;
+	const root = stdPathOf(ctx);
 	return root != "" && !path.startsWith(root.endsWith("/") ? root : root + "/");
 }
 

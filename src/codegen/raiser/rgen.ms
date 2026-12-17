@@ -56,7 +56,8 @@ import { swapLiftedOps, LiftedOpsState } from "../../transform/lowering/destruct
 import { enterCompilerFuncs, leaveCompilerFuncs } from "../../transform/util";
 import { analyzeProgram } from "../../analyzer/index";
 import { WriteSummaries, createRoutineDecls, createWriteSummaries } from "../../analyzer/writeEffects";
-import { CheckerContext, GcMode, ExportedSymInfo, DispatchRegistry, createDispatchRegistry, dispatchEntryFor } from "../../checker/context";
+import { CheckerContext, GcMode, ExportedSymInfo, DispatchRegistry, createDispatchRegistry, dispatchEntryFor, stdPathOf } from "../../checker/context";
+import { installedStdPath } from "../../utils/path";
 import { unboxFloat } from "../../raiser/marshal";
 import { createDefineTable } from "../../compiler/defines";
 
@@ -125,11 +126,11 @@ function keepLiftedOpBodies(program: Node): void {
 	}
 }
 
-export function generateRaiser(program: Node, dispatchRegistry: DispatchRegistry, routines: HostRoutines | null): RaiserModule {
+export function generateRaiser(program: Node, dispatchRegistry: DispatchRegistry, routines: HostRoutines | null, stdPath: string): RaiserModule {
 	const input: RaiserModuleInput = { modulePath: "main", program: program };
 	const modules: RaiserModuleInput[] = [];
 	modules.push(input);
-	return generateRaiserProject(modules, createFuncMap(dispatchRegistry, routines));
+	return generateRaiserProject(modules, createFuncMap(dispatchRegistry, routines, stdPath));
 }
 
 // --- Expression-body detection ---
@@ -423,7 +424,7 @@ function countedFieldType(t: Type, at: int32): Type {
 }
 
 export function planPackedRoutine(funcMap: RaiserFuncMap, idx: int32, params: Symbol[], body: Node, routine: Symbol | null, entryIdx: int32): boolean {
-	if (routine == null || routine.symbolType == null || runtimeHostName(funcMap.routines, routine) != "" || routine.symFlags.has(SymbolFlag.GeneratedOp) || dispatchEntryFor(funcMap.dispatchRegistry, routine) != null) return false;
+	if (routine == null || routine.symbolType == null || runtimeHostName(funcMap, routine) != "" || routine.symFlags.has(SymbolFlag.GeneratedOp) || dispatchEntryFor(funcMap.dispatchRegistry, routine) != null) return false;
 	const resultType = routine.symbolType.typeReturn;
 	const s = createCompState(funcMap);
 	if (locationResult(s, resultType, new TypeVisitSet())) return false;
@@ -481,7 +482,7 @@ export function compileFuncBody(funcMap: RaiserFuncMap, fnName: string, paramSym
 		declareLocal(s, param, reg, false, shape);
 	}
 
-	const hostName = routine != null ? runtimeHostName(s.funcMap.routines, routine) : "";
+	const hostName = routine != null ? runtimeHostName(s.funcMap, routine) : "";
 	if (hostName != "") {
 		emitRet(s, compileHostForward(s, hostName, paramSyms, routine!.symbolType != null ? routine!.symbolType.typeReturn : null));
 		noteHostSignature(s, routine!, hostName);
@@ -509,7 +510,7 @@ function storeZeroFields(s: RaiserCompState, thisReg: int32, thisType: Type | nu
 	for (let ci = 0; ci < classBody.length; ci += 1) {
 		if (classBody[ci].kind == NodeKind.PropertyDecl) {
 			const pd = classBody[ci].data as PropertyDeclData;
-			const slot = layoutOf(thisType).indexOf(pd.propName);
+			const slot = layoutOf(s, thisType).indexOf(pd.propName);
 			if (!pd.propIsStatic && isCountedInlineSlot(s, thisType, slot)) zeroInlineCountedSlot(s, thisReg, thisType, slot);
 			if (pd.propIsStatic || isInlineSlot(s, thisType, slot) || fresh && zeroedByNewObject(s, thisType, pd.propName, classBody[ci].nodeType)) continue;
 			const fieldReg = emitZeroValue(s, classBody[ci].nodeType);
@@ -521,7 +522,7 @@ function storeZeroFields(s: RaiserCompState, thisReg: int32, thisType: Type | nu
 
 // NewObject lays a cell out with every byte zero, which is already the zero of a word, float or bool slot.
 function zeroedByNewObject(s: RaiserCompState, thisType: Type | null, name: string, fieldType: Type | null): boolean {
-	const slot = layoutOf(thisType).indexOf(name);
+	const slot = layoutOf(s, thisType).indexOf(name);
 	if (slot < 0) return false;
 	const cls = slotKindsOf(s, thisType)[slot];
 	if (cls != RaiserRegClass.Word && cls != RaiserRegClass.Float && cls != RaiserRegClass.Bool || regClassOf(s, fieldType) != cls) return false;
@@ -938,7 +939,7 @@ export function compileModuleBody(program: Node, funcMap: RaiserFuncMap, globals
 
 export function generateRaiserProject(modules: RaiserModuleInput[], globalFuncMap: RaiserFuncMap, plan: DynamicModulePlan = new DynamicModulePlan(), exported: ExportedSymInfo[] = [], keepGlobals: boolean = false): RaiserModule {
 	globalFuncMap.loopWrites = projectLoopWrites(modules.map((m: RaiserModuleInput): string => m.modulePath), modules.map((m: RaiserModuleInput): Node => m.program), globalFuncMap.dispatchRegistry, []);
-	queueRaiserDiagnostics(globalFuncMap, linkExternsToExports(modules.map((m: RaiserModuleInput): Node => m.program)));
+	queueRaiserDiagnostics(globalFuncMap, linkExternsToExports(modules.map((m: RaiserModuleInput): Node => m.program), globalFuncMap.stdPath));
 	const functions: RaiserFunction[] = [];
 	const globals: RaiserGlobalMap = { items: [] };
 	let globalCount: int32 = 0;
@@ -1163,7 +1164,7 @@ export const ACTOR_EXIT_STOP = "msActorStopLive";
 export const ACTOR_RUNTIME_MODULE = "std/core/promise/index.rms";
 
 function runProgram(program: Node, dispatchRegistry: DispatchRegistry): RaiserContext {
-	const mod = generateRaiser(program, dispatchRegistry, null);
+	const mod = generateRaiser(program, dispatchRegistry, null, installedStdPath());
 	const ctx = createContext(null);
 	load(ctx, mod);
 	execute(ctx);
@@ -2309,7 +2310,7 @@ function directCallReturnMismatches(code: string): int32 {
 		return -1;
 	}
 	const checkerCtx = checkProgram(parseResult.value);
-	const mod = generateRaiser(parseResult.value, checkerCtx.dispatchRegistry, null);
+	const mod = generateRaiser(parseResult.value, checkerCtx.dispatchRegistry, null, stdPathOf(checkerCtx));
 	let mismatches: int32 = 0;
 	for (const func of mod.functions) {
 		for (const call of func.code) {

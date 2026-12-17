@@ -233,7 +233,7 @@ function inlineChunkWidth(kind: MemKind): number {
 }
 
 function emitInlineBytes(s: RaiserCompState, destination: int32, source: int32, t: Type | null, slot: number, exchange: boolean): void {
-	const names = layoutOf(t);
+	const names = layoutOf(s, t);
 	const at = inlineSlotOffset(s, t, names[slot]);
 	const size = inlineExtentOf(s, t, slot);
 	const to = emitCellAddress(s, destination, 0);
@@ -779,7 +779,7 @@ function structCellInlineMask(s: RaiserCompState, shape: Type, none: boolean[]):
 
 export function inlineSlotOffset(s: RaiserCompState, t: Type | null, name: string): number {
 	if (t == null) return -1;
-	const slot = layoutOf(t).indexOf(name);
+	const slot = layoutOf(s, t).indexOf(name);
 	if (!isInlineSlot(s, t, slot)) return -1;
 	const placement = slotPlacementOf(s, t, slotKindsOf(s, t));
 	if (placement == null || placement.extents[slot] == 0 || placement.offsets[slot] > MAX_PLACE_OFFSET) throw new Error(`internal: field '${name}' of ${typeDisplayName(t)} is marked inline without an extent in a placement that fits an address opcode`);
@@ -800,8 +800,8 @@ function isClosureValue(t: Type | null): boolean {
 // of `typeNames`, which puts a parent's fields first; a structural match is a prefix
 // of it. A function value is a closure pair. NewObject lays that order out, so the
 // type fixes each field's slot.
-export function layoutOf(t: Type | null): string[] {
-	if (isMetaWireSym(classSymOfType(skipModifier(t)))) return [];
+export function layoutOf(s: RaiserCompState, t: Type | null): string[] {
+	if (isMetaWireSym(classSymOfType(skipModifier(t)), s.funcMap.stdPath)) return [];
 	if (isClosureValue(t)) return closurePairFields();
 	const shape = peelToStructOrUnion(t);
 	return shape != null && shape.kind == TypeKind.Struct && !isMaybeType(shape) ? shape.typeNames : [];
@@ -836,7 +836,7 @@ export function slotCyclicOf(s: RaiserCompState, t: Type | null): boolean[] {
 
 // The register class each slot of layoutOf(t) holds.
 export function slotKindsOf(s: RaiserCompState, t: Type | null): RaiserRegClass[] {
-	if (isMetaWireSym(classSymOfType(skipModifier(t)))) return [];
+	if (isMetaWireSym(classSymOfType(skipModifier(t)), s.funcMap.stdPath)) return [];
 	if (isClosureValue(t)) return closurePairKinds();
 	const shape = peelToStructOrUnion(t);
 	return shape != null && shape.kind == TypeKind.Struct && !isMaybeType(shape) ? slotClassesOf(s, shape) : [];
@@ -889,7 +889,7 @@ export function fieldInst(s: RaiserCompState, t: Type | null, name: string, byNa
 	const owner = (bySlot == RaiserOpcode.LoadSlot ? b : a) as int32;
 	if (classOfReg(s, owner) == RaiserRegClass.Word) return addressedFieldInst(s, t, name, bySlot == RaiserOpcode.LoadSlot, a, b, c);
 	const laid = bySlot == RaiserOpcode.LoadSlot ? memberLayingAlike(s, t, name) : t;
-	const slot = layoutOf(laid).indexOf(name);
+	const slot = layoutOf(s, laid).indexOf(name);
 	if (isInlineSlot(s, laid, slot)) throw new Error(`internal: field '${name}' of ${t == null ? "an untyped owner" : typeDisplayName(t)} is laid inline in its cell and is reached by its address, not by ${bySlot == RaiserOpcode.LoadSlot ? "a load" : "a store"} of its slot`);
 	if (slot < 0 || slot > MAX_SLOT) return raiserABC(byName, a, b, c);
 	const value = bySlot == RaiserOpcode.LoadSlot ? a : c;
@@ -930,7 +930,7 @@ function memberLayingAlike(s: RaiserCompState, t: Type | null, name: string): Ty
 	let cls = RaiserRegClass.Dyn;
 	let firstPlace: number = 0;
 	for (const m of shape.typeChildren) {
-		const at = layoutOf(m).indexOf(name);
+		const at = layoutOf(s, m).indexOf(name);
 		if (at < 0) return null;
 		const k = slotKindsOf(s, m)[at];
 		const place = slotPlaceOf(s, m, at);

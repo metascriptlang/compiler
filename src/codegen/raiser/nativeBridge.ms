@@ -2,7 +2,7 @@ import { Symbol, Type, TypeKind } from "../../ast/node";
 import { stdModuleName } from "../../module/tiers";
 import { typeDisplayName } from "../../checker/types";
 import { RaiserFuncMap } from "./context";
-import { resolveRuntimeDir, isBuiltinStubHeader } from "../../utils/path";
+import { isBuiltinStubHeader, runtimeRootOfStd } from "../../utils/path";
 
 export function takeNativeDemands(funcMap: RaiserFuncMap): Symbol[] {
 	const taken = funcMap.nativeDemands;
@@ -63,19 +63,18 @@ function signatureRefusal(sym: Symbol): string {
 	return `its native bridge does not carry a result of type ${typeDisplayName(fn.typeReturn)} yet; it carries numbers and booleans, and C strings as arguments`;
 }
 
-export function isProgramModule(modulePath: string): boolean {
-	const root = resolveRuntimeDir();
-	return stdModuleName(modulePath) == "" && !modulePath.startsWith(`${root}/runtime/`) && !isBuiltinStubHeader(modulePath);
+export function isProgramModule(modulePath: string, stdPath: string): boolean {
+	return stdModuleName(modulePath, stdPath) == "" && !modulePath.startsWith(`${runtimeRootOfStd(stdPath)}/runtime/`) && !isBuiltinStubHeader(modulePath);
 }
 
-export function isNativeExtern(sym: Symbol): boolean {
-	return isProgramModule(sym.modulePath) && isCIdentifier(sym.nativeName);
+export function isNativeExtern(sym: Symbol, stdPath: string): boolean {
+	return isProgramModule(sym.modulePath, stdPath) && isCIdentifier(sym.nativeName);
 }
 
 // "" when the run builds a bridge for sym, the reason it cannot when sym is the program's own C, null otherwise.
 export function demandNativeBridge(funcMap: RaiserFuncMap, sym: Symbol): string | null {
 	const demands = funcMap.nativeDemands;
-	if (demands == null || !isNativeExtern(sym)) return null;
+	if (demands == null || !isNativeExtern(sym, funcMap.stdPath)) return null;
 	if (nativeSignature(sym) == "") return signatureRefusal(sym);
 	for (const d of demands) if (d.nativeName == sym.nativeName) return "";
 	demands.push(sym);

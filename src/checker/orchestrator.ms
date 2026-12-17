@@ -378,7 +378,7 @@ export function checkModuleGraph(graph: ModuleGraph, stdPath: string, backendExt
 		console.log(`    getProperty: n=${gp[0]} | findVariantByFieldName: n=${fvb[0]} | findAllExtByName: n=${fae[0]}`);
 	}
 	const _tj0 = performance.now();
-	judgeGraphModuleConsts(graph, checkedUnits(graph), session != null && session.keep ? (u: CheckedModuleUnit, judge: () => string, keep: boolean): void => dbJudgeConsts(db, u.path, u.program, judge, keep, (): Symbol[] => immutableModuleConsts(u)) : null);
+	judgeGraphModuleConsts(graph, resolverConfig.stdPath, checkedUnits(graph), session != null && session.keep ? (u: CheckedModuleUnit, judge: () => string, keep: boolean): void => dbJudgeConsts(db, u.path, u.program, judge, keep, (): Symbol[] => immutableModuleConsts(u)) : null);
 	flowAddMs("check.consts", performance.now() - _tj0);
 	const _tr0 = performance.now();
 	refuseWrittenSharedTypes();

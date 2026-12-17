@@ -9,7 +9,7 @@ import { ActorDeclData, ArrayAccessData, CallingConvention, ArrayLiteralData, Ar
 import { forEachChild } from "../ast/visitor";
 import { isAssignOp } from "../ast/operators";
 import { isRoutineNode } from "../ast/shape";
-import { CheckerContext, DispatchRegistry, DispMethodEntry, LIFECYCLE_HOOK_NAMES, addError, hasErrors, isGenericFn, dispatchEntryFor, dispatchOverridesFor, extReceiverSym, findAllExtensionsByName, nominalTypeSym } from "./context";
+import { CheckerContext, DispatchRegistry, DispMethodEntry, LIFECYCLE_HOOK_NAMES, stdPathOf, addError, hasErrors, isGenericFn, dispatchEntryFor, dispatchOverridesFor, extReceiverSym, findAllExtensionsByName, nominalTypeSym } from "./context";
 import { isAsyncFunctionNode, isSpawnCall } from "./freestanding";
 import { RoutineFlag, ScopeKind, SymbolFlag, SymbolTable, findOverloadImpl, hasFlag, forgetImmutableModuleConst, isFlaggedImmutableModuleConst, lookupSymbol, markImmutableModuleConst, overloadWinner, parentClassSymOf, routineFlagSet, setFlag } from "./symbol";
 import { brandBase, declaredFieldType, functionSlotOf, hasGenericParams, isAtomicRef, isImmortalConstType, isNumeric, widenNumberLiteralType, isPrimitiveKind, isReadonlyArray, isReadonlyView, isSendableFunction, isValueOnlyType, typeCarriesRef, typeNameOf, unwrapRefNullUnion } from "./types";
@@ -60,17 +60,18 @@ export interface EffectWalk {
 	registry: DispatchRegistry;
 	state: EffectsState;
 	instantiation: InstantiationState;
+	stdPath: string;
 }
 
 // The state lives with the compile that instantiates: an instance body checked in its declaring module's context
 // still judges, defers and caches for the module whose check asked for it.
 export function effectWalk(ctx: CheckerContext): EffectWalk {
 	const host = ctx.instantiatingCtx != null ? ctx.instantiatingCtx : ctx;
-	return { registry: ctx.dispatchRegistry, state: host.dispatchRegistry.effects, instantiation: host.instantiation };
+	return { registry: ctx.dispatchRegistry, state: host.dispatchRegistry.effects, instantiation: host.instantiation, stdPath: stdPathOf(ctx) };
 }
 
-export function graphEffectWalk(graph: ModuleGraph): EffectWalk {
-	return { registry: graph.dispatchRegistry, state: graph.dispatchRegistry.effects, instantiation: graph.dispatchRegistry.instantiation };
+export function graphEffectWalk(graph: ModuleGraph, stdPath: string): EffectWalk {
+	return { registry: graph.dispatchRegistry, state: graph.dispatchRegistry.effects, instantiation: graph.dispatchRegistry.instantiation, stdPath };
 }
 
 export function installResultReach(ctx: CheckerContext, reach: ((value: Node) => EffectCause | null) | null): void {
@@ -157,12 +158,12 @@ export function noteEffectsChecked(registry: DispatchRegistry, path: string): vo
 }
 
 export function effectsAtRestAfter(graph: ModuleGraph): boolean {
-	const fx = graphEffectWalk(graph);
+	const fx = graphEffectWalk(graph, "");
 	return fx.state.deferred.length == 0 && fx.state.hookRegistry == null && fx.state.moduleGraph == graph && !fx.state.uncheckedBodiesReported;
 }
 
 export function restoreEffectsAfterPrelude(paths: string[], graph: ModuleGraph): void {
-	const fx = graphEffectWalk(graph);
+	const fx = graphEffectWalk(graph, "");
 	for (const path of paths) fx.state.checkedModules.add(path);
 	fx.state.moduleGraph = graph;
 	fx.state.uncheckedBodiesReported = false;
@@ -194,8 +195,8 @@ export interface CheckedModuleUnit {
 
 export type ConstVerdictFrame = (u: CheckedModuleUnit, judge: () => string, keep: boolean) => void;
 
-export function judgeGraphModuleConsts(graph: ModuleGraph, units: CheckedModuleUnit[], frame: ConstVerdictFrame | null = null): void {
-	const fx = graphEffectWalk(graph);
+export function judgeGraphModuleConsts(graph: ModuleGraph, stdPath: string, units: CheckedModuleUnit[], frame: ConstVerdictFrame | null = null): void {
+	const fx = graphEffectWalk(graph, stdPath);
 	fx.state.moduleGraph = graph;
 	fx.state.hookRegistry = null;
 	fx.state.uncheckedBodiesReported = false;
@@ -1598,7 +1599,7 @@ export function callEffect(fx: EffectWalk, call: Node, e: Effect): EffectCause |
 	if (e == Effect.Throws && hasFlag(sym!, SymbolFlag.Async)) return null;
 	const external = isExternalRoutine(sym!);
 	if (external) {
-		if (e != Effect.SideEffect || isStdNativeMethod(call, sym!) || !externSignatureHoldsPointer(sym!)) return null;
+		if (e != Effect.SideEffect || isStdNativeMethod(fx, call, sym!) || !externSignatureHoldsPointer(sym!)) return null;
 		return cause(call, "calls the external '" + sym!.name + "'");
 	}
 	const name = callee != null && callee.kind == NodeKind.Identifier ? (callee.data as IdentifierData).name
@@ -1680,13 +1681,13 @@ function toStringReceiver(call: Node): Node | null {
 	return callee != null && callee.kind == NodeKind.MemberExpr ? (callee.data as MemberExprData).object : null;
 }
 
-function isNumberToString(call: Node): boolean {
+function isNumberToString(fx: EffectWalk, call: Node): boolean {
 	const callee = (call.data as CallExprData).callee;
 	const sym = call.resolvedSym ?? (callee != null ? callee.resolvedSym : null);
 	const recv = toStringReceiver(call);
 	if (sym == null) return false;
 	if (sym.name != "toString" || recv == null || recv.nodeType == null || !isNumeric(widenNumberLiteralType(recv.nodeType!))) return false;
-	return sym.builtinKind == BuiltinKind.ToStringMethod || stdModuleName(sym.modulePath) == "std/core/number";
+	return sym.builtinKind == BuiltinKind.ToStringMethod || stdModuleName(sym.modulePath, fx.stdPath) == "std/core/number";
 }
 
 function numberToStringThrows(fx: EffectWalk, call: Node): EffectCause | null {
@@ -1763,8 +1764,8 @@ function useEffect(fx: EffectWalk, node: Node, e: Effect): EffectCause | null {
 	return null;
 }
 
-function isStdNativeMethod(call: Node, sym: Symbol): boolean {
-	return receiverOf(call) != null && stdModuleName(sym.modulePath) != "" && !takesClosure(sym);
+function isStdNativeMethod(fx: EffectWalk, call: Node, sym: Symbol): boolean {
+	return receiverOf(call) != null && stdModuleName(sym.modulePath, fx.stdPath) != "" && !takesClosure(sym);
 }
 
 function takesClosure(sym: Symbol): boolean {
@@ -1978,7 +1979,7 @@ export function walkEffect(fx: EffectWalk, node: Node | null, e: Effect): Effect
 	if ((e == Effect.Suspends || e == Effect.Throws || reachesModuleState(e)) && node.kind == NodeKind.CallExpr && isMessageToAnotherActor(node)) return messageOperandsEffect(fx, node, e);
 	if (reachesModuleState(e) && node.kind == NodeKind.CallExpr && cellOperationReceiver(node) != null) return cellOperationEffect(fx, node, e);
 	if (e == Effect.Throws && node.kind == NodeKind.TryCatchStmt) return tryStmtThrows(fx, node.data as TryCatchStmtData);
-	if (e == Effect.Throws && node.kind == NodeKind.CallExpr && isNumberToString(node)) return numberToStringThrows(fx, node);
+	if (e == Effect.Throws && node.kind == NodeKind.CallExpr && isNumberToString(fx, node)) return numberToStringThrows(fx, node);
 	const here: EffectCause | null = match (node.kind) {
 		NodeKind.Identifier | NodeKind.MemberExpr => useEffect(fx, node, e),
 		NodeKind.CallExpr => e == Effect.StoresBorrowed ? sinkStoreOf(fx, node) ?? viewArgEffect(fx, node) ?? callEffect(fx, node, e) : callEffect(fx, node, e),
@@ -2422,7 +2423,7 @@ test "reachableFrom follows imports forward and backward in discovery order" {
 	const graph = linkedGraph([["a", "b"], ["b", "c"], ["c", "b"], ["d", "a"]], false);
 	assert(reachableFrom(graph, "a", false).join(",") == "a,b,c");
 	assert(reachableFrom(graph, "a", true).join(",") == "a,d");
-	assert(importCycleOf(graphEffectWalk(graph), graph, "b").join(",") == "b,c");
+	assert(importCycleOf(graphEffectWalk(graph, ""), graph, "b").join(",") == "b,c");
 }
 
 test "reachableFrom skips type-only imports" {

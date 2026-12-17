@@ -18,7 +18,7 @@ import { isRoutineOrTestNode } from "../../ast/shape";
 import { isAssignOp } from "../../ast/operators";
 import { hasFlag, hasSymbolKey, symbolKey, overloadRoutine } from "../../checker/symbol";
 import { placedInstanceOf, placedInstances, declaresUserHook } from "../../checker/instantiate";
-import { DispatchRegistry, GcMode, dispatchEntryFor, dispatchOverridesFor } from "../../checker/context";
+import { DispatchRegistry, GcMode, dispatchEntryFor, dispatchOverridesFor, stdPathOf } from "../../checker/context";
 import { methodToFunctionDecl } from "./methodToFunction";
 import { ctorInitStatements } from "./ctorLower";
 import { lowerMovedFieldInitTruthiness } from "../coercion/stringTruthiness";
@@ -1185,7 +1185,7 @@ interface Quiet {
 function zipFor(node: Node, d: ForOfStmtData, st: InlineState): Node | null {
 	if (patternHasDefaults(d.forOfPattern) || d.forOfIterable.kind != NodeKind.CallExpr) return null;
 	const target = callTarget(transformInstantiation(st.ctx), d.forOfIterable);
-	if (target == null || hostRoutineKey(target.sym) != ZIP_KEY) return null;
+	if (target == null || hostRoutineKey(target.sym, stdPathOf(st.ctx.checkerCtx)) != ZIP_KEY) return null;
 	const args = target.args;
 	if (args.length == 0 || args.length > 2 || args[0].kind != NodeKind.ArrayLiteral) return null;
 	const elements = (args[0].data as ArrayLiteralData).elements;
@@ -2572,14 +2572,15 @@ const UNROLL_NODE_LIMIT: int32 = 120;
 interface LeafState {
 	instantiation: InstantiationState;
 	inlining: CallInlining;
+	stdPath: string;
 	own: HashMap<Symbol, Node>;
 	checked: HashSet<Symbol>;
 	leafDecls: HashMap<Symbol, Node>;
 	carried: boolean;
 }
 
-export function lowerCallInline(program: Node, inlining: CallInlining, instantiation: InstantiationState): Node {
-	const st: LeafState = { instantiation, inlining, own: new HashMap<Symbol, Node>(), checked: new HashSet<Symbol>(), leafDecls: new HashMap<Symbol, Node>(), carried: false };
+export function lowerCallInline(program: Node, inlining: CallInlining, instantiation: InstantiationState, stdPath: string): Node {
+	const st: LeafState = { instantiation, inlining, stdPath, own: new HashMap<Symbol, Node>(), checked: new HashSet<Symbol>(), leafDecls: new HashMap<Symbol, Node>(), carried: false };
 	collectRoutines(program, st.own);
 	for (const sym of st.own.keys()) ownLeaf(sym, st);
 	const result = inlineLeafCalls(program, st);
@@ -2672,7 +2673,7 @@ function ownLeaf(sym: Symbol, st: LeafState): Node | null {
 	st.carried = st.inlining.keepsCarriedBodies && isCarriedBody(sym);
 	fd.fnBody = inlineLeafCalls(fd.fnBody, st);
 	st.carried = outer;
-	if (leafValue(decl, st.inlining.routines) == null) return null;
+	if (leafValue(decl, st) == null) return null;
 	st.leafDecls.set(sym, decl);
 	return decl;
 }
@@ -2706,7 +2707,7 @@ function inlinedCall(call: Node, st: LeafState): Node | null {
 	if (decl == null) return null;
 	const fd = decl.data as FunctionDeclData;
 	const params = decl.paramSyms!;
-	const value = leafValue(decl, st.inlining.routines);
+	const value = leafValue(decl, st);
 	if (value == null || params.length != target.args.length || !sameType(value.nodeType, call.nodeType)) return null;
 	for (let i = 0; i < params.length; i += 1) {
 		if (!passesAsIs(target.args[i], params[i]) || takesHookedSink(st.instantiation, params[i])) return null;
@@ -2724,12 +2725,12 @@ function takesHookedSink(st: InstantiationState, param: Symbol): boolean {
 	return hasFlag(param, SymbolFlag.Sink) && declaresUserHook(st, t);
 }
 
-function leafValue(decl: Node, routines: HostRoutines | null): Node | null {
+function leafValue(decl: Node, st: LeafState): Node | null {
 	const sym = decl.resolvedSym!;
 	const fd = decl.data as FunctionDeclData;
 	if (decl.paramSyms == null || fd.fnBody == null) return null;
 	if (fd.fnFlags.indexOf("async") >= 0 || fd.fnFlags.indexOf("generator") >= 0 || fd.fnFlags.indexOf("gen:") >= 0) return null;
-	if (hasFlag(sym, SymbolFlag.NoInline) || hasFlag(sym, SymbolFlag.CompileTime) || hostBound(sym, routines)) return null;
+	if (hasFlag(sym, SymbolFlag.NoInline) || hasFlag(sym, SymbolFlag.CompileTime) || hostBound(sym, st)) return null;
 	if (sym.symbolType == null || !isWordType(sym.symbolType.typeReturn)) return null;
 	const stmts = extractBodyStmts(fd.fnBody);
 	if (stmts.length != 1 || stmts[0].kind != NodeKind.ReturnStmt) return null;
@@ -2738,9 +2739,9 @@ function leafValue(decl: Node, routines: HostRoutines | null): Node | null {
 	return hasFlag(sym, SymbolFlag.Inline) || nodeCount(value) <= LEAF_NODE_LIMIT ? value : null;
 }
 
-function hostBound(sym: Symbol, routines: HostRoutines | null): boolean {
-	const key = hostRoutineKey(sym);
-	return sym.nativeName != "" || hasFlag(sym, SymbolFlag.ImportC) || (key != "" && lookupHostIn(routines, key) != null);
+function hostBound(sym: Symbol, st: LeafState): boolean {
+	const key = hostRoutineKey(sym, st.stdPath);
+	return sym.nativeName != "" || hasFlag(sym, SymbolFlag.ImportC) || (key != "" && lookupHostIn(st.inlining.routines, key) != null);
 }
 
 function isWordType(t: Type | null): boolean {

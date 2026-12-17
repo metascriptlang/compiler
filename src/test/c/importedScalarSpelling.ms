@@ -2,7 +2,7 @@
 // name in C, so a pointer to it matches the C prototype (`size_t *`, `char **`) that a strict
 // C compiler checks. The base keeps its checker meaning: the imported name and the base interchange.
 
-import { builtinIncludeDir } from "../../utils/path";
+import { builtinIncludeDir, resolveRuntimeDir } from "../../utils/path";
 import { compileToC, compileProjectToC, compileProjectToCWithStd } from "../helpers";
 
 const prelude = "extern type CChar: uint8 from \"char\";\nextern type CSize: uint64 from \"size_t\";\nextern struct Node;\n";
@@ -195,7 +195,7 @@ test "importedScalarSpelling: std/crypto encoding emits no parse-only stub inclu
 
 test "importedScalarSpelling: an @include that names a parse-only stub header never reaches the emitted C" {
 	const c = compileProjectToCWithStd([
-		{ entryPath: "/proj/main.ms", entrySource: "@include(\"" + builtinIncludeDir() + "/stdint.h\");\nconsole.log(1);\n" },
+		{ entryPath: "/proj/main.ms", entrySource: "@include(\"" + builtinIncludeDir(resolveRuntimeDir()) + "/stdint.h\");\nconsole.log(1);\n" },
 	], "/proj/main.ms");
 	assert !c.startsWith("ERROR"), c;
 	assert !c.contains("cparse/include");

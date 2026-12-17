@@ -8,6 +8,7 @@ import {
 	lowerForRaiser, generateRaiserProject, appendProgramToImage,
 } from "../../codegen/raiser/rgen";
 import { createFuncMap } from "../../codegen/raiser/context";
+import { installedStdPath } from "../../utils/path";
 import { createRaiserFunction, createRaiserModule } from "../../raiser/module";
 import { RaiserOpcode, RaiserRegClass, raiserABC } from "../../raiser/bytecode";
 import { createVM, vmCallFunction } from "../../raiser/vm";
@@ -32,7 +33,7 @@ test "packed source entries: exported boxed entry returns the complete source re
 	assert !hasErrors(ctx);
 	const exports = collectExports(ctx, ctx.modulePath);
 	const mod = generateRaiserProject([{ modulePath: ctx.modulePath,
-		program: lowerForRaiser(parsed.value, ctx) }], createFuncMap(ctx.dispatchRegistry, null), new DynamicModulePlan(), exports);
+		program: lowerForRaiser(parsed.value, ctx) }], createFuncMap(ctx.dispatchRegistry, null, installedStdPath()), new DynamicModulePlan(), exports);
 	assert mod.exports.length == 1;
 	const entry = mod.exports[0];
 	assert mod.functions[entry.funcIdx].callShape == null;
@@ -47,7 +48,7 @@ test "packed source entries: exported boxed entry returns the complete source re
 test "packed source entries: append returns a direct body but keeps a separate legacy entry" {
 	const halt = createRaiserFunction("halt", [raiserABC(RaiserOpcode.Halt, 0, 0, 0)], [], 0, 0, 1, [RaiserRegClass.Word]);
 	const image = createRaiserModule("sourceEntries", [halt], 0);
-	const map = createFuncMap(createDispatchRegistry(), null);
+	const map = createFuncMap(createDispatchRegistry(), null, "");
 	const first = appendProgramToImage(image, map, lowered(`
 		struct Pair { x: int64; y: int64; }
 		@noinline function make(n: int64): Pair { return { x: n, y: n + 1 }; }

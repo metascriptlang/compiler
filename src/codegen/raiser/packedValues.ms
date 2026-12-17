@@ -404,7 +404,7 @@ export function emitCountedCellPack(
 	if (!isCountedBlock(s.funcMap.instantiation, typed.valueType) || classOfReg(s, typed.reg) != RaiserRegClass.Ref) throw new Error("internal: a cell packed as a counted block must be a Ref register of a counted struct");
 	const result = allocPackedValue(s, layouts, typed.valueType);
 	const body = bodyOf(typed.valueType);
-	const names = layoutOf(typed.valueType);
+	const names = layoutOf(s, typed.valueType);
 	const classes = slotKindsOf(s, typed.valueType);
 	for (let i = 0; i < body.typeNames.length; i += 1) {
 		const name = body.typeNames[i];
@@ -673,7 +673,7 @@ function packInto(
 function copiesBySlot(s: RaiserCompState, layouts: VmLayouts, t: Type): boolean {
 	const body = bodyOf(t);
 	if (body.kind != TypeKind.Struct || isMaybeType(body)) return false;
-	const names = layoutOf(t);
+	const names = layoutOf(s, t);
 	const classes = slotKindsOf(s, t);
 	for (let i = 0; i < body.typeNames.length; i += 1) {
 		const child = body.typeChildren[i];
@@ -695,7 +695,7 @@ function packBySlot(
 ): void {
 	refuseCounted(s.funcMap.instantiation, place.valueType, "a cell-to-block conversion");
 	const body = bodyOf(place.valueType);
-	const names = layoutOf(place.valueType);
+	const names = layoutOf(s, place.valueType);
 	const classes = slotKindsOf(s, place.valueType);
 	for (let i = 0; i < body.typeNames.length; i += 1) {
 		const name = body.typeNames[i];
@@ -839,7 +839,7 @@ export function cellMaybeFieldOf(
 	if (!isMaybeType(peelTransparentInstance(valueType)) || packedSlotShapeOf(s.funcMap.instantiation, layouts, valueType) == null) return null;
 	const declared = declaredFieldType(objectType, property);
 	if (declared == null || typeKey(declared) != typeKey(valueType)) return null;
-	const slot = layoutOf(objectType).indexOf(property);
+	const slot = layoutOf(s, objectType).indexOf(property);
 	if (slot < 0 || slot > MAX_SLOT) return null;
 	const placement = slotPlacementOf(s, objectType, slotKindsOf(s, objectType));
 	if (placement == null || placement.maybePresent[slot] == NOT_MAYBE) return null;

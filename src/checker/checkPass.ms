@@ -20,7 +20,7 @@ import { env, cwd } from "std/process";
 import { definesForBackend } from "../parser/context";
 import { DefineTable, createDefineTable, defineSymbol as defineBuildSymbol } from "../compiler/defines";
 import { backendName, backendOfExtension } from "../module/resolver";
-import { resolveRuntimeDir, isBuiltinStubHeader } from "../utils/path";
+import { resolveRuntimeDir, installedStdPath, isBuiltinStubHeader } from "../utils/path";
 import { join, normalize, isAbsolute } from "std/fs/path";
 import { defaultGlobalImports, modulePasses, ModulePassState } from "./prelude";
 import { setOuterProgramForComptime, setOuterCheckContext, clearOuterCheckContext, getComptimeOuterCtx, ComptimeOuterCtx } from "../compiler/meta/callbacks";
@@ -5212,9 +5212,7 @@ function packContentView(shared: CheckerContext, dispatchRegistry: DispatchRegis
 
 // Discover the stdPath from the compiler's install location so prelude
 // (console, print, Result, etc.) loads for `msc check` regardless of cwd.
-export function standalonePreludeCtx(backendExt: string = ".cms"): CheckerContext {
-	const root = resolveRuntimeDir();
-	const stdPath = root != "" ? join(root, "std") : "";
+export function standalonePreludeCtx(backendExt: string = ".cms", stdPath: string = installedStdPath()): CheckerContext {
 	return preludeContextFor(stdPath, backendExt, createDefineTable());
 }
 

@@ -8,7 +8,7 @@ import { inferredType, noneType, freshPrimitive, freshRef, createModuleNamespace
 import { builtinKindName, builtinKindNamed, defineSymbol, defineSymbolAs, redefineSymbol, makeSymbol, makeSymbolState, initSymbol, lookupSymbol, lookupLocal, setFlag, hasFlag, SymbolFlag, openScope, closeScope, ScopeKind, RoutineFlag, routineFlagSet, isCTagSpelling } from "./symbol";
 import { constantLiteralOf, integerValueFits, typedIntegerLiteral } from "./constFold";
 import { makeIntNumber } from "./literalNodes";
-import { mintingCtx, receiverBaseName, isEngineCheckMode, CheckerContext, ExportedSymInfo, exportSym, exportSymAs, noteImported, buildExportInfo, addError, findExportedSymbol, findModuleExports, registerExtension, createExtMethod, isStaticExtensionFlag, isGenericFn, getExtTypeName, sgRecordSym, dispatchRecordMethod, nextDisamb, addRuntimeConverter, reportDuplicateConverter, stampOwner, stampItem, replicaOriginOf, isStaticExtensionSym, newSym, isExportedBy, isNativePattern, reexportExt, isOutsideResolvedStd, routineKindFlag } from "./context";
+import { mintingCtx, receiverBaseName, isEngineCheckMode, stdPathOf, CheckerContext, ExportedSymInfo, exportSym, exportSymAs, noteImported, buildExportInfo, addError, findExportedSymbol, findModuleExports, registerExtension, createExtMethod, isStaticExtensionFlag, isGenericFn, getExtTypeName, sgRecordSym, dispatchRecordMethod, nextDisamb, addRuntimeConverter, reportDuplicateConverter, stampOwner, stampItem, replicaOriginOf, isStaticExtensionSym, newSym, isExportedBy, isNativePattern, reexportExt, isOutsideResolvedStd, routineKindFlag } from "./context";
 import { isGlobalImport } from "./prelude";
 import { adoptCtorRoutines, ctorTablesOf } from "./ctorRoutine";
 import { definedValue, hasSymbol, createDefineTable } from "../compiler/defines";
@@ -1882,7 +1882,7 @@ function collectImport(ctx: CheckerContext, node: Node): void {
 				}
 				propagateImportedExtensions(ctx, localAlias, exportInfo, sourcePath, primarySym);
 			} else {
-				const tiers = sourcePath.endsWith(".rms") ? tiersDeclaring(ctx.moduleGraph != null ? ctx.moduleGraph.system : null, sourcePath, importName) : [];
+				const tiers = sourcePath.endsWith(".rms") ? tiersDeclaring(ctx.moduleGraph != null ? ctx.moduleGraph.system : null, sourcePath, importName, stdPathOf(ctx)) : [];
 				if (tiers.length > 0) {
 					const at = i < d.nameLocations.length ? d.nameLocations[i] : node.location;
 					addError(ctx, raiserRefusal(`'${importName}' from '${d.importSource}'`, "its Raiser tier does not declare it", tiers), at.line, at.column);

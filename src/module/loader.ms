@@ -40,7 +40,7 @@ import { System, readFile, realpath, cwd } from "../utils/system";
 import { translateHeaderModule, HeaderTranslation, HeaderFacts, completeStructKey } from "./cimport/emit";
 import { Diagnostic, DiagSeverity } from "./cparse/error";
 import { TargetInfo, targetFor, hostTarget } from "./cparse/target";
-import { resolveRuntimeDir, builtinIncludeDir, isBuiltinStubHeader, setHostRuntimeDir } from "../utils/path";
+import { resolveRuntimeDir, builtinIncludeDir, isBuiltinStubHeader, runtimeRootOfStd } from "../utils/path";
 import { isAbsolute, dirname, join, normalize } from "std/fs/path";
 import { env, platform } from "std/process";
 import { hashContent } from "../utils/contentHash";
@@ -169,12 +169,11 @@ function headerDirectives(path: string, provider: SourceProvider): string {
 
 // A header another header includes is read with the search paths of the header that included it
 // as well as its own, as one C translation unit reads every header it includes.
-function headerSearchPaths(path: string, facts: HeaderFacts): string[] {
+function headerSearchPaths(path: string, root: string, facts: HeaderFacts): string[] {
 	const headerDir = dirname(path);
-	const root = resolveRuntimeDir();
 	const search = root != ""
-		? [builtinIncludeDir(), root, headerDir, dirname(headerDir)]
-		: [builtinIncludeDir(), headerDir, dirname(headerDir)];
+		? [builtinIncludeDir(root), root, headerDir, dirname(headerDir)]
+		: [builtinIncludeDir(root), headerDir, dirname(headerDir)];
 	for (const p of facts.inheritedSearch.get(path) ?? []) {
 		if (!search.includes(p)) search.push(p);
 	}
@@ -183,7 +182,7 @@ function headerSearchPaths(path: string, facts: HeaderFacts): string[] {
 
 // The module source of the header at `path` (canonical). `graph`, when given, holds what each
 // header's declarations looked like to the first header that read it.
-export function headerModuleSource(path: string, defines: DefineTable, provider: SourceProvider, graph: ModuleGraph | null, facts: HeaderFacts, outErrors: ModuleError[]): string {
+export function headerModuleSource(path: string, defines: DefineTable, root: string, provider: SourceProvider, graph: ModuleGraph | null, facts: HeaderFacts, outErrors: ModuleError[]): string {
 	const t0 = performance.now();
 	const timings = provider.headers;
 	timings.n += 1;
@@ -197,7 +196,7 @@ export function headerModuleSource(path: string, defines: DefineTable, provider:
 		outErrors.push(createModuleError(`C header '${path}': no C target model for --os=${definedValue(defines, "os")} --cpu=${definedValue(defines, "cpu")}`, 0, 0, ErrorSeverity.Error));
 		return "";
 	}
-	const search = headerSearchPaths(path, facts);
+	const search = headerSearchPaths(path, root, facts);
 	const key = headerCacheKey(raw.value, path, search, provider, defines);
 	const held: Result<string, string> = key != "" ? _hcLookupFn(key) : Result.ok("");
 	let entry = held.ok ? held.value : "";
@@ -214,8 +213,8 @@ export function headerModuleSource(path: string, defines: DefineTable, provider:
 		entry = packHeaderEntry(completeKeys, translated, headerDirectives(path, provider) + translated.source);
 		provider.readLog = prevLog;
 		const refused = diags.find((d: Diagnostic): boolean => d.severity == DiagSeverity.Error);
-		if (refused != null && !exists(builtinIncludeDir())) {
-			outErrors.push(createModuleError(`C header ${refused.file}:${refused.line}:${refused.col}: ${refused.message}; the compiler's own C headers are missing: no directory ${builtinIncludeDir()}, which a runtime root carries beside std`, 0, 0, ErrorSeverity.Error));
+		if (refused != null && !exists(builtinIncludeDir(root))) {
+			outErrors.push(createModuleError(`C header ${refused.file}:${refused.line}:${refused.col}: ${refused.message}; the compiler's own C headers are missing: no directory ${builtinIncludeDir(root)}, which a runtime root carries beside std`, 0, 0, ErrorSeverity.Error));
 			return "";
 		}
 		for (const d of diags) {
@@ -459,7 +458,7 @@ function loadSourceModule(graph: ModuleGraph, path: string, provider: SourceProv
 	const tSource = loadStart();
 	if (isCHeaderPath(path)) {
 		const headerErrors: ModuleError[] = [];
-		mod.rawSource = headerModuleSource(path, config.defines, provider, graph, graph.dispatchRegistry.headers, headerErrors);
+		mod.rawSource = headerModuleSource(path, config.defines, runtimeRootOfStd(config.stdPath), provider, graph, graph.dispatchRegistry.headers, headerErrors);
 		for (const he of headerErrors) mod.errors.push(he);
 		loadStop("load.header", tSource);
 	} else {
@@ -795,7 +794,7 @@ test "single file graph" {
 
 test "a C header's diagnostics are its module's errors" {
 	const errs: ModuleError[] = [];
-	const source = headerModuleSource("/tmp/msdiagtest/bad.h", createDefineTable(), createMapProvider([makeEntry("/tmp/msdiagtest/bad.h", "#include <nope/nada.h>\nint diagOk(void);\n")]), null, new HeaderFacts(), errs);
+	const source = headerModuleSource("/tmp/msdiagtest/bad.h", createDefineTable(), resolveRuntimeDir(), createMapProvider([makeEntry("/tmp/msdiagtest/bad.h", "#include <nope/nada.h>\nint diagOk(void);\n")]), null, new HeaderFacts(), errs);
 	assert source.indexOf("export extern function diagOk") >= 0;
 	assert errs.length > 0;
 	assert errs[0].message.indexOf("nada.h") >= 0;
@@ -805,15 +804,13 @@ test "a C header's diagnostics are its module's errors" {
 test "a runtime root without the compiler's C headers is one error that names the directory" {
 	const root = canonicalModulePath(null, "/tmp") + "/msnostubs";
 	ensureDir(root);
-	const read = (): ModuleError[] => {
+	const read = (runtimeRoot: string): ModuleError[] => {
 		const errs: ModuleError[] = [];
-		headerModuleSource("/tmp/msnostubs/size.h", createDefineTable(), createMapProvider([makeEntry("/tmp/msnostubs/size.h", "#include <stddef.h>\n#include <stdbool.h>\nsize_t sizeOf(void);\n")]), null, new HeaderFacts(), errs);
+		headerModuleSource("/tmp/msnostubs/size.h", createDefineTable(), runtimeRoot, createMapProvider([makeEntry("/tmp/msnostubs/size.h", "#include <stddef.h>\n#include <stdbool.h>\nsize_t sizeOf(void);\n")]), null, new HeaderFacts(), errs);
 		return errs;
 	};
-	assert read().length == 0;
-	setHostRuntimeDir(root);
-	const errs = read();
-	setHostRuntimeDir("");
+	assert read(resolveRuntimeDir()).length == 0;
+	const errs = read(root);
 	assert errs.length == 1, errs.length.toString();
 	assert errs[0].message.includes("'stddef.h' file not found") && errs[0].message.includes(`no directory ${root}/src/module/cparse/include`), errs[0].message;
 }
@@ -882,7 +879,7 @@ function platHeaderFor(os: string, cpu: string, errs: ModuleError[]): string {
 function headerFor(os: string, cpu: string, header: string, errs: ModuleError[]): string {
 	const defs = createDefineTable();
 	initDefines(defs, "c", os, cpu, "drc", 0);
-	return headerModuleSource("/tmp/mstarget/plat.h", defs, createMapProvider([makeEntry("/tmp/mstarget/plat.h", header)]), null, new HeaderFacts(), errs);
+	return headerModuleSource("/tmp/mstarget/plat.h", defs, resolveRuntimeDir(), createMapProvider([makeEntry("/tmp/mstarget/plat.h", header)]), null, new HeaderFacts(), errs);
 }
 
 test "a C header takes the _WIN32 branch for a windows build" {
@@ -1157,7 +1154,7 @@ test "header cache wrapper: miss stores deps+output, hit short-circuits" {
 		(k: string, d: string[], o: string) => { storedKey = k; storedDeps = d; storedOut = o; }
 	);
 	const cold = createFileSystemProvider();
-	const out1 = headerModuleSource(hcwDir + "/a.h", createDefineTable(), cold, null, new HeaderFacts(), []);
+	const out1 = headerModuleSource(hcwDir + "/a.h", createDefineTable(), resolveRuntimeDir(), cold, null, new HeaderFacts(), []);
 	assert storedKey == "KHCW";
 	assert storedOut.endsWith("\n" + out1), storedOut;
 	assert out1.indexOf("export extern function hcwA") >= 0;
@@ -1167,7 +1164,7 @@ test "header cache wrapper: miss stores deps+output, hit short-circuits" {
 	}
 	assert sawCompanionProbe, storedDeps.join(",");
 	const warm = createFileSystemProvider();
-	const out2 = headerModuleSource(hcwDir + "/a.h", createDefineTable(), warm, null, new HeaderFacts(), []);
+	const out2 = headerModuleSource(hcwDir + "/a.h", createDefineTable(), resolveRuntimeDir(), warm, null, new HeaderFacts(), []);
 	assert out2 == out1;
 	assert cold.headers.n == 1 && cold.headers.hits == 0;
 	assert warm.headers.n == 1 && warm.headers.hits == 1;
@@ -1183,11 +1180,11 @@ test "header cache wrapper: an entry carries the complete structs of its header"
 		(k: string) => Result.ok(k == "KHCWS" && storedOut != "" ? storedOut : ""),
 		(_k: string, _d: string[], o: string) => { storedOut = o; }
 	);
-	const out1 = headerModuleSource(hcwDir + "/s.h", createDefineTable(), createFileSystemProvider(), null, new HeaderFacts(), []);
+	const out1 = headerModuleSource(hcwDir + "/s.h", createDefineTable(), resolveRuntimeDir(), createFileSystemProvider(), null, new HeaderFacts(), []);
 	const t = headerTarget(createDefineTable());
 	const key = completeStructKey(`${t.os}-${t.cpu}`, "HcwS", ["size", "v"], [t.longSize == 4 ? "int32" : "int64", "int32"]);
 	assert storedOut.startsWith("1\n" + key + "\n"), storedOut;
-	assert headerModuleSource(hcwDir + "/s.h", createDefineTable(), createFileSystemProvider(), null, new HeaderFacts(), []) == out1;
+	assert headerModuleSource(hcwDir + "/s.h", createDefineTable(), resolveRuntimeDir(), createFileSystemProvider(), null, new HeaderFacts(), []) == out1;
 	unregisterHeaderCacheForTest();
 }
 
@@ -1201,7 +1198,7 @@ test "header cache wrapper: diagnostics-producing runs are not stored" {
 		(_k: string, _d: string[], _o: string) => { storeCalls = storeCalls + 1; }
 	);
 	const errs: ModuleError[] = [];
-	headerModuleSource(hcwDir + "/bad.h", createDefineTable(), createFileSystemProvider(), null, new HeaderFacts(), errs);
+	headerModuleSource(hcwDir + "/bad.h", createDefineTable(), resolveRuntimeDir(), createFileSystemProvider(), null, new HeaderFacts(), errs);
 	assert errs.length > 0;
 	assert storeCalls == 0;
 	unregisterHeaderCacheForTest();
@@ -1216,7 +1213,7 @@ test "header cache wrapper: map providers bypass the cache" {
 		(_k: string) => Result.ok("SHOULD-NEVER-SERVE"),
 		(_k: string, _d: string[], _o: string) => {}
 	);
-	const out = headerModuleSource("/virt/b.h", createDefineTable(), createMapProvider(entries), null, new HeaderFacts(), []);
+	const out = headerModuleSource("/virt/b.h", createDefineTable(), resolveRuntimeDir(), createMapProvider(entries), null, new HeaderFacts(), []);
 	assert out.indexOf("SHOULD-NEVER-SERVE") < 0;
 	assert out.indexOf("extern function vB") >= 0;
 	unregisterHeaderCacheForTest();

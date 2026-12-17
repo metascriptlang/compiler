@@ -8,7 +8,7 @@ import { forEachChild } from "../../ast/visitor";
 import { parseSource } from "../../parser/statements/validation";
 import { definesForBackend } from "../../parser/context";
 import { checkProgram, checkProgramOnPrelude, preludeBuilding, standalonePreludeCtx, checkProgramWithRegistry, checkProgramWithRegistryCancellable, buildPreludeContext, loadPreludeStdModule, registerSeedSymbols, clearSeedSymbols } from "../../checker/checkPass";
-import { DispatchRegistry, DispatchReadSink, createDispatchRegistry, dispatchRegistryVersion, dispatchFamilyMembers, installDispatchObserver, installDispatchReadSink, dispatchRecordMethod, dispatchDeclaredEntry, forgetDispatchOfModule, placeDispatchOfModule, CheckerContext, CheckerError, CancelCtx, ExtensionMethod, Severity, addError, setEngineCheckMode, declareReplica, forgetReplica, isPreludeExport, stdSymbol, extensionsOf, getExtReceiverType, getStaticExtTypeName, extractGenericNames, findAllExtensionsByName } from "../../checker/context";
+import { stdPathOf, DispatchRegistry, DispatchReadSink, createDispatchRegistry, dispatchRegistryVersion, dispatchFamilyMembers, installDispatchObserver, installDispatchReadSink, dispatchRecordMethod, dispatchDeclaredEntry, forgetDispatchOfModule, placeDispatchOfModule, CheckerContext, CheckerError, CancelCtx, ExtensionMethod, Severity, addError, setEngineCheckMode, declareReplica, forgetReplica, isPreludeExport, stdSymbol, extensionsOf, getExtReceiverType, getStaticExtTypeName, extractGenericNames, findAllExtensionsByName } from "../../checker/context";
 import { sameType } from "../../checker/compat";
 import { withDuVariantsApart, typeDisplayName, createUnifyBindings, unifyType, heldForProcess, createStruct, createRef, createFunction, stringType } from "../../checker/types";
 import { lookupSymbol, isMetaBuiltin, makeSymbol } from "../../checker/symbol";
@@ -16,8 +16,7 @@ import { layoutOf, slotKindsOf } from "./valueCopy";
 import { metaNodeModulePath, isMetaNodeSym } from "../../compiler/meta/nodeSym";
 import { createCompState } from "./context";
 import { findModule } from "../../module/graph";
-import { resolveRuntimeDir } from "../../utils/path";
-import { join } from "std/fs/path";
+import { installedStdPath } from "../../utils/path";
 import { exists } from "std/fs";
 import { platform } from "std/process";
 import { writeToolchainLine } from "../../compiler/diagnosticSink";
@@ -98,11 +97,16 @@ function engineDefines(): DefineTable {
 	return definesForBackend(outer != null && outer.preludeCtx != null ? outer.preludeCtx.defines : createDefineTable(), "raiser");
 }
 
+function engineStdPath(): string {
+	const outer = getComptimeOuterCtx();
+	const compiling = outer != null && outer.preludeCtx != null ? outer.preludeCtx.stdRoot : "";
+	return compiling != "" ? compiling : installedStdPath();
+}
+
 function raiserPreludeCtx(): CheckerContext {
 	if (_raiserPrelude == null || _raiserPrelude!.ctx == null) {
 		if (_raiserPrelude != null) throw new Error("internal: a @comptime block in a module the Raiser prelude loads asked for the Raiser prelude while it was being built");
-		const root = resolveRuntimeDir();
-		const stdPath = root != "" ? join(root, "std") : "";
+		const stdPath = engineStdPath();
 		const building = new RaiserPrelude();
 		_raiserPrelude = building;
 		defer {
@@ -135,7 +139,7 @@ function transformForEngine(program: Node, lifted: LiftedOpsState, dispatchRegis
 	return keepingComptimeOuter((): EngineLowering => {
 		const checkerCtx = underLiftedOps(lifted, (): CheckerContext => hasFullOuterCtx
 			? checkProgramWithRegistry(program, outer.registry, outer.graph, outer.module, raiserPreludeCtx())
-			: checkProgramOnPrelude(program, preludeBuilding() ? raiserPreludeCtx() : standalonePreludeCtx(), dispatchRegistry));
+			: checkProgramOnPrelude(program, preludeBuilding() ? raiserPreludeCtx() : standalonePreludeCtx(".cms", engineStdPath()), dispatchRegistry));
 		if (checkerCtx.dispatchRegistry != dispatchRegistry) throw new Error("internal: engine checker and emitter have different dispatch owners");
 		keepEngineInstances(checkerCtx);
 		const transformed = readingEngineFamilies(dispatchRegistry, (): Node => lowerForRaiser(program, checkerCtx, lifted, new CallInlining([], routines)));
@@ -199,7 +203,7 @@ export function evalASTFull(program: Node, routines: HostRoutines): RaiserContex
 		ctx.lastError = e.message;
 		return ctx;
 	}
-	load(ctx, underLiftedOps(lifted, (): RaiserModule => generateRaiserProject([lowered.guardFail, { modulePath: "main", program: lowered.program }], createFuncMap(dispatchRegistry, routines))));
+	load(ctx, underLiftedOps(lifted, (): RaiserModule => generateRaiserProject([lowered.guardFail, { modulePath: "main", program: lowered.program }], createFuncMap(dispatchRegistry, routines, engineStdPath()))));
 	execute(ctx);
 	return ctx;
 }
@@ -293,7 +297,7 @@ function freshEngine(dispatchRegistry: DispatchRegistry, routines: HostRoutines,
 	const entryFn = createRaiserFunction("__engineEntry", entryCode, entryConsts, 0, 0, 2);
 	const functions: RaiserFunction[] = [entryFn];
 	const image = createRaiserModule("comptime-engine", functions, 0);
-	const funcMap = createFuncMap(dispatchRegistry, routines);
+	const funcMap = createFuncMap(dispatchRegistry, routines, engineStdPath());
 	funcMap.compileMissing = ensureCompiledIntoEngine;
 	const vm = createVM(image, routines, true);
 	vm.printSink = (text: string): void => { writeToolchainLine(text); };
@@ -738,7 +742,7 @@ function raiserCounterpart(own: Symbol): Symbol {
 }
 
 function isStdTierSym(sym: Symbol): boolean {
-	return (sym.modulePath.endsWith(".jms") || sym.modulePath.endsWith(".cms")) && stdModuleName(sym.modulePath) != "";
+	return (sym.modulePath.endsWith(".jms") || sym.modulePath.endsWith(".cms")) && stdModuleName(sym.modulePath, engineStdPath()) != "";
 }
 
 function raiserCounterpartClass(own: Symbol): Symbol {
@@ -810,10 +814,10 @@ function jsTierScope(jsPath: string): Symbol[] | null {
 	const held = scopes.get(stem + ".rms") ?? scopes.get(stem + ".ms");
 	if (held != null || shared.tiersTried.has(stem)) return held ?? null;
 	shared.tiersTried.add(stem);
-	const specifier = stdModuleName(jsPath);
+	const stdPath = engineStdPath();
+	const specifier = stdModuleName(jsPath, stdPath);
 	if (specifier == "" || !(exists(stem + ".rms") || exists(stem + ".ms"))) return null;
-	const root = resolveRuntimeDir();
-	heldForProcess((): void => keepingComptimeOuter((): void => loadPreludeStdModule(prelude, specifier, root != "" ? join(root, "std") : "", ".rms")));
+	heldForProcess((): void => keepingComptimeOuter((): void => loadPreludeStdModule(prelude, specifier, stdPath, ".rms")));
 	shared.ownSyms = null;
 	shared.moduleSyms = null;
 	return scopes.get(stem + ".rms") ?? scopes.get(stem + ".ms") ?? null;
@@ -832,7 +836,7 @@ function jsTierOf(sym: Symbol): Symbol | null {
 
 function vmPreludeTwin(sym: Symbol): Symbol | null {
 	const isClass = sym.symbolKind == SymbolKind.Class;
-	if ((!isRoutineSym(sym) && !isClass) || stdModuleName(sym.modulePath) == "") return null;
+	if ((!isRoutineSym(sym) && !isClass) || stdModuleName(sym.modulePath, engineStdPath()) == "") return null;
 	const path = sym.modulePath.endsWith(".jms") ? sym.modulePath.slice(0, sym.modulePath.byteLength - 4) + ".rms" : sym.modulePath;
 	const tier = raiserPreludeCtx().preludeModuleScopes.get(path);
 	if (tier == null) return null;
@@ -883,8 +887,8 @@ function tierTwinIn(sym: Symbol, scope: Symbol[]): Symbol | null {
 		}
 	}
 	const refusal = tierShape != ""
-		? `the Raiser tier of ${stdModuleName(sym.modulePath)} declares '${sym.name}' as ${tierShape}, not as the build's ${builtShape}`
-		: `the Raiser tier of ${stdModuleName(sym.modulePath)} does not declare '${sym.name}'`;
+		? `the Raiser tier of ${stdModuleName(sym.modulePath, _engine.funcMap.stdPath)} declares '${sym.name}' as ${tierShape}, not as the build's ${builtShape}`
+		: `the Raiser tier of ${stdModuleName(sym.modulePath, _engine.funcMap.stdPath)} does not declare '${sym.name}'`;
 	queueRaiserCompileError(_engine.funcMap, refusal, sym.location.line, sym.location.column, true);
 	return sym;
 }
@@ -1201,7 +1205,7 @@ function indexCtorBodiesOfTier(cls: Symbol, twin: Symbol): boolean {
 		const shape = signatureShape((body.instantiatedFrom ?? body).symbolType);
 		const declared = ctorBodiesOf(tierClass).find((b: Symbol): boolean => signatureShape(b.symbolType) == shape) ?? null;
 		if (declared == null) {
-			queueRaiserCompileError(_engine.funcMap, `the Raiser tier of ${stdModuleName(twin.modulePath)} declares no constructor of '${tierClass.name}' as ${shape}`, cls.location.line, cls.location.column, true);
+			queueRaiserCompileError(_engine.funcMap, `the Raiser tier of ${stdModuleName(twin.modulePath, _engine.funcMap.stdPath)} declares no constructor of '${tierClass.name}' as ${shape}`, cls.location.line, cls.location.column, true);
 			return false;
 		}
 		const tierBody = twin.instantiatedFrom != null ? tierCtorBody(tierClass, twin, declared, cls) : declared;
@@ -1246,7 +1250,7 @@ function ensureCompiledIntoEngine(sym: Symbol): int32 {
 	const name = isClass ? sym.name + "_new" : sym.name;
 	const seenIdx = isClass ? _engine.funcMap.ctorIndices.get(sym) : _engine.funcMap.symbolIndices.get(sym);
 	if (seenIdx != null) return seenIdx;
-	if (sym.declNode == null || hasHostCallback(_engine.funcMap.routines, sym)) return -1;
+	if (sym.declNode == null || hasHostCallback(_engine.funcMap, sym)) return -1;
 	if (sym.symFlags.has(SymbolFlag.GeneratedOp)) return compileLiftedOpIntoEngine(sym);
 	_engineBodyNames.push(sym.name);
 	const homeOutsideBuild = lookupModuleCtx(engineInstantiation(), sym.modulePath) == null;
@@ -1373,7 +1377,7 @@ function compileLowered(code: string, routines: HostRoutines, queued: CheckerErr
 	const program = parseResult.value;
 	const checkerCtx = checkProgram(program);
 	const lifted = freshLiftedOps();
-	const funcMap = createFuncMap(checkerCtx.dispatchRegistry, routines);
+	const funcMap = createFuncMap(checkerCtx.dispatchRegistry, routines, stdPathOf(checkerCtx));
 	const compiled = underLiftedOps(lifted, (): RaiserModule => generateRaiserProject([guardFailModule(checkerCtx, lifted, routines), { modulePath: "main", program: lowerForRaiser(program, checkerCtx, lifted, new CallInlining([], routines)) }], funcMap));
 	for (const e of funcMap.errors) queued.push(e);
 	return compiled;
@@ -2801,7 +2805,7 @@ function evalRaiserDirect(code: string): RaiserContext {
 	}
 	const routines = compileHostRoutines(null);
 	const checkerCtx = checkProgram(parseResult.value);
-	const mod = generateRaiser(parseResult.value, checkerCtx.dispatchRegistry, routines);
+	const mod = generateRaiser(parseResult.value, checkerCtx.dispatchRegistry, routines, stdPathOf(checkerCtx));
 	const ctx = createContext(routines);
 	load(ctx, mod);
 	execute(ctx);
@@ -3175,17 +3179,18 @@ test "engine: a macro wire class has no layout, so its fields are read by name, 
 	const ctx = checkProgram(pr.value);
 	const wire = lookupSymbol(ctx.table, "Wire");
 	const plain = lookupSymbol(ctx.table, "Plain");
-	assert layoutOf(wire.symbolType).join(",") == "kind,name" && layoutOf(plain.symbolType).join(",") == "kind";
+	const s = createCompState(createFuncMap(ctx.dispatchRegistry, null, stdPathOf(ctx)));
+	assert layoutOf(s, wire.symbolType).join(",") == "kind,name" && layoutOf(s, plain.symbolType).join(",") == "kind";
 	wire.builtinKind = BuiltinKind.MetaNode;
-	assert layoutOf(wire.symbolType).length == 0 && slotKindsOf(createCompState(), wire.symbolType).length == 0;
-	assert layoutOf(plain.symbolType).join(",") == "kind";
+	assert layoutOf(s, wire.symbolType).length == 0 && slotKindsOf(s, wire.symbolType).length == 0;
+	assert layoutOf(s, plain.symbolType).join(",") == "kind";
 	wire.builtinKind = BuiltinKind.None;
-	wire.modulePath = metaNodeModulePath();
-	assert layoutOf(wire.symbolType).length == 0;
+	wire.modulePath = metaNodeModulePath(stdPathOf(ctx));
+	assert layoutOf(s, wire.symbolType).length == 0;
 	const opaque = lookupSymbol(ctx.table, "Opaque");
-	assert layoutOf(opaque.symbolType).join(",") == "kind";
-	opaque.modulePath = metaNodeModulePath();
-	assert layoutOf(opaque.symbolType).length == 0;
+	assert layoutOf(s, opaque.symbolType).join(",") == "kind";
+	opaque.modulePath = metaNodeModulePath(stdPathOf(ctx));
+	assert layoutOf(s, opaque.symbolType).length == 0;
 }
 
 test "engine: index and push keep every element class and width across the payload's growth" {

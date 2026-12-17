@@ -69,14 +69,14 @@ function checkHostBridgeCoverage(funcMap: RaiserFuncMap, sym: Symbol, callee: No
 	if (native == "") return "";
 	const reason = native ?? `no host bridge for '${sym.nativeName}'`;
 	let msg = reason;
-	if (funcMap.stdDemandDepth == 0) msg = stdModuleName(sym.modulePath) != "" ? stdRoutineRefusal(sym, reason) : raiserRefusal(`'${sym.name}'`, reason, []);
+	if (funcMap.stdDemandDepth == 0) msg = stdModuleName(sym.modulePath, funcMap.stdPath) != "" ? stdRoutineRefusal(sym, reason, funcMap.stdPath) : raiserRefusal(`'${sym.name}'`, reason, []);
 	queueRaiserCompileError(funcMap, msg, callee.location.line, callee.location.column, true);
 	return msg;
 }
 
-export function hasHostCallback(routines: HostRoutines | null, sym: Symbol): boolean {
-	const key = hostRoutineKey(sym);
-	return key != "" && lookupHostIn(routines, key) != null;
+export function hasHostCallback(funcMap: RaiserFuncMap, sym: Symbol): boolean {
+	const key = hostRoutineKey(sym, funcMap.stdPath);
+	return key != "" && lookupHostIn(funcMap.routines, key) != null;
 }
 
 function holdsValue(sym: Symbol): boolean {
@@ -95,8 +95,8 @@ export function compileHostForward(s: RaiserCompState, hostName: string, params:
 
 // A routine an embedder supplies (not a runtime bridge, not the program's own C) is recorded with its type, which the loading host's registration must declare.
 export function noteHostSignature(s: RaiserCompState, sym: Symbol, hostName: string): void {
-	if (stdModuleName(sym.modulePath) != "" || sym.symbolType == null || sym.symbolType.kind != TypeKind.Function) return;
-	if (isNativeExtern(sym)) return;
+	if (stdModuleName(sym.modulePath, s.funcMap.stdPath) != "" || sym.symbolType == null || sym.symbolType.kind != TypeKind.Function) return;
+	if (isNativeExtern(sym, s.funcMap.stdPath)) return;
 	const entry = lookupHostIn(s.funcMap.routines, hostName);
 	if (entry != null && entry.runtime) return;
 	const signature = hostSignatureText(sym.symbolType);
@@ -115,12 +115,12 @@ export function hostSignatureText(fnType: Type): string {
 	return `(${params.join(", ")}) => ${typeDisplayName(fnType.typeReturn)}`;
 }
 
-export function runtimeHostName(routines: HostRoutines | null, sym: Symbol): string {
+export function runtimeHostName(funcMap: RaiserFuncMap, sym: Symbol): string {
 	if (holdsValue(sym)) return "";
-	if (hasHostCallback(routines, sym)) return hostRoutineKey(sym);
+	if (hasHostCallback(funcMap, sym)) return hostRoutineKey(sym, funcMap.stdPath);
 	if (sym.nativeName != "") return sym.nativeName;
 	if (sym.declNode != null || !sym.symFlags.has(SymbolFlag.ImportC)) return "";
-	return lookupHostIn(routines, sym.name) != null ? sym.name : "";
+	return lookupHostIn(funcMap.routines, sym.name) != null ? sym.name : "";
 }
 
 // --- Operator → Opcode mapping ---
@@ -800,14 +800,14 @@ function mapKernelCall(s: RaiserCompState, node: Node): MapKernelCall | null {
 	if (sym == null || (d.callee.kind != NodeKind.Identifier && d.callee.kind != NodeKind.MemberExpr)) return null;
 	const origin = sym.instantiatedFrom != null ? sym.instantiatedFrom : sym;
 	if (origin.name != "set" && origin.name != "get" && origin.name != "has") return null;
-	const key = hostRoutineKey(sym);
+	const key = hostRoutineKey(sym, s.funcMap.stdPath);
 	const name = key == "std/core/struct.set" ? MAP_SET_KERNEL : key == "std/core/struct.has" ? MAP_HAS_KERNEL : key == "std/core/struct.get" ? MAP_GET_KERNEL : "";
 	if (name == "") return null;
 	if (sym.overloads.length > 0) sym = overloadAt(sym, resolveOverloadWinner(sym, d.resolvedOverloadIdx));
 	const params = calleeParamTypes(s, sym);
 	if (params == null || params.length != (name == MAP_SET_KERNEL ? 3 : 2)) return null;
 	const owner = declaringSymOf(params[0]);
-	if (owner == null || owner.name != "Map" || stdModuleName(owner.modulePath) != "std/core/struct") return null;
+	if (owner == null || owner.name != "Map" || stdModuleName(owner.modulePath, s.funcMap.stdPath) != "std/core/struct") return null;
 	if (name == MAP_GET_KERNEL && isReadonlyView(unwrapRef(params[0]))) return null;
 	const map = unwrapRef(params[0]);
 	if (map.kind != TypeKind.GenericInstance || map.typeChildren.length != 2 || !isBuiltinKeyType(map.typeChildren[0]) || !isBuiltinKeyType(map.typeChildren[1])) return null;
@@ -820,7 +820,7 @@ function hostCallSite(s: RaiserCompState, node: Node): HostCallSite | null {
 	const sym = d.callee.resolvedSym;
 	if (sym == null || (d.callee.kind != NodeKind.Identifier && d.callee.kind != NodeKind.MemberExpr)) return null;
 	const kernel = mapKernelCall(s, node);
-	const name = kernel != null ? kernel.name : runtimeHostName(s.funcMap.routines, sym);
+	const name = kernel != null ? kernel.name : runtimeHostName(s.funcMap, sym);
 	if (name == "") return null;
 	const all: Node[] = [];
 	if (d.callee.kind == NodeKind.MemberExpr && !node.flags.has(NodeFlag.ExtStatic)) all.push((d.callee.data as MemberExprData).object);
@@ -870,7 +870,7 @@ export function staticCalleeIndex(s: RaiserCompState, d: CallExprData): int32 {
 	if (d.callee.kind != NodeKind.Identifier || resolveLocal(s, d.callee.resolvedSym) >= 0 || resolveGlobal(s, d.callee.resolvedSym) >= 0) return -1;
 	let sym = d.callee.resolvedSym;
 	if (sym != null && sym.overloads.length > 0) sym = overloadAt(sym, resolveOverloadWinner(sym, d.resolvedOverloadIdx));
-	if (sym == null || runtimeHostName(s.funcMap.routines, sym) != "") return -1;
+	if (sym == null || runtimeHostName(s.funcMap, sym) != "") return -1;
 	return knownRoutineIndex(s, sym);
 }
 
@@ -916,7 +916,7 @@ function shapedSourceCall(s: RaiserCompState, node: Node): int32 {
 	if (d.callee.kind != NodeKind.Identifier || resolveLocal(s, d.callee.resolvedSym) >= 0 || resolveGlobal(s, d.callee.resolvedSym) >= 0) return -1;
 	let sym = d.callee.resolvedSym;
 	if (sym != null && sym.overloads.length > 0) sym = overloadAt(sym, resolveOverloadWinner(sym, d.resolvedOverloadIdx));
-	if (sym == null || runtimeHostName(s.funcMap.routines, sym) != "" || mapKernelCall(s, node) != null) return -1;
+	if (sym == null || runtimeHostName(s.funcMap, sym) != "" || mapKernelCall(s, node) != null) return -1;
 	const idx = routineIndex(s, sym);
 	const packed = s.funcMap.packed.get(idx);
 	if (packed == null) return -1;
@@ -1168,7 +1168,7 @@ function inlineRootOf(s: RaiserCompState, node: Node): InlineRoot | null {
 	if (parent == null) {
 		if (regClassOf(s, owner) != RaiserRegClass.Ref || !holdsCell(s, d.object)) return null;
 		const at = inlineSlotOffset(s, owner, d.property);
-		return at < 0 ? null : { owner: d.object, name: d.property, slot: layoutOf(owner).indexOf(d.property), offset: at };
+		return at < 0 ? null : { owner: d.object, name: d.property, slot: layoutOf(s, owner).indexOf(d.property), offset: at };
 	}
 	const at = offsetOfField(s.layouts.target, bodyOf(skipModifier(owner)!), d.property);
 	if (at < 0) throw new Error(`internal: struct ${typeDisplayName(owner)} has no field '${d.property}' to reach inside its owner's cell`);
@@ -1410,12 +1410,12 @@ export function zeroInlineCounted(s: RaiserCompState, owner: int32, root: Inline
 
 export function isCountedInlineSlot(s: RaiserCompState, t: Type | null, slot: number): boolean {
 	if (!isInlineSlot(s, t, slot)) return false;
-	const type = declaredFieldType(t!, layoutOf(t)[slot]);
+	const type = declaredFieldType(t!, layoutOf(s, t)[slot]);
 	return type != null && countedStructOf(s, type) != null;
 }
 
 export function zeroInlineCountedSlot(s: RaiserCompState, cell: int32, t: Type | null, slot: number): void {
-	const name = layoutOf(t)[slot];
+	const name = layoutOf(s, t)[slot];
 	zeroInlineCounted(s, cell, { name, slot, offset: inlineSlotOffset(s, t, name) }, declaredFieldType(t!, name)!, false);
 }
 
@@ -3462,7 +3462,7 @@ function compileCallExprBody(s: RaiserCompState, node: Node): int32 {
 	if (builtinKind == BuiltinKind.HiXorLo && d.arguments.length == 2) {
 		return compileHiXorLoCall(s, node);
 	}
-	if (d.arguments.length == 1 && d.callee.resolvedSym != null && hostRoutineKey(d.callee.resolvedSym) == "std/core/struct.int64Bits") {
+	if (d.arguments.length == 1 && d.callee.resolvedSym != null && hostRoutineKey(d.callee.resolvedSym, s.funcMap.stdPath) == "std/core/struct.int64Bits") {
 		const bits = compileExpr(s, d.arguments[0]);
 		if (classOfReg(s, bits) == RaiserRegClass.Word) return bits;
 		const dest = allocWord(s);
@@ -3649,7 +3649,7 @@ function compileCallExprBody(s: RaiserCompState, node: Node): int32 {
 	// function") — catch it here, at the call site, with a span.
 	if (d.callee.kind == NodeKind.Identifier && d.callee.resolvedSym != null) {
 		const sym = d.callee.resolvedSym;
-		const hostName = runtimeHostName(s.funcMap.routines, sym);
+		const hostName = runtimeHostName(s.funcMap, sym);
 		if (hostName != "") {
 			return hostLegacyResult(s, node, emitHostCall(s, node, hostCallSite(s, node)!));
 		}
@@ -3668,7 +3668,7 @@ function compileCallExprBody(s: RaiserCompState, node: Node): int32 {
 		if (isStrIndexReadCall(node)) {
 			return compileStrIndexRead(s, node, sym.nativeName == "msStringByteAt" ? RaiserOpcode.StrByteAt : RaiserOpcode.StrCharCodeAt);
 		}
-		const hostName = runtimeHostName(s.funcMap.routines, sym);
+		const hostName = runtimeHostName(s.funcMap, sym);
 		if (hostName != "") {
 			return hostLegacyResult(s, node, emitHostCall(s, node, hostCallSite(s, node)!));
 		}
@@ -4041,7 +4041,7 @@ function compileObjectLiteral(s: RaiserCompState, node: Node): int32 {
 			if (countedStructOf(s, laid) != null) {
 				const parts = countedPartsOf(s, laid);
 				const given = compileCountedSource(s, d.properties[i], laid, parts, true);
-				storeCountedParts(s, dest, { name: d.keys[i], slot: layoutOf(literalType).indexOf(d.keys[i]), offset: inlineAt }, parts, given, given.owned ? COUNTED_RAW : COUNTED_SINK);
+				storeCountedParts(s, dest, { name: d.keys[i], slot: layoutOf(s, literalType).indexOf(d.keys[i]), offset: inlineAt }, parts, given, given.owned ? COUNTED_RAW : COUNTED_SINK);
 				continue;
 			}
 			const source = compilePackedExpr(s, d.properties[i], laid);
@@ -4055,7 +4055,7 @@ function compileObjectLiteral(s: RaiserCompState, node: Node): int32 {
 	}
 	if (d.keys.length == d.properties.length) {
 		emitOmittedFieldZeros(s, dest, literalType, d.keys);
-		const names = layoutOf(literalType);
+		const names = layoutOf(s, literalType);
 		for (let i = 0; i < names.length; i += 1) if (!d.keys.includes(names[i]) && isCountedInlineSlot(s, literalType, i)) zeroInlineCountedSlot(s, dest, literalType, i);
 	}
 
@@ -4720,7 +4720,7 @@ export function unservedCallReason(s: RaiserCompState, node: Node): string {
 	const sym = d.callee.resolvedSym;
 	if (sym == null || (d.callee.kind != NodeKind.Identifier && d.callee.kind != NodeKind.MemberExpr)) return "";
 	if (ownershipRow(sym) != 0) return "";
-	const hostName = runtimeHostName(s.funcMap.routines, sym);
+	const hostName = runtimeHostName(s.funcMap, sym);
 	if (hostName != "" && hostName == sym.nativeName && lookupHostIn(s.funcMap.routines, sym.nativeName) == null) return `extern ${sym.nativeName}`;
 	return "";
 }
@@ -4976,13 +4976,13 @@ export function classTypeOperand(s: RaiserCompState, className: string, classSym
 	const decl = classDeclNodeOf(classSym);
 	const shown = decl != null && decl.kind == NodeKind.ClassDecl && (decl.data as ClassDeclData).classDisplayName != "" ? (decl.data as ClassDeclData).classDisplayName : typeDisplayName(unwrapRef(classSym.symbolType));
 	const slotKinds = slotKindsOf(s, classSym.symbolType);
-	const classType = createClassType(shown, chain.length - 1, display, layoutOf(classSym.symbolType), slotKinds);
+	const classType = createClassType(shown, chain.length - 1, display, layoutOf(s, classSym.symbolType), slotKinds);
 	const placement = slotPlacementOf(s, classSym.symbolType, slotKinds);
 	if (placement != null) setClassPlacement(classType, placement, placedMaybeValues(s, classSym.symbolType, placement));
 	let ancestor = classParentOf(classSym.symbolType);
 	while (ancestor != null && classTargetKey(ancestor) != "") {
-		const inherited = layoutOf(ancestor);
-		const own = layoutOf(classSym.symbolType);
+		const inherited = layoutOf(s, ancestor);
+		const own = layoutOf(s, classSym.symbolType);
 		for (let i = 0; i < inherited.length; i += 1) {
 			if (own[i] != inherited[i] || slotPlaceOf(s, ancestor, i) != slotPlaceOf(s, classSym.symbolType, i) || isInlineSlot(s, ancestor, i) != isInlineSlot(s, classSym.symbolType, i)) throw new Error(`internal: class '${shown}' holds '${inherited[i]}' at a different slot or placement than its base, which a field read through the base type relies on`);
 		}
@@ -4993,7 +4993,7 @@ export function classTypeOperand(s: RaiserCompState, className: string, classSym
 	const uncounted = slotUncountedOf(classSym.symbolType);
 	for (let i = 0; i < uncounted.length && i < classType.uncounted.length; i += 1) classType.uncounted[i] = uncounted[i];
 	const destroyOp = getOpByKey(unwrapRef(classSym.symbolType), AttachedOp.AttachedDestructor);
-	if (destroyOp != null && !isMetaWireSym(classSym)) classType.destroyFn = resolveRoutine(s, destroyOp);
+	if (destroyOp != null && !isMetaWireSym(classSym, s.funcMap.stdPath)) classType.destroyFn = resolveRoutine(s, destroyOp);
 	const traceOp = getOpByKey(unwrapRef(classSym.symbolType), AttachedOp.AttachedTrace);
 	classType.ownedCycle = traceOp != null && hasFlag(traceOp, SymbolFlag.OwnedCycle);
 	s.classTypes.push(classType);
@@ -5031,6 +5031,6 @@ function emitObjectShell(s: RaiserCompState, dest: int32, t: Type | null): void 
 	const classSym = literalClass(s, t);
 	const decl = classSym != null ? classDeclNodeOf(classSym) : null;
 	const className = decl != null && decl.kind == NodeKind.ClassDecl ? (decl.data as ClassDeclData).className : "";
-	const shape = classSym != null ? classTypeOperand(s, className != "" ? className : classSym.name, classSym) : structShapeOperand(s, t, t, layoutOf(t), slotKindsOf(s, t));
+	const shape = classSym != null ? classTypeOperand(s, className != "" ? className : classSym.name, classSym) : structShapeOperand(s, t, t, layoutOf(s, t), slotKindsOf(s, t));
 	emitInst(s, raiserABC(RaiserOpcode.NewObject, dest, shape, 0));
 }

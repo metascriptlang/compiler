@@ -3,7 +3,7 @@ import { parseSource } from "../parser/statements/validation";
 import "../parser/statements/core";
 import { System, exists, readFile } from "../utils/system";
 import { dirname, join, normalize } from "std/fs/path";
-import { resolveRuntimeDir } from "../utils/path";
+import { installedStdPath, runtimeRootOfStd } from "../utils/path";
 import { createDefineTable } from "../compiler/defines";
 
 export const TIER_EXTENSIONS: readonly string[] = [".cms", ".jms"];
@@ -22,7 +22,7 @@ function declName(decl: Node): string {
 
 const REEXPORT_DEPTH_LIMIT: int32 = 8;
 
-function exportsName(system: Readonly<System> | null, path: string, name: string, depth: int32 = 0): boolean {
+function exportsName(system: Readonly<System> | null, path: string, name: string, stdPath: string, depth: int32 = 0): boolean {
 	const source = readFile(system, path);
 	if (!source.ok) return false;
 	const parsed = parseSource(source.value, createDefineTable());
@@ -32,7 +32,7 @@ function exportsName(system: Readonly<System> | null, path: string, name: string
 		const from = reexportSource(stmt, name);
 		if (from == null) continue;
 		if (from.names) return true;
-		if (depth < REEXPORT_DEPTH_LIMIT && starTargetExports(system, path, from.source, name, depth + 1)) return true;
+		if (depth < REEXPORT_DEPTH_LIMIT && starTargetExports(system, path, from.source, name, stdPath, depth + 1)) return true;
 	}
 	return false;
 }
@@ -52,12 +52,12 @@ function reexportSource(stmt: Node, name: string): Reexport | null {
 	return d.importAliases.includes(name) ? { source: d.importSource, names: true } : null;
 }
 
-function starTargetExports(system: Readonly<System> | null, fromPath: string, source: string, name: string, depth: int32): boolean {
-	const base = source.startsWith("std/") ? resolveRuntimeDir() + "/" + source : source.startsWith(".") ? normalize(join(dirname(fromPath), source)) : "";
+function starTargetExports(system: Readonly<System> | null, fromPath: string, source: string, name: string, stdPath: string, depth: int32): boolean {
+	const base = source.startsWith("std/") ? runtimeRootOfStd(stdPath) + "/" + source : source.startsWith(".") ? normalize(join(dirname(fromPath), source)) : "";
 	if (base == "") return false;
 	const tierExt = fromPath.slice(stemOf(fromPath).length);
 	for (const candidate of [base + ".ms", base + tierExt, base + "/index.ms", base + "/index" + tierExt]) {
-		if (exists(system, candidate)) return exportsName(system, candidate, name, depth);
+		if (exists(system, candidate)) return exportsName(system, candidate, name, stdPath, depth);
 	}
 	return false;
 }
@@ -72,34 +72,32 @@ function stemOf(modulePath: string): string {
 	return dot > modulePath.lastIndexOf("/") ? modulePath.slice(0, dot) : modulePath;
 }
 
-export function tiersDeclaring(system: Readonly<System> | null, modulePath: string, name: string): string[] {
+export function tiersDeclaring(system: Readonly<System> | null, modulePath: string, name: string, stdPath: string): string[] {
 	const stem = stemOf(modulePath);
 	const sharedByEveryBackend = modulePath.endsWith(".ms");
 	const tiers: string[] = [];
 	for (let i = 0; i < TIER_EXTENSIONS.length; i += 1) {
 		const path = stem + TIER_EXTENSIONS[i];
-		const declares = path == modulePath || exportsName(system, path, name) || (sharedByEveryBackend && !exists(system, path));
+		const declares = path == modulePath || exportsName(system, path, name, stdPath) || (sharedByEveryBackend && !exists(system, path));
 		if (declares) tiers.push(TIER_NAMES[i]);
 	}
 	return tiers;
 }
 
-let _stdRoot = "";
-
-export function stdModuleName(modulePath: string): string {
-	if (_stdRoot == "") _stdRoot = resolveRuntimeDir() + "/std/";
-	if (!modulePath.startsWith(_stdRoot)) return "";
-	let module = stemOf(modulePath.slice(_stdRoot.length));
+export function stdModuleName(modulePath: string, stdPath: string): string {
+	const prefix = stdPath + "/";
+	if (stdPath == "" || !modulePath.startsWith(prefix)) return "";
+	let module = stemOf(modulePath.slice(prefix.length));
 	if (module.endsWith("/index")) module = module.slice(0, module.length - "/index".length);
 	return `std/${module}`;
 }
 
 // The qualified name a host callback is registered under: the declaring module and the declared
 // name, with no signature, so one callback serves every overload and every instance of a generic.
-export function hostRoutineKey(sym: Symbol): string {
+export function hostRoutineKey(sym: Symbol, stdPath: string): string {
 	const origin = sym.instantiatedFrom != null ? sym.instantiatedFrom : sym;
 	if (origin.symbolKind != SymbolKind.Function || origin.modulePath == "") return "";
-	const module = stdModuleName(origin.modulePath);
+	const module = stdModuleName(origin.modulePath, stdPath);
 	return module == "" ? "" : `${module}.${origin.name}`;
 }
 
@@ -109,12 +107,16 @@ export function raiserRefusal(subject: string, reason: string, tiers: string[]):
 }
 
 test "tiersDeclaring names the C and JS tiers that export the routine and nothing for a name no tier has" {
-	const std = resolveRuntimeDir() + "/std/";
-	assert tiersDeclaring(null, std + "os/index.cms", "cpus").join(",") == "C";
-	assert tiersDeclaring(null, std + "os/index.rms", "cpus").join(",") == "C";
-	assert tiersDeclaring(null, std + "crypto/index.rms", "randomUUIDSync").join(",") == "C,JS";
-	assert tiersDeclaring(null, std + "core/promise/index.rms", "spawn").join(",") == "C,JS";
-	assert tiersDeclaring(null, std + "os/index.rms", "noSuchRoutine").length == 0;
-	assert stdModuleName(std + "crypto/blake2b/index.cms") == "std/crypto/blake2b";
-	assert stdModuleName("/elsewhere/os/index.cms") == "";
+	const stdPath = installedStdPath();
+	const std = stdPath + "/";
+	assert tiersDeclaring(null, std + "os/index.cms", "cpus", stdPath).join(",") == "C";
+	assert tiersDeclaring(null, std + "os/index.rms", "cpus", stdPath).join(",") == "C";
+	assert tiersDeclaring(null, std + "crypto/index.rms", "randomUUIDSync", stdPath).join(",") == "C,JS";
+	assert tiersDeclaring(null, std + "core/promise/index.rms", "spawn", stdPath).join(",") == "C,JS";
+	assert tiersDeclaring(null, std + "os/index.rms", "noSuchRoutine", stdPath).length == 0;
+	assert stdModuleName(std + "crypto/blake2b/index.cms", stdPath) == "std/crypto/blake2b";
+	assert stdModuleName("/elsewhere/os/index.cms", stdPath) == "";
+	assert stdModuleName(std + "crypto/blake2b/index.cms", "/elsewhere/std") == "";
+	assert stdModuleName("/elsewhere/std/crypto/blake2b/index.cms", "/elsewhere/std") == "std/crypto/blake2b";
+	assert stdModuleName("/elsewhere/std/crypto/blake2b/index.cms", "") == "";
 }

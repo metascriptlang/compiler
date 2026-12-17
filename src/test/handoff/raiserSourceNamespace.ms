@@ -9,6 +9,7 @@ import {
 	generateRaiserProject, lowerForRaiser, RaiserModuleInput,
 } from "../../codegen/raiser/rgen";
 import { createFuncMap } from "../../codegen/raiser/context";
+import { installedStdPath } from "../../utils/path";
 import { createContext, load, execute } from "../../raiser/context";
 
 test "packed source: a namespace producer supplies its actual body result to packed consumers" {
@@ -32,7 +33,7 @@ test "packed source: a namespace producer supplies its actual body result to pac
 		modules.push({ modulePath: path, program: lowerForRaiser(program, ctx) });
 	}
 	const ctx = createContext(null);
-	load(ctx, generateRaiserProject(modules, createFuncMap(graph.dispatchRegistry, null)));
+	load(ctx, generateRaiserProject(modules, createFuncMap(graph.dispatchRegistry, null, installedStdPath())));
 	execute(ctx);
 	assert ctx.lastError == "", ctx.lastError;
 	assert ctx.lastResult.intVal == 45;

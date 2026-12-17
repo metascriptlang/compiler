@@ -84,7 +84,7 @@ import { ModuleGraph, createModule, createModuleGraph, addModule, findModule, fi
 import { getDirectImports } from "./moduleDeps";
 import { headerModuleSource, createTaReadProvider, createFileSystemProvider, moduleIdentity, SourceProvider, MapEntry, createMapProvider, loadModuleGraph, parseModuleLexedLenient } from "../../module/loader";
 import { cloneNodeForCheck, cloneNodeKeepSem } from "../../monomorphize/clone";
-import { resolveRuntimeDir, physicalPath } from "../../utils/path";
+import { resolveRuntimeDir, physicalPath, runtimeRootOfStd } from "../../utils/path";
 import { forEachChild } from "../../ast/visitor";
 import { errorCount as checkErrorCount, addError } from "../../checker/context";
 import { modulePasses, modulePassExempt, setModulePassExempt, ModulePass } from "../../checker/prelude";
@@ -628,7 +628,7 @@ export function dbPreprocess(db: TransAmDb, filePath: string): string {
 	if (graphMod != null && graphMod.source != "") {
 		out = graphMod.source;
 	} else if (filePath.endsWith(".h")) {
-		out = headerModuleSource(filePath, db.resolverConfig.defines, createTaSourceProvider(db, -1), null, db.dispatchRegistry.headers, []);
+		out = headerModuleSource(filePath, db.resolverConfig.defines, runtimeRootOfStd(db.resolverConfig.stdPath), createTaSourceProvider(db, -1), null, db.dispatchRegistry.headers, []);
 	}
 
 	let changedAt = db.revision.value;

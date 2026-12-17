@@ -31,7 +31,7 @@ export { isScalarClass } from "./layout";
 // (eval.ms), where expand.ms renders them with span.
 
 export function queueRaiserCompileError(funcMap: RaiserFuncMap, message: string, line: int32, column: int32, refusal: boolean = false): void {
-	const fatal = refusal || (funcMap.stdDemandDepth == 0 && stdModuleName(funcMap.modulePath) == "");
+	const fatal = refusal || (funcMap.stdDemandDepth == 0 && stdModuleName(funcMap.modulePath, funcMap.stdPath) == "");
 	const tagged = funcMap.modulePath == "" ? message : `[${funcMap.modulePath}] ${message}`;
 	if (fatal) {
 		funcMap.refusalsQueued += 1;
@@ -134,6 +134,7 @@ export interface RaiserFuncMap {
 	loopWrites: WriteEffects | null;                   // what each routine of the program writes, for the reads a loop hoists
 	nativeDemands: Symbol[] | null;                    // the program's own C the image calls; null when the run builds no bridge to it
 	cycles: RaiserCycleVerdicts;
+	stdPath: string;
 }
 
 // Which types can form a cycle, judged once per compile: the chunks of one compile share it.
@@ -142,9 +143,9 @@ export class RaiserCycleVerdicts {
 	acyclic: NameSet = createNameSet();
 }
 
-export function createFuncMap(dispatchRegistry: DispatchRegistry, routines: HostRoutines | null, cycles: RaiserCycleVerdicts = new RaiserCycleVerdicts()): RaiserFuncMap {
+export function createFuncMap(dispatchRegistry: DispatchRegistry, routines: HostRoutines | null, stdPath: string, cycles: RaiserCycleVerdicts = new RaiserCycleVerdicts()): RaiserFuncMap {
 	return { dispatchRegistry, instantiation: dispatchRegistry.instantiation, symbolIndices: new HashMap<Symbol, int32>(), ctorIndices: new HashMap<Symbol, int32>(), initIndices: new HashMap<Symbol, int32>(), packed: new HashMap<int32, RaiserPackedRoutine>(), routines,
-		modulePath: "", errors: [], refusalsQueued: 0, lastRefusal: "", demandBody: null, compileMissing: null, callSite: null, stdDemandDepth: 0, refusedSite: null, refusal: "", links: null, sources: null, loopWrites: null, nativeDemands: null, cycles };
+		modulePath: "", errors: [], refusalsQueued: 0, lastRefusal: "", demandBody: null, compileMissing: null, callSite: null, stdDemandDepth: 0, refusedSite: null, refusal: "", links: null, sources: null, loopWrites: null, nativeDemands: null, cycles, stdPath };
 }
 
 export interface RaiserGlobalEntry {
@@ -218,7 +219,7 @@ export interface RaiserTryInfo {
 	returnTop: int32;
 }
 
-export function createCompState(funcMap: RaiserFuncMap = createFuncMap(createDispatchRegistry(), null)): RaiserCompState {
+export function createCompState(funcMap: RaiserFuncMap = createFuncMap(createDispatchRegistry(), null, "")): RaiserCompState {
 	const code: RaiserInstruction[] = [];
 	const constants: RaiserConst[] = [];
 	const localItems: RaiserLocal[] = [];
@@ -777,26 +778,26 @@ function untagged(message: string): string {
 	return close > 0 ? message.slice(close + 2) : message;
 }
 
-export function stdRoutineRefusal(sym: Symbol, reason: string): string {
+export function stdRoutineRefusal(sym: Symbol, reason: string, stdPath: string): string {
 	const origin = sym.instantiatedFrom != null ? sym.instantiatedFrom : sym;
-	return raiserRefusal(`'${origin.name}' from '${stdModuleName(origin.modulePath)}'`, reason, tiersDeclaring(null, origin.modulePath, origin.name));
+	return raiserRefusal(`'${origin.name}' from '${stdModuleName(origin.modulePath, stdPath)}'`, reason, tiersDeclaring(null, origin.modulePath, origin.name, stdPath));
 }
 
-export function stdCallRefusal(sym: Symbol, reasons: CheckerError[]): string {
+export function stdCallRefusal(sym: Symbol, reasons: CheckerError[], stdPath: string): string {
 	const fatal = reasons.find((e: CheckerError): boolean => e.fatal);
 	if (fatal == null) return "";
 	const more = reasons.length > 1 ? ` (and ${reasons.length - 1} more)` : "";
-	return stdRoutineRefusal(sym, untagged(fatal.message) + more);
+	return stdRoutineRefusal(sym, untagged(fatal.message) + more, stdPath);
 }
 
 function demandStd(funcMap: RaiserFuncMap, sym: Symbol, demand: () => int32): int32 {
 	const origin = sym.instantiatedFrom != null ? sym.instantiatedFrom : sym;
-	if (stdModuleName(origin.modulePath) == "") return demand();
+	if (stdModuleName(origin.modulePath, funcMap.stdPath) == "") return demand();
 	const mark = funcMap.errors.length;
 	const idx = compileInsideStd(funcMap, demand);
 	const site = funcMap.callSite;
 	if (funcMap.stdDemandDepth > 0 || site == null || mark >= funcMap.errors.length) return idx;
-	const refusal = stdCallRefusal(sym, funcMap.errors.slice(mark));
+	const refusal = stdCallRefusal(sym, funcMap.errors.slice(mark), funcMap.stdPath);
 	if (refusal == "") return idx;
 	funcMap.errors = funcMap.errors.slice(0, mark);
 	funcMap.refusal = refusal;

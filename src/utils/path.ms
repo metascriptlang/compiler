@@ -172,6 +172,11 @@ export function runtimeDirFor(exe: string, workingDir: string): string {
 	return rootFromWorkingDir(workingDir);
 }
 
+export function installedStdPath(): string {
+	const root = resolveRuntimeDir();
+	return root != "" ? join(root, "std") : "";
+}
+
 export function rootFromWorkingDir(dir: string): string {
 	return exists(join(dir, "std/core/system/index.ms")) ? canonicalRootDir(dir) : "";
 }
@@ -184,14 +189,17 @@ test "a root found from the working directory is spelled as a root found from th
 }
 
 // The directory of stand-in system headers cparse reads in place of the C compiler's own.
-export function builtinIncludeDir(): string {
-	const root = resolveRuntimeDir();
+export function builtinIncludeDir(root: string): string {
 	return root != "" ? root + "/src/module/cparse/include" : "src/module/cparse/include";
+}
+
+export function runtimeRootOfStd(stdPath: string): string {
+	return stdPath.endsWith("/std") ? stdPath.slice(0, stdPath.length - "/std".length) : "";
 }
 
 // A builtin stub only stands in for a system header while cparse reads; the C compiler never sees it.
 export function isBuiltinStubHeader(path: string): boolean {
-	return path.startsWith(builtinIncludeDir() + "/") || path.startsWith("src/module/cparse/include/") || path.includes("/src/module/cparse/include/");
+	return path.startsWith("src/module/cparse/include/") || path.includes("/src/module/cparse/include/");
 }
 
 function runtimeDirFrom(exe: string): string {
@@ -347,7 +355,14 @@ test "the Windows temp directory is TMP, then TEMP, then USERPROFILE, then the s
 }
 
 test "a builtin stub header is told from a user header by its directory, absolute or relative" {
-	assert isBuiltinStubHeader(builtinIncludeDir() + "/stdint.h");
+	assert isBuiltinStubHeader(builtinIncludeDir(resolveRuntimeDir()) + "/stdint.h");
+	assert isBuiltinStubHeader(builtinIncludeDir("/elsewhere/runtime") + "/stdint.h");
 	assert isBuiltinStubHeader("src/module/cparse/include/stddef.h");
 	assert !isBuiltinStubHeader("/proj/include/stdint.h");
+}
+
+test "a std path gives back the runtime root it is under, and the bare std of a compile with no root gives none" {
+	assert runtimeRootOfStd("/opt/ms/std") == "/opt/ms";
+	assert runtimeRootOfStd("std") == "";
+	assert runtimeRootOfStd("") == "";
 }

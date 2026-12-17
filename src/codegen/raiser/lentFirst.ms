@@ -3,7 +3,7 @@
 // seeing a by-value parameter.
 
 import { Node, NodeKind, Type, TypeKind, Symbol, CallExprData, HiddenDerefData, ReturnStmtData } from "../../ast/node";
-import { instantiationOf, CheckerContext } from "../../checker/context";
+import { instantiationOf, stdPathOf, CheckerContext } from "../../checker/context";
 import { mapChildren } from "../../ast/visitor";
 import { isRoutineNode } from "../../ast/shape";
 import { skipModifier, createBorrow } from "../../checker/types";
@@ -58,7 +58,7 @@ function returnsAddress(s: RaiserCompState, node: Node): boolean {
 
 export function lowerLentFirst(program: Node, ctx: CheckerContext): Node {
 	const lent = new Set<Symbol>();
-	const funcMap = createFuncMap(ctx.dispatchRegistry, null);
+	const funcMap = createFuncMap(ctx.dispatchRegistry, null, stdPathOf(ctx));
 	funcMap.instantiation = instantiationOf(ctx);
 	const state = createCompState(funcMap);
 	const addressReturns: boolean[] = [];

@@ -9375,7 +9375,7 @@ export function compileRaiserChunks(filePath: string, opts: CliOptions, session:
 	opts.viaChunks = true;
 	const units = lowerRaiserUnits(filePath, opts, session, exportRoutines, loaded, null);
 	try {
-		const built = generateRaiserChunks(units.modules, units.graph.dispatchRegistry, units.routines, units.clonedFrom, units.plan, units.exported, exportRoutines, raiserChunkReuse(units));
+		const built = generateRaiserChunks(units.modules, units.graph.dispatchRegistry, units.routines, runtimeStdPath(), units.clonedFrom, units.plan, units.exported, exportRoutines, raiserChunkReuse(units));
 		const fKeep = flowStart();
 		keepRaiserUnits(units, built);
 		flowStop("r.keep", fKeep);
@@ -9399,7 +9399,7 @@ export function compileRaiser(filePath: string, opts: CliOptions, session: Build
 	let queued: CheckerError[] = [];
 	try {
 		if (opts.viaChunks) {
-			const built = generateRaiserChunks(modules, graph.dispatchRegistry, units.routines, units.clonedFrom, plan, exported, exportRoutines, raiserChunkReuse(units), buildNative);
+			const built = generateRaiserChunks(modules, graph.dispatchRegistry, units.routines, runtimeStdPath(), units.clonedFrom, plan, exported, exportRoutines, raiserChunkReuse(units), buildNative);
 			keepRaiserUnits(units, built);
 			dumpRaiserChunks(built.set);
 			const linked = linkRaiserChunks(built);
@@ -9408,7 +9408,7 @@ export function compileRaiser(filePath: string, opts: CliOptions, session: Build
 			queued = linked.diagnostics;
 			if (opts.viaArtifact && !queued.some((e: CheckerError): boolean => e.fatal)) raiserMod = throughArtifact(built.set, opts, units.routines, demands.length == 0 ? savedArtifact : null);
 		} else {
-			const funcMap = createFuncMap(graph.dispatchRegistry, units.routines);
+			const funcMap = createFuncMap(graph.dispatchRegistry, units.routines, runtimeStdPath());
 			if (buildNative) funcMap.nativeDemands = [];
 			raiserMod = generateRaiserProject(modules, funcMap, plan, exported, exportRoutines);
 			demands = takeNativeDemands(funcMap);
@@ -9506,7 +9506,7 @@ function loadNativeBridges(demands: Symbol[], unitPaths: string[], unitCtxs: Che
 	const toolchain = `${opts.ccBinary} ${opts.passC} ${opts.passL}`;
 	const modules: string[] = [];
 	for (const sym of demands) if (!modules.includes(sym.modulePath)) modules.push(sym.modulePath);
-	for (const modPath of unitPaths) if (isProgramModule(modPath) && !modules.includes(modPath)) modules.push(modPath);
+	for (const modPath of unitPaths) if (isProgramModule(modPath, runtimeStdPath()) && !modules.includes(modPath)) modules.push(modPath);
 	for (const modPath of modules) {
 		const at = unitPaths.indexOf(modPath);
 		if (at < 0) throw new Error(`internal: the native extern module ${modPath} is not a unit of the Raiser build`);
