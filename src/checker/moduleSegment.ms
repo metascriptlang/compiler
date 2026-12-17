@@ -247,6 +247,7 @@ export class WindowOpen {
 }
 
 export function openWindow(db: TransAmDb): WindowOpen {
+	if (db.generations) throw new Error("internal: a module segment records the tables of a db without generations; a check generation keeps its Maybe types and instance scans in its own hold");
 	const w = new WindowOpen();
 	w.dispatch = startDispatchCapture(db.dispatchRegistry);
 	w.ops = opMark();
@@ -1295,6 +1296,7 @@ class CheckedPair {
 		];
 		this.graph = loadModuleGraph("/s/app.ms", createMapProvider(entries));
 		this.db = createTransAmDb();
+		this.db.generations = false;
 		this.graph.dispatchRegistry = this.db.dispatchRegistry;
 		this.base = preludeContextFor(this.db.stdPath, ".cms", this.db.resolverConfig.defines, this.db.dispatchRegistry);
 		this.db.preludeCtx = this.base;
