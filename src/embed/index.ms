@@ -432,11 +432,17 @@ function startedRun(loaded: LoadedRun): Result<RaiserContext, LoadError> {
 	return Result.ok(run);
 }
 
-// A program `saveProgram` wrote, checked and run as `evalModule` runs one; the host routines it calls must be registered first.
-// `printSink` hears what its module bodies print, as `Interpreter.printSink` does later.
-export function loadProgram(bytes: Uint8Array, system: System | null = null, printSink: PrintSink | null = null): Result<Interpreter, LoadError> {
+function unloadedInterpreter(system: System | null, given: HostRoutine[]): Interpreter {
 	const routines = compileHostRoutines(system);
 	const made = hearingStderr({ opts: raiserOptions(system), session: createBuildSession(true, routines), run: null, output: [], system, routines, artifact: null, registry: null, hearing: { sink: null }, inputs: [], savers: new HashMap<string, Interpreter>() });
+	for (const r of given) implementRoutine(made, r.name, r.routine, r.signature);
+	return made;
+}
+
+// A program `saveProgram` wrote, checked and run as `evalModule` runs one; `routines` holds the host routines it calls, since its module bodies run before this returns.
+// `printSink` hears what its module bodies print, as `Interpreter.printSink` does later.
+export function loadProgram(bytes: Uint8Array, system: System | null = null, printSink: PrintSink | null = null, routines: HostRoutine[] = []): Result<Interpreter, LoadError> {
+	const made = unloadedInterpreter(system, routines);
 	if (printSink != null) made.printSink = printSink;
 	return asHost(made, (): Result<Interpreter, LoadError> => {
 		const loaded = runSavedProgram(rawBytes(bytes), ["program"], printingTo(made.hearing, made.output), made.routines);
@@ -472,10 +478,9 @@ export function reloadProgram(interp: Interpreter, bytes: Uint8Array): Result<Re
 	});
 }
 
-export function spawnProgram(interp: Interpreter, printSink: PrintSink | null = null): Result<Interpreter, LoadError> {
+export function spawnProgram(interp: Interpreter, printSink: PrintSink | null = null, routines: HostRoutine[] = []): Result<Interpreter, LoadError> {
 	if (interp.run == null || interp.registry == null || interp.artifact == null) return Result.err({ kind: LoadErrorKind.Init, message: "the interpreter runs no loaded program; loadProgram starts one" });
-	const routines = compileHostRoutines(interp.system);
-	const made = hearingStderr({ opts: raiserOptions(interp.system), session: createBuildSession(true, routines), run: null, output: [], system: interp.system, routines, artifact: null, registry: null, hearing: { sink: null }, inputs: [], savers: new HashMap<string, Interpreter>() });
+	const made = unloadedInterpreter(interp.system, routines);
 	if (printSink != null) made.printSink = printSink;
 	return asHost(made, (): Result<Interpreter, LoadError> => {
 		const from: LoadedRun = { run: interp.run!, artifact: interp.artifact!, registry: interp.registry! };
@@ -627,6 +632,12 @@ export function pendingHostPromises(interp: Interpreter): number {
 export interface HostDeclaration {
 	name: string;
 	signature: string;
+}
+
+export interface HostRoutine {
+	name: string;
+	signature: string;
+	routine: RaiserHostFn;
 }
 
 // The compile resolves the call and records `signature`; running it in this interpreter, or loading a program that calls it into this interpreter, is refused by name.
@@ -1802,6 +1813,62 @@ test "a declared routine compiles with the guest's macro and comptime block, and
 	implementRoutine(ui.value, "embedTest.declaredStyle", (call: HostCall, args: RaiserValue[]): RaiserValue => boxInt(unboxInt(args[0]) * 2), "(int32) => int32");
 	const implemented = reloadProgram(ui.value, saved.value);
 	assert implemented.ok, implemented.ok ? "" : implemented.error.message;
+	removeAll(dir);
+}
+
+function scaledBy(name: string, factor: int32, signature: string = "(int32) => int32"): HostRoutine {
+	return { name, signature, routine: (call: HostCall, args: RaiserValue[]): RaiserValue => boxInt(unboxInt(args[0]) * factor) };
+}
+
+function savedCalling(compiler: Interpreter, dir: string, name: string, label: string): Uint8Array {
+	declareRoutine(compiler, name, "(int32) => int32");
+	writeFile(`${dir}/main.ms`, `extern function scaled(n: int32): int32 from "${name}";\n`
+		+ `console.log(\`${label} \${scaled(3)}\`);\n`
+		+ `export function scale(n: int32): int32 { return scaled(n); }\n`);
+	return savedBytes(compiler, `${dir}/main.ms`);
+}
+
+test "a saved program's module body calls the routine its own load was given, and no other load sees it" {
+	const dir = projectDir();
+	const bytes = savedCalling(testInterpreter(), dir, "embedTest.givenAtLoad", "loaded");
+	removeAll(dir);
+	const doubling = loadProgram(bytes, null, null, [scaledBy("embedTest.givenAtLoad", 2)]);
+	assert doubling.ok, doubling.ok ? "" : doubling.error.message;
+	const tripling = loadProgram(bytes, null, null, [scaledBy("embedTest.givenAtLoad", 3)]);
+	assert tripling.ok, tripling.ok ? "" : tripling.error.message;
+	assert doubling.value.output.join("|") == "loaded 6", doubling.value.output.join("|");
+	assert tripling.value.output.join("|") == "loaded 9", tripling.value.output.join("|");
+	assert intCall(doubling.value, routineOf(doubling.value, "scale"), [hostValue(boxInt(5))]) == 10;
+	assert intCall(tripling.value, routineOf(tripling.value, "scale"), [hostValue(boxInt(5))]) == 15;
+	const ungiven = loadProgram(bytes);
+	assert !ungiven.ok && ungiven.error.kind == LoadErrorKind.UnknownHost, ungiven.ok ? "loaded" : ungiven.error.message;
+	assert ungiven.error.message.includes("the program calls host routine 'embedTest.givenAtLoad' (int32) => int32, which this runtime does not register"), ungiven.error.message;
+}
+
+test "a routine given to a load without a signature is refused by name when the program records one" {
+	const dir = projectDir();
+	const bytes = savedCalling(testInterpreter(), dir, "embedTest.givenUnsigned", "loaded");
+	removeAll(dir);
+	const refused = loadProgram(bytes, null, null, [scaledBy("embedTest.givenUnsigned", 2, "")]);
+	assert !refused.ok && refused.error.kind == LoadErrorKind.UnknownHost, refused.ok ? "loaded" : refused.error.message;
+	assert refused.error.message.includes("the program calls host routine 'embedTest.givenUnsigned' as (int32) => int32; it is registered without a signature"), refused.error.message;
+}
+
+test "a reload and an in-place reload keep the routines the load was given" {
+	const dir = projectDir();
+	const compiler = testInterpreter();
+	const given = [scaledBy("embedTest.givenKept", 2)];
+	const loaded = loadProgram(savedCalling(compiler, dir, "embedTest.givenKept", "v1"), null, null, given);
+	assert loaded.ok, loaded.ok ? "" : loaded.error.message;
+	const app = loaded.value;
+	const reloaded = reloadProgram(app, savedCalling(compiler, dir, "embedTest.givenKept", "v2"));
+	assert reloaded.ok, reloaded.ok ? "" : reloaded.error.message;
+	assert reloaded.value.output.join("|") == "v2 6", reloaded.value.output.join("|");
+	writeFile(`${dir}/main.ms`, `extern function scaled(n: int32): int32 from "embedTest.givenKept";\n`
+		+ `export function scale(n: int32): int32 { return scaled(n) + 1; }\n`);
+	const swapped = reloadProgramInPlace(app, savedBytes(compiler, `${dir}/main.ms`));
+	assert swapped.ok, swapped.ok ? "" : swapped.error.message;
+	assert intCall(app, routineOf(app, "scale"), [hostValue(boxInt(5))]) == 11;
 	removeAll(dir);
 }
 
