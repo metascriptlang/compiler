@@ -72,6 +72,7 @@ export interface Execution {
 	claimedRss: number;
 	baseNames: HashMap<int32, string>;
 	pkgConfigNames: string[] | null;
+	commandKeys: HashMap<int32, string>;
 }
 
 function buildMaxRss(opts: CliOptions): number {
@@ -85,7 +86,7 @@ function bytes(n: number): string {
 }
 
 export function newExecution(graph: BuildGraph, opts: CliOptions, projectRoot: string, dryRun: boolean, passArgs: string[], target: int32, jobs: int32): Execution {
-	return { graph, opts, projectRoot, outputs: new HashMap<int32, string>(), digests: new HashMap<int32, string>(), dryRun, ran: [], reused: [], deferred: false, fromStore: new HashSet<int32>(), results: new HashMap<int32, NodeResult>(), succeeded: 0, failures: 0, skipped: 0, passArgs, target, jobs, seed: opts.graphSeed, hashed: [], hashedDirs: [], maxRss: buildMaxRss(opts), claimedRss: 0, baseNames: new HashMap<int32, string>(), pkgConfigNames: null };
+	return { graph, opts, projectRoot, outputs: new HashMap<int32, string>(), digests: new HashMap<int32, string>(), dryRun, ran: [], reused: [], deferred: false, fromStore: new HashSet<int32>(), results: new HashMap<int32, NodeResult>(), succeeded: 0, failures: 0, skipped: 0, passArgs, target, jobs, seed: opts.graphSeed, hashed: [], hashedDirs: [], maxRss: buildMaxRss(opts), claimedRss: 0, baseNames: new HashMap<int32, string>(), pkgConfigNames: null, commandKeys: new HashMap<int32, string>() };
 }
 
 function shuffle(plan: GraphNode[], seed: int32): void {
@@ -773,16 +774,14 @@ function writesOutput(n: GraphNode): boolean {
 	return n.stdout || n.stderr || n.argv.some((a: GraphArg): boolean => a.kind == ArgKind.OutputFile || a.kind == ArgKind.OutputDir || a.kind == ArgKind.DepFile);
 }
 
-function runCommand(x: Execution, n: GraphNode): Job | null {
-	const extra = n.id == x.target ? x.passArgs : [];
-	const live = n.expectExit < 0 && n.checks.length == 0 && !writesOutput(n);
+// A command's key, computed once per build: a builder that waits on another's lock asks again every few milliseconds,
+// and each computation hashes the node's source trees into the build's watch list.
+function commandKey(x: Execution, n: GraphNode, extra: string[], live: boolean, variables: Record<string, string> | null, useEnvLauncher: boolean): string {
 	const program = n.argv[0];
 	let key = `${STORE_FORMAT}\ncommand\n${platform}\n${program.kind == ArgKind.Text ? toolIdentity(program.text) : "artifact"}\n`;
 	for (const a of n.argv) key = `${key}${a.kind}:${a.text}:${a.path == null ? "" : inputHash(x, a.path)}\n`;
 	for (const a of extra) key = `${key}arg:${a}\n`;
 	if (n.cwd != null) key = `${key}cwd:${keyPath(x, pathOf(x, n.cwd))}\n`;
-	const variables = windowsCommandEnvironment(x, n);
-	const useEnvLauncher = platform != "windows" && (n.env.length > 0 || n.clearEnv);
 	if (!live && !n.sideEffects) {
 		key = `${key}env-v2:${useEnvLauncher ? "/usr/bin/env" : "direct"}:${commandEnvironmentKey(x, n, variables)}\n`;
 	}
@@ -797,6 +796,17 @@ function runCommand(x: Execution, n: GraphNode): Job | null {
 	if (n.stdinBytes != null) key = `${key}stdin:${hashContent(n.stdinBytes)}\n`;
 	if (n.stdin != null) key = `${key}stdinPath:${inputHash(x, n.stdin)}\n`;
 	for (const c of n.checks) key = `${key}check:${c.stderr}:${c.exact}:${hashContent(c.text)}\n`;
+	return key;
+}
+
+function runCommand(x: Execution, n: GraphNode): Job | null {
+	const extra = n.id == x.target ? x.passArgs : [];
+	const live = n.expectExit < 0 && n.checks.length == 0 && !writesOutput(n);
+	const variables = windowsCommandEnvironment(x, n);
+	const useEnvLauncher = platform != "windows" && (n.env.length > 0 || n.clearEnv);
+	const known = x.commandKeys.get(n.id);
+	const key = known ?? commandKey(x, n, extra, live, variables, useEnvLauncher);
+	x.commandKeys.set(n.id, key);
 	const store = storeDir(x);
 	const storable = !n.sideEffects && !live && !x.dryRun;
 	const lock = storable ? claimStepKey(store, key) : -1;
