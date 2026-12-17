@@ -3,7 +3,7 @@ import { appendFile, chmod, copyFile, ensureDir, fileSize, isDir, isExecutable, 
 import { availableParallelism } from "std/os";
 import { BUILDER_PREDATES, Choice, PHASES } from "./select";
 import { Ended, Job, runJobs, TIMED_OUT } from "./jobs";
-import { killedForMemory, blindToTiers, builtDirectory, joinedJobs, joinedTiers, fmtRoots, GRAPH_LANES_WINDOWS, compilerPath, graphArgs, hcrWantsIcOracle, isModulePath, laneLog, LaneLog, LaneRun, partName, solanaJobs, solanaWantsReplays, scopeTiers, TestJob, testJobs, testNode, testMode, tierCompiles, TIERS, toolsLaneNodes } from "./lanes";
+import { killedForMemory, blindToTiers, builtDirectory, candidateArgs, joinedJobs, joinedTiers, fmtRoots, GRAPH_LANES_WINDOWS, compilerPath, graphArgs, hcrWantsIcOracle, isModulePath, laneLog, LaneLog, LaneRun, partName, solanaJobs, solanaWantsReplays, scopeTiers, TestJob, testJobs, testNode, testMode, tierCompiles, TIERS, toolsLaneNodes } from "./lanes";
 import { capJobs, freeCores, idleBetween, idleOfTop, jobsInRam, owedKb, peakKbOf, ramRoom, roomKb, shareOfCores, TEST_JOB_KB, TIER_EMIT_KB } from "./host";
 import { busy, green, keptFrom, logEnded, opened, resumeKey, ResumeFacts } from "./resume";
 import { addLog, Finished, freshOf, judge, Judged, shortSubjects, Lane, linesOf as fileLines, mainRedsPath, notRemembered, plain, readKnown, redOnMainBefore, rerunLanes, rerunReds, rerunSubjects, rerunsWholeLane, Scope, subjectOf, summary, mainRerunFailure } from "./verdict";
@@ -508,6 +508,52 @@ function driven(top: string, asked: Asked, choice: Choice): number {
 	const hcrPaths = choice.why.filter((row: string[]): boolean => row[0] == "hcr").map((row: string[]): string => row[1]);
 	const routed = choice.why.map((row: string[]): string => row[1]);
 
+	const coresFree = (): boolean => {
+		const most = env.get("GATE_WAIT_MAX") == "" ? 1800 : env.get("GATE_WAIT_MAX").parseFloat();
+		const need = shareOfCores(hostCores(), liveGates(home), 5);
+		const since = performance.now();
+		let shown: number = -60;
+		while (most >= 0) {
+			const free = freeNow();
+			if (free.parseFloat() >= need) break;
+			if (seconds(since) >= most) {
+				waited += seconds(since);
+				ledger(["busy", "0", "75", "0", "0", "0", "0"]);
+				note(busy(fileDigest(cand)));
+				say(`gate: BUSY ${free} free cores < ${need} after ${seconds(since)}s`);
+				return false;
+			}
+			if (seconds(since) - shown >= 60) {
+				shown = seconds(since);
+				say(`gate: waiting, ${free} free cores < ${need} (${shown}s/${most}s)`);
+			}
+			call("sleep", ["5"], "");
+		}
+		waited += seconds(since);
+		return true;
+	};
+	let candidateFailure = "";
+	let candidateSecs: number = 0;
+	if (lanes.includes("build") && !skips("build")) {
+		if (!coresFree()) return 75;
+		remove(`${cand}.key`);
+		remove(`${cand}_link.rsp`);
+		const width = capJobs(shareOfCores(hostCores(), liveGates(home), 1), [workersGiven != "" ? workersGiven : parGiven]);
+		if (!width.ok) die(width.error);
+		const job: Job = { name: "candidate", program: builder, args: candidateArgs(), cwd: top, environment: childEnvironment(width.ok ? width.value : 1), limitSecs: laneJobLimitSecs(laneLimit) };
+		runJobs([job], 1, (next: Job, startedAt: number[]): boolean => true, (e: Ended): void => {
+			candidateSecs = e.secs;
+			const dir = builtDirectory(e.output);
+			if (e.code != 0 || dir == null) candidateFailure = `${failureTail(e.output, 40)}FAIL self-host: the candidate compiler did not build\n`;
+			else {
+				remove(cand);
+				if (!copyFile(`${dir}/candidate`, cand).ok || !chmod(cand, 0o755).ok) candidateFailure = `FAIL self-host: the build graph left no candidate in ${dir}\n`;
+			}
+		});
+		say(`gate: candidate ${fmtSecs(candidateSecs)}${candidateFailure == "" ? "" : ", did not build"}`);
+		ledger(["candidate", `${candidateSecs}`, candidateFailure == "" ? "0" : "1", "0", "0", "0", "0"]);
+	}
+
 	for (const phase of PHASES) {
 		const fromFile = wholeNumber(read(env.get("GATE_PAR_FILE")) ?? "");
 		if (env.get("GATE_PAR_FILE") != "" && fromFile >= 1 && `${fromFile}` != parGiven) {
@@ -523,29 +569,7 @@ function driven(top: string, asked: Asked, choice: Choice): number {
 			for (const lane of todo) say(`gate: ${lane} skipped, ${stopped} has a new red`);
 			continue;
 		}
-		if (todo.join(" ") != "tools" && todo.some((lane: string): boolean => !skips(lane))) {
-			const most = env.get("GATE_WAIT_MAX") == "" ? 1800 : env.get("GATE_WAIT_MAX").parseFloat();
-			const need = shareOfCores(hostCores(), liveGates(home), 5);
-			const since = performance.now();
-			let shown: number = -60;
-			while (most >= 0) {
-				const free = freeNow();
-				if (free.parseFloat() >= need) break;
-				if (seconds(since) >= most) {
-					waited += seconds(since);
-					ledger(["busy", "0", "75", "0", "0", "0", "0"]);
-					note(busy(fileDigest(cand)));
-					say(`gate: BUSY ${free} free cores < ${need} after ${seconds(since)}s`);
-					return 75;
-				}
-				if (seconds(since) - shown >= 60) {
-					shown = seconds(since);
-					say(`gate: waiting, ${free} free cores < ${need} (${shown}s/${most}s)`);
-				}
-				call("sleep", ["5"], "");
-			}
-			waited += seconds(since);
-		}
+		if (todo.join(" ") != "tools" && todo.some((lane: string): boolean => !skips(lane)) && !coresFree()) return 75;
 		const heavy = Math.max(1, todo.filter((lane: string): boolean => lane == "corpus" || lane == "san" || lane == "tsan").length);
 		const width = capJobs(shareOfCores(hostCores(), liveGates(home), heavy), [workersGiven != "" ? workersGiven : parGiven]);
 		if (!width.ok) die(width.error);
@@ -565,7 +589,6 @@ function driven(top: string, asked: Asked, choice: Choice): number {
 		const parts: Part[] = [];
 		const partText = new Map<string, string>();
 		const partCode = new Map<string, number>();
-		const nodeOf = new Map<string, string>();
 		let tiersKept: string[] | null = null;
 		let testsHead = "";
 		let suiteSkip = "";
@@ -614,13 +637,18 @@ function driven(top: string, asked: Asked, choice: Choice): number {
 			const names = readDirNames(dir);
 			const made = laneLog(node, names.ok ? names.value : [], (name: string): string | null => read(`${dir}/${name}`));
 			if (made.rc < 0) return { text: `graph: the build wrote no log of lane ${node} in ${dir}\n`, rc: 1 };
-			if (node == "build") nodeOf.set("build", dir);
 			return made;
 		};
+		let scanBefore = "";
+		const scans: Ended[] = [];
 		const testPart = (lane: string, job: TestJob): Part => ({ job, lane, node: testNode(job.file, job.shard), file: partName(lane, job) });
 
 		for (const lane of todo) {
 			put(`${out}/${lane}.scope`, "");
+			if (lane != "build" && lane != "tools" && candidateFailure != "") {
+				say(`gate: ${lane} skipped, the candidate compiler did not build`);
+				continue;
+			}
 			if (lane != "build" && lane != "tools" && !isExecutable(cand)) die(`lane '${lane}' tests the candidate compiler; include the build lane`);
 			if (lane == "tsan" && blocked.includes("san")) {
 				say("gate: tsan BLOCKED, the san run that writes its program list was blocked on this host");
@@ -644,9 +672,19 @@ function driven(top: string, asked: Asked, choice: Choice): number {
 			if (skips(lane)) continue;
 			state.set(lane, { lane, text: "", rc: 0, secs: 0, done: false });
 			if (lane == "build") {
-				remove(`${cand}.key`);
-				remove(`${cand}_link.rsp`);
-				jobs.push(graphJob(lane, lane, lane, ""));
+				if (candidateFailure != "") {
+					const held = state.get(lane)!;
+					held.text = candidateFailure;
+					held.rc = 1;
+					held.secs = candidateSecs;
+					held.done = true;
+				} else {
+					jobs.push(graphJob(lane, lane, lane, ""));
+					if (choice.rcScan) {
+						scanBefore = fileDigest(cand);
+						jobs.push({ name: "scan", program: cand, args: ["run"].concat(compilerFlag).concat(["src/test/emitRcScan.ms", cand]).concat(compilerFlag), cwd: top, environment: variables, limitSecs: laneLimit });
+					}
+				}
 			} else if (lane == "tools") {
 				const nodes = toolsLaneNodes(asked.release || asked.record, asked.lanesAsked, toolPaths, (path: string): boolean => isFile(`${top}/${path}`));
 				if (nodes.length > 0) jobs.push(graphJob(lane, lane, nodes.join(","), ""));
@@ -711,6 +749,10 @@ function driven(top: string, asked: Asked, choice: Choice): number {
 		for (const part of parts) jobs.push(testJob(part));
 		const partOf = (name: string): Part | null => parts.find((part: Part): boolean => `part ${part.file}` == name) ?? null;
 		const ended = (e: Ended): void => {
+			if (e.name == "scan") {
+				scans.push(e);
+				return;
+			}
 			const part = partOf(e.name);
 			if (part != null) {
 				const made = outcome(part.node, e);
@@ -752,27 +794,17 @@ function driven(top: string, asked: Asked, choice: Choice): number {
 			runJobs([testJob(part)], 1, room, ended);
 		}
 		const buildState = state.get("build");
-		if (buildState != null && buildState.rc == 0) {
-			const dir = nodeOf.get("build") ?? "";
-			remove(cand);
-			if (!copyFile(`${dir}/candidate`, cand).ok || !chmod(cand, 0o755).ok) {
-				buildState.text += `FAIL self-host: the build graph left no candidate in ${dir}\n`;
+		for (const scanned of scans) {
+			if (buildState == null) break;
+			buildState.text += scanned.output;
+			if (scanned.code != 0) buildState.rc = scanned.code;
+			else if (fileDigest(cand) != scanBefore) {
+				buildState.text += "FAIL self-host: candidate changed during the emit rc scan\n";
 				buildState.rc = 1;
-			} else if (choice.rcScan) {
-				const before = fileDigest(cand);
-				const scan: Job = { name: "scan", program: cand, args: ["run"].concat(compilerFlag).concat(["src/test/emitRcScan.ms", cand]).concat(compilerFlag), cwd: top, environment: variables, limitSecs: laneLimit };
-				runJobs([scan], 1, (next: Job, startedAt: number[]): boolean => true, (e: Ended): void => {
-					buildState.text += e.output;
-					buildState.rc = e.code;
-				});
-				if (buildState.rc == 0 && fileDigest(cand) != before) {
-					buildState.text += "FAIL self-host: candidate changed during the emit rc scan\n";
-					buildState.rc = 1;
-				}
 			}
-			buildState.secs = seconds(phaseStart);
-			if (buildState.rc == 0 && candKey != "" && cleanUnder(top, ["src", "std", "runtime"]) && treeKey(top, "HEAD") == candKey) put(`${cand}.key`, `${candKey}\n`);
+			buildState.secs = Math.max(buildState.secs, scanned.secs);
 		}
+		if (buildState != null && buildState.rc == 0 && candidateFailure == "" && candKey != "" && cleanUnder(top, ["src", "std", "runtime"]) && treeKey(top, "HEAD") == candKey) put(`${cand}.key`, `${candKey}\n`);
 		for (const lane of ["suite", "tests"]) {
 			const held = state.get(lane);
 			if (held == null) continue;

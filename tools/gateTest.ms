@@ -321,6 +321,35 @@ const failedSetup = inRepo(tool, [`${root}/repo.lanes`, `${root}/repo.json`, `--
 record("a failed main setup cannot exonerate a red from trial logs left on disk", "stays new",
 	failedSetup.includes("new: hookOrder") && failedSetup.includes("reruns in main's checkout did not finish") && !failedSetup.includes("not the slice's: hookOrder") ? "stays new" : failedSetup);
 
+const FAKE_GRAPH_BUILDER = `#!/bin/bash
+calls="$(cd "$(dirname "$0")" && pwd)/calls"
+[ "$1" = "--help" ] && exit 0
+lanes=""
+for a in "$@"; do case "$a" in -Dlanes=*) lanes="\${a#-Dlanes=}";; esac; done
+echo "start $lanes" >>"$calls"
+dir="$PWD/out/fake/$lanes"
+mkdir -p "$dir"
+if [ "$lanes" = candidate ]; then cp "$0" "$dir/candidate"; else sleep 1; printf 'ran %s\\n\\nSECS=1\\nRC=0\\nEND\\n' "$lanes" >"$dir/$lanes.log"; fi
+echo "end $lanes" >>"$calls"
+echo "Built lanes → $dir"
+`;
+if (platform != "windows") {
+	const driven = `${root}/driven`;
+	put(`${driven}/msc`, FAKE_GRAPH_BUILDER);
+	const ran = execFileCapture(shell, ["-c", `chmod +x msc && git init -q -b main . && ${commit} --allow-empty -m base && HOME=${root}/home GATE_QUEUE=0 GATE_PAR=2 GATE_TRIAGE=0 GATE_WAIT_MAX=-1 ${tool} run --lanes=build,fmt`], driven);
+	const said = ran.ok ? ran.value : `${ran.error.output}${ran.error.errorOutput}exit ${ran.error.exitCode}`;
+	const calls = readFile(`${driven}/calls`);
+	const order = (calls.ok ? calls.value : "").trim().split("\n");
+	const seen: string[] = [];
+	if (order.length == 6 && order[0] == "start candidate" && order[1] == "end candidate") seen.push("the candidate is built first");
+	else seen.push(`order ${order.join(", ")}`);
+	if (order.length == 6 && order[2].startsWith("start ") && order[3].startsWith("start ")) seen.push("build and fmt run at once");
+	if (exists(`${driven}/out/gate/msc`)) seen.push("the candidate is the gate's subject");
+	seen.push(said.includes("gate: GREEN (") ? "GREEN" : said.trim());
+	record("a gate builds the candidate first, then runs the build lane's fixed point beside the lanes that test it",
+		"the candidate is built first|build and fmt run at once|the candidate is the gate's subject|GREEN", seen.join("|"));
+}
+
 function inCheckout(program: string, args: string[]): string[] {
 	const r = execFileCapture(program == "bash" ? shell : program, args, cwd());
 	return (r.ok ? r.value : `${r.error.output}${r.error.errorOutput}exit ${r.error.exitCode}`).split("\n");
