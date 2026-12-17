@@ -14,7 +14,7 @@ import { createVmLayouts, vmLayoutOf, vmCellOf, vmStructPlacement } from "../../
 extern function msBitsFloat64(u: int64): float64;
 extern function msFloat64Bits(d: float64): int64;
 import { RaiserRegClass } from "../../raiser/bytecode";
-import { createClassType, setClassPlacement, heapNewObjectCell, cellSlotLoad, cellSlotStore, createArrayHeap, createStructHeap, objectCellHandle, objectCellFieldValue, objectCellStoreField, raiserFloat, raiserInt, raiserBool, raiserNil, RaiserValueKind, rcFreeHandle } from "../../raiser/value";
+import { RaiserClassType, createClassType, placeClassType, setClassPlacement, heapNewObjectCell, cellSlotLoad, cellSlotStore, createArrayHeap, createStructHeap, objectCellHandle, objectCellFieldValue, objectCellStoreField, raiserFloat, raiserInt, raiserBool, raiserNil, RaiserValueKind, rcFreeHandle } from "../../raiser/value";
 import { createVmMemory, cellAllocSize, ld64, memLoad, liveCellBlocks } from "../../raiser/memory";
 
 function declared(t: Type): Type {
@@ -180,21 +180,22 @@ test "a VM cell's field offsets and size equal the C compiler's offsetof and siz
 	for (let i = 0; i < cell.slots.length; i += 1) assert placement.offsets[i] == cell.slots[i].offset && placement.mems[i] == (i == 7 ? MemKind.I64 : cell.slots[i].kind), `${i}`;
 	const verdict = pin([cls], ["struct Wide"], [cell]);
 	assert verdict == "", verdict;
-	const t = createClassType("Wide", -1, [], ["a", "b", "c", "flag", "f", "d", "n", "next"], WIDE_KINDS);
+	const types: RaiserClassType[] = [];
+	const t = placeClassType(types, createClassType("Wide", -1, [], ["a", "b", "c", "flag", "f", "d", "n", "next"], WIDE_KINDS));
 	setClassPlacement(t, placement!, WIDE_NO_MAYBE);
 	const mem = createVmMemory();
 	const obj = heapNewObjectCell(mem, t, 0);
 	assert cellAllocSize(obj) >= 24 + cell.size && cellAllocSize(obj) < 24 + cell.size + 16;
-	cellSlotStore(obj, 0, -5);
-	cellSlotStore(obj, 1, -300);
-	cellSlotStore(obj, 2, -70000);
-	cellSlotStore(obj, 3, 1);
-	cellSlotStore(obj, 4, msFloat64Bits(1.5));
-	cellSlotStore(obj, 5, msFloat64Bits(-2.25));
-	cellSlotStore(obj, 6, 1 << 40);
-	cellSlotStore(obj, 7, 4096);
-	assert cellSlotLoad(obj, 0) == -5 && cellSlotLoad(obj, 1) == -300 && cellSlotLoad(obj, 2) == -70000 && cellSlotLoad(obj, 3) == 1;
-	assert msBitsFloat64(cellSlotLoad(obj, 4)) == 1.5 && msBitsFloat64(cellSlotLoad(obj, 5)) == -2.25 && cellSlotLoad(obj, 6) == (1 << 40) && cellSlotLoad(obj, 7) == 4096;
+	cellSlotStore(t, obj, 0, -5);
+	cellSlotStore(t, obj, 1, -300);
+	cellSlotStore(t, obj, 2, -70000);
+	cellSlotStore(t, obj, 3, 1);
+	cellSlotStore(t, obj, 4, msFloat64Bits(1.5));
+	cellSlotStore(t, obj, 5, msFloat64Bits(-2.25));
+	cellSlotStore(t, obj, 6, 1 << 40);
+	cellSlotStore(t, obj, 7, 4096);
+	assert cellSlotLoad(t, obj, 0) == -5 && cellSlotLoad(t, obj, 1) == -300 && cellSlotLoad(t, obj, 2) == -70000 && cellSlotLoad(t, obj, 3) == 1;
+	assert msBitsFloat64(cellSlotLoad(t, obj, 4)) == 1.5 && msBitsFloat64(cellSlotLoad(t, obj, 5)) == -2.25 && cellSlotLoad(t, obj, 6) == (1 << 40) && cellSlotLoad(t, obj, 7) == 4096;
 	assert memLoad(obj + placement.offsets[0], MemKind.U8) == 251 && memLoad(obj + placement.offsets[1], MemKind.U16) == 65236 && memLoad(obj + placement.offsets[3], MemKind.U8) == 1;
 	assert ld64(obj + placement.offsets[6]) == (1 << 40) && ld64(obj + placement.offsets[7]) == 4096;
 }
@@ -215,10 +216,11 @@ test "a scalar `T | null` field sits in its cell as C lays Maybe<T>: value and p
 	const verdict = compileC(prelude() + emitted([cls])[1] + asserts);
 	assert verdict == "", verdict;
 
-	const t = createClassType("Opt", -1, [], names, kinds);
+	const types: RaiserClassType[] = [];
+	const t = placeClassType(types, createClassType("Opt", -1, [], names, kinds));
 	setClassPlacement(t, placement, values);
 	assert t.plain;
-	const arr = createArrayHeap();
+	const arr = createArrayHeap(types);
 	const handle = objectCellHandle(heapNewObjectCell(arr.mem, t, 0));
 	for (let i = 1; i < names.length; i += 1) assert objectCellFieldValue(arr, handle, i).kind == RaiserValueKind.Nil, names[i];
 	objectCellStoreField(arr, handle, 1, raiserFloat(0));

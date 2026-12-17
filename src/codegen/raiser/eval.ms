@@ -298,6 +298,7 @@ function freshEngine(dispatchRegistry: DispatchRegistry, routines: HostRoutines,
 	const functions: RaiserFunction[] = [entryFn];
 	const image = createRaiserModule("comptime-engine", functions, 0);
 	const funcMap = createFuncMap(dispatchRegistry, routines, engineStdPath());
+	funcMap.classIds = image.classIds;
 	funcMap.compileMissing = ensureCompiledIntoEngine;
 	const vm = createVM(image, routines, true);
 	vm.printSink = (text: string): void => { writeToolchainLine(text); };

@@ -18,7 +18,7 @@ import { CheckSession } from "../checker/orchestrator";
 import { ModuleError, ErrorSeverity } from "../module/graph";
 import { RaiserModule } from "../raiser/module";
 import { RaiserContext } from "../raiser/context";
-import { RaiserValue, RaiserValueKind, classTypesInUse } from "../raiser/value";
+import { RaiserValue, RaiserValueKind } from "../raiser/value";
 import { RaiserHostFn, RaiserHostValue, RaiserPrintSink, boxVoid, unboxString, copyToHost, copyToVm, returnToVm } from "../raiser/marshal";
 import { HostCapability, HostRoutines, declareHostRoutine, registerHostFn, routeHostFnThroughSystem, raiseFromHost, createHostRoutines, addHostRoutine } from "../raiser/hostRegistry";
 import { RaiserVM, HostCall, RaiserInPlaceHostFn, registerInPlaceHostFn, addInPlaceHostRoutine, vmCallHeld, vmDumpStack, vmReleaseRun, vmRunDueTimers, vmRunReadyWork, vmNextTimerDelayMs, vmNextTimerDueMs, vmDropPendingWork } from "../raiser/vm";
@@ -1951,35 +1951,48 @@ const LAYOUTS_GUEST = `class Shape {\n\tconstructor(public sides: int32) {}\n\ta
 	+ `\treturn add(new Shape(3).area()) + (a.kind == "num" ? a.n : 0);\n`
 	+ `}\n`;
 
-test "a host that loads a saved program and drops it, again and again, keeps none of the dropped programs' class types" {
+function classTypesApart(first: RaiserModule, second: RaiserModule): string {
+	if (first.classTypes.length == 0 || first.classTypes.length != second.classTypes.length) return `${first.classTypes.length} class types, then ${second.classTypes.length}`;
+	for (let i = 0; i < first.classTypes.length; i += 1) {
+		const a = first.classTypes[i];
+		const b = second.classTypes[i];
+		if (a == b || a.name != b.name || a.tableIndex != i || b.tableIndex != i) return `class type ${i} is '${a.name}' at ${a.tableIndex}, then '${b.name}' at ${b.tableIndex}${a == b ? ", one object" : ""}`;
+	}
+	return "";
+}
+
+test "a host that loads a saved program and drops it, again and again, places each load's class types in that load's own image, as many as the first's" {
 	const dir = projectDir();
 	writeFile(`${dir}/main.ms`, LAYOUTS_GUEST);
 	const bytes = savedBytes(testInterpreter(), `${dir}/main.ms`);
 	removeAll(dir);
-	const loadAndDrop = (): void => {
+	const loadAndDrop = (): RaiserModule => {
 		const loaded = loadProgram(bytes);
 		assert loaded.ok, loaded.ok ? "" : loaded.error.message;
 		assert intCall(loaded.value, routineOf(loaded.value, "run"), [hostValue(boxInt(2))]) == 8;
+		return loaded.value.run!.mod;
 	};
-	loadAndDrop();
-	const settled = classTypesInUse();
-	for (let i = 0; i < 3; i += 1) loadAndDrop();
-	assert classTypesInUse() == settled, `three dropped programs kept ${classTypesInUse() - settled} class types`;
+	const first = loadAndDrop();
+	for (let i = 0; i < 3; i += 1) {
+		const apart = classTypesApart(first, loadAndDrop());
+		assert apart == "", `load ${i + 2}: ${apart}`;
+	}
 }
 
-test "a host that evaluates a module in a fresh interpreter and drops it, again and again, keeps none of the dropped evaluations' class types" {
+test "a host that evaluates a module in a fresh interpreter and drops it, again and again, places each evaluation's class types in that evaluation's own image" {
 	const dir = scratchDir();
 	writeFile(`${dir}/main.ms`, LAYOUTS_GUEST);
-	const evalAndDrop = (): void => {
+	const evalAndDrop = (): RaiserModule => {
 		const interp = testInterpreter();
 		assert evalModule(interp, `${dir}/main.ms`).ok;
 		assert intCall(interp, routineOf(interp, "run"), [hostValue(boxInt(2))]) == 8;
+		return interp.run!.mod;
 	};
-	evalAndDrop();
-	evalAndDrop();
-	const settled = classTypesInUse();
-	for (let i = 0; i < 3; i += 1) evalAndDrop();
-	assert classTypesInUse() == settled, `three dropped evaluations kept ${classTypesInUse() - settled} class types`;
+	const first = evalAndDrop();
+	for (let i = 0; i < 3; i += 1) {
+		const apart = classTypesApart(first, evalAndDrop());
+		assert apart == "", `evaluation ${i + 2}: ${apart}`;
+	}
 	removeAll(dir);
 }
 

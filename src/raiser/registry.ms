@@ -40,7 +40,7 @@ export function registryOf(ls: RaiserChunkLink, artifact: LoadedArtifact): Raise
 export function runningTables(reg: RaiserRegistry, mod: RaiserModule, globalCount: int32, unchanged: HashSet<string>): RaiserRunningTables {
 	const placed = new HashMap<string, int32[]>();
 	for (const [id, indices] of reg.placed) if (unchanged.has(id)) placed.set(id, indices);
-	return { functionCount: mod.functions.length as int32, globalCount, placed, globals: reg.globals };
+	return { functionCount: mod.functions.length as int32, globalCount, placed, globals: reg.globals, classIds: mod.classIds };
 }
 
 function bodyAt(mod: RaiserModule, ls: RaiserChunkLink, index: int32): RaiserFunction {

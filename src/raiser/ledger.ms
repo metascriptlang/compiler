@@ -8,12 +8,12 @@ import {
 	RaiserArrayHeap, RaiserObjectHeap, createArrayHeap, createStructHeap, heapAllocString, heapStringText, heapAllocArray, heapAllocArrayOf, heapAllocObject, heapAllocBox, heapBoxHandles, heapBoxValue, heapBoxRc,
 	heapArrayPush, rcIncref, rcDecref, objectFieldCount, fieldNameAt, fieldValueAt, arrayHoldsHandles, arrayHeldCount, arrayHeldAt, stringBytesHandles, heapStringHandles, heapSeqHandles, heapObjectCellHandles, raiserInt, objectCellClass, objectCellFieldValue, objectCellRawSlot, stringHandleRc,
 	heapArrayIsView, heapArrayRc, makeHandle, createClassType, objectCellHandle, holdsCount, isObjectCell, seqCellOf, heapObjectSetField, raiserNil,
-	holdsBox, isInlineField, inlineHeld, handleValue, setClassPlacement, rcDecIsLast, rcFreeHandle, rcDecrefHandle, RaiserClassType, heapArrayIsBlock, blockHeldStrings, heapAllocBlockArray, blockHoldParts, blockReleaseParts, heapArrayAppendBlocks,
+	holdsBox, isInlineField, inlineHeld, handleValue, setClassPlacement, rcDecIsLast, rcFreeHandle, rcDecrefHandle, RaiserClassType, heapArrayIsBlock, blockHeldStrings, heapAllocBlockArray, blockHoldParts, blockReleaseParts, heapArrayAppendBlocks, placeClassType,
 } from "./value";
 import { MemKind, noMaybeFields } from "./layout";
 import { liveCellBlocks, ld64, st64 } from "./memory";
 import { RaiserRegClass, regClassLetter } from "./bytecode";
-import { objectCellNew, objectCellSetSlot } from "./objectCell";
+import { objectCellNew, objectCellSetSlot, objectCellType } from "./objectCell";
 import { seqBase, seqClass, seqLen, seqLoad, seqPush, seqDynKind, seqDynBits, seqOpen, seqRemove } from "./vmSeq";
 
 interface LedgerTally {
@@ -71,8 +71,8 @@ function objectFieldNames(data: RaiserObjectData): string {
 }
 
 // A cursor field borrows its referent: the class marks it uncounted and the destroy never releases it, so it is no holder.
-function cellFieldBorrows(handle: int64, f: int32): boolean {
-	const t = objectCellClass(handle);
+function cellFieldBorrows(types: readonly RaiserClassType[], handle: int64, f: int32): boolean {
+	const t = objectCellClass(types, handle);
 	return t.kinds[f] == RaiserRegClass.Ref && t.uncounted[f];
 }
 
@@ -82,15 +82,16 @@ function objectFieldBorrows(data: RaiserObjectData, f: int32): boolean {
 }
 
 function cellFieldRef(arr: RaiserArrayHeap, handle: int64, f: int32): RaiserValue {
-	if (isInlineField(objectCellClass(handle), f)) return raiserNil();
-	if (!holdsBox(objectCellClass(handle), f)) return objectCellFieldValue(arr, handle, f);
-	const box = objectCellRawSlot(handle, f);
+	const t = objectCellClass(arr.types, handle);
+	if (isInlineField(t, f)) return raiserNil();
+	if (!holdsBox(t, f)) return objectCellFieldValue(arr, handle, f);
+	const box = objectCellRawSlot(arr.types, handle, f);
 	return box != 0 ? { kind: RaiserValueKind.Box, intVal: box, floatVal: 0.0 } : raiserNil();
 }
 
-function inlineStrings(handle: int64, f: int32): RaiserValue[] {
+function inlineStrings(types: readonly RaiserClassType[], handle: int64, f: int32): RaiserValue[] {
 	const strings: RaiserValue[] = [];
-	for (const part of inlineHeld(objectCellClass(handle), f)) strings.push(handleValue(ld64(seqCellOf(handle) + (part as int64))));
+	for (const part of inlineHeld(objectCellClass(types, handle), f)) strings.push(handleValue(ld64(seqCellOf(handle) + (part as int64))));
 	return strings;
 }
 
@@ -120,15 +121,15 @@ function itemRefs(arr: RaiserArrayHeap, obj: RaiserObjectHeap, handle: int64, ou
 	match (handleHeapKind(handle)) {
 		RaiserHeapKind.Seq => {
 			if (isObjectCell(handle)) {
-				for (let f = 0; f < objectCellClass(handle).kinds.length; f += 1) {
-					if (cellFieldBorrows(handle, f)) continue;
+				for (let f = 0; f < objectCellClass(arr.types, handle).kinds.length; f += 1) {
+					if (cellFieldBorrows(arr.types, handle, f)) continue;
 					out.push(cellFieldRef(arr, handle, f));
-					for (const held of inlineStrings(handle, f)) out.push(held);
+					for (const held of inlineStrings(arr.types, handle, f)) out.push(held);
 				}
 			} else if (heapArrayIsView(arr, handle)) {
 				out.push(raiserArray(seqBase(seqCellOf(handle))));
 			} else if (heapArrayIsBlock(arr, handle)) {
-				for (const held of blockHeldStrings(seqCellOf(handle))) out.push(held);
+				for (const held of blockHeldStrings(arr.types, seqCellOf(handle))) out.push(held);
 			} else if (arrayHoldsHandles(arr, handle)) {
 				const held = arrayHeldCount(arr, handle);
 				for (let k = 0; k < held; k += 1) out.push(arrayHeldAt(arr, handle, k));
@@ -164,7 +165,7 @@ function unreachedItems(arr: RaiserArrayHeap, obj: RaiserObjectHeap, known: Hash
 
 function itemName(arr: RaiserArrayHeap, obj: RaiserObjectHeap, handle: int64): string {
 	return match (handleHeapKind(handle)) {
-		RaiserHeapKind.Seq => isObjectCell(handle) ? `${objectCellClass(handle).name}#${handle}` : `array#${handle}`,
+		RaiserHeapKind.Seq => isObjectCell(handle) ? `${objectCellClass(arr.types, handle).name}#${handle}` : `array#${handle}`,
 		RaiserHeapKind.Object => `${obj.objects[handleIndex(handle)].classType.name}#${handleIndex(handle)}`,
 		RaiserHeapKind.Box => `Box#${handle}`,
 		RaiserHeapKind.String => `"${heapStringText(arr, { kind: RaiserValueKind.String, intVal: handle, floatVal: 0.0 }).slice(0, 40)}"`,
@@ -208,7 +209,7 @@ export function ledgerAudit(arr: RaiserArrayHeap, obj: RaiserObjectHeap, roots: 
 	for (const handle of seqHandles) {
 		if (heapArrayIsView(arr, handle)) continue;
 		if (heapArrayIsBlock(arr, handle)) {
-			for (const held of blockHeldStrings(seqCellOf(handle))) tallyRef(tally, held, `array ${handle}`);
+			for (const held of blockHeldStrings(arr.types, seqCellOf(handle))) tallyRef(tally, held, `array ${handle}`);
 		} else if (arrayHoldsHandles(arr, handle)) {
 			const held = arrayHeldCount(arr, handle);
 			for (let k = 0; k < held; k += 1) {
@@ -219,11 +220,11 @@ export function ledgerAudit(arr: RaiserArrayHeap, obj: RaiserObjectHeap, roots: 
 		}
 	}
 	for (const handle of cellHandles) {
-		const kinds = objectCellClass(handle).kinds;
+		const kinds = objectCellClass(arr.types, handle).kinds;
 		for (let f = 0; f < kinds.length; f += 1) {
-			if (cellFieldBorrows(handle, f)) continue;
-			tallyRef(tally, cellFieldRef(arr, handle, f), `cell ${objectCellClass(handle).name}#${handle} field ${f}`);
-			for (const held of inlineStrings(handle, f)) tallyRef(tally, held, `cell ${objectCellClass(handle).name}#${handle} field ${f}`);
+			if (cellFieldBorrows(arr.types, handle, f)) continue;
+			tallyRef(tally, cellFieldRef(arr, handle, f), `cell ${objectCellClass(arr.types, handle).name}#${handle} field ${f}`);
+			for (const held of inlineStrings(arr.types, handle, f)) tallyRef(tally, held, `cell ${objectCellClass(arr.types, handle).name}#${handle} field ${f}`);
 		}
 	}
 	for (let i = 0; i < obj.objects.length; i += 1) {
@@ -262,10 +263,10 @@ export function ledgerAudit(arr: RaiserArrayHeap, obj: RaiserObjectHeap, roots: 
 		const held = tally.seqs.get(handle);
 		const holders = held != null ? held : 0;
 		const counted = heapArrayRc(arr, handle);
-		if (counted < holders) return `internal: object ${handle} (${objectCellClass(handle).name}) counts ${counted} holders but ${holders} hold it at ${where} end: ${holderNames(tally, handle)}`;
+		if (counted < holders) return `internal: object ${handle} (${objectCellClass(arr.types, handle).name}) counts ${counted} holders but ${holders} hold it at ${where} end: ${holderNames(tally, handle)}`;
 		if (counted > holders) {
 			leakedObjects += 1;
-			if (leakedObjects <= 4) firstLeak += `${firstLeak == "" ? "" : "; "}${objectCellClass(handle).name}[${objectCellClass(handle).fields.join(",")}]#${handle} counts ${counted} holders ${holders}: ${holderNames(tally, handle)}`;
+			if (leakedObjects <= 4) firstLeak += `${firstLeak == "" ? "" : "; "}${objectCellClass(arr.types, handle).name}[${objectCellClass(arr.types, handle).fields.join(",")}]#${handle} counts ${counted} holders ${holders}: ${holderNames(tally, handle)}`;
 		}
 	}
 	for (let i = 0; i < tally.objects.length; i += 1) {
@@ -356,12 +357,13 @@ test "the audit of one item held a hundred thousand times takes one pass over it
 }
 
 test "the audit counts the references an object cell holds and names a cell that outlives its roots" {
-	const arr = createArrayHeap();
-	const obj = createStructHeap();
-	const holder = createClassType("Holder", -1, [], ["item"], [RaiserRegClass.Ref]);
+	const types: RaiserClassType[] = [];
+	const arr = createArrayHeap(types);
+	const obj = createStructHeap(types);
+	const holder = placeClassType(types, createClassType("Holder", -1, [], ["item"], [RaiserRegClass.Ref]));
 	const s = heapAllocString(arr, "kept");
 	const cell = objectCellNew(arr.mem, holder, 1);
-	objectCellSetSlot(cell, 0, s.intVal);
+	objectCellSetSlot(objectCellType(types, cell), cell, 0, s.intVal);
 	const root = raiserObject(objectCellHandle(cell));
 	assert ledgerAudit(arr, obj, [root], "program") == "", ledgerAudit(arr, obj, [root], "program");
 	assert ledgerAudit(arr, obj, [], "program").startsWith("internal: 1 object items live after program end (leaked: Holder[");
@@ -386,14 +388,15 @@ test "the audit names a garbage ring of objects whose counts balance and accepts
 }
 
 test "the audit names a garbage ring of object cells and the string it alone holds" {
-	const arr = createArrayHeap();
-	const obj = createStructHeap();
-	const ring = createClassType("Ring", -1, [], ["next", "name"], [RaiserRegClass.Ref, RaiserRegClass.Ref]);
+	const types: RaiserClassType[] = [];
+	const arr = createArrayHeap(types);
+	const obj = createStructHeap(types);
+	const ring = placeClassType(types, createClassType("Ring", -1, [], ["next", "name"], [RaiserRegClass.Ref, RaiserRegClass.Ref]));
 	const a = objectCellNew(arr.mem, ring, 1);
 	const b = objectCellNew(arr.mem, ring, 1);
-	objectCellSetSlot(a, 0, objectCellHandle(b));
-	objectCellSetSlot(b, 0, objectCellHandle(a));
-	objectCellSetSlot(a, 1, heapAllocString(arr, "tail").intVal);
+	objectCellSetSlot(objectCellType(types, a), a, 0, objectCellHandle(b));
+	objectCellSetSlot(objectCellType(types, b), b, 0, objectCellHandle(a));
+	objectCellSetSlot(objectCellType(types, a), a, 1, heapAllocString(arr, "tail").intVal);
 	const verdict = ledgerAudit(arr, obj, [], "strand");
 	assert verdict.startsWith("internal: 3 items live after strand end held only by a cycle no root reaches (leaked: Ring#"), verdict;
 	assert verdict.includes("\"tail\""), verdict;
@@ -424,25 +427,27 @@ test "the audit reads a scalar root whose value has no heap tag" {
 }
 
 test "the audit takes a cursor field of a cell for no holder" {
-	const arr = createArrayHeap();
-	const obj = createStructHeap();
-	const frame = createClassType("Frame", -1, [], ["owned", "borrowed"], [RaiserRegClass.Ref, RaiserRegClass.Ref]);
+	const types: RaiserClassType[] = [];
+	const arr = createArrayHeap(types);
+	const obj = createStructHeap(types);
+	const frame = placeClassType(types, createClassType("Frame", -1, [], ["owned", "borrowed"], [RaiserRegClass.Ref, RaiserRegClass.Ref]));
 	frame.uncounted[1] = true;
-	const target = createClassType("Target", -1, [], ["n"], [RaiserRegClass.Ref]);
+	const target = placeClassType(types, createClassType("Target", -1, [], ["n"], [RaiserRegClass.Ref]));
 	const t = objectCellNew(arr.mem, target, 1);
 	const f = objectCellNew(arr.mem, frame, 1);
-	objectCellSetSlot(f, 0, objectCellHandle(t));
-	objectCellSetSlot(f, 1, objectCellHandle(t));
+	objectCellSetSlot(objectCellType(types, f), f, 0, objectCellHandle(t));
+	objectCellSetSlot(objectCellType(types, f), f, 1, objectCellHandle(t));
 	const roots = [raiserObject(objectCellHandle(f))];
 	assert ledgerAudit(arr, obj, roots, "program") == "", ledgerAudit(arr, obj, roots, "program");
 }
 
 test "the audit compares no object cell a parked register holds with its holders" {
-	const arr = createArrayHeap();
-	const obj = createStructHeap();
-	const holder = createClassType("Holder", -1, [], ["pid", "item"], [RaiserRegClass.Word, RaiserRegClass.Ref]);
+	const types: RaiserClassType[] = [];
+	const arr = createArrayHeap(types);
+	const obj = createStructHeap(types);
+	const holder = placeClassType(types, createClassType("Holder", -1, [], ["pid", "item"], [RaiserRegClass.Word, RaiserRegClass.Ref]));
 	const cell = objectCellNew(arr.mem, holder, 1);
-	objectCellSetSlot(cell, 0, 7);
+	objectCellSetSlot(objectCellType(types, cell), cell, 0, 7);
 	const alias = raiserObject(objectCellHandle(cell));
 	assert ledgerAudit(arr, obj, [alias, alias], "program").includes("counts 1 holders but 2 hold it at program end");
 	assert ledgerAudit(arr, obj, [alias], "program", [], [alias]) == "", ledgerAudit(arr, obj, [alias], "program", [], [alias]);
@@ -458,9 +463,10 @@ test "the audit compares no item a parked register holds with its holders, in ei
 }
 
 test "the audit skips a field laid inline in a cell and accepts the cell, which then frees to nothing live" {
-	const arr = createArrayHeap();
-	const obj = createStructHeap();
-	const holder = createClassType("Holder", -1, [], ["a", "p"], [RaiserRegClass.Word, RaiserRegClass.Word]);
+	const types: RaiserClassType[] = [];
+	const arr = createArrayHeap(types);
+	const obj = createStructHeap(types);
+	const holder = placeClassType(types, createClassType("Holder", -1, [], ["a", "p"], [RaiserRegClass.Word, RaiserRegClass.Word]));
 	setClassPlacement(holder, { offsets: [0, 8], mems: [MemKind.I64, MemKind.Block], maybePresent: noMaybeFields(2), extents: [0, 12], held: [], size: 24 }, [RaiserRegClass.Dyn, RaiserRegClass.Dyn]);
 	const cell = objectCellNew(arr.mem, holder, 1);
 	const root = raiserObject(objectCellHandle(cell));
@@ -470,16 +476,17 @@ test "the audit skips a field laid inline in a cell and accepts the cell, which 
 	assert liveCellBlocks(arr.mem).length == 0;
 }
 
-function namedHolder(): RaiserClassType {
-	const holder = createClassType("NamedHolder", -1, [], ["a", "t"], [RaiserRegClass.Word, RaiserRegClass.Word]);
+function namedHolder(types: RaiserClassType[]): RaiserClassType {
+	const holder = placeClassType(types, createClassType("NamedHolder", -1, [], ["a", "t"], [RaiserRegClass.Word, RaiserRegClass.Word]));
 	setClassPlacement(holder, { offsets: [0, 8], mems: [MemKind.I64, MemKind.Block], maybePresent: noMaybeFields(2), extents: [0, 24], held: [8], size: 32 }, [RaiserRegClass.Dyn, RaiserRegClass.Dyn]);
 	return holder;
 }
 
 test "the audit counts the string an inline field holds as one holder of that string, and the cell frees it" {
-	const arr = createArrayHeap();
-	const obj = createStructHeap();
-	const cell = objectCellNew(arr.mem, namedHolder(), 1);
+	const types: RaiserClassType[] = [];
+	const arr = createArrayHeap(types);
+	const obj = createStructHeap(types);
+	const cell = objectCellNew(arr.mem, namedHolder(types), 1);
 	const name = heapAllocString(arr, "kept");
 	st64(cell + 8, name.intVal);
 	const root = raiserObject(objectCellHandle(cell));
@@ -490,9 +497,10 @@ test "the audit counts the string an inline field holds as one holder of that st
 }
 
 test "the audit counts each string an element of a block array holds, splice releases the strings of what it removes and the array frees the rest" {
-	const arr = createArrayHeap();
-	const obj = createStructHeap();
-	const element = createClassType("Tag", -1, [], ["name", "n"], [RaiserRegClass.Ref, RaiserRegClass.Word]);
+	const types: RaiserClassType[] = [];
+	const arr = createArrayHeap(types);
+	const obj = createStructHeap(types);
+	const element = placeClassType(types, createClassType("Tag", -1, [], ["name", "n"], [RaiserRegClass.Ref, RaiserRegClass.Word]));
 	setClassPlacement(element, { offsets: [0, 16], mems: [MemKind.I64, MemKind.I64], maybePresent: noMaybeFields(2), extents: [0, 0], held: [], size: 24 }, [RaiserRegClass.Dyn, RaiserRegClass.Dyn]);
 	assert element.parts.length == 1 && element.parts[0] == 0;
 	const handle = heapAllocBlockArray(arr, 24, (element.tableIndex as int64) + 1);

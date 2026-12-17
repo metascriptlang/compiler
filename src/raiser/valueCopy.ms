@@ -5,12 +5,12 @@ import {
 	isObjectCell, objectCellClass, objectCellHandle, seqCellOf, handleValue, rcCountOf, OWNED_BY_RECEIVER_RC,
 	createArrayHeap, createStructHeap, heapObjectGetField, raiserInt, rcDecref, fieldNameAt, appendField, objectFieldCount, fieldValueAt,
 	RaiserClassType, RaiserObjectData, RAISER_NO_CLASS, createClassType, layOutObject, fieldStoreAt, heapAllocBox, heapBoxValue, raiserFloat, raiserBool,
-	holdsBox, copyMaybeField, isInlineField, inlineHeld, copyInlineField, setClassPlacement,
+	holdsBox, copyMaybeField, isInlineField, inlineHeld, copyInlineField, setClassPlacement, placeClassType,
 } from "./value";
 import { RaiserRegClass } from "./bytecode";
 import { MemKind, noMaybeFields } from "./layout";
 import { memLoad, memStore, ld64, liveCellBlocks } from "./memory";
-import { objectCellNew, objectCellSlot, objectCellSetSlot } from "./objectCell";
+import { objectCellNew, objectCellSlot, objectCellSetSlot, objectCellType } from "./objectCell";
 
 export enum RaiserCopyKind {
 	Preserve,
@@ -25,11 +25,11 @@ export interface RaiserCopyPlan {
 	names: string[];
 	children: int32[];
 	discriminants: int64[];
-	laid: RaiserClassType;   // the class `laidChildren` was resolved for: the plan child of each slot of its layout, -1 for none
+	laid: Readonly<RaiserClassType> | null;   // the class `laidChildren` was resolved for, null before the first: the plan child of each slot of its layout, -1 for none
 	laidChildren: int32[];
 }
 
-function laidChildrenOf(plan: RaiserCopyPlan, cls: RaiserClassType): int32[] {
+function laidChildrenOf(plan: RaiserCopyPlan, cls: Readonly<RaiserClassType>): int32[] {
 	if (plan.laid == cls) return plan.laidChildren;
 	const children: int32[] = [];
 	for (let f = 0; f < cls.fields.length; f += 1) {
@@ -76,24 +76,24 @@ function copyLaid(arrays: RaiserArrayHeap, objects: RaiserObjectHeap, source: Ra
 
 // A cell copies like a laid heap object: word, float and bool slots as their bits, the others through their plan child.
 function copyCell(arrays: RaiserArrayHeap, objects: RaiserObjectHeap, source: int64, plans: RaiserCopyPlan[], plan: RaiserCopyPlan): RaiserValue {
-	const cls = objectCellClass(source);
+	const cls = objectCellClass(arrays.types, source);
 	const children = laidChildrenOf(plan, cls);
 	const from = seqCellOf(source);
 	const cell = objectCellNew(arrays.mem, cls, OWNED_BY_RECEIVER_RC as int64);
 	for (let f = 0; f < children.length; f += 1) {
 		if (cls.kinds[f] == RaiserRegClass.Ref) {
-			const original = handleValue(objectCellSlot(from, f));
+			const original = handleValue(objectCellSlot(cls, from, f));
 			let copied = original;
 			if (children[f] >= 0 && !cls.uncounted[f]) copied = copyTypedValue(arrays, objects, original, plans, children[f]);
-			objectCellSetSlot(cell, f, copied.kind == RaiserValueKind.Nil ? 0 : copied.intVal);
+			objectCellSetSlot(cls, cell, f, copied.kind == RaiserValueKind.Nil ? 0 : copied.intVal);
 			if (!cls.uncounted[f]) holdCopied(arrays, objects, original, copied);
 		} else if (holdsBox(cls, f)) {
-			const box = objectCellSlot(from, f);
+			const box = objectCellSlot(cls, from, f);
 			if (box == 0) continue;
 			const original = heapBoxValue(arrays, box);
 			let copied = original;
 			if (children[f] >= 0 && !cls.uncounted[f]) copied = copyTypedValue(arrays, objects, original, plans, children[f]);
-			objectCellSetSlot(cell, f, heapAllocBox(arrays, copied));
+			objectCellSetSlot(cls, cell, f, heapAllocBox(arrays, copied));
 			if (!cls.uncounted[f]) holdCopied(arrays, objects, original, copied);
 		} else if (isInlineField(cls, f)) {
 			copyInlineField(from, cell, cls, f);
@@ -101,7 +101,7 @@ function copyCell(arrays: RaiserArrayHeap, objects: RaiserObjectHeap, source: in
 		} else if (cls.kinds[f] == RaiserRegClass.Dyn) {
 			copyMaybeField(from, cell, cls, f);
 		} else {
-			objectCellSetSlot(cell, f, objectCellSlot(from, f));
+			objectCellSetSlot(cls, cell, f, objectCellSlot(cls, from, f));
 		}
 	}
 	return raiserObject(objectCellHandle(cell));
@@ -194,16 +194,16 @@ test "typed copy releases owned children and retained shared references" {
 	heapObjectSetField(arrays, objects, source.intVal, "items", items);
 	heapObjectSetField(arrays, objects, source.intVal, "shared", shared);
 	const preserve: RaiserCopyPlan = {
-		kind: RaiserCopyKind.Preserve, names: [], children: [], discriminants: [], laid: RAISER_NO_CLASS, laidChildren: [],
+		kind: RaiserCopyKind.Preserve, names: [], children: [], discriminants: [], laid: null, laidChildren: [],
 	};
 	const sequence: RaiserCopyPlan = {
-		kind: RaiserCopyKind.Array, names: [], children: [0], discriminants: [], laid: RAISER_NO_CLASS, laidChildren: [],
+		kind: RaiserCopyKind.Array, names: [], children: [0], discriminants: [], laid: null, laidChildren: [],
 	};
 	const plan: RaiserCopyPlan = {
 		kind: RaiserCopyKind.Object,
 		names: ["items", "shared"],
 		children: [1, 0],
-		discriminants: [], laid: RAISER_NO_CLASS, laidChildren: [],
+		discriminants: [], laid: null, laidChildren: [],
 	};
 	const copied = copyTypedValue(arrays, objects, source, [preserve, sequence, plan], 2);
 	assert heapObjectGetField(arrays, objects, copied.intVal, "items").intVal != items.intVal;
@@ -223,25 +223,26 @@ test "union plan copies the arm its discriminant selects" {
 	const source = raiserObject(heapAllocObject(objects));
 	heapObjectSetField(arrays, objects, source.intVal, "kind", raiserInt(9));
 	heapObjectSetField(arrays, objects, source.intVal, "side", inner);
-	const preserve: RaiserCopyPlan = { kind: RaiserCopyKind.Preserve, names: [], children: [], discriminants: [], laid: RAISER_NO_CLASS, laidChildren: [] };
-	const left: RaiserCopyPlan = { kind: RaiserCopyKind.Object, names: ["kind", "side"], children: [0, 0], discriminants: [], laid: RAISER_NO_CLASS, laidChildren: [] };
-	const right: RaiserCopyPlan = { kind: RaiserCopyKind.Object, names: ["kind", "side"], children: [0, 3], discriminants: [], laid: RAISER_NO_CLASS, laidChildren: [] };
-	const struct: RaiserCopyPlan = { kind: RaiserCopyKind.Object, names: [], children: [], discriminants: [], laid: RAISER_NO_CLASS, laidChildren: [] };
-	const union: RaiserCopyPlan = { kind: RaiserCopyKind.Union, names: ["kind"], children: [1, 2], discriminants: [5, 9], laid: RAISER_NO_CLASS, laidChildren: [] };
+	const preserve: RaiserCopyPlan = { kind: RaiserCopyKind.Preserve, names: [], children: [], discriminants: [], laid: null, laidChildren: [] };
+	const left: RaiserCopyPlan = { kind: RaiserCopyKind.Object, names: ["kind", "side"], children: [0, 0], discriminants: [], laid: null, laidChildren: [] };
+	const right: RaiserCopyPlan = { kind: RaiserCopyKind.Object, names: ["kind", "side"], children: [0, 3], discriminants: [], laid: null, laidChildren: [] };
+	const struct: RaiserCopyPlan = { kind: RaiserCopyKind.Object, names: [], children: [], discriminants: [], laid: null, laidChildren: [] };
+	const union: RaiserCopyPlan = { kind: RaiserCopyKind.Union, names: ["kind"], children: [1, 2], discriminants: [5, 9], laid: null, laidChildren: [] };
 	const copied = copyTypedValue(arrays, objects, source, [preserve, left, right, struct, union], 4);
 	assert copied.intVal != source.intVal;
 	assert heapObjectGetField(arrays, objects, copied.intVal, "side").intVal != inner.intVal;
 }
 
 test "laid struct copies word, float, bool, ref and dyn slots, and a nested struct is a new object" {
-	const arrays = createArrayHeap();
-	const objects = createStructHeap();
+	const types: RaiserClassType[] = [];
+	const arrays = createArrayHeap(types);
+	const objects = createStructHeap(types);
 	const inner = raiserObject(heapAllocObject(objects));
-	const innerClass: RaiserClassType = createClassType("Inner", -1, [], ["n"], [RaiserRegClass.Word]);
+	const innerClass: RaiserClassType = placeClassType(types, createClassType("Inner", -1, [], ["n"], [RaiserRegClass.Word]));
 	layOutObject(objects.objects[handleIndex(inner.intVal)], innerClass);
 	objects.objects[handleIndex(inner.intVal)].slots[0] = 7;
 	const source = raiserObject(heapAllocObject(objects));
-	const outerClass: RaiserClassType = createClassType("Outer", -1, [], ["w", "f", "b", "next", "any"], [RaiserRegClass.Word, RaiserRegClass.Float, RaiserRegClass.Bool, RaiserRegClass.Ref, RaiserRegClass.Dyn]);
+	const outerClass: RaiserClassType = placeClassType(types, createClassType("Outer", -1, [], ["w", "f", "b", "next", "any"], [RaiserRegClass.Word, RaiserRegClass.Float, RaiserRegClass.Bool, RaiserRegClass.Ref, RaiserRegClass.Dyn]));
 	layOutObject(objects.objects[handleIndex(source.intVal)], outerClass);
 	const box: RaiserValue = { kind: RaiserValueKind.Box, intVal: heapAllocBox(arrays, raiserInt(5)), floatVal: 0.0 };
 	const at = handleIndex(source.intVal);
@@ -250,9 +251,9 @@ test "laid struct copies word, float, bool, ref and dyn slots, and a nested stru
 	fieldStoreAt(objects.objects[at], 2, raiserBool(true));
 	fieldStoreAt(objects.objects[at], 3, inner);
 	fieldStoreAt(objects.objects[at], 4, box);
-	const preserve: RaiserCopyPlan = { kind: RaiserCopyKind.Preserve, names: [], children: [], discriminants: [], laid: RAISER_NO_CLASS, laidChildren: [] };
-	const innerPlan: RaiserCopyPlan = { kind: RaiserCopyKind.Object, names: ["n"], children: [0], discriminants: [], laid: RAISER_NO_CLASS, laidChildren: [] };
-	const outerPlan: RaiserCopyPlan = { kind: RaiserCopyKind.Object, names: ["any", "next", "w"], children: [0, 1, 0], discriminants: [], laid: RAISER_NO_CLASS, laidChildren: [] };
+	const preserve: RaiserCopyPlan = { kind: RaiserCopyKind.Preserve, names: [], children: [], discriminants: [], laid: null, laidChildren: [] };
+	const innerPlan: RaiserCopyPlan = { kind: RaiserCopyKind.Object, names: ["n"], children: [0], discriminants: [], laid: null, laidChildren: [] };
+	const outerPlan: RaiserCopyPlan = { kind: RaiserCopyKind.Object, names: ["any", "next", "w"], children: [0, 1, 0], discriminants: [], laid: null, laidChildren: [] };
 	const plans = [preserve, innerPlan, outerPlan];
 	for (let round = 0; round < 2; round += 1) {
 		const copied = copyTypedValue(arrays, objects, source, plans, 2);
@@ -273,14 +274,15 @@ test "laid struct copies word, float, bool, ref and dyn slots, and a nested stru
 }
 
 test "a typed copy of an object cell copies its words and holds the references it shares" {
-	const arrays = createArrayHeap();
-	const objects = createStructHeap();
-	const cls: RaiserClassType = createClassType("Node", -1, [], ["w", "next"], [RaiserRegClass.Word, RaiserRegClass.Ref]);
+	const types: RaiserClassType[] = [];
+	const arrays = createArrayHeap(types);
+	const objects = createStructHeap(types);
+	const cls: RaiserClassType = placeClassType(types, createClassType("Node", -1, [], ["w", "next"], [RaiserRegClass.Word, RaiserRegClass.Ref]));
 	const inner = objectCellNew(arrays.mem, cls, 1);
 	const outer = objectCellNew(arrays.mem, cls, 1);
-	objectCellSetSlot(outer, 0, 5);
-	objectCellSetSlot(outer, 1, objectCellHandle(inner));
-	const plan: RaiserCopyPlan = { kind: RaiserCopyKind.Object, names: [], children: [], discriminants: [], laid: RAISER_NO_CLASS, laidChildren: [] };
+	objectCellSetSlot(objectCellType(types, outer), outer, 0, 5);
+	objectCellSetSlot(objectCellType(types, outer), outer, 1, objectCellHandle(inner));
+	const plan: RaiserCopyPlan = { kind: RaiserCopyKind.Object, names: [], children: [], discriminants: [], laid: null, laidChildren: [] };
 	const copied = copyTypedValue(arrays, objects, raiserObject(objectCellHandle(outer)), [plan], 0);
 	assert copied.intVal != objectCellHandle(outer);
 	assert heapObjectGetField(arrays, objects, copied.intVal, "w").intVal == 5;
@@ -289,17 +291,18 @@ test "a typed copy of an object cell copies its words and holds the references i
 }
 
 test "a typed copy of an object cell copies the bytes of an inline field and keeps the source" {
-	const arrays = createArrayHeap();
-	const objects = createStructHeap();
-	const cls: RaiserClassType = createClassType("Holder", -1, [], ["a", "p"], [RaiserRegClass.Word, RaiserRegClass.Word]);
+	const types: RaiserClassType[] = [];
+	const arrays = createArrayHeap(types);
+	const objects = createStructHeap(types);
+	const cls: RaiserClassType = placeClassType(types, createClassType("Holder", -1, [], ["a", "p"], [RaiserRegClass.Word, RaiserRegClass.Word]));
 	setClassPlacement(cls, { offsets: [0, 8], mems: [MemKind.I64, MemKind.Block], maybePresent: noMaybeFields(2), extents: [0, 12], held: [], size: 24 }, [RaiserRegClass.Dyn, RaiserRegClass.Dyn]);
 	const source = objectCellNew(arrays.mem, cls, 1);
-	objectCellSetSlot(source, 0, 5);
+	objectCellSetSlot(objectCellType(types, source), source, 0, 5);
 	for (let k = 0; k < 3; k += 1) memStore(source + 8 + ((k * 4) as int64), MemKind.I32, (k + 1) as int64);
-	const plan: RaiserCopyPlan = { kind: RaiserCopyKind.Object, names: [], children: [], discriminants: [], laid: RAISER_NO_CLASS, laidChildren: [] };
+	const plan: RaiserCopyPlan = { kind: RaiserCopyKind.Object, names: [], children: [], discriminants: [], laid: null, laidChildren: [] };
 	const copied = copyTypedValue(arrays, objects, raiserObject(objectCellHandle(source)), [plan], 0);
 	const to = seqCellOf(copied.intVal);
-	assert to != source && objectCellSlot(to, 0) == 5;
+	assert to != source && objectCellSlot(objectCellType(types, to), to, 0) == 5;
 	assert memLoad(to + 8, MemKind.I32) == 1 && memLoad(to + 12, MemKind.I32) == 2 && memLoad(to + 16, MemKind.I32) == 3;
 	assert memLoad(source + 16, MemKind.I32) == 3 && liveCellBlocks(arrays.mem).length == 2;
 }

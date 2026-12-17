@@ -1129,7 +1129,7 @@ export function generateRaiserProject(modules: RaiserModuleInput[], globalFuncMa
 	emitInst(entryS, raiserABC(RaiserOpcode.Halt, lastResultReg, 0, 0));
 	functions.push(createCompiledFunction(entryS, "__entry", 0));
 
-	const compiled = createRaiserModule("project", functions, functions.length - 1);
+	const compiled = createRaiserModule("project", functions, functions.length - 1, globalFuncMap.classIds);
 	compiled.globalCount = globalCount;
 	compiled.exports = exports;
 	const zeroState = createCompState(globalFuncMap);

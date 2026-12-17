@@ -1,7 +1,7 @@
 // Raiser VM — Module and Function structures
 
 import { RaiserInstruction, RaiserOpcode, RaiserRegClass, raiserABC, raiserABx, packInstruction, inRefFile, RaiserSlotShape, RaiserCallShape, isShapedSite, SHAPED_BLOCK_SITE } from "./bytecode";
-import { RaiserValue, RaiserValueKind, RaiserClassType, ClassTypeLease, RaiserConst, raiserInt, constKindOf, constTextHandle } from "./value";
+import { RaiserValue, RaiserValueKind, RaiserClassType, RaiserConst, raiserInt, constKindOf, constTextHandle, placeClassType } from "./value";
 import { VmMemory, createVmMemory } from "./memory";
 import { RaiserCopyPlan } from "./valueCopy";
 import { layoutRegisters } from "./regs";
@@ -41,7 +41,6 @@ export interface RaiserFunction {
 	sigs: int64[];        // sigs[n] is the class signature of the first n registers
 	copyPlans: RaiserCopyPlan[];
 	classTypes: RaiserClassType[];
-	typeLease: ClassTypeLease | null;
 	touched: boolean;     // entered since the module's touched list was last taken
 	forward: int32;       // -1, or the index of the generation a call to this one runs instead (docs/HCR.md §Per-symbol registry)
 }
@@ -78,7 +77,6 @@ export interface RaiserInlineSite {
 
 export function adoptClassTypes(func: RaiserFunction, types: RaiserClassType[]): void {
 	func.classTypes = types;
-	func.typeLease = new ClassTypeLease(types);
 }
 
 export function assertPacked(func: RaiserFunction): void {
@@ -115,6 +113,8 @@ export interface RaiserModule {
 	touched: int32[];     // the functions entered since the last takeTouched, each once
 	constIndex: Map<string, int64>;
 	constMemory: VmMemory;
+	classTypes: RaiserClassType[];   // a cell's header names its class by its entry here
+	classIds: Map<string, int64>;
 }
 
 // --- Constructors ---
@@ -179,7 +179,7 @@ export function createRaiserFunction(name: string, code: RaiserInstruction[], co
 		dynRefs.push(r);
 		if (r < paramWords) dynParams += 1;
 	}
-	const func: RaiserFunction = { name, code: layout.code, packed, lines, inlined, inlineSites, fieldCache, constants: values, constWords, hostCache, hostCacheBy, unionPlans, nameIds, names, arity, paramWords, callShape, localsCount, frameSize: regCount as int32, ownRefs, firstLocalRef, dynRefs, dynParams, regClasses: layout.regClasses, regOps: layout.regOps, blocks: layout.blocks, sigs: callShape == null ? layout.sigs : [], copyPlans: [], classTypes: [], typeLease: null, touched: false, forward: -1 };
+	const func: RaiserFunction = { name, code: layout.code, packed, lines, inlined, inlineSites, fieldCache, constants: values, constWords, hostCache, hostCacheBy, unionPlans, nameIds, names, arity, paramWords, callShape, localsCount, frameSize: regCount as int32, ownRefs, firstLocalRef, dynRefs, dynParams, regClasses: layout.regClasses, regOps: layout.regOps, blocks: layout.blocks, sigs: callShape == null ? layout.sigs : [], copyPlans: [], classTypes: [], touched: false, forward: -1 };
 	validateShapeClasses(func);
 	bindReturns(func);
 	return func;
@@ -258,8 +258,8 @@ export function callSiteMatches(caller: RaiserFunction, dest: int32,
 	return true;
 }
 
-export function createRaiserModule(name: string, functions: RaiserFunction[], entry: number): RaiserModule {
-	const mod: RaiserModule = { name, functions, entry, globalCount: 0, globalInit: [], records: [], exports: [], touched: [], constIndex: new Map<string, int64>(), constMemory: createVmMemory() };
+export function createRaiserModule(name: string, functions: RaiserFunction[], entry: number, classIds: Map<string, int64> = new Map<string, int64>()): RaiserModule {
+	const mod: RaiserModule = { name, functions, entry, globalCount: 0, globalInit: [], records: [], exports: [], touched: [], constIndex: new Map<string, int64>(), constMemory: createVmMemory(), classTypes: [], classIds };
 	for (const func of functions) {
 		assertPacked(func);
 		placeFunction(mod, func);
@@ -297,6 +297,7 @@ export function placeFunction(mod: RaiserModule, func: RaiserFunction): void {
 			if (t.fieldIds[i] != 0 && t.fieldIds[i] != handle) throw new Error(`internal: class type ${t.name} is placed in a second image`);
 			t.fieldIds[i] = handle;
 		}
+		placeClassType(mod.classTypes, t);
 	}
 }
 

@@ -35,23 +35,23 @@ const INITIAL_CAPACITY: int64 = 32;
 const MIN_EMPTY_SLOTS: int64 = 4;
 const ZERO_HASH_REPLACEMENT: int64 = 314159265;
 
-function slotWord(cell: int64, type: RaiserClassType, i: number): int64 {
+function slotWord(cell: int64, type: Readonly<RaiserClassType>, i: number): int64 {
 	const p = type.placement;
 	const mem = p.mems[i];
 	const at = cell + (p.offsets[i] as int64);
 	return mem == MemKind.I64 ? ld64(at) : memLoad(at, mem);
 }
 
-function slotSet(cell: int64, type: RaiserClassType, i: number, v: int64): void {
+function slotSet(cell: int64, type: Readonly<RaiserClassType>, i: number, v: int64): void {
 	const p = type.placement;
 	memStore(cell + (p.offsets[i] as int64), p.mems[i], v);
 }
 
 // The entries of a table are the elements of its block array, laid as the struct type the array names says.
-function entryTypeOf(entries: int64): RaiserClassType {
+function entryTypeOf(types: readonly RaiserClassType[], entries: int64): Readonly<RaiserClassType> {
 	const type = seqBlockType(entries);
 	if (type == 0) throw new Error("internal: the entry array of a Map or Set is not a block array of its entry struct");
-	return classTypeAt(type - 1);
+	return classTypeAt(types, type - 1);
 }
 
 function sameKey(stored: int64, bits: int64, isFloat: boolean): boolean {
@@ -70,13 +70,13 @@ function indexWord(at: int64, h: int32): int32 {
 	return ((at + ((h as int64) << 2)) as Ptr<int32>)[0];
 }
 
-function entryIndexOf(map: int64, mapType: RaiserClassType, hc: int64, bits: int64, isFloat: boolean): int32 {
+function entryIndexOf(types: readonly RaiserClassType[], map: int64, mapType: Readonly<RaiserClassType>, hc: int64, bits: int64, isFloat: boolean): int32 {
 	const indices = seqCellOf(slotWord(map, mapType, INDICES_SLOT));
 	const mask: int32 = (seqLen(indices) as int32) - 1;
 	if (mask < 0) return -1;
 	if (seqWidth(indices) != ElemWidth.I32) throw new Error("internal: the index table of a Map or Set is not an int32 array");
 	const entries = seqCellOf(slotWord(map, mapType, ENTRIES_SLOT));
-	const entryType = entryTypeOf(entries);
+	const entryType = entryTypeOf(types, entries);
 	const indexAt = seqDataAt(indices);
 	let h: int32 = (hc & (mask as int64)) as int32;
 	while (true) {
@@ -95,26 +95,26 @@ function entryIndex(vm: RaiserVM): void {
 	const map = seqCellOf(hostArgBits(vm, 0));
 	const bits = hostArgBits(vm, 1);
 	const isFloat = hostArgIsFloat(vm, 1);
-	hostReturnInt(vm, entryIndexOf(map, classTypeAt(cellTypeIndex(map)), keyHashOf(bits, isFloat), bits, isFloat) as int64);
+	hostReturnInt(vm, entryIndexOf(vm.arrayHeap.types, map, classTypeAt(vm.arrayHeap.types, cellTypeIndex(map)), keyHashOf(bits, isFloat), bits, isFloat) as int64);
 }
 
 function mapSetExisting(vm: RaiserVM): void {
 	vm.mapKernelCalls += 1;
 	const map = seqCellOf(hostArgBits(vm, 0));
-	const mapType = classTypeAt(cellTypeIndex(map));
+	const mapType = classTypeAt(vm.arrayHeap.types, cellTypeIndex(map));
 	if (slotWord(map, mapType, WRITING_SLOT) != 0) {
 		hostReturnBool(vm, false);
 		return;
 	}
 	const bits = hostArgBits(vm, 1);
 	const isFloat = hostArgIsFloat(vm, 1);
-	const index = entryIndexOf(map, mapType, keyHashOf(bits, isFloat), bits, isFloat);
+	const index = entryIndexOf(vm.arrayHeap.types, map, mapType, keyHashOf(bits, isFloat), bits, isFloat);
 	if (index < 0) {
 		hostReturnBool(vm, false);
 		return;
 	}
 	const entries = seqCellOf(slotWord(map, mapType, ENTRIES_SLOT));
-	slotSet(seqElemAddr(entries, index as int64), entryTypeOf(entries), VALUE_SLOT, hostArgBits(vm, 2));
+	slotSet(seqElemAddr(entries, index as int64), entryTypeOf(vm.arrayHeap.types, entries), VALUE_SLOT, hostArgBits(vm, 2));
 	hostReturnBool(vm, true);
 }
 
@@ -125,13 +125,13 @@ function emptyIndices(vm: RaiserVM, indices: int64, capacity: int64): void {
 	for (let h: int32 = 0; (h as int64) < capacity; h += 1) ((at + ((h as int64) << 2)) as Ptr<int32>)[0] = -1;
 }
 
-function rebuildIndices(vm: RaiserVM, map: int64, mapType: RaiserClassType, indices: int64, capacity: int64): void {
+function rebuildIndices(vm: RaiserVM, map: int64, mapType: Readonly<RaiserClassType>, indices: int64, capacity: int64): void {
 	emptyIndices(vm, indices, capacity);
 	const at = seqDataAt(indices);
 	const mask: int32 = (capacity as int32) - 1;
 	const entries = seqCellOf(slotWord(map, mapType, ENTRIES_SLOT));
 	const count = seqLen(entries);
-	const entryType = entryTypeOf(entries);
+	const entryType = entryTypeOf(vm.arrayHeap.types, entries);
 	for (let i = 0; i < count; i += 1) {
 		const hc = slotWord(seqElemAddr(entries, i as int64), entryType, HCODE_SLOT);
 		if (hc == 0) continue;
@@ -144,7 +144,7 @@ function rebuildIndices(vm: RaiserVM, map: int64, mapType: RaiserClassType, indi
 function mapSet(vm: RaiserVM): void {
 	vm.mapKernelCalls += 1;
 	const map = seqCellOf(hostArgBits(vm, 0));
-	const mapType = classTypeAt(cellTypeIndex(map));
+	const mapType = classTypeAt(vm.arrayHeap.types, cellTypeIndex(map));
 	if (slotWord(map, mapType, WRITING_SLOT) != 0) {
 		hostFatalExit(vm, "concurrent map writes");
 		return;
@@ -154,10 +154,10 @@ function mapSet(vm: RaiserVM): void {
 	const hc = keyHashOf(bits, isFloat);
 	const indices = seqCellOf(slotWord(map, mapType, INDICES_SLOT));
 	if (seqLen(indices) == 0) emptyIndices(vm, indices, INITIAL_CAPACITY);
-	const found = entryIndexOf(map, mapType, hc, bits, isFloat);
+	const found = entryIndexOf(vm.arrayHeap.types, map, mapType, hc, bits, isFloat);
 	if (found >= 0) {
 		const entries = seqCellOf(slotWord(map, mapType, ENTRIES_SLOT));
-		slotSet(seqElemAddr(entries, found as int64), entryTypeOf(entries), VALUE_SLOT, hostArgBits(vm, 2));
+		slotSet(seqElemAddr(entries, found as int64), entryTypeOf(vm.arrayHeap.types, entries), VALUE_SLOT, hostArgBits(vm, 2));
 		return;
 	}
 	const size = slotWord(map, mapType, SIZE_SLOT);
@@ -181,7 +181,7 @@ function mapSet(vm: RaiserVM): void {
 		h = (h + 1) & mask;
 	}
 	const entries = seqCellOf(slotWord(map, mapType, ENTRIES_SLOT));
-	const entryType = entryTypeOf(entries);
+	const entryType = entryTypeOf(vm.arrayHeap.types, entries);
 	const entry = seqOpen(vm.arrayHeap.mem, entries, seqLen(entries));
 	slotSet(entry, entryType, HCODE_SLOT, hc);
 	slotSet(entry, entryType, KEY_SLOT, bits);
@@ -193,33 +193,33 @@ function mapSet(vm: RaiserVM): void {
 function mapHas(vm: RaiserVM): void {
 	vm.mapKernelCalls += 1;
 	const map = seqCellOf(hostArgBits(vm, 0));
-	const mapType = classTypeAt(cellTypeIndex(map));
+	const mapType = classTypeAt(vm.arrayHeap.types, cellTypeIndex(map));
 	if (slotWord(map, mapType, WRITING_SLOT) != 0) {
 		hostFatalExit(vm, "concurrent map read and map write");
 		return;
 	}
 	const bits = hostArgBits(vm, 1);
 	const isFloat = hostArgIsFloat(vm, 1);
-	hostReturnBool(vm, entryIndexOf(map, mapType, keyHashOf(bits, isFloat), bits, isFloat) >= 0);
+	hostReturnBool(vm, entryIndexOf(vm.arrayHeap.types, map, mapType, keyHashOf(bits, isFloat), bits, isFloat) >= 0);
 }
 
 function mapGet(vm: RaiserVM): void {
 	vm.mapKernelCalls += 1;
 	const map = seqCellOf(hostArgBits(vm, 0));
-	const mapType = classTypeAt(cellTypeIndex(map));
+	const mapType = classTypeAt(vm.arrayHeap.types, cellTypeIndex(map));
 	if (slotWord(map, mapType, WRITING_SLOT) != 0) {
 		hostFatalExit(vm, "concurrent map read and map write");
 		return;
 	}
 	const bits = hostArgBits(vm, 1);
 	const isFloat = hostArgIsFloat(vm, 1);
-	const index = entryIndexOf(map, mapType, keyHashOf(bits, isFloat), bits, isFloat);
+	const index = entryIndexOf(vm.arrayHeap.types, map, mapType, keyHashOf(bits, isFloat), bits, isFloat);
 	if (index < 0) {
 		hostReturnNull(vm);
 		return;
 	}
 	const entries = seqCellOf(slotWord(map, mapType, ENTRIES_SLOT));
-	const entryType = entryTypeOf(entries);
+	const entryType = entryTypeOf(vm.arrayHeap.types, entries);
 	const value = slotWord(seqElemAddr(entries, index as int64), entryType, VALUE_SLOT);
 	const cls = entryType.kinds[VALUE_SLOT];
 	hostReturn(vm, cls == RaiserRegClass.Float ? raiserFloat(msBitsFloat64(value)) : cls == RaiserRegClass.Bool ? raiserBool(value != 0) : raiserInt(value));

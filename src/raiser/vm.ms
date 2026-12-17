@@ -452,12 +452,12 @@ function loopLimitOf(routines: HostRoutines | null, comptime: boolean): int64 {
 }
 
 export function createVM(mod: RaiserModule, routines: HostRoutines | null, comptime: boolean = true): RaiserVM {
-	const arrayHeap = createArrayHeap();
+	const arrayHeap = createArrayHeap(mod.classTypes);
 	const regs = createRegFile(mod.entry >= 0 && mod.entry < mod.functions.length ? mod.functions[mod.entry].frameSize : 0);
 	const nilVal = raiserNil();
 	const callFrames: RaiserCallFrame[] = [];
 	const callStack: RaiserCallFrames = { items: callFrames, depth: 0 };
-	const objectHeap = createStructHeap();
+	const objectHeap = createStructHeap(mod.classTypes);
 	const mainResult = raiserNil();
 	const mainSafePoints: number[] = [];
 	const globals: RaiserValue[] = [];
@@ -764,8 +764,8 @@ function storeRefSlotOfObject(vm: RaiserVM, objects: RaiserObjectData[], slots: 
 
 // A build that checks: whether the cell holds a slot `idx` of register class `cls`. A slot that does under another
 // name or placement is a fault of the compiler, which a build that trusts the opcode reads wrong, so it stops.
-function cellSlotAgrees(handle: int64, idx: int32, place: int32, cls: int32, name: string): boolean {
-	const t = objectCellClass(handle);
+function cellSlotAgrees(types: readonly RaiserClassType[], handle: int64, idx: int32, place: int32, cls: int32, name: string): boolean {
+	const t = objectCellClass(types, handle);
 	if (idx >= t.kinds.length || cls == CLS_DYN) return false;
 	const extent = t.placement.extents[idx];
 	if (extent == 0 ? (t.kinds[idx] as int32) != cls : cls != CLS_WORD && cls != CLS_REF) return false;
@@ -1478,7 +1478,7 @@ function futureFailFrom(vm: RaiserVM, handle: int64, source: RaiserFuture): void
 // Promise.all of struct values whose array a program reads at element addresses: the values are laid in a block array, the strings each holds counted.
 function futureCompleteBlocks(vm: RaiserVM, handle: int64): void {
 	const f = futureAt(vm, handle);
-	const element = classTypeAt(f.elementType - 1);
+	const element = classTypeAt(vm.arrayHeap.types, f.elementType - 1);
 	const stride = element.placement.size as int64;
 	const arr = heapAllocBlockArray(f.valueArrayHeap, stride, f.elementType);
 	const c = seqCellOf(arr);
@@ -3293,7 +3293,7 @@ function sigPrefix(sig: int64, count: int64): int64 {
 // The function a closure pair laid out as `fn`, `env` calls at a CallClosureTyped site, whose callee type the checker
 // holds to the site's signature, so a danger build skips the checks of the pair and the signature,
 // with a non-nil env written into the site's last register; -1 sends the call to vmHandleCallClosure.
-function isClosurePair(classType: RaiserClassType): boolean {
+function isClosurePair(classType: Readonly<RaiserClassType>): boolean {
 	return classType.name == CLOSURE_LAYOUT;
 }
 
@@ -3303,7 +3303,7 @@ function closureTarget(vm: RaiserVM, func: RaiserFunction, handle: int64, rb: in
 	if (handleTag(handle) == (RaiserHeapKind.Seq as int64)) {
 		const cell = seqCellOf(handle);
 		when (mode != "danger") {
-			const t = objectCellClass(handle);
+			const t = objectCellClass(vm.arrayHeap.types, handle);
 			if (t.kinds.length != 2 || t.kinds[0] != RaiserRegClass.Word || t.kinds[1] != RaiserRegClass.Ref || t.fields[0] != "fn" || t.fields[1] != "env") return -1;
 		}
 		target = ld64(cell);
@@ -4140,8 +4140,8 @@ function dispatch(vm: RaiserVM, slots: Ptr<int64>, objects: RaiserObjectData[]):
 				const idx = packedSlotIndex(word) as int32;
 				if (handleTag(handle) == (RaiserHeapKind.Seq as int64)) {
 					const cls = ia & 7;
-					when (mode != "danger") { if (!cellSlotAgrees(handle, idx, place, cls, slotName(func, pc))) { slow = true; break; } }
-					when (mode == "danger") { const t = objectCellClass(handle); if (idx >= t.kinds.length || (t.kinds[idx] as int32) != cls || cls == CLS_DYN) { slow = true; break; } }
+					when (mode != "danger") { if (!cellSlotAgrees(vm.arrayHeap.types, handle, idx, place, cls, slotName(func, pc))) { slow = true; break; } }
+					when (mode == "danger") { const t = objectCellClass(vm.arrayHeap.types, handle); if (idx >= t.kinds.length || (t.kinds[idx] as int32) != cls || cls == CLS_DYN) { slow = true; break; } }
 					if (cls == CLS_REF) storeRefWord(slots, fb + (ia >> 3), ld64(seqCellOf(handle) + packedPlaceOffset(word)));
 					else slots[fb + (ia >> 3)] = ((packedPlaceKind(word)) == PLACE_I64 ? ld64(seqCellOf(handle) + packedPlaceOffset(word)) : loadNarrow(seqCellOf(handle) + packedPlaceOffset(word), packedPlaceKind(word)));
 				} else if (!loadSlotOfObject(vm, objects, slots, func, pc, word, fb)) {
@@ -4157,8 +4157,8 @@ function dispatch(vm: RaiserVM, slots: Ptr<int64>, objects: RaiserObjectData[]):
 				const idx = packedSlotIndex(word) as int32;
 				if (handleTag(handle) == (RaiserHeapKind.Seq as int64)) {
 					const cls = ic & 7;
-					when (mode != "danger") { if (!cellSlotAgrees(handle, idx, place, cls, slotName(func, pc))) { slow = true; break; } }
-					when (mode == "danger") { const t = objectCellClass(handle); if (idx >= t.kinds.length || (t.kinds[idx] as int32) != cls || cls == CLS_DYN) { slow = true; break; } }
+					when (mode != "danger") { if (!cellSlotAgrees(vm.arrayHeap.types, handle, idx, place, cls, slotName(func, pc))) { slow = true; break; } }
+					when (mode == "danger") { const t = objectCellClass(vm.arrayHeap.types, handle); if (idx >= t.kinds.length || (t.kinds[idx] as int32) != cls || cls == CLS_DYN) { slow = true; break; } }
 					if (cls == CLS_REF) storeCellRef(seqCellOf(handle), packedPlaceOffset(word), slots[fb + (ic >> 3)]);
 					else if ((packedPlaceKind(word)) == PLACE_I64) st64(seqCellOf(handle) + packedPlaceOffset(word), slots[fb + (ic >> 3)]);
 					else storeNarrow(seqCellOf(handle) + packedPlaceOffset(word), packedPlaceKind(word), slots[fb + (ic >> 3)]);
@@ -4174,7 +4174,7 @@ function dispatch(vm: RaiserVM, slots: Ptr<int64>, objects: RaiserObjectData[]):
 				const handle = slots[fb + ib];
 				const idx = packedSlotIndex(word) as int32;
 				if (handleTag(handle) == (RaiserHeapKind.Seq as int64)) {
-					when (mode != "danger") { if (!cellSlotAgrees(handle, idx, place, CLS_WORD, slotName(func, pc))) { slow = true; break; } }
+					when (mode != "danger") { if (!cellSlotAgrees(vm.arrayHeap.types, handle, idx, place, CLS_WORD, slotName(func, pc))) { slow = true; break; } }
 					slots[fb + ia] = ld64(seqCellOf(handle) + packedPlaceOffset(word));
 				} else if (!loadWordSlotOfObject(vm, objects, slots, func, pc, word, fb)) {
 					slow = true;
@@ -4188,7 +4188,7 @@ function dispatch(vm: RaiserVM, slots: Ptr<int64>, objects: RaiserObjectData[]):
 				const handle = slots[fb + ib];
 				const idx = packedSlotIndex(word) as int32;
 				if (handleTag(handle) == (RaiserHeapKind.Seq as int64)) {
-					when (mode != "danger") { if (!cellSlotAgrees(handle, idx, place, CLS_WORD, slotName(func, pc))) { slow = true; break; } }
+					when (mode != "danger") { if (!cellSlotAgrees(vm.arrayHeap.types, handle, idx, place, CLS_WORD, slotName(func, pc))) { slow = true; break; } }
 					slots[fb + ia] = loadNarrow(seqCellOf(handle) + packedPlaceOffset(word), packedPlaceKind(word));
 				} else if (!loadWordSlotOfObject(vm, objects, slots, func, pc, word, fb)) {
 					slow = true;
@@ -4202,7 +4202,7 @@ function dispatch(vm: RaiserVM, slots: Ptr<int64>, objects: RaiserObjectData[]):
 				const handle = slots[fb + ib];
 				const idx = packedSlotIndex(word) as int32;
 				if (handleTag(handle) == (RaiserHeapKind.Seq as int64)) {
-					when (mode != "danger") { if (!cellSlotAgrees(handle, idx, place, CLS_REF, slotName(func, pc))) { slow = true; break; } }
+					when (mode != "danger") { if (!cellSlotAgrees(vm.arrayHeap.types, handle, idx, place, CLS_REF, slotName(func, pc))) { slow = true; break; } }
 					storeRefWord(slots, fb + ia, ld64(seqCellOf(handle) + packedPlaceOffset(word)));
 				} else if (!loadRefSlotOfObject(vm, objects, slots, func, pc, word, fb)) {
 					slow = true;
@@ -4216,7 +4216,7 @@ function dispatch(vm: RaiserVM, slots: Ptr<int64>, objects: RaiserObjectData[]):
 				const handle = slots[fb + ia];
 				const idx = packedSlotIndex(word) as int32;
 				if (handleTag(handle) == (RaiserHeapKind.Seq as int64)) {
-					when (mode != "danger") { if (!cellSlotAgrees(handle, idx, place, CLS_WORD, slotName(func, pc))) { slow = true; break; } }
+					when (mode != "danger") { if (!cellSlotAgrees(vm.arrayHeap.types, handle, idx, place, CLS_WORD, slotName(func, pc))) { slow = true; break; } }
 					st64(seqCellOf(handle) + packedPlaceOffset(word), slots[fb + ic]);
 				} else if (!storeWordSlotOfObject(vm, objects, slots, func, pc, word, fb)) {
 					slow = true;
@@ -4230,7 +4230,7 @@ function dispatch(vm: RaiserVM, slots: Ptr<int64>, objects: RaiserObjectData[]):
 				const handle = slots[fb + ia];
 				const idx = packedSlotIndex(word) as int32;
 				if (handleTag(handle) == (RaiserHeapKind.Seq as int64)) {
-					when (mode != "danger") { if (!cellSlotAgrees(handle, idx, place, CLS_WORD, slotName(func, pc))) { slow = true; break; } }
+					when (mode != "danger") { if (!cellSlotAgrees(vm.arrayHeap.types, handle, idx, place, CLS_WORD, slotName(func, pc))) { slow = true; break; } }
 					storeNarrow(seqCellOf(handle) + packedPlaceOffset(word), packedPlaceKind(word), slots[fb + ic]);
 				} else if (!storeWordSlotOfObject(vm, objects, slots, func, pc, word, fb)) {
 					slow = true;
@@ -4244,7 +4244,7 @@ function dispatch(vm: RaiserVM, slots: Ptr<int64>, objects: RaiserObjectData[]):
 				const handle = slots[fb + ia];
 				const idx = packedSlotIndex(word) as int32;
 				if (handleTag(handle) == (RaiserHeapKind.Seq as int64)) {
-					when (mode != "danger") { if (!cellSlotAgrees(handle, idx, place, CLS_REF, slotName(func, pc))) { slow = true; break; } }
+					when (mode != "danger") { if (!cellSlotAgrees(vm.arrayHeap.types, handle, idx, place, CLS_REF, slotName(func, pc))) { slow = true; break; } }
 					storeCellRef(seqCellOf(handle), packedPlaceOffset(word), slots[fb + ic]);
 				} else if (!storeRefSlotOfObject(vm, objects, slots, func, pc, word, fb)) {
 					slow = true;
@@ -5572,7 +5572,7 @@ function vmFreeCell(vm: RaiserVM, handle: int64): void {
 
 function vmUnownedLive(vm: RaiserVM, handle: int64): void {
 	if (handle == 0 || !heapIsDeadToEdges(vm.arrayHeap, handle)) return;
-	const name = objectCellClass(handle).name;
+	const name = objectCellClass(vm.arrayHeap.types, handle).name;
 	vmError(vm, `an Unowned<${name}> edge was read after its ${name} was destroyed`);
 }
 
@@ -5669,7 +5669,7 @@ function vmDestroyWalk(vm: RaiserVM, handle: int64): void {
 	vmNestOut(vm);
 }
 
-function vmReleaseInlineHeld(vm: RaiserVM, cell: int64, t: RaiserClassType, f: number): void {
+function vmReleaseInlineHeld(vm: RaiserVM, cell: int64, t: Readonly<RaiserClassType>, f: number): void {
 	const held = inlineHeld(t, f);
 	for (let k = held.length - 1; k >= 0; k -= 1) {
 		const at = cell + (held[k] as int64);
@@ -5704,7 +5704,7 @@ function vmReleaseContents(vm: RaiserVM, handle: int64): void {
 			const c = seqCellOf(handle);
 			const base = seqBase(c);
 			if (isObjectCell(handle)) {
-				const t = objectCellClass(handle);
+				const t = objectCellClass(vm.arrayHeap.types, handle);
 				for (let i = t.kinds.length - 1; i >= 0; i -= 1) {
 					if (t.placement.held.length > 0 && isInlineField(t, i)) {
 						vmReleaseInlineHeld(vm, c, t, i);
@@ -5719,12 +5719,12 @@ function vmReleaseContents(vm: RaiserVM, handle: int64): void {
 						continue;
 					}
 					if (t.kinds[i] != RaiserRegClass.Ref) continue;
-					const child = objectCellSlot(c, i);
-					objectCellSetSlot(c, i, 0);
+					const child = objectCellSlot(t, c, i);
+					objectCellSetSlot(t, c, i, 0);
 					if (!t.uncounted[i]) vmReleaseChild(vm, child, t.cyclic[i]);
 				}
 			} else if (base == 0 && seqIsBlock(c)) {
-				const parts = blockParts(c);
+				const parts = blockParts(vm.arrayHeap.types, c);
 				for (let i = seqLen(c) - 1; i >= 0; i -= 1) {
 					const at = seqElemAddr(c, i as int64);
 					for (const part of parts) {
@@ -5865,7 +5865,7 @@ function vmReleaseByPlan(vm: RaiserVM, handle: int64, plans: RaiserCopyPlan[], p
 		if (base != 0) {
 			vmReleaseChild(vm, base, false);
 		} else if (seqIsBlock(c)) {
-			const parts = blockParts(c);
+			const parts = blockParts(vm.arrayHeap.types, c);
 			for (let i = seqLen(c) - 1; i >= 0; i -= 1) {
 				const at = seqElemAddr(c, i as int64);
 				for (const part of parts) {
@@ -5971,15 +5971,16 @@ function vmAssignInPlace(vm: RaiserVM, ia: int32, ib: int32, plans: RaiserCopyPl
 	if (isObjectCell(dest) != isObjectCell(source)) {
 		throw new Error("internal: AssignInPlace between an object cell and an array cell");
 	} else if (isObjectCell(dest)) {
-		if (cellTypeIndex(seqCellOf(dest)) != cellTypeIndex(seqCellOf(source))) throw new Error(`internal: AssignInPlace between a ${objectCellClass(dest).name} cell and a ${objectCellClass(source).name} cell`);
-		for (let i = 0; i < objectCellClass(dest).fields.length; i += 1) {
-			if (isInlineField(objectCellClass(dest), i)) {
-				swapInlineField(seqCellOf(dest), seqCellOf(source), objectCellClass(dest), i);
+		if (cellTypeIndex(seqCellOf(dest)) != cellTypeIndex(seqCellOf(source))) throw new Error(`internal: AssignInPlace between a ${objectCellClass(vm.arrayHeap.types, dest).name} cell and a ${objectCellClass(vm.arrayHeap.types, source).name} cell`);
+		for (let i = 0; i < objectCellClass(vm.arrayHeap.types, dest).fields.length; i += 1) {
+			if (isInlineField(objectCellClass(vm.arrayHeap.types, dest), i)) {
+				swapInlineField(seqCellOf(dest), seqCellOf(source), objectCellClass(vm.arrayHeap.types, dest), i);
 				continue;
 			}
-			const word = objectCellSlot(seqCellOf(dest), i);
-			objectCellSetSlot(seqCellOf(dest), i, objectCellSlot(seqCellOf(source), i));
-			objectCellSetSlot(seqCellOf(source), i, word);
+			const t = objectCellClass(vm.arrayHeap.types, dest);
+			const word = objectCellSlot(t, seqCellOf(dest), i);
+			objectCellSetSlot(t, seqCellOf(dest), i, objectCellSlot(t, seqCellOf(source), i));
+			objectCellSetSlot(t, seqCellOf(source), i, word);
 		}
 	} else if (kind == RaiserHeapKind.Seq) {
 		const dc = seqCellOf(dest);
@@ -6199,7 +6200,7 @@ function vmHandleStoreDeref(vm: RaiserVM, func: RaiserFunction, pc: int32, ia: i
 		if (idx >= 0) {
 			vmStoreFieldAt(vm, ptr.intVal, idx, val);
 		} else if (isObjectCell(ptr.intVal)) {
-			vmError(vm, `internal: ${objectCellClass(ptr.intVal).name} has no field '${fieldAddrName(ptr)}' and a laid object takes none past its layout`);
+			vmError(vm, `internal: ${objectCellClass(vm.arrayHeap.types, ptr.intVal).name} has no field '${fieldAddrName(ptr)}' and a laid object takes none past its layout`);
 		} else {
 			vmIncref(vm, val);
 			heapObjectAppendField(vm.objectHeap, ptr.intVal, fieldAddrName(ptr), val);
@@ -6368,7 +6369,7 @@ function vmHandleArraySplice(vm: RaiserVM, ia: int32, itemReg: int32, ic: int32)
 	if (block) {
 		const cell = seqCellOf(handle);
 		const source = itemReg >= 0 ? vm.regs.slots[absOf(vm, itemReg)] : 0;
-		const parts = blockParts(cell);
+		const parts = blockParts(vm.arrayHeap.types, cell);
 		if (itemReg >= 0) blockHoldAt(vm.arrayHeap, vm.objectHeap, parts, source);
 		if (start < n && count > 0) {
 			if (count > n - start) count = n - start;
@@ -6407,7 +6408,7 @@ function vmHandleArrayFill(vm: RaiserVM, ia: int32, ib: int32): void {
 		const cell = seqCellOf(handle);
 		const stride = seqStride(cell);
 		const n = seqLen(cell) as int64;
-		const parts = blockParts(cell);
+		const parts = blockParts(vm.arrayHeap.types, cell);
 		for (let i: int64 = 0; i < n; i += 1) {
 			const at = seqElemAddr(cell, i);
 			if (at == source) continue;
@@ -6591,7 +6592,7 @@ function vmHandleLoadField(vm: RaiserVM, func: RaiserFunction, pc: int32, ia: in
 
 function cachedFieldIndexOf(vm: RaiserVM, func: RaiserFunction, pc: int32, handle: int64, ni: int32): int32 {
 	if (!isObjectCell(handle)) return cachedFieldIndex(func, pc, vm.objectHeap.objects[handleIndex(handle)], ni);
-	const t = objectCellClass(handle);
+	const t = objectCellClass(vm.arrayHeap.types, handle);
 	const cached = func.fieldCache[pc];
 	if (cached >= 0 && cached < t.fields.length && (t.fieldIds[cached] == func.nameIds[ni] || t.fields[cached] == func.names[ni])) return cached;
 	const found = t.fields.indexOf(func.names[ni]) as int32;
@@ -6629,7 +6630,7 @@ function vmHandleStoreField(vm: RaiserVM, func: RaiserFunction, pc: int32, ia: i
 		return;
 	}
 	if (isObjectCell(handle)) {
-		vmError(vm, `internal: ${objectCellClass(handle).name} has no field '${func.names[ib]}' and a laid object takes none past its layout`);
+		vmError(vm, `internal: ${objectCellClass(vm.arrayHeap.types, handle).name} has no field '${func.names[ib]}' and a laid object takes none past its layout`);
 		return;
 	}
 	vmIncref(vm, val);
@@ -8490,7 +8491,7 @@ test "every opcode reaches a branch of the dispatch" {
 			mod = opcodeModule(i, 1, 2);
 		}
 		mod.globalCount = 1;
-		mod.functions[0].copyPlans.push({ kind: RaiserCopyKind.Preserve, names: [], children: [], discriminants: [], laid: RAISER_NO_CLASS, laidChildren: [] });
+		mod.functions[0].copyPlans.push({ kind: RaiserCopyKind.Preserve, names: [], children: [], discriminants: [], laid: null, laidChildren: [] });
 		const vm = execModule(mod, null);
 		assert !vm.error.startsWith("Unknown opcode"), vm.error;
 	}
@@ -10243,27 +10244,28 @@ function runInstanceBranch(fill: RaiserInstruction[], types: RaiserClassType[], 
 }
 
 test "BrNotInstance falls through exactly where InstanceOf answers true, for every kind of handle" {
-	const base = createClassType("Base", 0, [101], [], []);
-	const derived = createClassType("Derived", 1, [101, 102], [], []);
-	const unrelated = createClassType("Unrelated", 0, [103], [], []);
-	const cellBase = createClassType("CellBase", 0, [201], ["n"], [RaiserRegClass.Word]);
-	const cellDerived = createClassType("CellDerived", 1, [201, 202], ["n"], [RaiserRegClass.Word]);
-	const types = [base, derived, unrelated, cellBase, cellDerived];
+	const types = (): RaiserClassType[] => [
+		createClassType("Base", 0, [101], [], []),
+		createClassType("Derived", 1, [101, 102], [], []),
+		createClassType("Unrelated", 0, [103], [], []),
+		createClassType("CellBase", 0, [201], ["n"], [RaiserRegClass.Word]),
+		createClassType("CellDerived", 1, [201, 202], ["n"], [RaiserRegClass.Word]),
+	];
 	const baseKey: int64 = 101 * 64;
 	const derivedKey: int64 = 102 * 64 + 1;
 	const cellBaseKey: int64 = 201 * 64;
 	const make = (index: number): RaiserInstruction[] => [raiserABC(RaiserOpcode.NewObject, 0, index, 0)];
-	assert instanceBranchHolds(make(1), types, baseKey);
-	assert instanceBranchHolds(make(2), types, derivedKey);
-	assert !instanceBranchHolds(make(1), types, derivedKey);
-	assert !instanceBranchHolds(make(3), types, baseKey);
-	assert instanceBranchHolds(make(4), types, cellBaseKey);
-	assert instanceBranchHolds(make(5), types, cellBaseKey);
-	assert !instanceBranchHolds(make(4), types, 202 * 64 + 1);
-	assert !instanceBranchHolds(make(1), types, cellBaseKey);
-	assert !instanceBranchHolds([raiserABC(RaiserOpcode.LoadNil, 0, 0, 0)], types, baseKey);
-	assert !instanceBranchHolds([raiserABC(RaiserOpcode.NewArray, 0, 0, 0)], types, baseKey);
-	assert !instanceBranchHolds([raiserABx(RaiserOpcode.LoadConst, 0, 1)], types, baseKey);
+	assert instanceBranchHolds(make(1), types(), baseKey);
+	assert instanceBranchHolds(make(2), types(), derivedKey);
+	assert !instanceBranchHolds(make(1), types(), derivedKey);
+	assert !instanceBranchHolds(make(3), types(), baseKey);
+	assert instanceBranchHolds(make(4), types(), cellBaseKey);
+	assert instanceBranchHolds(make(5), types(), cellBaseKey);
+	assert !instanceBranchHolds(make(4), types(), 202 * 64 + 1);
+	assert !instanceBranchHolds(make(1), types(), cellBaseKey);
+	assert !instanceBranchHolds([raiserABC(RaiserOpcode.LoadNil, 0, 0, 0)], types(), baseKey);
+	assert !instanceBranchHolds([raiserABC(RaiserOpcode.NewArray, 0, 0, 0)], types(), baseKey);
+	assert !instanceBranchHolds([raiserABx(RaiserOpcode.LoadConst, 0, 1)], types(), baseKey);
 }
 
 test "a compare-and-branch that jumps backward spends the loop budget and a forward one does not" {
@@ -10670,7 +10672,7 @@ test "placed: an array push counts nothing" {
 }
 
 function copyPlan(kind: RaiserCopyKind, names: string[], children: int32[]): RaiserCopyPlan {
-	return { kind, names, children, discriminants: [], laid: RAISER_NO_CLASS, laidChildren: [] };
+	return { kind, names, children, discriminants: [], laid: null, laidChildren: [] };
 }
 
 test "placed: DestroyValue by plan frees an owned nested aggregate and releases a shared reference once" {
@@ -11329,13 +11331,13 @@ test "placed: AssignInPlace gives a union behind a pointer the source's tag and 
 		raiserABC(RaiserOpcode.Halt, 0, 0, 0),
 	], [RaiserRegClass.Ref, RaiserRegClass.Ref, RaiserRegClass.Ref, RaiserRegClass.Ref, RaiserRegClass.Ref], [union, leaf], ["_tag", "v0"]);
 	const arm = copyPlan(RaiserCopyKind.Object, ["v0"], [2]);
-	const whole: RaiserCopyPlan = { kind: RaiserCopyKind.Union, names: ["_tag"], children: [1], discriminants: [0], laid: RAISER_NO_CLASS, laidChildren: [] };
+	const whole: RaiserCopyPlan = { kind: RaiserCopyKind.Union, names: ["_tag"], children: [1], discriminants: [0], laid: null, laidChildren: [] };
 	main.copyPlans = [whole, arm, copyPlan(RaiserCopyKind.Object, [], [])];
 	const vm = execModule(createRaiserModule("placed", [main], 0), null);
 	assert vm.error == "", vm.error;
 	assert vm.regs.slots[0] == vm.regs.slots[2] && vm.regs.slots[3] == 0, `${vm.regs.slots[0]} ${vm.regs.slots[2]} ${vm.regs.slots[3]}`;
 	const dest = vm.regs.slots[0];
-	assert objectCellSlot(seqCellOf(dest), 1) != 0 && rcCountOf(vm.arrayHeap, vm.objectHeap, dest) == 2, `${rcCountOf(vm.arrayHeap, vm.objectHeap, dest)}`;
+	assert objectCellSlot(objectCellClass(vm.arrayHeap.types, dest), seqCellOf(dest), 1) != 0 && rcCountOf(vm.arrayHeap, vm.objectHeap, dest) == 2, `${rcCountOf(vm.arrayHeap, vm.objectHeap, dest)}`;
 	assert vmLiveCount(vm) == 2, `${vmLiveCount(vm)}`;
 }
 

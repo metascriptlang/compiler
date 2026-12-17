@@ -12,10 +12,10 @@ import {
 	createArrayHeap, createStructHeap, heapSeqHandles, heapAllocArray, heapAllocObject,
 	heapObjectSetField, heapArrayPush, rcIncref, fieldValueAt, arrayHoldsHandles, arrayHeldCount, arrayHeldAt,
 	handleHeapKind, raiserNil, RaiserFutureCounts, futureSlot, futureHandle, futureHandleLive, createFutureCounts, orcField, setOrcField, rcDecrefHandle, rcDecIsLast, rcForgetRoot, ORC_COLOR_MASK, ORC_ROOT_SHIFT, heapAllocArrayOf, ORC_DEFAULT_THRESHOLD, RaiserClassType, createClassType, layOutObject,
-	isSeqHandle, isObjectCell, objectCellHandle, objectCellClass, objectCellFieldValue, objectCellStoreField, seqCellOf, heapArrayRc, heapArraySetRc, heapArrayCyclic, arrayHeldStore, heapArraySetFlags, handleValue
+	isSeqHandle, isObjectCell, objectCellHandle, objectCellClass, objectCellFieldValue, objectCellStoreField, seqCellOf, heapArrayRc, heapArraySetRc, heapArrayCyclic, arrayHeldStore, heapArraySetFlags, handleValue, placeClassType
 } from "./value";
 import { liveCellBlocks } from "./memory";
-import { objectCellNew, objectCellSlot, objectCellSetSlot } from "./objectCell";
+import { objectCellNew, objectCellSlot, objectCellSetSlot, objectCellType } from "./objectCell";
 import { RaiserRegClass } from "./bytecode";
 
 const COL_BLACK = 0;   // in use / alive (alloc default)
@@ -103,10 +103,10 @@ function pushSlot(env: OrcEnv, owner: int64, index: int32, held: RaiserValue): v
 function traceCell(arrHeap: RaiserArrayHeap, objHeap: RaiserObjectHeap, env: OrcEnv, h: int64): void {
 	const kind = handleHeapKind(h);
 	if (isObjectCell(h)) {
-		const t = objectCellClass(h);
+		const t = objectCellClass(arrHeap.types, h);
 		for (let i = 0; i < t.cyclic.length; i += 1) {
 			if (!t.cyclic[i]) continue;
-			pushSlot(env, h, i as int32, t.kinds[i] == RaiserRegClass.Dyn ? objectCellFieldValue(arrHeap, h, i) : handleValue(objectCellSlot(seqCellOf(h), i)));
+			pushSlot(env, h, i as int32, t.kinds[i] == RaiserRegClass.Dyn ? objectCellFieldValue(arrHeap, h, i) : handleValue(objectCellSlot(t, seqCellOf(h), i)));
 		}
 	} else if (kind == RaiserHeapKind.Future) {
 		const edges = futureCounts(arrHeap).edges;
@@ -134,8 +134,9 @@ function traceCell(arrHeap: RaiserArrayHeap, objHeap: RaiserObjectHeap, env: Orc
 
 function clearSlot(arrHeap: RaiserArrayHeap, objHeap: RaiserObjectHeap, owner: int64, index: int32): void {
 	if (isObjectCell(owner)) {
-		if (objectCellClass(owner).kinds[index] == RaiserRegClass.Dyn) objectCellStoreField(arrHeap, owner, index, raiserNil());
-		else objectCellSetSlot(seqCellOf(owner), index, 0);
+		const t = objectCellClass(arrHeap.types, owner);
+		if (t.kinds[index] == RaiserRegClass.Dyn) objectCellStoreField(arrHeap, owner, index, raiserNil());
+		else objectCellSetSlot(t, seqCellOf(owner), index, 0);
 		return;
 	}
 	if (handleHeapKind(owner) == RaiserHeapKind.Future) {
@@ -262,12 +263,12 @@ export function orcUnregister(arrHeap: RaiserArrayHeap, objHeap: RaiserObjectHea
 }
 
 function cellOwnedCycle(objHeap: RaiserObjectHeap, h: int64): boolean {
-	if (isObjectCell(h)) return objectCellClass(h).ownedCycle;
+	if (isObjectCell(h)) return objectCellClass(objHeap.types, h).ownedCycle;
 	return handleHeapKind(h) == RaiserHeapKind.Object && objHeap.objects[handleIndex(h)].classType.ownedCycle;
 }
 
 function cellClassName(objHeap: RaiserObjectHeap, h: int64): string {
-	return isObjectCell(h) ? objectCellClass(h).name : objHeap.objects[handleIndex(h)].classType.name;
+	return isObjectCell(h) ? objectCellClass(objHeap.types, h).name : objHeap.objects[handleIndex(h)].classType.name;
 }
 
 // A dead set leaks in a release build only where a cell of an owned-cycle class lies on a cycle
@@ -596,18 +597,19 @@ test "orcUnregister swaps the last root into the freed slot and a freed cell sta
 }
 
 test "orcCollect frees a ring of object cells, clearing each slot before its destroy runs" {
-	const arr = createArrayHeap();
-	const obj = createStructHeap();
-	const ring = createClassType("Ring", -1, [], ["next"], [RaiserRegClass.Ref]);
+	const types: RaiserClassType[] = [];
+	const arr = createArrayHeap(types);
+	const obj = createStructHeap(types);
+	const ring = placeClassType(types, createClassType("Ring", -1, [], ["next"], [RaiserRegClass.Ref]));
 	ring.cyclic[0] = true;
 	const a = objectCellNew(arr.mem, ring, 1);
 	const b = objectCellNew(arr.mem, ring, 1);
-	objectCellSetSlot(a, 0, objectCellHandle(b));
-	objectCellSetSlot(b, 0, objectCellHandle(a));
+	objectCellSetSlot(objectCellType(types, a), a, 0, objectCellHandle(b));
+	objectCellSetSlot(objectCellType(types, b), b, 0, objectCellHandle(a));
 	orcRegisterCandidate(arr, obj, objectCellHandle(a));
 	const calls: int64[] = [];
 	const destroy: OrcDestroy = (h: int64): void => {
-		assert objectCellSlot(seqCellOf(h), 0) == 0;
+		assert objectCellSlot(objectCellType(types, seqCellOf(h)), seqCellOf(h), 0) == 0;
 		calls.push(h);
 		rcDecrefHandle(arr, obj, h);
 	};
@@ -616,17 +618,18 @@ test "orcCollect frees a ring of object cells, clearing each slot before its des
 }
 
 test "orcCollect keeps an object cell ring that an outside holder still counts" {
-	const arr = createArrayHeap();
-	const obj = createStructHeap();
-	const ring = createClassType("Ring", -1, [], ["next"], [RaiserRegClass.Ref]);
+	const types: RaiserClassType[] = [];
+	const arr = createArrayHeap(types);
+	const obj = createStructHeap(types);
+	const ring = placeClassType(types, createClassType("Ring", -1, [], ["next"], [RaiserRegClass.Ref]));
 	ring.cyclic[0] = true;
 	const a = objectCellNew(arr.mem, ring, 2);
 	const b = objectCellNew(arr.mem, ring, 1);
-	objectCellSetSlot(a, 0, objectCellHandle(b));
-	objectCellSetSlot(b, 0, objectCellHandle(a));
+	objectCellSetSlot(objectCellType(types, a), a, 0, objectCellHandle(b));
+	objectCellSetSlot(objectCellType(types, b), b, 0, objectCellHandle(a));
 	orcRegisterCandidate(arr, obj, objectCellHandle(a));
 	assert orcCollect(arr, obj, (h: int64): void => { assert false; }) == 0;
-	assert liveCellBlocks(arr.mem).length == 2 && objectCellSlot(a, 0) == objectCellHandle(b);
+	assert liveCellBlocks(arr.mem).length == 2 && objectCellSlot(objectCellType(types, a), a, 0) == objectCellHandle(b);
 }
 
 function futureRing(arr: RaiserArrayHeap, held: int64[], cleared: int64[], count: int32): int64[] {

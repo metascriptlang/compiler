@@ -11,7 +11,7 @@ import { RaiserOpcode, RaiserInstruction, RaiserRegClass, raiserABC, raiserAx, M
 import { MemKind, VmPlacement, NOT_MAYBE } from "../../raiser/layout";
 import { VmLayouts, memKindOf, vmLayoutOf, vmStructPlacement, structPlacementFits, isScalarClass } from "./layout";
 import { raiserPackedEligible, raiserCountedBlockEligible, raiserStructSlotUnion, raiserStructArm } from "../../analyzer/classify";
-import { RaiserValue, RaiserValueKind, RaiserConst, constKindOf, createClassType, setClassPlacement, CLOSURE_LAYOUT, raiserInt, raiserFloat, raiserBool, raiserNil, RAISER_NO_CLASS, ARITY_ADAPTER_LAYOUT } from "../../raiser/value";
+import { RaiserValue, RaiserValueKind, RaiserConst, constKindOf, createClassType, setClassPlacement, CLOSURE_LAYOUT, raiserInt, raiserFloat, raiserBool, raiserNil, ARITY_ADAPTER_LAYOUT } from "../../raiser/value";
 import { isMetaWireSym } from "../../compiler/meta/nodeSym";
 import { canFormAcycle } from "../../transform/cycles";
 import { RaiserCompState, emitInst, allocReg, allocWord, allocBool, allocRef, allocDyn, classOfReg, addConst, emitLoadConst, classOfConstant, emitBranchIfFalsy, emitJumpPlaceholder, patchJumpTo, codeLen, queueRaiserCompileError, emitTrap, emitTrapNil, resolveRoutine, slotInst, closurePairFields, closurePairKinds, classSymOfType } from "./context";
@@ -78,7 +78,7 @@ function copyPlan(s: RaiserCompState, valueType: Readonly<Type | null>): int32 {
 	for (let i = 0; i < s.copyTypes.length; i += 1) {
 		if (s.copyTypes[i] == valueType || (byShape && sameType(s.copyTypes[i], valueType))) return i;
 	}
-	const plan: RaiserCopyPlan = { kind: RaiserCopyKind.Preserve, names: [], children: [], discriminants: [], laid: RAISER_NO_CLASS, laidChildren: [] };
+	const plan: RaiserCopyPlan = { kind: RaiserCopyKind.Preserve, names: [], children: [], discriminants: [], laid: null, laidChildren: [] };
 	const index = s.copyPlans.length;
 	s.copyTypes.push(valueType);
 	s.copyPlans.push(plan);
@@ -131,7 +131,7 @@ function mergeArmPlans(s: RaiserCompState, union: Readonly<Type>, field: string,
 	if (left.kind != RaiserCopyKind.Object || right.kind != RaiserCopyKind.Object) {
 		throw new Error(`internal: the arms of union '${union.typeName}' give field '${field}' copy plans of different kinds`);
 	}
-	const merged: RaiserCopyPlan = { kind: RaiserCopyKind.Object, names: left.names.slice(), children: left.children.slice(), discriminants: [], laid: RAISER_NO_CLASS, laidChildren: [] };
+	const merged: RaiserCopyPlan = { kind: RaiserCopyKind.Object, names: left.names.slice(), children: left.children.slice(), discriminants: [], laid: null, laidChildren: [] };
 	const index = s.copyPlans.length;
 	s.copyTypes.push(union);
 	s.copyPlans.push(merged);
@@ -150,7 +150,7 @@ function mergeArmPlans(s: RaiserCompState, union: Readonly<Type>, field: string,
 function mergeElementPlans(s: RaiserCompState, union: Readonly<Type>, field: string, held: int32, other: int32): int32 {
 	const left = s.copyPlans[held];
 	const right = s.copyPlans[other];
-	const merged: RaiserCopyPlan = { kind: left.kind, names: [], children: left.children.slice(), discriminants: [], laid: RAISER_NO_CLASS, laidChildren: [] };
+	const merged: RaiserCopyPlan = { kind: left.kind, names: [], children: left.children.slice(), discriminants: [], laid: null, laidChildren: [] };
 	const index = s.copyPlans.length;
 	s.copyTypes.push(union);
 	s.copyPlans.push(merged);

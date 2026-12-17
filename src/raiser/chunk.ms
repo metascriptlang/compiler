@@ -1,7 +1,7 @@
 // Raiser chunks — the per-module unit of a program, their canonical bytes, and the linker that builds one RaiserModule from them (docs/HCR.md keys).
 
 import { RaiserOpcode, RaiserInstruction, RaiserRegClass, RaiserCallShape, RaiserSlotShape, LAST_RAISER_OPCODE, raiserABC, raiserABx } from "./bytecode";
-import { RaiserValue, RaiserValueKind, RaiserClassType, RaiserConst, createClassType, setClassPlacement, raiserInt, raiserFloat, raiserBool, raiserNil, constValueOf, constTextOf, RAISER_NO_CLASS } from "./value";
+import { RaiserValue, RaiserValueKind, RaiserClassType, RaiserConst, createClassType, setClassPlacement, raiserInt, raiserFloat, raiserBool, raiserNil, constValueOf, constTextOf } from "./value";
 import { RaiserFunction, RaiserModule, RaiserExport, RaiserModuleRecord, RaiserInlineSite, createRaiserFunction, createRaiserModule, adoptClassTypes } from "./module";
 import { RaiserCopyPlan, RaiserCopyKind } from "./valueCopy";
 import { MemKind } from "./layout";
@@ -29,15 +29,13 @@ export interface RaiserFunctionSource {
 	hostSignatures: string[];   // name, signature pairs of the host routines an embedder supplies that this code calls
 }
 
-const _classIds = new Map<string, int64>();
-
-// A class key keeps one id for the life of the process, so a class compiled into a live image
+// A class key keeps one id for the life of the image, so a class compiled into a live image
 // after its ancestors carries the ancestors' ids.
-export function classIdOf(key: string): int64 {
-	const known = _classIds.get(key);
+export function classIdOf(ids: Map<string, int64>, key: string): int64 {
+	const known = ids.get(key);
 	if (known != null) return known;
-	const id = _classIds.size + 1;
-	_classIds.set(key, id);
+	const id = ids.size + 1;
+	ids.set(key, id);
 	return id;
 }
 
@@ -124,6 +122,7 @@ export interface RaiserRunningTables {
 	globalCount: int32;
 	placed: HashMap<string, int32[]>;   // per unchanged chunk id, the index of each of its functions, -1 for one never linked
 	globals: HashMap<string, int32>;    // a global's identity → its slot
+	classIds: Map<string, int64>;
 }
 
 export interface RaiserChunkLink {
@@ -144,6 +143,7 @@ export interface RaiserChunkLink {
 	entry: int32;
 	records: RaiserModuleRecord[];
 	programExports: RaiserExport[];
+	classIds: Map<string, int64>;
 }
 
 export function nodeName(n: LinkNode): string {
@@ -203,7 +203,7 @@ function resolveGlobalSlot(ls: RaiserChunkLink, chunk: int32, operand: int32): i
 function relocatedClassId(ls: RaiserChunkLink, chunk: int32, local: int64): int64 {
 	const classes = ls.all[chunk].classes;
 	if (local < 1 || local > classes.length) throw new Error(`internal: chunk ${ls.all[chunk].id} names class ${local} of ${classes.length}`);
-	return classIdOf(classes[(local - 1) as int32]);
+	return classIdOf(ls.classIds, classes[(local - 1) as int32]);
 }
 
 function relocatedPackedKey(ls: RaiserChunkLink, chunk: int32, packed: int64): int64 {
@@ -357,7 +357,7 @@ export function linkChunks(set: RaiserChunkSet, over: RaiserRunningTables | null
 	const all: RaiserChunk[] = set.chunks.slice(0);
 	all.push(set.program);
 	const programAt = (all.length - 1) as int32;
-	const ls: RaiserChunkLink = { module: createRaiserModule("project", [], 0), order: [], set, all, exports: new HashMap<string, LinkNode>(), exportOf: new HashMap<string, string>(), copies: new HashMap<string, LinkNode>(), globalSlots: [], funcIndex: new HashMap<string, int32>(), added: [], addedGlobals: [], placed: new HashMap<string, int32[]>(), globalIds: new HashMap<string, int32>(), cells: new HashMap<string, int32>(), entry: -1, records: [], programExports: [] };
+	const ls: RaiserChunkLink = { module: createRaiserModule("project", [], 0), order: [], set, all, exports: new HashMap<string, LinkNode>(), exportOf: new HashMap<string, string>(), copies: new HashMap<string, LinkNode>(), globalSlots: [], funcIndex: new HashMap<string, int32>(), added: [], addedGlobals: [], placed: new HashMap<string, int32[]>(), globalIds: new HashMap<string, int32>(), cells: new HashMap<string, int32>(), entry: -1, records: [], programExports: [], classIds: over != null ? over!.classIds : new Map<string, int64>() };
 	indexExports(ls);
 	linkGlobals(ls, over);
 
@@ -414,7 +414,7 @@ export function linkChunks(set: RaiserChunkSet, over: RaiserRunningTables | null
 	}
 	ls.order = order;
 	if (over != null || reachOnly) return ls;
-	const linked = createRaiserModule("project", ls.added, ls.entry);
+	const linked = createRaiserModule("project", ls.added, ls.entry, ls.classIds);
 	linked.globalCount = ls.addedGlobals.length as int32;
 	linked.globalInit = ls.addedGlobals;
 	linked.records = ls.records;
@@ -761,7 +761,7 @@ function getCopyPlan(r: ChunkReader): RaiserCopyPlan {
 	for (let n = getCount(r, "a child count"); n > 0; n -= 1) children.push(getInt(r, -1, INT32_MAX, "a child plan"));
 	const discriminants: int64[] = [];
 	for (let n = getCount(r, "a discriminant count"); n > 0; n -= 1) discriminants.push(getVar(r));
-	return { kind, names, children, discriminants, laid: RAISER_NO_CLASS, laidChildren: [] };
+	return { kind, names, children, discriminants, laid: null, laidChildren: [] };
 }
 
 function getClassType(r: ChunkReader): RaiserClassType {
@@ -794,7 +794,7 @@ function getClassType(r: ChunkReader): RaiserClassType {
 	const size = getInt(r, 0, INT32_MAX, "a cell size");
 	const destroyFn = getInt(r, -1, INT32_MAX, "a destroy routine");
 	const ownedCycle = getBool(r);
-	return { name, depth, display, fields, fieldIds: [], kinds, maybeValues, zeroSlots: [], zeroWordSlots: 0, zeroRefSlots: 0, dynCount: 0, cyclic, uncounted, destroyFn, ownedCycle, tableIndex: -1, holders: 0, placement: { offsets, mems, maybePresent, extents, held, size }, parts: [] };
+	return { name, depth, display, fields, fieldIds: [], kinds, maybeValues, zeroSlots: [], zeroWordSlots: 0, zeroRefSlots: 0, dynCount: 0, cyclic, uncounted, destroyFn, ownedCycle, tableIndex: -1, placement: { offsets, mems, maybePresent, extents, held, size }, parts: [] };
 }
 
 function getShape(r: ChunkReader): RaiserSlotShape {

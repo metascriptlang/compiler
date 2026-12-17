@@ -11,7 +11,7 @@ import { RaiserRegClass } from "./bytecode";
 import {
 	RaiserValue, RaiserValueKind, RaiserObjectData, RaiserObjectHeap, RaiserArrayHeap, RaiserClassType, handleIndex, raiserNil, raiserInt, createStructHeap, createArrayHeap,
 	createClassType, layOutObject, heapAllocObject, fieldIndex, fieldValueAt, fieldStoreAt, appendField,
-	isObjectCell, heapObjectGetField, heapObjectSetField, heapNewObjectCell, objectCellHandle, OWNED_BY_RECEIVER_RC,
+	isObjectCell, heapObjectGetField, heapObjectSetField, heapNewObjectCell, objectCellHandle, OWNED_BY_RECEIVER_RC, placeClassType,
 } from "./value";
 
 const NODE_WIRE_META: readonly string[] = ["kind", "line", "column", "endLine", "endColumn", "argOrigin", "declSymHandle", "paramSymHandles",
@@ -36,17 +36,17 @@ function wireClass(fields: string[]): WireClass {
 	return { classType: createClassType("", -1, [], fields, kinds), slots };
 }
 
-export const WIRE_LOC: WireClass = wireClass(["line", "column", "endLine", "endColumn"]);
-export const WIRE_SYMBOL: WireClass = wireClass(["name", "symbolKind", "modulePath", "builtinKind", "itemModule", "item", "instantiatedFrom"]);
-export const WIRE_UNION: WireClass = wireClass(["$tag", "$v"]);
+export const WIRE_LOC: Readonly<WireClass> = wireClass(["line", "column", "endLine", "endColumn"]);
+export const WIRE_SYMBOL: Readonly<WireClass> = wireClass(["name", "symbolKind", "modulePath", "builtinKind", "itemModule", "item", "instantiatedFrom"]);
+export const WIRE_UNION: Readonly<WireClass> = wireClass(["$tag", "$v"]);
 
-export function allocWireObject(objHeap: RaiserObjectHeap, cls: WireClass): int64 {
+export function allocWireObject(objHeap: RaiserObjectHeap, cls: Readonly<WireClass>): int64 {
 	const handle = heapAllocObject(objHeap);
 	layOutObject(objHeap.objects[handleIndex(handle)], cls.classType);
 	return handle;
 }
 
-function wireClassOf(obj: RaiserObjectData): WireClass | null {
+function wireClassOf(obj: RaiserObjectData): Readonly<WireClass> | null {
 	if (obj.classType == WIRE_LOC.classType) return WIRE_LOC;
 	if (obj.classType == WIRE_SYMBOL.classType) return WIRE_SYMBOL;
 	if (obj.classType == WIRE_UNION.classType) return WIRE_UNION;
@@ -81,9 +81,10 @@ export function wireSet(arrHeap: RaiserArrayHeap, objHeap: RaiserObjectHeap, h: 
 }
 
 test "a wire read or write of an object cell goes through the cell's own layout" {
-	const arrHeap = createArrayHeap();
-	const objHeap = createStructHeap();
-	const t = createClassType("Tag", 0, [1], ["count", "bytes"], [RaiserRegClass.Word, RaiserRegClass.Ref]);
+	const types: RaiserClassType[] = [];
+	const arrHeap = createArrayHeap(types);
+	const objHeap = createStructHeap(types);
+	const t = placeClassType(types, createClassType("Tag", 0, [1], ["count", "bytes"], [RaiserRegClass.Word, RaiserRegClass.Ref]));
 	const cell = objectCellHandle(heapNewObjectCell(arrHeap.mem, t, OWNED_BY_RECEIVER_RC as int64));
 	wireSet(arrHeap, objHeap, cell, "count", raiserInt(7));
 	assert wireGet(arrHeap, objHeap, cell, "count").intVal == 7;

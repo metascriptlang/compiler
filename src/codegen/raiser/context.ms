@@ -135,12 +135,13 @@ export interface RaiserFuncMap {
 	nativeDemands: Symbol[] | null;                    // the program's own C the image calls; null when the run builds no bridge to it
 	cycles: CycleCaches;
 	stdPath: string;
+	classIds: Map<string, int64>;
 }
 
 export function createFuncMap(dispatchRegistry: DispatchRegistry, routines: HostRoutines | null, stdPath: string, shared: CycleCaches | null = null): RaiserFuncMap {
 	const cycles = shared ?? createCycleCaches(dispatchRegistry.ownedCycles);
 	return { dispatchRegistry, instantiation: dispatchRegistry.instantiation, symbolIndices: new HashMap<Symbol, int32>(), ctorIndices: new HashMap<Symbol, int32>(), initIndices: new HashMap<Symbol, int32>(), packed: new HashMap<int32, RaiserPackedRoutine>(), routines,
-		modulePath: "", errors: [], refusalsQueued: 0, lastRefusal: "", demandBody: null, compileMissing: null, callSite: null, stdDemandDepth: 0, refusedSite: null, refusal: "", links: null, sources: null, loopWrites: null, nativeDemands: null, cycles, stdPath };
+		modulePath: "", errors: [], refusalsQueued: 0, lastRefusal: "", demandBody: null, compileMissing: null, callSite: null, stdDemandDepth: 0, refusedSite: null, refusal: "", links: null, sources: null, loopWrites: null, nativeDemands: null, cycles, stdPath, classIds: new Map<string, int64>() };
 }
 
 export interface RaiserGlobalEntry {
@@ -297,11 +298,11 @@ export function emitLoadRoutine(s: RaiserCompState, reg: int32, funcIdx: int32):
 	emitInst(s, raiserABx(RaiserOpcode.LoadConst, reg, ci));
 }
 
-// A class key keeps one id for the life of the process, so a class compiled into a live image
+// A class key keeps one id for the life of the image, so a class compiled into a live image
 // after its ancestors carries the ancestors' ids.
 export function raiserClassId(s: RaiserCompState, key: string): int64 {
 	const links = s.funcMap.links;
-	return links != null ? links.classId(key) : classIdOf(key);
+	return links != null ? links.classId(key) : classIdOf(s.funcMap.classIds, key);
 }
 
 export function raiserClassKey(classSym: Symbol): string {

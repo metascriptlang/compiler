@@ -669,6 +669,7 @@ export interface RaiserArrayHeap {
 	unowned: HashMap<int64, int32>;  // per object: the Unowned<T> edges that point at it; an object with none has no entry
 	husks: HashMap<int64, boolean>;  // destroyed objects kept until the last Unowned<T> edge to them goes
 	dying: HashMap<int64, boolean>;  // objects whose last strong reference went and whose cell is not freed yet
+	types: readonly RaiserClassType[];   // the image's class types, which a cell's header indexes
 }
 
 // The counts of the VM's future table, which every heap of that VM shares, so a future held in a register, a
@@ -743,9 +744,9 @@ export const ORC_DEFAULT_THRESHOLD = 128;
 
 export const OWNED_BY_RECEIVER_RC: int32 = 1;
 
-export function createArrayHeap(): RaiserArrayHeap {
+export function createArrayHeap(types: readonly RaiserClassType[] = NO_CLASS_TYPES): RaiserArrayHeap {
 	const orcRoots: int64[] = [];
-	return { mem: createVmMemory(), stringBytes: new HashMap<int64, int64>(), seqViews: new HashMap<int64, int64[]>(), orcRoots, orcThreshold: ORC_DEFAULT_THRESHOLD, futures: null, unowned: new HashMap<int64, int32>(), husks: new HashMap<int64, boolean>(), dying: new HashMap<int64, boolean>() };
+	return { mem: createVmMemory(), stringBytes: new HashMap<int64, int64>(), seqViews: new HashMap<int64, int64[]>(), orcRoots, orcThreshold: ORC_DEFAULT_THRESHOLD, futures: null, unowned: new HashMap<int64, int32>(), husks: new HashMap<int64, boolean>(), dying: new HashMap<int64, boolean>(), types };
 }
 
 @inline
@@ -779,13 +780,15 @@ export function heapAllocBlockArray(heap: RaiserArrayHeap, stride: int64, partsT
 }
 
 // The byte offsets of the counted string handles inside each element of a block array: empty for an element of scalars.
-export function blockParts(c: int64): int32[] {
+export function blockParts(types: readonly RaiserClassType[], c: int64): Readonly<int32[]> {
 	const type = seqBlockType(c);
-	return type == 0 ? [] : classTypeAt((type - 1) as int32).parts;
+	return type == 0 ? NO_PARTS : classTypeAt(types, (type - 1) as int32).parts;
 }
 
+const NO_PARTS: Readonly<int32[]> = [];
+
 // Counts the strings at `parts` of the element at `at`, which another holder of that element now shares.
-export function blockHoldAt(arrHeap: RaiserArrayHeap, objHeap: RaiserObjectHeap, parts: int32[], at: int64): void {
+export function blockHoldAt(arrHeap: RaiserArrayHeap, objHeap: RaiserObjectHeap, parts: Readonly<int32[]>, at: int64): void {
 	for (const part of parts) {
 		const string = ld64(at + (part as int64));
 		if (string != 0) rcIncrefHandle(arrHeap, objHeap, string);
@@ -793,7 +796,7 @@ export function blockHoldAt(arrHeap: RaiserArrayHeap, objHeap: RaiserObjectHeap,
 }
 
 // Releases the strings at `parts` of the element at `at`, which its holder stops holding.
-export function blockReleaseAt(arrHeap: RaiserArrayHeap, objHeap: RaiserObjectHeap, parts: int32[], at: int64): void {
+export function blockReleaseAt(arrHeap: RaiserArrayHeap, objHeap: RaiserObjectHeap, parts: Readonly<int32[]>, at: int64): void {
 	for (const part of parts) {
 		const string = ld64(at + (part as int64));
 		if (string != 0) rcDecrefHandle(arrHeap, objHeap, string);
@@ -801,21 +804,21 @@ export function blockReleaseAt(arrHeap: RaiserArrayHeap, objHeap: RaiserObjectHe
 }
 
 export function blockHoldParts(arrHeap: RaiserArrayHeap, objHeap: RaiserObjectHeap, c: int64, start: int64, count: int64): void {
-	const parts = blockParts(c);
+	const parts = blockParts(arrHeap.types, c);
 	if (parts.length == 0) return;
 	for (let i = start; i < start + count; i += 1) blockHoldAt(arrHeap, objHeap, parts, seqElemAddr(c, i));
 }
 
 export function blockReleaseParts(arrHeap: RaiserArrayHeap, objHeap: RaiserObjectHeap, c: int64, start: int64, count: int64): void {
-	const parts = blockParts(c);
+	const parts = blockParts(arrHeap.types, c);
 	if (parts.length == 0) return;
 	for (let i = start; i < start + count; i += 1) blockReleaseAt(arrHeap, objHeap, parts, seqElemAddr(c, i));
 }
 
 // The string handles the elements of a block array hold, for a walk that counts them.
-export function blockHeldStrings(c: int64): RaiserValue[] {
+export function blockHeldStrings(types: readonly RaiserClassType[], c: int64): RaiserValue[] {
 	const out: RaiserValue[] = [];
-	const parts = blockParts(c);
+	const parts = blockParts(types, c);
 	if (parts.length == 0) return out;
 	const n = seqLen(c) as int64;
 	for (let i: int64 = 0; i < n; i += 1) {
@@ -1289,8 +1292,7 @@ export interface RaiserClassType {
 	destroyFn: int32;   // function index of the lifted destroy routine of the type, -1 when the VM destroys its cells by walking them
 	plain: boolean;   // every slot is a Word, Float or Bool, so a cell holds no reference to release
 	ownedCycle: boolean;   // under the collector only because this build checks owned cycles: a dead set holding one stops the program
-	tableIndex: int32;   // the entry of this type in the class type table, which a cell's header names; -1 once released
-	holders: int32;   // the leases of the functions whose code names this type: the last one to go releases its entry
+	tableIndex: int32;   // the entry of this type in the class types of the image that placed it, which a cell's header names; -1 until placed
 	placement: VmPlacement;   // where each field sits in a cell: its byte offset and the width it is read in, and the cell's size
 	parts: int32[];   // the byte offsets of the counted string handles of a cell, laid by setClassPlacement: what an element of a block array of this struct counts
 }
@@ -1321,37 +1323,18 @@ export function createClassType(name: string, depth: int32, display: int64[], fi
 			zeroSlots.push(0);
 		}
 	}
-	const reused = freeClassTypeSlots.length > 0;
-	const tableIndex = reused ? freeClassTypeSlots.pop()! : classTypes.length as int32;
-	const type: RaiserClassType = { name, depth, display, fields, fieldIds: fields.map((): int64 => 0), kinds, maybeValues: dynClasses(kinds.length), zeroSlots, zeroWordSlots, zeroRefSlots, dynCount, cyclic, uncounted, destroyFn: -1, plain, ownedCycle: false, tableIndex, holders: 0, placement: packedPlacement(kinds), parts: [] };
-	if (reused) classTypes[tableIndex] = type;
-	else classTypes.push(type);
-	return type;
+	return { name, depth, display, fields, fieldIds: fields.map((): int64 => 0), kinds, maybeValues: dynClasses(kinds.length), zeroSlots, zeroWordSlots, zeroRefSlots, dynCount, cyclic, uncounted, destroyFn: -1, plain, ownedCycle: false, tableIndex: -1, placement: packedPlacement(kinds), parts: [] };
 }
 
-const classTypes: RaiserClassType[] = [];
-const freeClassTypeSlots: int32[] = [];
-
-// Every cell of these types lives in the memory of a VM whose module holds the leasing function, so an entry freed
-// with its type's last lease is named by no live cell.
-export class ClassTypeLease {
-	types: RaiserClassType[];
-	constructor(types: RaiserClassType[]) {
-		this.types = types.slice(0);
-		for (const t of this.types) t.holders += 1;
+// An image never removes an entry, so no cell outlives the entry its header names.
+export function placeClassType(types: RaiserClassType[], t: RaiserClassType): RaiserClassType {
+	if (t.tableIndex >= 0) {
+		if (t.tableIndex >= types.length || types[t.tableIndex] != t) throw new Error(`internal: class type ${t.name} is placed in a second image`);
+		return t;
 	}
-}
-
-function onDestroy(this lease: ClassTypeLease): void {
-	for (const t of lease.types) releaseClassType(t);
-}
-
-function releaseClassType(t: RaiserClassType): void {
-	t.holders -= 1;
-	if (t.holders > 0 || t.tableIndex < 0) return;
-	classTypes[t.tableIndex] = RELEASED_CLASS_TYPE;
-	freeClassTypeSlots.push(t.tableIndex);
-	t.tableIndex = -1;
+	t.tableIndex = types.length as int32;
+	types.push(t);
+	return t;
 }
 
 function packedPlacement(kinds: RaiserRegClass[]): VmPlacement {
@@ -1398,21 +1381,21 @@ export function setClassPlacement(t: RaiserClassType, placement: VmPlacement, ma
 	t.plain = plain;
 }
 
-export function copyMaybeField(from: int64, to: int64, t: RaiserClassType, i: number): void {
+export function copyMaybeField(from: int64, to: int64, t: Readonly<RaiserClassType>, i: number): void {
 	const present = t.placement.maybePresent[i] as int64;
-	cellSlotStore(to, i, cellSlotLoad(from, i));
+	cellSlotStore(t, to, i, cellSlotLoad(t, from, i));
 	memStore(to + present, MemKind.U8, memLoad(from + present, MemKind.U8));
 }
 
-export function isInlineField(t: RaiserClassType, i: number): boolean {
+export function isInlineField(t: Readonly<RaiserClassType>, i: number): boolean {
 	return t.placement.extents[i] != 0;
 }
 
-export function copyInlineField(from: int64, to: int64, t: RaiserClassType, i: number): void {
+export function copyInlineField(from: int64, to: int64, t: Readonly<RaiserClassType>, i: number): void {
 	copyBytes(to + (t.placement.offsets[i] as int64), from + (t.placement.offsets[i] as int64), t.placement.extents[i] as int64);
 }
 
-export function swapInlineField(a: int64, b: int64, t: RaiserClassType, i: number): void {
+export function swapInlineField(a: int64, b: int64, t: Readonly<RaiserClassType>, i: number): void {
 	const at = t.placement.offsets[i] as int64;
 	for (let k = 0; k < t.placement.extents[i]; k += 1) {
 		const byte = memLoad(a + at + (k as int64), MemKind.U8);
@@ -1421,7 +1404,7 @@ export function swapInlineField(a: int64, b: int64, t: RaiserClassType, i: numbe
 	}
 }
 
-export function inlineHeld(t: RaiserClassType, i: number): int32[] {
+export function inlineHeld(t: Readonly<RaiserClassType>, i: number): int32[] {
 	const at: int32[] = [];
 	const p = t.placement;
 	if (p.extents[i] == 0) return at;
@@ -1429,48 +1412,46 @@ export function inlineHeld(t: RaiserClassType, i: number): int32[] {
 	return at;
 }
 
-export function holdsInlineString(t: RaiserClassType, offset: int32): boolean {
+export function holdsInlineString(t: Readonly<RaiserClassType>, offset: int32): boolean {
 	return t.placement.held.indexOf(offset) >= 0;
 }
 
-function inlineFieldRefusal(t: RaiserClassType, i: number): string {
+function inlineFieldRefusal(t: Readonly<RaiserClassType>, i: number): string {
 	return `internal: field '${t.fields[i]}' of ${t.name} is laid inline in its cell and is reached by its address, not by name or by slot`;
 }
 
-export function holdsBox(t: RaiserClassType, i: number): boolean {
+export function holdsBox(t: Readonly<RaiserClassType>, i: number): boolean {
 	return t.kinds[i] == RaiserRegClass.Dyn && t.placement.maybePresent[i] == NOT_MAYBE;
 }
 
 // The word of laid slot `i` of a cell, read at its offset and width. Index based: host code and the collector come
 // here, the interpreter's slot opcodes carry the placement.
-export function cellSlotLoad(cell: int64, i: number): int64 {
-	const p = classTypes[cellTypeIndex(cell)].placement;
+export function cellSlotLoad(t: Readonly<RaiserClassType>, cell: int64, i: number): int64 {
+	const p = t.placement;
 	const at = cell + (p.offsets[i] as int64);
 	return p.mems[i] == MemKind.I64 || p.mems[i] == MemKind.F64 ? ld64(at) : memLoad(at, p.mems[i]);
 }
 
-export function cellSlotStore(cell: int64, i: number, v: int64): void {
-	const p = classTypes[cellTypeIndex(cell)].placement;
+export function cellSlotStore(t: Readonly<RaiserClassType>, cell: int64, i: number, v: int64): void {
+	const p = t.placement;
 	const at = cell + (p.offsets[i] as int64);
 	if (p.mems[i] == MemKind.I64 || p.mems[i] == MemKind.F64) st64(at, v);
 	else memStore(at, p.mems[i], v);
 }
 
-export function classTypeAt(index: int64): RaiserClassType {
-	if (index < 0 || index >= classTypes.length) throw new Error(`internal: type index ${index} is not in the type table`);
-	const t = classTypes[index as number];
-	if (t == RELEASED_CLASS_TYPE) throw new Error(`internal: type index ${index} names a class type whose functions are gone`);
-	return t;
+export function classTypeAt(types: readonly RaiserClassType[], index: int64): Readonly<RaiserClassType> {
+	if (index < 0 || index >= types.length) {
+		if (types == NO_CLASS_TYPES) throw new Error(`internal: a cell names class type ${index} on a heap that holds no image's class types`);
+		throw new Error(`internal: type index ${index} is not in the ${types.length} class types of the heap's image`);
+	}
+	return types[index as number];
 }
 
-export function classTypesInUse(): int32 {
-	return (classTypes.length - freeClassTypeSlots.length) as int32;
-}
+export const NO_CLASS_TYPES: readonly RaiserClassType[] = [];
 
 export const ARITY_ADAPTER_LAYOUT: string = "$arityAdapter";
 
-export const RAISER_NO_CLASS: RaiserClassType = createClassType("", -1, [], [], []);
-const RELEASED_CLASS_TYPE: RaiserClassType = createClassType("(released)", -1, [], [], []);
+export const RAISER_NO_CLASS: Readonly<RaiserClassType> = createClassType("", -1, [], [], []);
 
 export interface RaiserObjectData {
 	slots: int64[];
@@ -1480,12 +1461,12 @@ export interface RaiserObjectData {
 	added: string[];   // the names of the fields past the layout, in insertion order
 	rc: int32;
 	color: int32;
-	classType: RaiserClassType;
+	classType: Readonly<RaiserClassType>;
 }
 
 // Whether a class is, or extends, the one a module constant names: the constant packs the target's
 // id and depth (id * 64 + depth), and an ancestor at the target's depth must carry its id.
-export function raiserIsInstance(classType: RaiserClassType, key: RaiserValue): boolean {
+export function raiserIsInstance(classType: Readonly<RaiserClassType>, key: RaiserValue): boolean {
 	when (mode != "danger") { if (key.kind != RaiserValueKind.Int) throw new Error("internal: a class key must be a packed class id"); }
 	const depth = (key.intVal & 63) as int32;
 	return depth <= classType.depth && classType.display[depth] == (key.intVal >> 6);
@@ -1494,12 +1475,13 @@ export function raiserIsInstance(classType: RaiserClassType, key: RaiserValue): 
 export interface RaiserObjectHeap {
 	objects: RaiserObjectData[];
 	freeList: int64[];
+	types: readonly RaiserClassType[];
 }
 
-export function createStructHeap(): RaiserObjectHeap {
+export function createStructHeap(types: readonly RaiserClassType[] = NO_CLASS_TYPES): RaiserObjectHeap {
 	const objects: RaiserObjectData[] = [];
 	const freeList: int64[] = [];
-	return { objects, freeList };
+	return { objects, freeList, types };
 }
 
 export function heapAllocObject(heap: RaiserObjectHeap): int64 {
@@ -1540,7 +1522,7 @@ function laySlot(obj: RaiserObjectData): void {
 }
 
 // Every slot of the object's class at its zero: zero bits, a nil handle, a nil value.
-export function layOutObject(obj: RaiserObjectData, classType: RaiserClassType): void {
+export function layOutObject(obj: RaiserObjectData, classType: Readonly<RaiserClassType>): void {
 	obj.classType = classType;
 	const count = classType.zeroSlots.length;
 	obj.slots.length = count;
@@ -1563,7 +1545,7 @@ export function objectFieldCount(obj: RaiserObjectData): int32 {
 }
 
 export function heapObjectFieldCount(heap: RaiserObjectHeap, handle: int64): int32 {
-	if (isObjectCell(handle)) return objectCellClass(handle).fields.length as int32;
+	if (isObjectCell(handle)) return objectCellClass(heap.types, handle).fields.length as int32;
 	return objectFieldCount(heap.objects[handleIndex(handle)]);
 }
 
@@ -1574,12 +1556,15 @@ export function heapObjectSetRc(heap: RaiserObjectHeap, handle: int64, rc: int64
 
 // The count of fields laid out by the class: all of a cell's, and the slots NewObject has laid of a heap object.
 export function heapObjectLaidCount(heap: RaiserObjectHeap, handle: int64): number {
-	return isObjectCell(handle) ? objectCellClass(handle).fields.length : heap.objects[handleIndex(handle)].slots.length;
+	return isObjectCell(handle) ? objectCellClass(heap.types, handle).fields.length : heap.objects[handleIndex(handle)].slots.length;
 }
 
-// A zeroed cell of class `t` on `mem` holding `rc` counts; its header names the class through the type table.
-export function heapNewObjectCell(mem: VmMemory, t: RaiserClassType, rc: int64): int64 {
-	when (mode != "danger") { if (t.kinds.length != t.fields.length) throw new Error(`internal: class ${t.name} has ${t.fields.length} fields and ${t.kinds.length} slot classes`); }
+// A zeroed cell of class `t` on `mem` holding `rc` counts; its header names the class by its entry in the image's class types.
+export function heapNewObjectCell(mem: VmMemory, t: Readonly<RaiserClassType>, rc: int64): int64 {
+	when (mode != "danger") {
+		if (t.kinds.length != t.fields.length) throw new Error(`internal: class ${t.name} has ${t.fields.length} fields and ${t.kinds.length} slot classes`);
+		if (t.tableIndex < 0) throw new Error(`internal: a cell of class ${t.name} is made before an image placed the class`);
+	}
 	const cell = newCell(mem, t.placement.size as int64, 8, t.tableIndex as int64, true);
 	setCellRc(cell, rc);
 	setCellRootIdx(cell, 0);
@@ -1591,23 +1576,23 @@ export function objectCellHandle(cell: int64): int64 {
 	return cell | (RaiserHeapKind.Seq as int64);
 }
 
-export function objectCellClass(handle: int64): RaiserClassType {
-	return classTypeAt(cellTypeIndex(seqCellOf(handle)));
+export function objectCellClass(types: readonly RaiserClassType[], handle: int64): Readonly<RaiserClassType> {
+	return classTypeAt(types, cellTypeIndex(seqCellOf(handle)));
 }
 
 // The class type of an object handle, whichever heap holds it.
-export function heapObjectClass(heap: RaiserObjectHeap, handle: int64): RaiserClassType {
-	return isObjectCell(handle) ? objectCellClass(handle) : heap.objects[handleIndex(handle)].classType;
+export function heapObjectClass(heap: RaiserObjectHeap, handle: int64): Readonly<RaiserClassType> {
+	return isObjectCell(handle) ? objectCellClass(heap.types, handle) : heap.objects[handleIndex(handle)].classType;
 }
 
 // The value of laid slot `index` of an object cell, read in its slot's class.
 export function objectCellFieldValue(arr: RaiserArrayHeap, handle: int64, index: number): RaiserValue {
-	const t = objectCellClass(handle);
+	const t = objectCellClass(arr.types, handle);
 	if (isInlineField(t, index)) throw new Error(inlineFieldRefusal(t, index));
 	const cell = seqCellOf(handle);
 	const present = t.placement.maybePresent[index];
-	if (present != NOT_MAYBE) return memLoad(cell + (present as int64), MemKind.U8) == 0 ? raiserNil() : scalarSlotValue(t.maybeValues[index], cellSlotLoad(cell, index));
-	const bits = cellSlotLoad(cell, index);
+	if (present != NOT_MAYBE) return memLoad(cell + (present as int64), MemKind.U8) == 0 ? raiserNil() : scalarSlotValue(t.maybeValues[index], cellSlotLoad(t, cell, index));
+	const bits = cellSlotLoad(t, cell, index);
 	return match (t.kinds[index]) {
 		RaiserRegClass.Word => raiserInt(bits),
 		RaiserRegClass.Float => raiserFloat(msBitsFloat64(bits)),
@@ -1631,15 +1616,15 @@ function maybeValueFits(cls: RaiserRegClass, val: RaiserValue): boolean {
 }
 
 // The word in laid slot `index` of an object cell as stored: a Dyn slot reads as its box handle, 0 when it holds none.
-export function objectCellRawSlot(handle: int64, index: number): int64 {
-	return cellSlotLoad(seqCellOf(handle), index);
+export function objectCellRawSlot(types: readonly RaiserClassType[], handle: int64, index: number): int64 {
+	return cellSlotLoad(objectCellClass(types, handle), seqCellOf(handle), index);
 }
 
 // Stores a value into laid slot `index` of an object cell without counting it: the slot takes over the caller's count.
 // A Dyn slot holds its box for the cell's lifetime: the box is allocated by the first store and every later store
 // writes into it, so the caller releases the old value it read before the store.
 export function objectCellStoreField(arr: RaiserArrayHeap, handle: int64, index: number, val: RaiserValue): void {
-	const t = objectCellClass(handle);
+	const t = objectCellClass(arr.types, handle);
 	if (isInlineField(t, index)) throw new Error(inlineFieldRefusal(t, index));
 	const cls = t.kinds[index];
 	if (!slotFits(cls, val)) throw new Error(`internal: field '${t.fields[index]}' of ${t.name} is a ${regClassLetter(cls)} slot, got a value of kind ${val.kind}`);
@@ -1649,23 +1634,23 @@ export function objectCellStoreField(arr: RaiserArrayHeap, handle: int64, index:
 		const value = t.maybeValues[index];
 		if (!maybeValueFits(value, val)) throw new Error(`internal: field '${t.fields[index]}' of ${t.name} holds a ${regClassLetter(value)} or null, got a value of kind ${val.kind}`);
 		const absent = val.kind == RaiserValueKind.Nil;
-		cellSlotStore(cell, index, absent ? 0 : slotWord(value, val));
+		cellSlotStore(t, cell, index, absent ? 0 : slotWord(value, val));
 		memStore(cell + (present as int64), MemKind.U8, absent ? 0 : 1);
 		return;
 	}
 	if (cls == RaiserRegClass.Dyn) {
-		const box = cellSlotLoad(cell, index);
-		if (box == 0) { if (val.kind != RaiserValueKind.Nil) cellSlotStore(cell, index, heapAllocBox(arr, val)); }
+		const box = cellSlotLoad(t, cell, index);
+		if (box == 0) { if (val.kind != RaiserValueKind.Nil) cellSlotStore(t, cell, index, heapAllocBox(arr, val)); }
 		else heapBoxSetValue(box, val);
 		return;
 	}
-	cellSlotStore(cell, index, slotWord(cls, val));
+	cellSlotStore(t, cell, index, slotWord(cls, val));
 }
 
 // "" when field `index` of the object can hold the value, otherwise why it cannot.
 export function heapObjectFieldRefusal(heap: RaiserObjectHeap, handle: int64, index: number, val: RaiserValue): string {
 	if (!isObjectCell(handle)) return fieldRefusal(heap.objects[handleIndex(handle)], index, val);
-	const t = objectCellClass(handle);
+	const t = objectCellClass(heap.types, handle);
 	if (isInlineField(t, index)) return inlineFieldRefusal(t, index);
 	if (t.placement.maybePresent[index] != NOT_MAYBE) return maybeValueFits(t.maybeValues[index], val) ? "" : `internal: field '${t.fields[index]}' of ${t.name} holds a ${regClassLetter(t.maybeValues[index])} or null, got a value of kind ${val.kind}`;
 	const cls = t.kinds[index];
@@ -1675,7 +1660,7 @@ export function heapObjectFieldRefusal(heap: RaiserObjectHeap, handle: int64, in
 
 // The position of the field called `name`, -1 when the object has none.
 export function heapObjectFieldIndex(heap: RaiserObjectHeap, handle: int64, name: string): number {
-	if (isObjectCell(handle)) return objectCellClass(handle).fields.indexOf(name);
+	if (isObjectCell(handle)) return objectCellClass(heap.types, handle).fields.indexOf(name);
 	return fieldIndex(heap.objects[handleIndex(handle)], name);
 }
 
@@ -1686,7 +1671,7 @@ export function heapObjectStoreFieldAt(arr: RaiserArrayHeap, heap: RaiserObjectH
 }
 
 export function heapObjectAppendField(heap: RaiserObjectHeap, handle: int64, name: string, val: RaiserValue): void {
-	if (isObjectCell(handle)) throw new Error(`internal: ${objectCellClass(handle).name} has no field '${name}' and a laid object takes none past its layout`);
+	if (isObjectCell(handle)) throw new Error(`internal: ${objectCellClass(heap.types, handle).name} has no field '${name}' and a laid object takes none past its layout`);
 	appendField(heap.objects[handleIndex(handle)], name, val);
 }
 
@@ -1772,7 +1757,7 @@ export function appendField(obj: RaiserObjectData, name: string, val: RaiserValu
 
 export function heapObjectFieldNameAt(heap: RaiserObjectHeap, handle: int64, index: int64): string {
 	if (isObjectCell(handle)) {
-		const fields = objectCellClass(handle).fields;
+		const fields = objectCellClass(heap.types, handle).fields;
 		return index < 0 || index >= fields.length ? "" : fields[index as number];
 	}
 	const obj = heap.objects[handleIndex(handle)];
@@ -1794,7 +1779,7 @@ test "heapObjectFieldNameAt/ValueAt follow insertion order" {
 
 export function heapObjectFieldValueAt(arr: RaiserArrayHeap, heap: RaiserObjectHeap, handle: int64, index: int64): RaiserValue {
 	if (isObjectCell(handle)) {
-		if (index < 0 || index >= objectCellClass(handle).fields.length) return raiserNil();
+		if (index < 0 || index >= objectCellClass(heap.types, handle).fields.length) return raiserNil();
 		return objectCellFieldValue(arr, handle, index as number);
 	}
 	const obj = heap.objects[handleIndex(handle)];
@@ -1804,7 +1789,7 @@ export function heapObjectFieldValueAt(arr: RaiserArrayHeap, heap: RaiserObjectH
 
 export function heapObjectGetField(arr: RaiserArrayHeap, heap: RaiserObjectHeap, handle: int64, name: string): RaiserValue {
 	if (isObjectCell(handle)) {
-		const at = objectCellClass(handle).fields.indexOf(name);
+		const at = objectCellClass(heap.types, handle).fields.indexOf(name);
 		return at >= 0 ? objectCellFieldValue(arr, handle, at) : raiserNil();
 	}
 	const obj = heap.objects[handleIndex(handle)];
@@ -1814,8 +1799,9 @@ export function heapObjectGetField(arr: RaiserArrayHeap, heap: RaiserObjectHeap,
 
 export function heapObjectSetField(arr: RaiserArrayHeap, heap: RaiserObjectHeap, handle: int64, name: string, val: RaiserValue): void {
 	if (isObjectCell(handle)) {
-		const at = objectCellClass(handle).fields.indexOf(name);
-		if (at < 0) throw new Error(`internal: ${objectCellClass(handle).name} has no field '${name}' and a laid object takes none past its layout`);
+		const t = objectCellClass(heap.types, handle);
+		const at = t.fields.indexOf(name);
+		if (at < 0) throw new Error(`internal: ${t.name} has no field '${name}' and a laid object takes none past its layout`);
 		objectCellStoreField(arr, handle, at, val);
 		return;
 	}
@@ -1909,7 +1895,7 @@ export function rcFreeLastPlainCell(arrHeap: RaiserArrayHeap, handle: int64): bo
 	if (!isObjectCell(handle)) return false;
 	const cell = seqCellOf(handle);
 	if (cellRc(cell) > 1) return false;
-	const t = classTypeAt(cellTypeIndex(cell));
+	const t = classTypeAt(arrHeap.types, cellTypeIndex(cell));
 	if (!t.plain || t.destroyFn >= 0 || cellRootIdx(cell) >> ORC_ROOT_SHIFT > 0) return false;
 	if (arrHeap.unowned.size > 0 && arrHeap.unowned.has(handle)) return false;
 	if (!disposeCell(arrHeap.mem, cell, 8)) throw new Error(`internal: object cell ${cell} is not a live cell`);
@@ -2067,7 +2053,7 @@ function rcDestroySeq(arrHeap: RaiserArrayHeap, objHeap: RaiserObjectHeap, handl
 function rcFreeSeq(arrHeap: RaiserArrayHeap, handle: int64): void {
 	const c = seqCellOf(handle);
 	if (cellTypeIndex(c) >= 0) {
-		const t = classTypeAt(cellTypeIndex(c));
+		const t = classTypeAt(arrHeap.types, cellTypeIndex(c));
 		const kinds = t.kinds;
 		for (let i = 0; i < kinds.length; i += 1) {
 			if (!holdsBox(t, i)) continue;
@@ -2111,7 +2097,7 @@ function rcDestroyObject(arrHeap: RaiserArrayHeap, objHeap: RaiserObjectHeap, in
 
 @noinline
 function rcDestroyObjectCell(arrHeap: RaiserArrayHeap, objHeap: RaiserObjectHeap, cell: int64, husk: boolean): void {
-	const t = classTypeAt(cellTypeIndex(cell));
+	const t = classTypeAt(arrHeap.types, cellTypeIndex(cell));
 	for (let i = 0; i < t.kinds.length; i += 1) {
 		const cls = t.kinds[i];
 		if (t.placement.held.length > 0 && isInlineField(t, i)) {
@@ -2225,9 +2211,10 @@ function copySeqViewShell(srcArr: RaiserArrayHeap, dstArr: RaiserArrayHeap, view
 
 function copyObjectShell(srcObj: RaiserObjectHeap, dstArr: RaiserArrayHeap, dstObj: RaiserObjectHeap, val: RaiserValue, map: RaiserCopyMap): RaiserValue {
 	if (map.objects.has(val.intVal)) return raiserObject(map.objects.get(val.intVal)!);
-	if (map.sharesHeap && !copiesAsValue(heapObjectClass(srcObj, val.intVal))) return val;
+	const t = isObjectCell(val.intVal) || handleIndex(val.intVal) < srcObj.objects.length ? heapObjectClass(srcObj, val.intVal) : RAISER_NO_CLASS;
+	if (map.sharesHeap && !copiesAsValue(t)) return val;
 	if (isObjectCell(val.intVal)) {
-		const cellCopy = objectCellHandle(heapNewObjectCell(dstArr.mem, objectCellClass(val.intVal), 0));
+		const cellCopy = objectCellHandle(heapNewObjectCell(dstArr.mem, t, 0));
 		map.objects.set(val.intVal, cellCopy);
 		map.jobs.push({ kind: RaiserCopyKind.Object, source: raiserObject(val.intVal), dst: cellCopy });
 		return raiserObject(cellCopy);
@@ -2270,7 +2257,7 @@ function fillArray(srcArr: RaiserArrayHeap, srcObj: RaiserObjectHeap, dstArr: Ra
 	if (seqIsBlock(seqCellOf(sourceHandle))) {
 		const count = seqLen(seqCellOf(sourceHandle)) as int64;
 		heapArrayAppendBlocks(dstArr, job.dst, sourceHandle, 0, count);
-		const parts = blockParts(seqCellOf(job.dst));
+		const parts = blockParts(dstArr.types, seqCellOf(job.dst));
 		for (let i: int64 = 0; parts.length > 0 && i < count; i += 1) {
 			const at = seqElemAddr(seqCellOf(job.dst), i);
 			for (const part of parts) {
@@ -2296,13 +2283,13 @@ function copyBorrowable(srcArr: RaiserArrayHeap, srcObj: RaiserObjectHeap, dstAr
 	return copyShell(srcArr, srcObj, dstArr, dstObj, val, map);
 }
 
-export function copiesAsValue(layout: RaiserClassType): boolean {
+export function copiesAsValue(layout: Readonly<RaiserClassType>): boolean {
 	return layout.depth < 0 && layout.name != CLOSURE_LAYOUT;
 }
 
 function fillObject(srcArr: RaiserArrayHeap, srcObj: RaiserObjectHeap, dstArr: RaiserArrayHeap, dstObj: RaiserObjectHeap, job: RaiserCopyJob, map: RaiserCopyMap): void {
 	if (isObjectCell(job.source.intVal)) {
-		const cls = objectCellClass(job.source.intVal);
+		const cls = objectCellClass(srcArr.types, job.source.intVal);
 		const kinds = cls.kinds;
 		const from = seqCellOf(job.source.intVal);
 		const to = seqCellOf(job.dst);
@@ -2321,19 +2308,19 @@ function fillObject(srcArr: RaiserArrayHeap, srcObj: RaiserObjectHeap, dstArr: R
 				continue;
 			}
 			if (kinds[i] == RaiserRegClass.Dyn) {
-				const box = cellSlotLoad(from, i);
+				const box = cellSlotLoad(cls, from, i);
 				if (box == 0) continue;
 				const inner = copyShell(srcArr, srcObj, dstArr, dstObj, heapBoxValue(srcArr, box), map);
-				cellSlotStore(to, i, heapAllocBox(dstArr, inner));
+				cellSlotStore(cls, to, i, heapAllocBox(dstArr, inner));
 				rcIncref(dstArr, dstObj, inner);
 				continue;
 			}
 			if (kinds[i] != RaiserRegClass.Ref) {
-				cellSlotStore(to, i, cellSlotLoad(from, i));
+				cellSlotStore(cls, to, i, cellSlotLoad(cls, from, i));
 				continue;
 			}
-			const copied = copyBorrowable(srcArr, srcObj, dstArr, dstObj, handleValue(cellSlotLoad(from, i)), cls.uncounted[i], map);
-			cellSlotStore(to, i, copied.kind == RaiserValueKind.Nil ? 0 : copied.intVal);
+			const copied = copyBorrowable(srcArr, srcObj, dstArr, dstObj, handleValue(cellSlotLoad(cls, from, i)), cls.uncounted[i], map);
+			cellSlotStore(cls, to, i, copied.kind == RaiserValueKind.Nil ? 0 : copied.intVal);
 			if (!cls.uncounted[i]) rcIncref(dstArr, dstObj, copied);
 		}
 		return;
@@ -2351,6 +2338,10 @@ function fillObject(srcArr: RaiserArrayHeap, srcObj: RaiserObjectHeap, dstArr: R
 
 export function copyGraphWith(srcArr: RaiserArrayHeap, srcObj: RaiserObjectHeap, dstArr: RaiserArrayHeap, dstObj: RaiserObjectHeap, val: RaiserValue, map: RaiserCopyMap): RaiserValue {
 	map.sharesHeap = srcArr == dstArr && srcObj == dstObj;
+	if (dstArr.types == NO_CLASS_TYPES && srcArr.types != NO_CLASS_TYPES) {
+		dstArr.types = srcArr.types;
+		dstObj.types = srcArr.types;
+	}
 	const root = copyShell(srcArr, srcObj, dstArr, dstObj, val, map);
 	while (map.jobs.length > 0) {
 		const job = map.jobs.pop()!;
