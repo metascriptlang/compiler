@@ -1617,6 +1617,8 @@ export enum PromiseAllShape {
 export function promiseAllShape(inner: Readonly<Type | null>): PromiseAllShape {
 	if (inner == null || inner.kind == TypeKind.Void) return PromiseAllShape.None;
 	if (inner.kind == TypeKind.Sink || inner.kind == TypeKind.Lent || inner.kind == TypeKind.Distinct) return promiseAllShape(inner.typeReturn);
+	const carried = literalUnionBase(inner);
+	if (carried != null) return promiseAllShape(carried);
 	const simple = getSimpleTypeDesc(inner);
 	if (simple != "") {
 		if (simple == "double" || simple == "msString" || simple.endsWith("*")) return PromiseAllShape.None;

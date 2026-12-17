@@ -22,7 +22,7 @@
 // of them would create a circular import.
 
 import { Node, NodeKind, NodeFlag, SourceLocation, CallExprData, MemberExprData, Type, TypeKind, SymbolKind, BuiltinKind } from "../../ast/node";
-import { awaitedType, unwrapRef, createFunction, typeDisplayName, literalBase } from "../../checker/types";
+import { awaitedType, unwrapRef, createFunction, typeDisplayName, literalBase, unwrapRefNullUnion } from "../../checker/types";
 import { TransformContext, mintSym } from "../context";
 import { promisePendingAlloc, makeRetFutAlloc, ownedCompletion } from "./asyncBridge";
 import { makeCall, makeNumber, inlineInFuture, boxedInFuture, runtimeRef, generatedProcSym, makeTypedIdentResolved, makeValueShareFn, makeLocalDecl, makeReturn, makeBlock, makeFnDecl, generatedFnCount, addGeneratedFn, ownedInFuture, makeFutureDropClosure, futureRepr, makeFutureRead, cloneIdent, makeIdentResolved } from "../util";
@@ -88,6 +88,7 @@ function promiseAllFnForInner(raw: Type | null, raiser: boolean): string {
 	if (t != null && t.kind == TypeKind.Struct && t.typeName != "") {
 		return "msPromiseAllFor_msFuture_" + t.typeName;
 	}
+	if (t != null && (t.kind == TypeKind.BigInt || unwrapRefNullUnion(t) != null)) return "msPromiseAllFor_msFuture_ptr";
 	// Codegen names the per-type instance; this name only routes the call there.
 	if (boxedInFuture(t, raiser)) return "msPromiseAllFor_msFuture_value";
 	return "";

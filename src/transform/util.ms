@@ -74,14 +74,14 @@ export function refInFuture(raw: Type | null, raiser: boolean): boolean {
 	return !raiser && futureHeldRef(raw) != null;
 }
 
-// The reference a future's slot holds for a class or a class-or-null: both are one counted
-// reference in the slot, so both are owned and both read by copy.
+// The reference a future's slot holds for a class, a bigint or either one or null: each is one counted
+// reference in the slot, so each is owned and read by copy.
 export function futureHeldRef(raw: Type | null): Type | null {
 	const t = futureRepr(raw);
 	if (t == null) return null;
-	if (t.kind == TypeKind.Ref) return t;
+	if (t.kind == TypeKind.Ref || t.kind == TypeKind.BigInt) return t;
 	const held = t.kind == TypeKind.Union ? unwrapRefNullUnion(t) : null;
-	return held != null && held.kind == TypeKind.Ref ? held : null;
+	return held != null && (held.kind == TypeKind.Ref || held.kind == TypeKind.BigInt) ? held : null;
 }
 
 // The future holds a value that has a destructor: the async writer makes it the
