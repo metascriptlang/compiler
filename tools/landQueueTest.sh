@@ -304,6 +304,16 @@ check "S22 rv landed" '[ "$rr" = 0 ] && onmain rv.txt'
 check "S22 no local gate ran" '! grep -q "^wt/rv " "$T/ctl/gates.log" 2>/dev/null'
 check "S22 the land names the remote gate" 'grep -q "reusing the green remote gate of test-host" "$MSC_LAND_QUEUE/rv.land.log"'
 
+echo "== S22d a remote GREEN lands even when no builder can check the tree, since a reused verdict runs none"
+setup; mkwt rb red
+printf '#!/usr/bin/env bash\n# stale\nexit 1\n' >"$T/ws/.wt/wt-rb/msc"; chmod +x "$T/ws/.wt/wt-rb/msc"
+printf '#!/usr/bin/env bash\n# stale main builder\nexit 1\n' >"$R/msc"; chmod +x "$R/msc"
+remotegreen rb
+enqueue rb
+rb=$(waitfor rb 60)
+check "S22d rb landed on the remote verdict" '[ "$rb" = 0 ] && onmain rb.txt && grep -q "reusing the green remote gate of test-host" "$MSC_LAND_QUEUE/rb.land.log"'
+check "S22d no builder was checked" '! grep -q "picking a builder again" "$MSC_LAND_QUEUE/rb.land.log"'
+
 echo "== S22b a remote GREEN that needs macOS lands only beside a macOS check of the same patch"
 setup; mkwt pv red
 remotegreen pv; echo needs=macos >>"$MSC_REMOTE_VERDICTS/pv"

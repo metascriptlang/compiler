@@ -630,10 +630,6 @@ cmd_land() {
   clash=$(main_held "$old" "$(git -C "$w" diff --name-only --no-renames "$old" "$new")")
   [ -z "$clash" ] || die "land: the main checkout holds uncommitted work on paths this land writes; clear it, then land again (no gate ran):
 $(printf '%s\n' "$clash" | sed 's/^/  /')"
-  if [ "$gate" -eq 1 ] && [ -x "$w/msc" ] && ! (cd "$w" && timeout -k 10 300 ./msc check src/index.ms >/dev/null 2>&1); then
-    say "land: $w/msc cannot check src/index.ms on $BASE $(git -C "$MAIN" rev-parse --short "$old"); picking a builder again"
-    pick_builder "$w" || die "land: no builder can check src/index.ms at this rev (set MSC_BUILDER)"
-  fi
   verdict="$(git -C "$w" rev-parse --absolute-git-dir)/wt-land-verdict"
   if [ "$gate" -eq 1 ] && [ "${#also[@]}" -eq 0 ] && local_verdict "$verdict" "$w" "$old" "$new"; then
     say "land: reusing the green gate of $(awk '{print $3}' "$verdict") for $(git -C "$w" rev-parse --short "$new") on $BASE $(git -C "$MAIN" rev-parse --short "$old")"
@@ -641,6 +637,12 @@ $(printf '%s\n' "$clash" | sed 's/^/  /')"
     say "land: reusing the green remote gate of $remote for $(git -C "$w" rev-parse --short "$new") on $BASE $(git -C "$MAIN" rev-parse --short "$old")"
   elif [ "$gate" -eq 1 ]; then
     mac_gate_allowed "$w" "$old" "$new" "$name"
+    # only the local gate runs a builder; a reused verdict needs none, and checking one first refused a GREEN slice when the
+    # check took 401 s on this Mac at load 94 (css-s6f-analyzer, 2026-12-17)
+    if [ -x "$w/msc" ] && ! (cd "$w" && timeout -k 10 300 ./msc check src/index.ms >/dev/null 2>&1); then
+      say "land: $w/msc cannot check src/index.ms on $BASE $(git -C "$MAIN" rev-parse --short "$old"); picking a builder again"
+      pick_builder "$w" || die "land: no builder can check src/index.ms at this rev (set MSC_BUILDER)"
+    fi
     rm -f "$verdict"
     # the local gate is the Mac's (macOS-only lines); niced, so the edit loops and land checks it shares the Mac with keep their cores
     (cd "$w" && nice -n 10 ${MSC_LAND_GATE:-./msc run tools/gate.ms run} --base="$old") >&2 || die "land: the gate is not green"
