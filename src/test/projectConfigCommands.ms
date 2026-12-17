@@ -2,7 +2,7 @@
 // entry file, so it must run the real `msc` over a project whose build.ms is not in the working directory.
 // Run: msc run --target=raiser src/test/projectConfigCommands.ms <msc>
 import { argv, arch, cwd, env, execFileCapture, exit, pid, platform } from "std/process";
-import { changeStamp, copyFile, ensureDir, exists, readFile, readFileBytes, removeAll, writeFile } from "std/fs";
+import { changeStamp, copyFile, ensureDir, exists, readDir, readFile, readFileBytes, removeAll, writeFile } from "std/fs";
 
 interface CaseResult {
 	name: string;
@@ -1080,6 +1080,30 @@ function configureCacheChecks(): void {
 	put(`${exeProject}/build.ms`, `${edited.ok ? edited.value : ""}// edited\n`);
 	record("an edit to build.ms compiles the configurer again", "evaluated", tagged("a"));
 	record("the edited build.ms replaced the saved configurer", "true", `${changeStamp(configurer) != before && before != ""}`);
+
+	const twice = `${root}/globTwice`;
+	ensureDir(`${twice}/src`);
+	put(`${twice}/src/a.txt`, "x\n");
+	put(`${twice}/build.ms`, [
+		"import { systemCommand, option, glob } from \"std/build\";",
+		"console.log(\"configured\");",
+		"const tag = option(\"tag\", \"a label\") ?? \"none\";",
+		"const first = glob(\"src/*.txt\");",
+		"const again = glob(\"src/*.txt\");",
+		"export default systemCommand([\"echo\", `globs=${first.length}:${again.length}`]);",
+		"",
+	].join("\n"));
+	const twiceRun = (extra: string[] = []): string => { const out = execFileCapture(compiler, ["build", "--colors=off", ...extra], twice); return out.ok ? out.value : `failed: ${out.error.output}${out.error.errorOutput}`; };
+	const twiceRuns = [twiceRun(), twiceRun()];
+	const graphs = readDir(`${twice}/out/.configure`).filter((n: string): boolean => n.endsWith(".json") && n != "configurer.json");
+	const cachedRead = graphs.length == 1 ? readFile(`${twice}/out/.configure/${graphs[0]}`) : readFile(`${twice}/missing`);
+	const cachedText = cachedRead.ok ? cachedRead.value : "";
+	record("a glob build.ms calls twice is one listing the cached configure takes again", "1", `${cachedText.split("\"pattern\":").length - 1}`);
+	put(`${twice}/src/b.txt`, "x\n");
+	twiceRuns.push(twiceRun());
+	twiceRuns.push(twiceRun(["-Dtag=t"]));
+	record("a glob called twice still answers both calls, reuses on a hit, and configures again on a new file or -D option", "evaluated 1:1|cached|evaluated 2:2|evaluated",
+		twiceRuns.map((o: string, i: number): string => { const at = o.indexOf("globs=", 0); return i == 0 || i == 2 ? `${configured(o)} ${at < 0 ? o : o.slice(at + 6, at + 9)}` : configured(o); }).join("|"));
 
 	const hostSource = (path: string): string => { const r = readFile(path); return r.ok ? r.value : ""; };
 	const externs = hostSource("std/build/graph.ms").split("\n").filter((l: string): boolean => l.startsWith("extern function msBuild")).map((l: string): string => l.slice("extern function ".length, l.indexOf("(")));

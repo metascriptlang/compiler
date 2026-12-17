@@ -200,6 +200,8 @@ function listGlob(base: string, pattern: string): Result<string, string> {
 function hostBuildGlob(call: HostCall, args: RaiserValue[]): RaiserValue {
 	const base = unboxString(call, args[0]);
 	const pattern = unboxString(call, args[1]);
+	const earlier = globsListed.find((g: GlobListing): boolean => g.base == base && g.pattern == pattern);
+	if (earlier != null) return boxString(call, earlier.listing);
 	const listed = listGlob(base, pattern);
 	if (!listed.ok) {
 		raiseFromHost(call, listed.error, false);
