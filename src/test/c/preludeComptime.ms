@@ -2,7 +2,7 @@
 // belongs to again. The runtime root is a copy of the real std with one struct-of-fixed-arrays @comptime const appended to a
 // prelude module; the program may or may not read it. Sibling of the graph-module case, which ./stdCryptoNotEmitted covers.
 import { compileToCWithStd } from "../helpers";
-import { resolveRuntimeDir, setHostRuntimeDir } from "../../utils/path";
+import { resolveRuntimeDir } from "../../utils/path";
 import { join } from "std/fs/path";
 import { cwd } from "std/process";
 import { readFile, writeFile, ensureDir, removeAll, readDir, isDir, copyFile } from "std/fs";
@@ -23,7 +23,7 @@ function copyTree(from: string, to: string): void {
 const realRoot = resolveRuntimeDir();
 let fixtureRoot = "";
 
-function useFixtureRuntime(): void {
+function fixtureRuntime(): string {
 	if (fixtureRoot == "") {
 		fixtureRoot = `${cwd()}/out/preludeComptime`;
 		removeAll(fixtureRoot);
@@ -33,19 +33,15 @@ function useFixtureRuntime(): void {
 		if (!original.ok) throw new Error(`cannot read ${target}`);
 		writeFile(target, original.value + TABLE);
 	}
-	setHostRuntimeDir(fixtureRoot);
+	return fixtureRoot;
 }
 
 test "a program that does not read a @comptime struct const of a prelude module checks" {
-	useFixtureRuntime();
-	defer setHostRuntimeDir(realRoot);
-	const c = compileToCWithStd("console.log(1);\n");
+	const c = compileToCWithStd("console.log(1);\n", null, fixtureRuntime());
 	assert c.ok, c.ok ? "" : c.error;
 }
 
 test "a program that reads a @comptime struct const of a prelude module sees its baked value" {
-	useFixtureRuntime();
-	defer setHostRuntimeDir(realRoot);
-	const c = compileToCWithStd("console.log(preludeComptimeTable.count + (preludeComptimeTable.limbs[5] as int32));\n");
+	const c = compileToCWithStd("console.log(preludeComptimeTable.count + (preludeComptimeTable.limbs[5] as int32));\n", null, fixtureRuntime());
 	assert c.ok, c.ok ? "" : c.error;
 }

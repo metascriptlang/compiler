@@ -228,7 +228,7 @@ export function builtModuleC(dir: string, name: string, source: string, flags: s
 // Like compileToC but with std/ library resolution enabled (stdPath from the
 // repo root), so sources may `import { Node } from "std/meta"` etc. The plain
 // compileToC keeps stdPath empty — std imports resolve only via prelude there.
-export function compileToCWithStd(source: string, session: CheckSession | null = null): CompileResult {
+export function compileToCWithStd(source: string, session: CheckSession | null = null, root: string = resolveRuntimeDir()): CompileResult {
 	resetBuildState();
 	const modPath = canonicalModulePath(null, "test/e2e.ms");
 	const entries: MapEntry[] = [{ entryPath: modPath, entrySource: source }];
@@ -236,7 +236,6 @@ export function compileToCWithStd(source: string, session: CheckSession | null =
 	// Map provider alone never touches disk — std modules must load from the
 	// real filesystem (entries win first, so the in-memory entry still shadows).
 	provider.useFileSystem = true;
-	const root = resolveRuntimeDir();
 	const stdPath = root != "" ? join(root, "std") : "std";
 	const config = createDefaultConfig(Backend.C, stdPath);
 	const graph = createModuleGraph();

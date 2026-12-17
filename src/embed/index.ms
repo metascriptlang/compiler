@@ -23,7 +23,7 @@ import { RaiserHostFn, RaiserHostValue, RaiserPrintSink, boxVoid, unboxString, c
 import { HostCapability, HostRoutines, declareHostRoutine, registerHostFn, routeHostFnThroughSystem, raiseFromHost, createHostRoutines, addHostRoutine } from "../raiser/hostRegistry";
 import { RaiserVM, HostCall, RaiserInPlaceHostFn, registerInPlaceHostFn, addInPlaceHostRoutine, vmCallHeld, vmDumpStack, vmReleaseRun, vmRunDueTimers, vmRunReadyWork, vmNextTimerDelayMs, vmNextTimerDueMs, vmDropPendingWork } from "../raiser/vm";
 import { liveCellBlocks } from "../raiser/memory";
-import { setHostRuntimeDir, resolveRuntimeDir } from "../utils/path";
+import { canonicalRootDir, resolveRuntimeDir } from "../utils/path";
 import { System, machineSystem } from "../utils/system";
 import { writeFile, ensureDir, removeAll, exists } from "std/fs";
 import { tmpDir } from "std/os";
@@ -208,6 +208,7 @@ function savingFor(interp: Interpreter, targetOs: string): Result<Interpreter, s
 	const os = definedValue(opts.defines, "os");
 	if (os == definedValue(interp.opts.defines, "os")) return Result.ok(interp);
 	opts.projectRoot = interp.opts.projectRoot;
+	opts.runtimeRoot = interp.opts.runtimeRoot;
 	opts.resolve = interp.opts.resolve;
 	const projectDirDefine = definedValue(interp.opts.defines, "projectDir");
 	if (projectDirDefine != "") seedProjectDir(opts.defines, projectDirDefine);
@@ -265,8 +266,8 @@ export function createInterpreter(runtimeRoot: string, searchPaths: string[] = [
 		if (!present) return Result.err(`no search path ${dir}: the directory does not exist`);
 		opts.resolve.searchPaths.push(dir);
 	}
-	setHostRuntimeDir(runtimeRoot);
-	const sandbox = system != null ? readingRuntimeFromMachine(system, [runtimeRoot, resolveRuntimeDir()]) : null;
+	opts.runtimeRoot = canonicalRootDir(runtimeRoot);
+	const sandbox = system != null ? readingRuntimeFromMachine(system, [runtimeRoot, opts.runtimeRoot]) : null;
 	opts.system = sandbox;
 	const routines = compileHostRoutines(sandbox);
 	return Result.ok(hearingStderr({ opts, session: createBuildSession(true, routines), run: null, output: [], system: sandbox, routines, artifact: null, registry: null, hearing: { sink: null }, inputs: [], savers: new HashMap<string, Interpreter>() }));

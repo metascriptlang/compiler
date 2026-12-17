@@ -304,8 +304,12 @@ export function depRoots(system: Readonly<System> | null, projectRoot: string, m
 	return roots;
 }
 
-function runtimeStdPath(): string {
-	const root = resolveRuntimeDir();
+function runtimeRootOf(opts: CliOptions): string {
+	return opts.runtimeRoot != "" ? opts.runtimeRoot : resolveRuntimeDir();
+}
+
+function runtimeStdPath(opts: CliOptions): string {
+	const root = runtimeRootOf(opts);
 	return root != "" ? join(root, "std") : "std";
 }
 
@@ -321,7 +325,7 @@ export function buildResolverConfig(
 		Target.JS => Backend.JS,
 		Target.Raiser => Backend.Raiser,
 	};
-	const config = createDefaultConfig(backend, runtimeStdPath());
+	const config = createDefaultConfig(backend, runtimeStdPath(opts));
 	config.defines = opts.defines;
 	// Override with build.ms settings if provided
 	if (resolve.extensions.length > 0) {
@@ -8694,7 +8698,7 @@ export function cmdTestJS(filePath: string, opts: CliOptions): void {
 
 	const listed = opts.testsSkipFrom != "" ? listedTests(opts, opts.testsSkipFrom) : [];
 	const filters = testFilters(opts.testsFilters);
-	const pkg = entryPackage(opts.system, filePath, runtimeStdPath());
+	const pkg = entryPackage(opts.system, filePath, runtimeStdPath(opts));
 	let entries = "";
 	for (let i = 0; i < tree.modulePaths.length; i += 1) {
 		if (tree.testFuncs[i].length == 0) continue;
@@ -9375,7 +9379,7 @@ export function compileRaiserChunks(filePath: string, opts: CliOptions, session:
 	opts.viaChunks = true;
 	const units = lowerRaiserUnits(filePath, opts, session, exportRoutines, loaded, null);
 	try {
-		const built = generateRaiserChunks(units.modules, units.graph.dispatchRegistry, units.routines, runtimeStdPath(), units.clonedFrom, units.plan, units.exported, exportRoutines, raiserChunkReuse(units));
+		const built = generateRaiserChunks(units.modules, units.graph.dispatchRegistry, units.routines, runtimeStdPath(opts), units.clonedFrom, units.plan, units.exported, exportRoutines, raiserChunkReuse(units));
 		const fKeep = flowStart();
 		keepRaiserUnits(units, built);
 		flowStop("r.keep", fKeep);
@@ -9399,7 +9403,7 @@ export function compileRaiser(filePath: string, opts: CliOptions, session: Build
 	let queued: CheckerError[] = [];
 	try {
 		if (opts.viaChunks) {
-			const built = generateRaiserChunks(modules, graph.dispatchRegistry, units.routines, runtimeStdPath(), units.clonedFrom, plan, exported, exportRoutines, raiserChunkReuse(units), buildNative);
+			const built = generateRaiserChunks(modules, graph.dispatchRegistry, units.routines, runtimeStdPath(opts), units.clonedFrom, plan, exported, exportRoutines, raiserChunkReuse(units), buildNative);
 			keepRaiserUnits(units, built);
 			dumpRaiserChunks(built.set);
 			const linked = linkRaiserChunks(built);
@@ -9408,7 +9412,7 @@ export function compileRaiser(filePath: string, opts: CliOptions, session: Build
 			queued = linked.diagnostics;
 			if (opts.viaArtifact && !queued.some((e: CheckerError): boolean => e.fatal)) raiserMod = throughArtifact(built.set, opts, units.routines, demands.length == 0 ? savedArtifact : null);
 		} else {
-			const funcMap = createFuncMap(graph.dispatchRegistry, units.routines, runtimeStdPath());
+			const funcMap = createFuncMap(graph.dispatchRegistry, units.routines, runtimeStdPath(opts));
 			if (buildNative) funcMap.nativeDemands = [];
 			raiserMod = generateRaiserProject(modules, funcMap, plan, exported, exportRoutines);
 			demands = takeNativeDemands(funcMap);
@@ -9499,14 +9503,14 @@ function quotedFlag(flag: string): string {
 function loadNativeBridges(demands: Symbol[], unitPaths: string[], unitCtxs: CheckerContext[], opts: CliOptions): void {
 	resolveCC(opts, stampMemoRoot());
 	requirePreparedToolchain(opts);
-	const root = resolveRuntimeDir();
+	const root = runtimeRootOf(opts);
 	const includes: string[] = [];
 	const sources: string[] = [];
 	const flags: string[] = ["-shared", "-fPIC", quotedFlag(`-iquote${root}`)];
 	const toolchain = `${opts.ccBinary} ${opts.passC} ${opts.passL}`;
 	const modules: string[] = [];
 	for (const sym of demands) if (!modules.includes(sym.modulePath)) modules.push(sym.modulePath);
-	for (const modPath of unitPaths) if (isProgramModule(modPath, runtimeStdPath()) && !modules.includes(modPath)) modules.push(modPath);
+	for (const modPath of unitPaths) if (isProgramModule(modPath, runtimeStdPath(opts)) && !modules.includes(modPath)) modules.push(modPath);
 	for (const modPath of modules) {
 		const at = unitPaths.indexOf(modPath);
 		if (at < 0) throw new Error(`internal: the native extern module ${modPath} is not a unit of the Raiser build`);

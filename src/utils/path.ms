@@ -116,7 +116,7 @@ export function resolveArgv0(arg0: string): string {
 // compiled twice under two cache keys in one build and both objects reached the
 // link line — `duplicate symbol: msPrintln` and ~100 more, with no hint that a
 // path spelling was the cause.
-function canonicalRootDir(dir: string): string {
+export function canonicalRootDir(dir: string): string {
 	if (dir == "" || dir == ".") return cwd();
 	const physical = realpath(dir);
 	return normalize(physical != "" ? physical : dir);
@@ -132,12 +132,6 @@ export function physicalPath(path: string): string {
 		head = dirname(head);
 	}
 	return path;
-}
-
-let _hostRuntimeDir = "";
-
-export function setHostRuntimeDir(root: string): void {
-	_hostRuntimeDir = root == "" ? "" : canonicalRootDir(root);
 }
 
 function runningExecutable(): string {
@@ -160,7 +154,6 @@ export function namedLibDirProblem(): string {
 // Find the compiler root directory (the one containing std/).
 // Walks up from the running executable, then falls back to cwd().
 export function resolveRuntimeDir(): string {
-	if (_hostRuntimeDir != "") return _hostRuntimeDir;
 	return runtimeDirFor(compilerExe, cwd());
 }
 

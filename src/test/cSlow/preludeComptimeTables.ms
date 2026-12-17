@@ -4,7 +4,7 @@
 import { env, cwd } from "std/process";
 import { join } from "std/fs/path";
 import { readFile, writeFile, ensureDir, removeAll, readDir, isDir, isFile, copyFile } from "std/fs";
-import { resolveRuntimeDir, setHostRuntimeDir } from "../../utils/path";
+import { resolveRuntimeDir } from "../../utils/path";
 import { resetBuildState } from "../../compiler/buildSession";
 import { buildPreludeContext, preludeContextFor } from "../../checker/checkPass";
 import { dispatchEntryCount, CheckerContext } from "../../checker/context";
@@ -68,8 +68,6 @@ function freshTables(std: string): string {
 
 function threeBuilds(name: string, appends: Map<string, string>): string {
 	const root = fixtureStd(name, appends);
-	setHostRuntimeDir(root);
-	defer setHostRuntimeDir(realRoot);
 	const std = `${root}/std`;
 	const first = freshTables(std);
 	resetBuildState();

@@ -149,6 +149,7 @@ export interface CliOptions {
 	structuredErrorHook: ((file: string, e: ModuleError) => void) | null;  // a host that takes each diagnostic instead of the printed report
 	recoverable: boolean;      // a stop throws BUILD_STOPPED to the host instead of exiting the process
 	system: System | null;     // the file system and environment the compile reads: an embedder's sandbox, or null for the machine
+	runtimeRoot: string;       // the directory holding the std and runtime the compile reads: an embedder's, or "" for this msc's own (resolveRuntimeDir)
 	extraArgs: string[];       // remaining args passed through for package manager commands (add, remove, etc.)
 }
 
@@ -298,6 +299,7 @@ export function newCliOptions(): CliOptions {
 		structuredErrorHook: null,
 		recoverable: false,
 		system: null,
+		runtimeRoot: "",
 		extraArgs: [],
 	};
 }
