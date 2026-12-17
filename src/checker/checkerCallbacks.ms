@@ -1,5 +1,5 @@
 import { Node, Type, Symbol, SourceLocation, makeLoc } from "../ast/node";
-import { CheckerContext, isEngineCheckMode } from "./context";
+import { CheckerContext, isEngineCheckMode, instantiationOf } from "./context";
 import { checkExpr, reportReadonlyField } from "./checkExprPass";
 import { checkStmt, checkFunctionBody, checkLocalInstance, checkActorInstance, demandReturnType, demandBindingType, demandFieldType, selfReadType, undefinedVariableMessage } from "./checkPass";
 import { instantiateGenericFunction, instantiateHooksInType, bindGenericTypeHook, actorInstanceType } from "./instantiate";
@@ -144,14 +144,9 @@ export function callGenericTypeHook(ctx: CheckerContext, hookSym: Symbol, receiv
 	bindGenericTypeHook(ctx, hookSym, receiver, hook, at);
 }
 
-let _boundModuleFn: (modulePath: string) => CheckerContext | null = (modulePath: string): CheckerContext | null => null;
-
-export function registerBoundModuleFn(fn: (modulePath: string) => CheckerContext | null): void {
-	_boundModuleFn = fn;
-}
-
-export function boundModuleCtx(modulePath: string): CheckerContext | null {
+export function boundModuleCtx(ctx: CheckerContext, modulePath: string): CheckerContext | null {
 	if (isEngineCheckMode()) return null;
-	const bound = _boundModuleFn(modulePath);
+	const binder = instantiationOf(ctx).binder;
+	const bound = binder != null ? binder.bound(modulePath) : null;
 	return bound != null && bound.modulePath == modulePath ? bound : null;
 }

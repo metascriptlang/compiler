@@ -63,12 +63,6 @@ export function moduleCtxInCheck(st: InstantiationState, modulePath: string): Ch
 	return st.modules.inCheck.get(modulePath) ?? null;
 }
 
-let _makeModuleCurrentFn: (modulePath: string) => void = (modulePath: string): void => {};
-
-export function registerMakeModuleCurrentFn(fn: (modulePath: string) => void): void {
-	_makeModuleCurrentFn = fn;
-}
-
 export function registeredModuleCtx(st: InstantiationState, modulePath: string): CheckerContext | null {
 	if (modulePath == "") return null;
 	if (!st.modules.ctxs.has(modulePath)) return null;
@@ -77,7 +71,7 @@ export function registeredModuleCtx(st: InstantiationState, modulePath: string):
 
 export function lookupModuleCtx(st: InstantiationState, modulePath: string): CheckerContext | null {
 	if (modulePath == "") return null;
-	_makeModuleCurrentFn(modulePath);
+	if (st.binder != null) st.binder!.makeCurrent(modulePath);
 	return registeredModuleCtx(st, modulePath);
 }
 
@@ -88,7 +82,7 @@ export function registerModuleProgram(st: InstantiationState, modulePath: string
 
 export function lookupModuleProgram(st: InstantiationState, modulePath: string): Node | null {
 	if (modulePath == "") return null;
-	_makeModuleCurrentFn(modulePath);
+	if (st.binder != null) st.binder!.makeCurrent(modulePath);
 	if (!st.modules.programs.has(modulePath)) return null;
 	return st.modules.programs.get(modulePath);
 }
@@ -177,7 +171,7 @@ function preludeModuleDeclares(prelude: CheckerContext, modulePath: string, owne
 function ownerBoundCtx(definingModulePath: string, ctx: CheckerContext): CheckerContext | null {
 	const prelude = ctx.preludeCtx != null ? ctx.preludeCtx! : ctx;
 	if (prelude.preludeModuleScopes.has(definingModulePath)) return null;
-	return boundModuleCtx(definingModulePath);
+	return boundModuleCtx(ctx, definingModulePath);
 }
 
 function preludeBodyViewsOf(st: InstantiationState, ctx: CheckerContext): HashMap<string, CheckerContext> {

@@ -894,7 +894,7 @@ export function fillDefaults(ctx: CheckerContext, args: Node[], defaults: Node[]
 	// mechanism as generic-body re-check (reference: `graph.ifaces[module]`).
 	// Same-module calls get `ctx` back, preserving existing behavior.
 	const picked = pickBodyCtx(definingModulePath, ctx);
-	const defCtx = definingModulePath != "" && picked.modulePath != definingModulePath ? boundModuleCtx(definingModulePath) ?? picked : picked;
+	const defCtx = definingModulePath != "" && picked.modulePath != definingModulePath ? boundModuleCtx(ctx, definingModulePath) ?? picked : picked;
 	let argIdx = args.length;
 	while (argIdx < totalParams) {
 		const defIdx = argIdx + defaultOffset;

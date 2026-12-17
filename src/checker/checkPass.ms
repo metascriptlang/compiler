@@ -1463,7 +1463,7 @@ function enterOwnerModule(ctx: CheckerContext, sym: Symbol): CheckerContext | nu
 	if (!isForeign(ctx, sym) || lookupModuleCtx(instantiationOf(ctx), sym.modulePath) == ctx) return ctx;
 	const owner = pickBodyCtx(sym.modulePath, ctx, sym);
 	if (owner.modulePath == sym.modulePath) return owner;
-	const bound = boundModuleCtx(sym.modulePath);
+	const bound = boundModuleCtx(ctx, sym.modulePath);
 	if (bound == null) return null;
 	const program = lookupModuleProgram(instantiationOf(ctx), bound.modulePath);
 	if (program != null) enterComptimeOuter(bound, program);

@@ -12,6 +12,11 @@ export function createModuleCtxRegistry(): ModuleCtxRegistry {
 	return { ctxs: new HashMap<string, CheckerContext>(), programs: new HashMap<string, Node>(), inCheck: new HashMap<string, CheckerContext>() };
 }
 
+export interface ModuleBinder {
+	bound: (modulePath: string) => CheckerContext | null;
+	makeCurrent: (modulePath: string) => void;
+}
+
 export interface InstanceHookCheck {
 	sym: Symbol;
 	generic: Symbol;
@@ -59,6 +64,7 @@ export class InstantiationProfile {
 
 export class InstantiationState {
 	modules: ModuleCtxRegistry = createModuleCtxRegistry();
+	binder: ModuleBinder | null = null;
 	preludeViews: HashMap<CheckerContext, HashMap<string, CheckerContext>> = new HashMap<CheckerContext, HashMap<string, CheckerContext>>();
 	localGenerics: HashMap<Symbol, Scope> = new HashMap<Symbol, Scope>();
 	localInstances: HashMap<Symbol, Node[]> = new HashMap<Symbol, Node[]>();

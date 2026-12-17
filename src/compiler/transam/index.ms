@@ -59,8 +59,9 @@ import {
 import { parseSource } from "../../parser/statements/validation";
 import { preludeContextFor, bindModuleForCheck, finishModuleCheck, BoundModule, sharedPreludeOwns, buildGlobalImportsLayer, bindModulePassesFrom, openModuleScope } from "../../checker/checkPass";
 import { resetCapturedAssignments, capturedAssignmentCount } from "../../checker/flow";
-import { registerModuleProgram, registerModuleCtx, lookupModuleProgram, lookupModuleCtx, registeredModuleCtx, registerMakeModuleCurrentFn, withoutInstanceHooks, preludeViewHolders } from "../../checker/instantiate";
-import { registerBoundModuleFn, callDecoratorDefers } from "../../checker/checkerCallbacks";
+import { registerModuleProgram, registerModuleCtx, lookupModuleProgram, lookupModuleCtx, registeredModuleCtx, withoutInstanceHooks, preludeViewHolders } from "../../checker/instantiate";
+import { ModuleBinder } from "../../checker/instantiationState";
+import { callDecoratorDefers } from "../../checker/checkerCallbacks";
 import { transformProgram } from "../../transform/index";
 import { lowerIterInline, offerIterBodies } from "../../transform/lowering/iterInline";
 import { createTransformContextWithChecker } from "../../transform/context";
@@ -1454,9 +1455,8 @@ function checkMacroDeps(db: TransAmDb, filePath: string, imports: ImportEntry[])
 	}
 }
 
-function makeModuleCurrent(modulePath: string): void {
-	const db = _checkingDb;
-	if (db == null || db.checkInProgress.has(modulePath)) return;
+function makeModuleCurrent(db: TransAmDb, modulePath: string): void {
+	if (db.checkInProgress.has(modulePath)) return;
 	const fileId = getFileId(db.fileInput, modulePath);
 	if (fileId < 0 || boundOnReadAt(db.absent, fileId, db.revision.value)) return;
 	recordBoundOnReadAt(db.absent, fileId, db.revision.value);
@@ -1477,15 +1477,12 @@ function importedByACheck(db: TransAmDb, fileId: int32): boolean {
 	return false;
 }
 
-registerMakeModuleCurrentFn(makeModuleCurrent);
-
 function bindUncheckedModule(db: TransAmDb, modulePath: string): void {
 	if (boundInputsUnchanged(db, modulePath) || dbCheckIsCurrent(db, modulePath)) return;
 	if (checkedElsewhere(db, modulePath)) return;
-	const outerDb = _checkingDb;
-	_checkingDb = db;
-	dbBoundModule(modulePath);
-	_checkingDb = outerDb;
+	const outer = enterChecking(db);
+	dbBoundModule(db, modulePath);
+	leaveChecking(db, outer);
 }
 
 function checkedElsewhere(db: TransAmDb, modulePath: string): boolean {
@@ -1512,10 +1509,9 @@ function decoratorRewritesTop(ctx: CheckerContext, program: Node): boolean {
 // the rewrite says what it exports; the collect alone drops a decorated function.
 function dbRegisterMacroExpandedExports(db: TransAmDb, filePath: string, imports: ImportEntry[], startVersion: int32, decoratorRewrites: boolean): void {
 	if (!decoratorRewrites && !importsMacro(db, filePath, imports)) return;
-	const outerDb = _checkingDb;
-	_checkingDb = db;
-	const ctx = dbBoundModule(filePath);
-	_checkingDb = outerDb;
+	const outer = enterChecking(db);
+	const ctx = dbBoundModule(db, filePath);
+	leaveChecking(db, outer);
 	if (ctx == null || isCancelled(db.cancelCtx, startVersion)) return;
 	updateModuleExports(db.exportRegistry, filePath, collectExports(ctx, filePath));
 }
@@ -1620,11 +1616,21 @@ function holdDiscardedTree(db: TransAmDb, filePath: string, program: Node): void
 	db.trees.set(exportNodeKey(getFileId(db.fileInput, filePath)), program);
 }
 
-let _checkingDb: TransAmDb | null = null;
+function enterChecking(db: TransAmDb): ModuleBinder | null {
+	const st = db.dispatchRegistry.instantiation;
+	const outer = st.binder;
+	st.binder = {
+		bound: (modulePath: string): CheckerContext | null => dbBoundModule(db, modulePath),
+		makeCurrent: (modulePath: string): void => makeModuleCurrent(db, modulePath),
+	};
+	return outer;
+}
 
-function dbBoundModule(modulePath: string): CheckerContext | null {
-	const db = _checkingDb;
-	if (db == null) return null;
+function leaveChecking(db: TransAmDb, outer: ModuleBinder | null): void {
+	db.dispatchRegistry.instantiation.binder = outer;
+}
+
+function dbBoundModule(db: TransAmDb, modulePath: string): CheckerContext | null {
 	const fileId = getFileId(db.fileInput, modulePath);
 	if (fileId < 0) return null;
 	const filePath = getFilePath(db.fileInput, fileId);
@@ -1654,8 +1660,6 @@ function dbBoundModule(modulePath: string): CheckerContext | null {
 	if (!checkedElsewhere(db, filePath) && !isCancelled(db.cancelCtx, startVersion)) registerModuleCtx(db.dispatchRegistry.instantiation, filePath, unit.ctx);
 	return unit.ctx;
 }
-
-registerBoundModuleFn(dbBoundModule);
 
 // An import this db only binds has no TypeCheck entry to depend on: its bound exports read the
 // parses of its own imports, down to the modules this db checks.
@@ -1737,7 +1741,7 @@ function typeCheckQuery(db: TransAmDb, filePath: string): CheckerContext | null 
 	if (program == null) throw new Error(`internal: ${filePath} has a parse but no tree to check`);
 
 	const depth = db.depStack.frames.length;
-	const entryDb = _checkingDb;
+	const entryBinder = db.dispatchRegistry.instantiation.binder;
 	const entrySink = installBodyReadSink(null);
 	installBodyReadSink(entrySink);
 	const entryFacts = installFactReadSink(null);
@@ -1784,8 +1788,7 @@ function typeCheckQuery(db: TransAmDb, filePath: string): CheckerContext | null 
 			}
 		}
 
-		const outerDb = _checkingDb;
-		_checkingDb = db;
+		const outerBinder = enterChecking(db);
 		if (bound == null && db.handedToCheck != null) db.handedToCheck.add(fileId);
 		const bodyReads = new HashSet<string>();
 		const outerSink = installBodyReadSink((modulePath: string): void => { bodyReads.add(modulePath); });
@@ -1805,7 +1808,7 @@ function typeCheckQuery(db: TransAmDb, filePath: string): CheckerContext | null 
 		installBodyReadSink(outerSink);
 		installFactReadSink(outerFacts);
 		installCompileTimeReadSink(outerTimeReads);
-		_checkingDb = outerDb;
+		leaveChecking(db, outerBinder);
 		db.bound.delete(filePath);
 
 		// If cancelled, discard frame without caching — partial result not reliable
@@ -1843,7 +1846,7 @@ function typeCheckQuery(db: TransAmDb, filePath: string): CheckerContext | null 
 	} catch (e) {
 		while (db.depStack.frames.length > depth) popFrame(db.depStack);
 		db.checkInProgress.delete(filePath);
-		_checkingDb = entryDb;
+		leaveChecking(db, entryBinder);
 		installBodyReadSink(entrySink);
 		installFactReadSink(entryFacts);
 		installCompileTimeReadSink(entryTimeReads);
@@ -2593,11 +2596,11 @@ test "a bound-context read answers with the checked context only until the modul
 	const db = createTransAmDb();
 	dbSetFileText(db, "test.ms", "export const x = 1;");
 	const first = dbTypeCheck(db, "test.ms");
-	_checkingDb = db;
-	assert dbBoundModule("test.ms") == first;
+	const outer = enterChecking(db);
+	assert dbBoundModule(db, "test.ms") == first;
 	dbSetFileText(db, "test.ms", "export const x = 2;");
-	const edited = dbBoundModule("test.ms");
-	_checkingDb = null;
+	const edited = dbBoundModule(db, "test.ms");
+	leaveChecking(db, outer);
 	assert edited != null && edited != first;
 }
 
@@ -4309,12 +4312,12 @@ test "a read inside a check binds a module the check imports and not one outside
 	dbEnsureExportsRegistered(db, main, new HashSet<string>(), getCancelVersion(db.cancelCtx));
 	enterCheckProbes(db.absent);
 	db.checkInProgress.add(lib);
-	_checkingDb = db;
-	makeModuleCurrent(main);
+	const outer = enterChecking(db);
+	makeModuleCurrent(db, main);
 	const outside = db.bound.get(main) == null;
-	makeModuleCurrent(dep);
+	makeModuleCurrent(db, dep);
 	const imported = db.bound.get(dep) != null;
-	_checkingDb = null;
+	leaveChecking(db, outer);
 	db.checkInProgress.delete(lib);
 	leaveCheckProbes(db.absent);
 	assert outside, "the entry, which the module in check does not import, was bound by a read";
