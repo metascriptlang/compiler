@@ -117,6 +117,11 @@ git branch -d fix/<desc>
 
 ## 4. Tag and publish
 
+Before asking to publish, test the archives where the ladder does not look, because the ladder ran green on both defects these found:
+
+- Run the Linux x86_64 archive on a host without AVX-512: 0.4.0's stopped there with an illegal instruction.
+- Run `msc check` on neon, alloium and the site, and the site's doc samples (`node tests/samples.mjs` in `landing/site`), with the archive. On 0.5.0 the check found overloads that changed meaning, and the samples, run only after publishing, found a `sort()` that fails in C and the documentation the release made wrong.
+
 Push the tag before running the release script. `tools/release.sh --upload` calls `gh release create v<VERSION>`, and when that tag does not exist on GitHub yet, `gh` creates it on the tip of `main` instead of the release branch.
 
 ```bash
