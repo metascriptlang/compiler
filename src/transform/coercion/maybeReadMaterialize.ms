@@ -20,7 +20,7 @@
 import { brandErasedType } from "./brandErase";
 import { Node, NodeKind, NodeFlag, TypeKind, BinaryExprData, MemberExprData, ArrayAccessData, OutExprData, HiddenStdConvData, TypeAssertionData, Type } from "../../ast/node";
 import { isMaybeType, unwrapMaybeType, isTagCarriedUnion, unwrapRefNullUnion, peelTransparentInstance } from "../../checker/types";
-import { projectTagUnionMember, narrowMaybePayload, checkedProjection, storesUnionTag, tagUnionMemberSlot, heldInTarget, convertUnionToUnion, nullableUnionPayloads, isSlotUnion, convertsBetweenUnions } from "../../checker/fit";
+import { declaredTypeOfLocation, projectTagUnionMember, narrowMaybePayload, checkedProjection, storesUnionTag, tagUnionMemberSlot, heldInTarget, convertUnionToUnion, nullableUnionPayloads, isSlotUnion, convertsBetweenUnions } from "../../checker/fit";
 import { TransformContext } from "../context";
 import { walkNode } from "../walker";
 import { makeMember, makeBinary } from "../util";
@@ -74,6 +74,10 @@ function declaredMaybeOf(node: Node): Type | null {
 			ot = ot.typeReturn;
 		}
 		if (ot == null || ot.typeNames == null) return null;
+		if (ot.kind == TypeKind.Union) {
+			const ft = declaredTypeOfLocation(node);
+			return ft != null && isMaybeType(ft) ? ft : null;
+		}
 		for (let i = 0; i < ot.typeNames.length; i += 1) {
 			if (ot.typeNames[i] == d.property) {
 				const ft = i < ot.typeChildren.length && ot.typeChildren[i] != null ? peelTransparentInstance(ot.typeChildren[i]) : null;
