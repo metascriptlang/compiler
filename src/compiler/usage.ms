@@ -116,6 +116,7 @@ export function printUsage(): void {
 	console.log("  " + cyan("--tests-skip-from") + "=<file>  test: without the tests the file lists, one '<path> > <name>' a line");
 	console.log("  " + cyan("--tests-filter") + "=<text>  test: only the tests whose '<path> > <name>' contains the text; repeat for more");
 	console.log("  " + cyan("--tests-isolated") + "      test (C): link once, run each tested module in its own process");
+	console.log("  " + cyan("--tests-timeout") + "=<s>   test (C): a test running longer fails as timed out, naming it, and the rest still run");
 	console.log("  " + cyan("--tests-no-exec") + "       test (C): link the test binary, at --output= when given, and do not run it");
 	console.log("");
 	console.log(yellow("EXAMPLES:"));

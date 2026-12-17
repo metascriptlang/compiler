@@ -169,6 +169,7 @@ import "./libDir";
 import "./testsFilter";
 import "./testsSkipFrom";
 import "./testsIsolated";
+import "./testsTimeout";
 import "./testsOwnPackage";
 import "./compilerThroughLink";
 import "./testsNoExec";

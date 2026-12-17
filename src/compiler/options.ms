@@ -116,6 +116,7 @@ export interface CliOptions {
 	testsSkipFrom: string;     // --tests-skip-from=<file>: test leaves out the tests the file lists, one "<path> > <name>" a line
 	testsFilters: string[];    // --tests-filter=<text>, repeatable: test keeps only the tests whose "<path> > <name>" contains a text
 	testsIsolated: boolean;    // --tests-isolated: test links one binary and runs it once per tested module, each in its own process
+	testsTimeoutSecs: number;  // --tests-timeout=<s>: a test running longer fails as timed out and the rest still run; 0 waits forever
 	testsNoExec: boolean;      // --tests-no-exec: test links its binary (at --output= when given) and does not run it
 	gcMode: string;            // --mm=drc|manual|none: memory management mode
 	gcExplicit: boolean;       // true when --mm= was passed. Distinguishes an explicit
@@ -266,6 +267,7 @@ export function newCliOptions(): CliOptions {
 		testsSkipFrom: "",
 		testsFilters: [],
 		testsIsolated: false,
+		testsTimeoutSecs: 0,
 		testsNoExec: false,
 		gcMode: "drc",
 		gcExplicit: false,
@@ -769,6 +771,11 @@ export function applyArgs(opts: CliOptions, args: string[], argStart: int32): Re
 			opts.testsShards = shard[1];
 		} else if (arg == "--tests-isolated") {
 			opts.testsIsolated = true;
+		} else if (arg.startsWith("--tests-timeout=")) {
+			const text = arg.slice(16, arg.length);
+			const secs = parseInt(text);
+			if (`${secs}` != text || secs <= 0) return Result.err(`--tests-timeout wants a whole number of seconds above 0, got '${text}'`);
+			opts.testsTimeoutSecs = secs as number;
 		} else if (arg == "--tests-no-exec") {
 			opts.testsNoExec = true;
 		} else if (arg.startsWith("--tests-skip-from=")) {
@@ -957,6 +964,12 @@ test "--tests-filter collects each text, and an empty one is refused" {
 	assert opts.testsFilters.length == 2;
 	assert opts.testsFilters[0] == "adds" && opts.testsFilters[1] == "b.ms > ";
 	assert !applyArgs(newCliOptions(), ["test", "a.ms", "--tests-filter="], 0).ok;
+}
+
+test "--tests-timeout takes whole seconds above 0 and refuses anything else" {
+	assert parseForTest(["test", "a.ms", "--tests-timeout=600"]).testsTimeoutSecs == 600;
+	assert parseForTest(["test", "a.ms"]).testsTimeoutSecs == 0;
+	for (const bad of ["0", "-5", "1.5", "ten", ""]) assert !applyArgs(newCliOptions(), ["test", "a.ms", `--tests-timeout=${bad}`], 0).ok;
 }
 
 test "--tests-isolated asks for one process per tested module" {

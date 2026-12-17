@@ -171,6 +171,38 @@ function shardOf(spec: string | null): int32[] {
 	return index >= 0 && count > 0 && index < count ? [index, count] : [];
 }
 
+// `--from=<module>/<entry>`: where a run resumes after `msc test --tests-timeout` killed the one before it
+function resumeAt(spec: string | null): int32[] {
+	if (spec == null) return [0, 0];
+	const parts = spec.split("/");
+	if (parts.length != 2) return [];
+	const module = parseInt(parts[0]) as int32;
+	const entry = parseInt(parts[1]) as int32;
+	if (`${module}` != parts[0] || `${entry}` != parts[1] || module < 0 || entry < 0) return [];
+	return [module, entry];
+}
+
+// `--announce=<token>`: one line per event for `msc test --tests-timeout`, which renders the results; the tests' own output passes between them
+function announced(modules: Ptr<TestModule>, token: string, from: int32[], shard: int32[], only: string | null): int32 {
+	for (let m: int32 = from[0]; modules[m].entries != null; m++) {
+		const module = modules[m];
+		const filePath = module.file_path as string;
+		if (only != null && filePath != only) continue;
+		if (m % shard[1] != shard[0]) continue;
+		for (let i: int32 = m == from[0] ? from[1] : 0; module.entries[i].fn != null; i++) {
+			const entry = module.entries[i];
+			writeStdout(`\n${token} begin ${m} ${i} ${hex(filePath)} ${hex(entry.name as string)}\n`);
+			const started = clockMs();
+			const passed = runTest(entry, filePath);
+			const took = clockMs() - started;
+			if (passed) writeStdout(`\n${token} pass ${m} ${i} ${took}\n`);
+			else writeStdout(`\n${token} fail ${m} ${i} ${took} ${hex(lastMessage ?? "")} ${hex(lastFile ?? "")} ${lastLine}\n`);
+		}
+	}
+	writeStdout(`\n${token} done\n`);
+	return 0;
+}
+
 function run(modules: Ptr<TestModule>, argc: int32, argv: Ptr<cstring>, timings: boolean): int32 {
 	const filter = nameFilter(argc, argv);
 	const only = optionValue(argc, argv, "--module=");
@@ -179,6 +211,15 @@ function run(modules: Ptr<TestModule>, argc: int32, argv: Ptr<cstring>, timings:
 	if (shard.length == 0) {
 		writeStdout(`--shard wants <index>/<count> with 0 <= index < count, got '${optionValue(argc, argv, "--shard=")!}'\n`);
 		return 2;
+	}
+	const token = optionValue(argc, argv, "--announce=");
+	if (token != null) {
+		const from = resumeAt(optionValue(argc, argv, "--from="));
+		if (from.length == 0) {
+			writeStdout(`--from wants <module>/<entry>, got '${optionValue(argc, argv, "--from=")!}'\n`);
+			return 2;
+		}
+		return announced(modules, token, from, shard, only);
 	}
 	const startAll = clockMs();
 	let testsPassed: int32 = 0;

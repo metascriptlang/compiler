@@ -1,6 +1,7 @@
 // MetaScript Compiler CLI — compile command
 
-import { exit, exec, execFile, execFileCapture, execFileResult, findOnPath, argv, platform, cwd, env, ProcessError } from "std/process";
+import { exit, exec, execFile, execFileCapture, execFileResult, findOnPath, argv, platform, cwd, env, pid, ProcessError } from "std/process";
+import { decodeHexString } from "std/core/encoding";
 import { InstantiationState } from "../checker/instantiationState";
 import { watch, nextChanges, msIoRunOnce, writeSettled, writerCloseObservable, FsWatch, FsChanges } from "std/fs/watch";
 import { exists, isDir, readDir, readFile, readFileBytes, writeFile, writeFileBytes, appendFile, remove, removeAll, rename } from "std/fs";
@@ -7684,7 +7685,7 @@ resetLiftedOps();
 	}
 	if (opts.verbose) verboseLog("running tests");
 	const fRun = flowStart();
-	const runCode = opts.testsIsolated ? runEachModule(testBin, tested) : execFile(testBin);
+	const runCode = opts.testsTimeoutSecs > 0 ? runWithDeadlines(testBin, opts.testsTimeoutSecs) : opts.testsIsolated ? runEachModule(testBin, tested) : execFile(testBin);
 	flowStop("test.run", fRun);
 	flowStop("total", fTotal);
 	flowsWrite();
@@ -7747,6 +7748,155 @@ function runEachModule(testBin: string, tested: string[]): number {
 	console.log(`   Duration  ${cyan(`${Math.floor(performance.now() - start)}ms`)}`);
 	console.log("");
 	return filesFailed > 0 ? 1 : 0;
+}
+
+interface TestOutcome {
+	file: string;
+	name: string;
+	ms: number;
+	message: string;
+	at: string;
+}
+
+interface ActiveTest {
+	module: int32;
+	entry: int32;
+	file: string;
+	name: string;
+	since: number;
+}
+
+// --tests-timeout: the binary announces each test and `msc test` holds the deadline of the running one; a test past it, or one
+// its process died in, fails by name and the binary starts again after it, so one hung test costs its deadline, not the run.
+function runWithDeadlines(testBin: string, timeoutSecs: number): number {
+	const token = `MSTEST${pid}x${Math.floor(performance.now())}`;
+	const start = performance.now();
+	const files: string[] = [];
+	const passedIn = new Map<string, int32>();
+	const failedIn = new Map<string, int32>();
+	const msIn = new Map<string, number>();
+	const failures: TestOutcome[] = [];
+	let shown = "";
+	const finishModule = (file: string): void => {
+		if (file == "" || file == shown) return;
+		const failed = failedIn.get(file) ?? 0;
+		const count = (passedIn.get(file) ?? 0) + failed;
+		const paint = failed > 0 ? red : green;
+		console.log(`${paint(failed > 0 ? "×" : "✓")} ${paint(file)} (${count}) ${cyan(`${Math.floor(msIn.get(file) ?? 0)}ms`)}`);
+		shown = file;
+	};
+	const settle = (file: string, name: string, ms: number, failure: TestOutcome | null): void => {
+		if (!files.includes(file)) files.push(file);
+		msIn.set(file, (msIn.get(file) ?? 0) + ms);
+		if (failure == null) passedIn.set(file, (passedIn.get(file) ?? 0) + 1);
+		else {
+			failedIn.set(file, (failedIn.get(file) ?? 0) + 1);
+			failures.push(failure);
+		}
+	};
+	let from = "0/0";
+	let finished = false;
+	let current = "";
+	while (!finished) {
+		const started = spawnChild(testBin, [`--announce=${token}`, `--from=${from}`], { mergeStderr: true });
+		if (!started.ok) return -1;
+		const child = started.value;
+		let pending = "";
+		let blank = false;
+		let active: ActiveTest | null = null;
+		let ended = false;
+		let timedOut = false;
+		const take = (line: string): void => {
+			if (!line.startsWith(`${token} `)) {
+				if (blank) console.log("");
+				blank = line == "";
+				if (!blank) console.log(line);
+				return;
+			}
+			blank = false;
+			const cells = line.split(" ");
+			const kind = cells[1];
+			if (kind == "begin") {
+				const file = decodeHexString(cells[4]);
+				if (file != current) finishModule(current);
+				current = file;
+				active = { module: parseInt(cells[2]) as int32, entry: parseInt(cells[3]) as int32, file, name: decodeHexString(cells[5]), since: performance.now() };
+			} else if ((kind == "pass" || kind == "fail") && active != null) {
+				const running = active!;
+				const failure: TestOutcome | null = kind == "pass" ? null : {
+					file: running.file, name: running.name, ms: parseFloat(cells[4]),
+					message: decodeHexString(cells[5]), at: cells[6] == "" ? "" : `${decodeHexString(cells[6])}:${cells[7]}`,
+				};
+				settle(running.file, running.name, parseFloat(cells[4]), failure);
+				active = null;
+			} else if (kind == "done") finished = true;
+		};
+		while (!ended) {
+			const running = active;
+			if (running != null && performance.now() - running.since > timeoutSecs * 1000) {
+				timedOut = true;
+				break;
+			}
+			const got = child.read(ChildStream.Stdout, 200);
+			if (!got.ok) continue;
+			pending = `${pending}${got.value.data}`;
+			if (got.value.ended) ended = true;
+			let cut = pending.indexOf("\n");
+			while (cut >= 0) {
+				take(pending.substring(0, cut));
+				pending = pending.substring(cut + 1);
+				cut = pending.indexOf("\n");
+			}
+		}
+		if (pending != "") take(pending);
+		const stopped = active;
+		if (timedOut) child.kill();
+		const status = child.wait(10000);
+		child.close();
+		if (finished) break;
+		if (stopped == null) {
+			printError(`test binary ${testBin} stopped before its last test: ${status.ok ? `exit status ${status.value.code}` : status.error.message}`);
+			return 2;
+		}
+		const how = timedOut ? `timed out after ${timeoutSecs} s` : `the test process ${abnormalEnd(status.ok ? status.value.code as number : -1) ?? "ended"} while it ran`;
+		const ms = performance.now() - stopped.since;
+		settle(stopped.file, stopped.name, ms, { file: stopped.file, name: stopped.name, ms, message: how, at: "" });
+		from = `${stopped.module}/${stopped.entry + 1}`;
+	}
+	finishModule(current);
+	let filesPassed = 0;
+	let filesFailed = 0;
+	let testsPassed: int64 = 0;
+	let testsFailed: int64 = 0;
+	for (const file of files) {
+		const failed = failedIn.get(file) ?? 0;
+		if (failed > 0) filesFailed += 1;
+		else filesPassed += 1;
+		testsPassed += passedIn.get(file) ?? 0;
+		testsFailed += failed;
+	}
+	let lastFile = "";
+	for (const failure of failures) {
+		if (failure.file != lastFile) {
+			console.log("");
+			console.log(` ${red("FAIL")}  ${failure.file}`);
+			console.log("");
+			lastFile = failure.file;
+		}
+		console.log(`  ${red(`× ${failure.name}`)}`);
+		if (failure.message != "") console.log(`    AssertionError: ${failure.message}`);
+		if (failure.at != "") {
+			console.log("");
+			console.log(`      ${dim(`at ${failure.at}`)}`);
+		}
+		console.log("");
+	}
+	console.log("");
+	console.log(countLine(" Test Files", filesPassed, filesFailed));
+	console.log(countLine("      Tests", testsPassed, testsFailed));
+	console.log(`   Duration  ${cyan(`${Math.floor(performance.now() - start)}ms`)}`);
+	console.log("");
+	return testsFailed > 0 ? 1 : 0;
 }
 
 // ===== Run JS =====
@@ -8523,6 +8673,10 @@ export function cmdTestJS(filePath: string, opts: CliOptions): void {
 	}
 	if (opts.testsNoExec) {
 		printError("--tests-no-exec links a C test binary; the JS test flow links none");
+		exit(1);
+	}
+	if (opts.testsTimeoutSecs > 0) {
+		printError("--tests-timeout holds a deadline on each test of a C test binary; the JS test flow runs none");
 		exit(1);
 	}
 	filePath = canonicalModulePath(opts.system, filePath);
