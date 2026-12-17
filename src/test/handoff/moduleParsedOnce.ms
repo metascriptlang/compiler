@@ -1,7 +1,8 @@
 import { checkModuleGraph } from "../../checker/orchestrator";
 import { findModule } from "../../module/graph";
-import { MapEntry, createMapProvider, loadModuleGraph, moduleParseCount } from "../../module/loader";
+import { MapEntry, createMapProvider, loadModuleGraph } from "../../module/loader";
 import { resetBuildState } from "../../compiler/buildSession";
+import { flowsEnable, timesRecorded } from "../../compiler/flows";
 
 function parsesToCheck(main: string): int32 {
 	resetBuildState();
@@ -9,10 +10,12 @@ function parsesToCheck(main: string): int32 {
 		{ entryPath: "/src/lib.ms", entrySource: "export function twice(n: int32): int32 { return n * 2; }" },
 		{ entryPath: "/src/main.ms", entrySource: main },
 	];
-	const before = moduleParseCount();
+	flowsEnable(true);
 	const graph = loadModuleGraph("/src/main.ms", createMapProvider(entries));
 	checkModuleGraph(graph, "");
-	return moduleParseCount() - before;
+	const parses = (timesRecorded("load.parse") + timesRecorded("db.parse")) as int32;
+	flowsEnable(false);
+	return parses;
 }
 
 function parseErrors(main: string): string[] {

@@ -6,10 +6,11 @@ import { writeFile, removeAll, ensureDir, exists, readDir } from "std/fs";
 import { join, dirname } from "std/fs/path";
 import { cwd, env } from "std/process";
 import { hashContent } from "../../utils/contentHash";
-import { createFileSystemProvider, registerHeaderCache, loadModule, useImportRecords, importRecordCounts, importRecordReport, moduleParseCount } from "../../module/loader";
+import { createFileSystemProvider, registerHeaderCache, loadModule, useImportRecords, importRecordReport } from "../../module/loader";
 import { createModuleGraph, ModuleGraph, findModule } from "../../module/graph";
 import { createDefaultConfig, Backend } from "../../module/resolver";
 import { headerModuleKey, lookupHeaderModule, storeHeaderModule } from "../../compiler/cache";
+import { flowsEnable, timesRecorded } from "../../compiler/flows";
 import { DefineTable, createDefineTable, initDefines, applyDefineSwitch } from "../../compiler/defines";
 
 const RUN_TAG = hashContent(`${Date.now()}`).slice(0, 16);
@@ -42,15 +43,15 @@ function load(dir: string, records: boolean, defines: DefineTable = createDefine
 	const config = createDefaultConfig(Backend.C, "");
 	config.defines = defines;
 	const out = new Load();
-	const before = moduleParseCount();
-	useImportRecords(records, config);
-	loadModule(out.graph, join(dir, "m0.ms"), createFileSystemProvider(), config, 1);
-	const counts = importRecordCounts();
-	out.report = importRecordReport();
-	useImportRecords(false, config);
-	out.hits = counts[0];
-	out.misses = counts[1];
-	out.parses = moduleParseCount() - before;
+	const provider = createFileSystemProvider();
+	useImportRecords(provider, records, config);
+	flowsEnable(true);
+	loadModule(out.graph, join(dir, "m0.ms"), provider, config, 1);
+	out.parses = timesRecorded("load.parse") as int32;
+	flowsEnable(false);
+	out.report = importRecordReport(provider.importRecords);
+	out.hits = provider.importRecords.hits;
+	out.misses = provider.importRecords.misses;
 	return out;
 }
 

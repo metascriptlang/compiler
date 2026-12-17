@@ -65,6 +65,8 @@ export class SourceProvider {
 	taReadFn: TaReadFn;  // null for map/filesystem providers; non-null for Trans-Am-backed
 	readLog: string[] | null;   // set per-call by the header-inline cache wrapper to record every probe as "<path>\t<hash>" / "<path>\t-"
 	system: System | null;      // what a path is read and canonicalized through: the compile's sandbox, or null for the machine
+	headers: HeaderTimings;     // what reading C headers through it cost, the loader half of `--time`
+	importRecords: ImportRecords;
 }
 
 export function createMapProvider(entries: MapEntry[]): SourceProvider {
@@ -72,18 +74,18 @@ export function createMapProvider(entries: MapEntry[]): SourceProvider {
 	for (const e of entries) {
 		if (!sources.has(e.entryPath)) sources.set(e.entryPath, e.entrySource);
 	}
-	return { sources, stdRoots: new HashMap<string, string>(), useFileSystem: false, taReadFn: null as unknown as TaReadFn, readLog: null, system: null };
+	return { sources, stdRoots: new HashMap<string, string>(), useFileSystem: false, taReadFn: null as unknown as TaReadFn, readLog: null, system: null, headers: new HeaderTimings(), importRecords: new ImportRecords() };
 }
 
 export function createFileSystemProvider(system: System | null = null): SourceProvider {
-	return { sources: new HashMap<string, string>(), stdRoots: new HashMap<string, string>(), useFileSystem: true, taReadFn: null as unknown as TaReadFn, readLog: null, system };
+	return { sources: new HashMap<string, string>(), stdRoots: new HashMap<string, string>(), useFileSystem: true, taReadFn: null as unknown as TaReadFn, readLog: null, system, headers: new HeaderTimings(), importRecords: new ImportRecords() };
 }
 
 // Trans-Am-backed provider. The callback MUST load the file into Trans-Am, record a
 // FileText dependency on the current query frame, and return the source read result.
 // Constructed by transam/index.ms:createTaSourceProvider.
 export function createTaReadProvider(readFn: TaReadFn, system: System | null): SourceProvider {
-	return { sources: new HashMap<string, string>(), stdRoots: new HashMap<string, string>(), useFileSystem: false, taReadFn: readFn, readLog: null, system };
+	return { sources: new HashMap<string, string>(), stdRoots: new HashMap<string, string>(), useFileSystem: false, taReadFn: readFn, readLog: null, system, headers: new HeaderTimings(), importRecords: new ImportRecords() };
 }
 
 export function provideSource(provider: SourceProvider, path: string): Result<string, string> {
@@ -111,22 +113,11 @@ export function provideSource(provider: SourceProvider, path: string): Result<st
 //
 // A `.h` path loads as a module whose source is the translation of the declarations its own
 // file writes (cimport translateHeaderModule): each C declaration is one declaration however
-// many modules and headers reach it. Build-perf §1.2: how much of the loader half is header
-// translation; read by graphLoadTiming.
-let _headerMs: float64 = 0;
-let _headerN: int32 = 0;
-let _headerHits: int32 = 0;
-export interface HeaderTimings {
-	ms: float64;
-	n: int32;
-	hits: int32;
-}
-export function takeHeaderTimings(): HeaderTimings {
-	const r: HeaderTimings = { ms: _headerMs, n: _headerN, hits: _headerHits };
-	_headerMs = 0;
-	_headerN = 0;
-	_headerHits = 0;
-	return r;
+// many modules and headers reach it.
+export class HeaderTimings {
+	ms: float64 = 0;
+	n: int32 = 0;
+	hits: int32 = 0;
 }
 
 // ===== Header Disk Cache (build-perf Phase A0) =====
@@ -194,7 +185,8 @@ function headerSearchPaths(path: string, facts: HeaderFacts): string[] {
 // header's declarations looked like to the first header that read it.
 export function headerModuleSource(path: string, defines: DefineTable, provider: SourceProvider, graph: ModuleGraph | null, facts: HeaderFacts, outErrors: ModuleError[]): string {
 	const t0 = performance.now();
-	_headerN = _headerN + 1;
+	const timings = provider.headers;
+	timings.n += 1;
 	const raw = provideSource(provider, path);
 	if (!raw.ok) {
 		outErrors.push(createModuleError(`cannot read C header '${path}'`, 0, 0, ErrorSeverity.Error));
@@ -210,7 +202,7 @@ export function headerModuleSource(path: string, defines: DefineTable, provider:
 	const held: Result<string, string> = key != "" ? _hcLookupFn(key) : Result.ok("");
 	let entry = held.ok ? held.value : "";
 	if (entry != "") {
-		_headerHits = _headerHits + 1;
+		timings.hits += 1;
 	} else {
 		const prevLog = provider.readLog;
 		const probes: string[] = [];
@@ -241,7 +233,7 @@ export function headerModuleSource(path: string, defines: DefineTable, provider:
 		}
 	}
 	const source = unpackHeaderEntry(entry, path, search, graph, facts, outErrors);
-	_headerMs = _headerMs + (performance.now() - t0);
+	timings.ms += performance.now() - t0;
 	return source;
 }
 
@@ -308,8 +300,6 @@ function finalizeModule(graph: ModuleGraph, mod: Module, path: string): void {
 	graph.loadOrder.push(path);
 }
 
-let _moduleParses: int32 = 0;
-
 function loadStart(): float64 {
 	return flowsEnabled() ? performance.now() : -1;
 }
@@ -318,17 +308,12 @@ function loadStop(flow: string, since: float64): void {
 	if (since >= 0) flowAddMs(flow, performance.now() - since);
 }
 
-export function moduleParseCount(): int32 {
-	return _moduleParses;
-}
-
 export function parseModuleSourceLenient(source: string, defines: DefineTable): Result<ParsedModule, string> {
 	return parseModuleLexedLenient(lex(source), defines);
 }
 
 // The parse of a module lexed elsewhere, as on a pool task: the lexer reads no defines, so only the parse depends on the build's.
 export function parseModuleLexedLenient(lr: Result<Token[], string>, defines: DefineTable): Result<ParsedModule, string> {
-	_moduleParses += 1;
 	if (!lr.ok) return Result.err(lr.error);
 	const state = createState(lr.value, defines);
 	const parsed = callStateProgramParser(state);
@@ -368,40 +353,39 @@ interface ImportRow {
 	line: int32;
 }
 
-let _irOn = false;
-let _irTarget = "";
-let _irHits: int32 = 0;
-let _irMisses: int32 = 0;
-const _irReasons: Map<string, int32> = new Map<string, int32>();
+export class ImportRecords {
+	on: boolean = false;
+	target: string = "";
+	hits: int32 = 0;
+	misses: int32 = 0;
+	reasons: Map<string, int32> = new Map<string, int32>();
+}
 
-export function useImportRecords(on: boolean, config: ResolverConfig): void {
-	_irOn = on;
+export function useImportRecords(provider: SourceProvider, on: boolean, config: ResolverConfig): void {
+	const records = provider.importRecords;
+	records.on = on;
 	if (!on) return;
-	_irHits = 0;
-	_irMisses = 0;
-	_irReasons.clear();
+	records.hits = 0;
+	records.misses = 0;
+	records.reasons.clear();
 	const backend = backendName(config.backend);
-	_irTarget = `${backend}\t${defineIdentity(definesForBackend(config.defines, backend))}`;
+	records.target = `${backend}\t${defineIdentity(definesForBackend(config.defines, backend))}`;
 }
 
-export function importRecordCounts(): int32[] {
-	return [_irHits, _irMisses];
-}
-
-export function importRecordReport(): string {
-	let out = `${_irHits}/${_irMisses}`;
-	for (const reason of _irReasons.keys()) out = `${out} ${reason}x${_irReasons.get(reason)}`;
+export function importRecordReport(records: ImportRecords): string {
+	let out = `${records.hits}/${records.misses}`;
+	for (const reason of records.reasons.keys()) out = `${out} ${reason}x${records.reasons.get(reason)}`;
 	return out;
 }
 
-function noteImportMiss(reason: string): void {
-	_irMisses += 1;
-	_irReasons.set(reason, (_irReasons.get(reason) ?? 0) + 1);
+function noteImportMiss(records: ImportRecords, reason: string): void {
+	records.misses += 1;
+	records.reasons.set(reason, (records.reasons.get(reason) ?? 0) + 1);
 }
 
 function importRecordKey(source: string, provider: SourceProvider): string {
 	if (_hcLookupFn == null || provider.taReadFn != null || !provider.useFileSystem || env.get("MSC_NO_HEADER_CACHE") != "") return "";
-	return _hcKeyFn(source, "@imports", _irTarget);
+	return _hcKeyFn(source, "@imports", provider.importRecords.target);
 }
 
 function importList(items: string[]): string {
@@ -491,7 +475,8 @@ function loadSourceModule(graph: ModuleGraph, path: string, provider: SourceProv
 	mod.source = mod.rawSource;
 
 	const tKey = loadStart();
-	const recordKey = _irOn && useConfig == 1 && mod.errors.length == 0 ? importRecordKey(mod.source, provider) : "";
+	const records = provider.importRecords;
+	const recordKey = records.on && useConfig == 1 && mod.errors.length == 0 ? importRecordKey(mod.source, provider) : "";
 	loadStop("load.recordKey", tKey);
 	if (recordKey != "") {
 		const tRead = loadStart();
@@ -499,19 +484,18 @@ function loadSourceModule(graph: ModuleGraph, path: string, provider: SourceProv
 		loadStop("load.recordRead", tRead);
 		const rows = kept.ok && kept.value != "" ? importRowsOf(kept.value) : null;
 		if (rows != null) {
-			_irHits += 1;
+			records.hits += 1;
 			for (const r of rows) processImport(graph, mod, r.specifier, r.names, r.aliases, r.line, false, provider, config, useConfig);
 			finalizeModule(graph, mod, path);
 			return true;
 		}
-		noteImportMiss(!kept.ok || kept.value != "" ? "corrupt" : "no record");
-	} else if (_irOn) {
-		noteImportMiss("off");
+		noteImportMiss(records, !kept.ok || kept.value != "" ? "corrupt" : "no record");
+	} else if (records.on) {
+		noteImportMiss(records, "off");
 	}
 
 	// Parse with recovery — always get partial AST, errors in state.errors
 	const tParse = loadStart();
-	_moduleParses += 1;
 	const lr = lex(mod.source);
 	if (!lr.ok) {
 		mod.errors.push(createModuleError(`Lex: ${lr.error}`, 0, 0, ErrorSeverity.Error));
@@ -536,11 +520,11 @@ function loadSourceModule(graph: ModuleGraph, path: string, provider: SourceProv
 	mod.program = program;
 	mod.parsedImports = parsedImports(program, parseState.sawImportCall);
 	if (recordKey != "") {
-		if (mod.errors.length > 0) noteImportMiss("not stored: parse errors");
-		else if (parseState.sawImportCall) noteImportMiss("not stored: dynamic import");
+		if (mod.errors.length > 0) noteImportMiss(records, "not stored: parse errors");
+		else if (parseState.sawImportCall) noteImportMiss(records, "not stored: dynamic import");
 		else {
 			const text = importRowText(parsedImportRows(program));
-			if (text == "") noteImportMiss("not stored: unrecordable text");
+			if (text == "") noteImportMiss(records, "not stored: unrecordable text");
 			else _hcStoreFn(recordKey, [], text);
 		}
 	}
@@ -1172,8 +1156,8 @@ test "header cache wrapper: miss stores deps+output, hit short-circuits" {
 		(k: string) => Result.ok(k == "KHCW" && storedOut != "" ? storedOut : ""),
 		(k: string, d: string[], o: string) => { storedKey = k; storedDeps = d; storedOut = o; }
 	);
-	takeHeaderTimings();
-	const out1 = headerModuleSource(hcwDir + "/a.h", createDefineTable(), createFileSystemProvider(), null, new HeaderFacts(), []);
+	const cold = createFileSystemProvider();
+	const out1 = headerModuleSource(hcwDir + "/a.h", createDefineTable(), cold, null, new HeaderFacts(), []);
 	assert storedKey == "KHCW";
 	assert storedOut.endsWith("\n" + out1), storedOut;
 	assert out1.indexOf("export extern function hcwA") >= 0;
@@ -1182,11 +1166,11 @@ test "header cache wrapper: miss stores deps+output, hit short-circuits" {
 		if (d == hcwDir + "/a.c\t-") sawCompanionProbe = true;
 	}
 	assert sawCompanionProbe, storedDeps.join(",");
-	const out2 = headerModuleSource(hcwDir + "/a.h", createDefineTable(), createFileSystemProvider(), null, new HeaderFacts(), []);
+	const warm = createFileSystemProvider();
+	const out2 = headerModuleSource(hcwDir + "/a.h", createDefineTable(), warm, null, new HeaderFacts(), []);
 	assert out2 == out1;
-	const t = takeHeaderTimings();
-	assert t.hits == 1;
-	assert t.n == 2;
+	assert cold.headers.n == 1 && cold.headers.hits == 0;
+	assert warm.headers.n == 1 && warm.headers.hits == 1;
 	unregisterHeaderCacheForTest();
 }
 

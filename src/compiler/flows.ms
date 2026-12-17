@@ -92,6 +92,10 @@ export function flowTally(name: string, n: number): void {
 	tally.set(name, tally.get(name)! + n);
 }
 
+export function timesRecorded(flow: string): number {
+	return flowCount.get(flow) ?? 0;
+}
+
 export function flowRowsText(): string {
 	let text = "";
 	for (const name of flowNames) {

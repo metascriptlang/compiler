@@ -5,7 +5,7 @@ import { join, dirname } from "std/fs/path";
 import { cwd } from "std/process";
 import { createDefineTable } from "../../compiler/defines";
 import { hashContent } from "../../utils/contentHash";
-import { headerModuleSource, createFileSystemProvider, registerHeaderCache, takeHeaderTimings } from "../../module/loader";
+import { headerModuleSource, createFileSystemProvider, registerHeaderCache } from "../../module/loader";
 import { HeaderFacts } from "../../module/cimport/emit";
 import { headerModuleKey, lookupHeaderModule, storeHeaderModule } from "../../compiler/cache";
 import { preludePackStamp } from "../../checker/preludePack";
@@ -62,11 +62,11 @@ const RUN_TAG = hashContent(`${Date.now()}`).slice(0, 16);
 
 function headerHitsOfTwoLoads(path: string, between: () => void): int32 {
 	registerHeaderCache(headerModuleKey, lookupHeaderModule, storeHeaderModule);
-	takeHeaderTimings();
 	headerModuleSource(path, createDefineTable(), createFileSystemProvider(), null, new HeaderFacts(), []);
 	between();
-	headerModuleSource(path, createDefineTable(), createFileSystemProvider(), null, new HeaderFacts(), []);
-	return takeHeaderTimings().hits;
+	const again = createFileSystemProvider();
+	headerModuleSource(path, createDefineTable(), again, null, new HeaderFacts(), []);
+	return again.headers.hits;
 }
 
 test "a header the loader translated is served from the disk cache on the next load" {

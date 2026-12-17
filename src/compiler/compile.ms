@@ -98,7 +98,7 @@ import { offerReadNow } from "../transform/lowering/iterInline";
 import { ifaceDigest } from "./transam/digest";
 import { setOwnedCycleCheck } from "../transform/cycles";
 import { createModuleGraph, findModule, addModule, ModuleGraph, Module, createModule, ModuleError, ErrorSeverity, planDynamicModules, evaluatedAlone, evaluationOrder, evaluationPositions, DynamicModulePlan } from "../module/graph";
-import { canonicalModulePath, createFileSystemProvider, isCHeaderPath, loadModule, provideSource, SourceProvider, takeHeaderTimings, registerHeaderCache, useImportRecords, importRecordReport } from "../module/loader";
+import { canonicalModulePath, createFileSystemProvider, isCHeaderPath, loadModule, provideSource, SourceProvider, registerHeaderCache, useImportRecords, importRecordReport } from "../module/loader";
 import { registerStdUnitStamps } from "../checker/stdUnit";
 import { registerPreludeStampFn, preludePackKey } from "../checker/preludePack";
 import { modulePassIdentity } from "../checker/prelude";
@@ -730,20 +730,20 @@ function loadAndCheckGraph(entryPath: string, config: ResolverConfig, opts: CliO
 	}
 	const _pl0 = performance.now();
 	flowAddMs("graph.loadPrelude", _pl0 - _gl0);
-	useImportRecords(keptParses, config);
+	useImportRecords(provider, keptParses, config);
 	try {
 		const _r = loadModule(graph, entryPath, provider, config, 1);
 		for (const path of opts.jsEntries) {
 			loadModule(graph, canonicalModulePath(opts.system, path), provider, config, 1);
 		}
 	} finally {
-		useImportRecords(false, config);
+		useImportRecords(provider, false, config);
 	}
 	registerModuleNames(buildModuleNameRoots(), graph.loadOrder);
 	flowStop("graph.load", fLoad);
 	if (graphLoadTiming) {
-		const ht = takeHeaderTimings();
-		console.log(`    graphLoad: preludeMods=${performance.now() - _gl0}ms entryTree=${performance.now() - _pl0}ms modules=${graph.loadOrder.length} imports=${importRecordReport()} headers=${ht.ms}ms/${ht.n} hits=${ht.hits}`);
+		const ht = provider.headers;
+		console.log(`    graphLoad: preludeMods=${performance.now() - _gl0}ms entryTree=${performance.now() - _pl0}ms modules=${graph.loadOrder.length} imports=${importRecordReport(provider.importRecords)} headers=${ht.ms}ms/${ht.n} hits=${ht.hits}`);
 	}
 
 	const fLoadErrors = flowStart();
@@ -796,17 +796,17 @@ function loadAndCheckGraph(entryPath: string, config: ResolverConfig, opts: CliO
 // match one (module/loader.ms Import Records), so a warm build lexes and parses no std module;
 // a miss parses the module and stores the record. Outside a kept session records serve the std closure only.
 function loadPreludeModules(graph: ModuleGraph, provider: SourceProvider, config: ResolverConfig, keptParses: boolean): void {
-	useImportRecords(config.stdPath != "", config);
+	useImportRecords(provider, config.stdPath != "", config);
 	try {
 		loadStdGlobalImportModules(graph, provider, config);
 	} finally {
-		useImportRecords(false, config);
+		useImportRecords(provider, false, config);
 	}
-	useImportRecords(keptParses, config);
+	useImportRecords(provider, keptParses, config);
 	try {
 		loadExtraGlobalImportModules(graph, provider, config);
 	} finally {
-		useImportRecords(false, config);
+		useImportRecords(provider, false, config);
 	}
 }
 
