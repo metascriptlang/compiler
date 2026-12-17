@@ -1159,6 +1159,12 @@ function compileStoreChecks(): void {
 	const both = execFileCapture("sh", ["-c", `"$0" build ran --colors=off -Dentry=a.ms --global-cache-dir="$1" > one.log 2>&1 & "$0" build ran --colors=off -Dentry=a.ms --global-cache-dir="$1" > two.log 2>&1 & wait`, compiler, store], dir);
 	const reusedBy = ["one.log", "two.log"].filter((log: string): boolean => (try readFile(`${dir}/${log}`) catch "").split("\n").some((line: string): boolean => line.startsWith("reused: ") && line.substring(8).split(", ").includes("app")));
 	record("two builders of one compile node at once compile it once and the other reuses it", "1", both.ok ? `${reusedBy.length}` : `sh failed: ${both.error.output}${both.error.errorOutput}`);
+	const commandTree = `${dir}/sharedCommand`;
+	ensureDir(commandTree);
+	put(`${commandTree}/build.ms`, 'import { systemCommand } from "std/build";\nexport const slow = systemCommand(["sh", "-c", "sleep 3; echo once"], { description: "a slow stored command" });\nslow.captureStdOut();\n');
+	const commandBoth = execFileCapture("sh", ["-c", `"$0" build slow --colors=off --global-cache-dir="$1" > one.log 2>&1 & "$0" build slow --colors=off --global-cache-dir="$1" > two.log 2>&1 & wait`, compiler, `${dir}/commandStore`], commandTree);
+	const commandReusedBy = ["one.log", "two.log"].filter((log: string): boolean => (try readFile(`${commandTree}/${log}`) catch "").split("\n").some((line: string): boolean => line.startsWith("reused: ") && line.substring(8).split(", ").includes("slow")));
+	record("two builders of one stored command at once run it once and the other reuses it", "1", commandBoth.ok ? `${commandReusedBy.length}` : `sh failed: ${commandBoth.error.output}${commandBoth.error.errorOutput}`);
 	const portableStore = `--global-cache-dir=${dir}/portableStore`;
 	const portableTree = (name: string): string => {
 		const tree = `${dir}/${name}`;
