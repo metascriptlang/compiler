@@ -244,8 +244,9 @@ export function functionEdges(ls: RaiserChunkLink, n: LinkNode): LinkNode[] {
 function relocatedClassType(ls: RaiserChunkLink, chunk: int32, t: RaiserClassType): RaiserClassType {
 	const display: int64[] = [];
 	for (const id of t.display) display.push(relocatedClassId(ls, chunk, id));
-	const moved = createClassType(t.name, t.depth, display, t.fields, t.kinds);
-	setClassPlacement(moved, t.placement, t.maybeValues);
+	const moved = createClassType(t.name, t.depth, display, t.fields.slice(0), t.kinds.slice(0));
+	const p = t.placement;
+	setClassPlacement(moved, { offsets: p.offsets.slice(0), mems: p.mems.slice(0), maybePresent: p.maybePresent.slice(0), extents: p.extents.slice(0), held: p.held.slice(0), size: p.size }, t.maybeValues.slice(0));
 	for (let i = 0; i < t.cyclic.length && i < moved.cyclic.length; i += 1) moved.cyclic[i] = t.cyclic[i];
 	for (let i = 0; i < t.uncounted.length && i < moved.uncounted.length; i += 1) moved.uncounted[i] = t.uncounted[i];
 	moved.destroyFn = t.destroyFn >= 0 ? ls.funcIndex.get(nodeName(resolveFunc(ls, chunk, t.destroyFn)))! : -1;
