@@ -19,7 +19,7 @@ import { declaredTypeLayout } from "../../transform/native/hcrIndirect";
 import { isLiteralAlias } from "../../transform/native/hcrLift";
 import {
 	RaiserFuncMap, RaiserGlobalMap, RaiserGlobalEntry, RaiserFunctionSource, RaiserChunkLinks, RaiserRoutineKind,
-	CHUNK_IMPORT_BASE, createFuncMap, createCompState, setRaiserChunkLinks, captureFunctionSources, createCompiledFunction,
+	CHUNK_IMPORT_BASE, createFuncMap, createCompState, createCompiledFunction,
 	takeRaiserCompileErrors, compileInsideStd,
 	stdCallRefusal, declaredSymbol, constructorKey, classSymOfType,
 	allocBool, allocDyn, allocRef, emitInst, emitLoadConst, emitBranchIfFalsy, emitJumpPlaceholder,
@@ -567,18 +567,14 @@ function failedSource(name: string, message: string): RaiserFunctionSource {
 	emitTrap(s, message);
 	emitReturnNothing(s);
 	const sources: RaiserFunctionSource[] = [];
-	const outer = captureFunctionSources(sources);
-	try {
-		createCompiledFunction(s, name, 0);
-	} finally {
-		captureFunctionSources(outer);
-	}
+	s.funcMap.sources = sources;
+	createCompiledFunction(s, name, 0);
 	return sources[0];
 }
 
 function compileSources(st: ChunkState, local: int32, name: string, inStd: boolean, compile: () => void): RaiserFunctionSource[] {
 	const sources: RaiserFunctionSource[] = [];
-	const outer = captureFunctionSources(sources);
+	st.funcMap.sources = sources;
 	const calls = st.stdCalls;
 	const outerInStd = st.compilingInStd;
 	st.stdCalls = [];
@@ -590,7 +586,7 @@ function compileSources(st: ChunkState, local: int32, name: string, inStd: boole
 	} catch (e) {
 		failed = (e as Error).message;
 	} finally {
-		captureFunctionSources(outer);
+		st.funcMap.sources = null;
 		st.compilingInStd = outerInStd;
 	}
 	const diagnostics = takeRaiserCompileErrors(st.funcMap);
@@ -670,7 +666,7 @@ function compileModuleChunk(table: ChunkDecls, mi: int32, hostKeepsGlobals: bool
 	const input = table.modules[mi];
 	const id = table.moduleIds[mi];
 	const st = newChunkState(table, id, stdModuleName(input.modulePath) != "", isLibraryModule(id));
-	const outer = setRaiserChunkLinks(linksOf(st));
+	st.funcMap.links = linksOf(st);
 	try {
 		const pd = input.program.data as ProgramData;
 		for (const stmt of pd.programStmts) {
@@ -731,14 +727,14 @@ function compileModuleChunk(table: ChunkDecls, mi: int32, hostKeepsGlobals: bool
 		if (st.chunk.deinit >= 0) st.chunk.exports.push({ kind: RaiserChunkRef.Deinit, module: "", symbol: "__deinit", key: "", local: st.chunk.deinit });
 		return st.chunk;
 	} finally {
-		setRaiserChunkLinks(outer);
+		st.funcMap.links = null;
 	}
 }
 
 
 function compileProgramChunk(table: ChunkDecls, chunks: RaiserChunk[], plan: DynamicModulePlan, exported: ExportedSymInfo[]): RaiserChunkSet {
 	const st = newChunkState(table, "", false, false);
-	const outer = setRaiserChunkLinks(linksOf(st));
+	st.funcMap.links = linksOf(st);
 	try {
 		const entryS = createCompState(st.funcMap);
 		let lastResultReg = 0;
@@ -774,12 +770,9 @@ function compileProgramChunk(table: ChunkDecls, chunks: RaiserChunk[], plan: Dyn
 		emitInst(entryS, raiserABC(RaiserOpcode.Halt, lastResultReg, 0, 0));
 		const entry = reserveSlot(st);
 		const entrySources: RaiserFunctionSource[] = [];
-		const capturing = captureFunctionSources(entrySources);
-		try {
-			createCompiledFunction(entryS, "__entry", 0);
-		} finally {
-			captureFunctionSources(capturing);
-		}
+		st.funcMap.sources = entrySources;
+		createCompiledFunction(entryS, "__entry", 0);
+		st.funcMap.sources = null;
 		st.slots[entry] = { source: entrySources[0], copyKey: "", diagnostics: [], stdCalls: [], nativeDemands: [], inStd: false };
 		st.chunk.init = entry;
 
@@ -825,7 +818,7 @@ function compileProgramChunk(table: ChunkDecls, chunks: RaiserChunk[], plan: Dyn
 		finishChunk(st);
 		return { chunks, program: st.chunk, entry, records, exports };
 	} finally {
-		setRaiserChunkLinks(outer);
+		st.funcMap.links = null;
 	}
 }
 

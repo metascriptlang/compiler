@@ -127,11 +127,13 @@ export interface RaiserFuncMap {
 	stdDemandDepth: int32;
 	refusedSite: Node | null;
 	refusal: string;
+	links: RaiserChunkLinks | null;                    // set while the image is a chunk: how it names what other chunks hold
+	sources: RaiserFunctionSource[] | null;            // collects each function before layout
 }
 
 export function createFuncMap(dispatchRegistry: DispatchRegistry, routines: HostRoutines | null): RaiserFuncMap {
 	return { dispatchRegistry, instantiation: dispatchRegistry.instantiation, symbolIndices: new HashMap<Symbol, int32>(), ctorIndices: new HashMap<Symbol, int32>(), initIndices: new HashMap<Symbol, int32>(), packed: new HashMap<int32, RaiserPackedRoutine>(), routines,
-		modulePath: "", errors: [], refusalsQueued: 0, lastRefusal: "", demandBody: null, compileMissing: null, callSite: null, stdDemandDepth: 0, refusedSite: null, refusal: "" };
+		modulePath: "", errors: [], refusalsQueued: 0, lastRefusal: "", demandBody: null, compileMissing: null, callSite: null, stdDemandDepth: 0, refusedSite: null, refusal: "", links: null, sources: null };
 }
 
 export interface RaiserGlobalEntry {
@@ -259,26 +261,6 @@ export interface RaiserChunkLinks {
 	classId: (key: string) => int64;
 }
 
-let _chunkLinks: RaiserChunkLinks | null = null;
-
-export function setRaiserChunkLinks(links: RaiserChunkLinks | null): RaiserChunkLinks | null {
-	const outer = _chunkLinks;
-	_chunkLinks = links;
-	return outer;
-}
-
-export function compilingChunk(): boolean {
-	return _chunkLinks != null;
-}
-
-let _sources: RaiserFunctionSource[] | null = null;
-
-export function captureFunctionSources(into: RaiserFunctionSource[] | null): RaiserFunctionSource[] | null {
-	const outer = _sources;
-	_sources = into;
-	return outer;
-}
-
 // A chunk keeps the code before layout, because layout's output (tagged operands, site indices) cannot be laid out again.
 export function createCompiledFunction(s: RaiserCompState, name: string, arity: number, callShape: RaiserCallShape | null = null): RaiserFunction {
 	if (s.funcMap.refusalsQueued > s.refusalMark) {
@@ -290,7 +272,7 @@ export function createCompiledFunction(s: RaiserCompState, name: string, arity: 
 	const func = createRaiserFunction(name, s.code, s.constants, arity, 0, s.regClasses.length, s.regClasses, s.inlineSites, callShape);
 	func.copyPlans = s.copyPlans;
 	adoptClassTypes(func, s.classTypes);
-	const sources = _sources;
+	const sources = s.funcMap.sources;
 	if (sources != null) {
 		sources.push({ name, code: s.code, constants: s.constants, arity, regCount: s.regClasses.length as int32, classes: s.regClasses, inlineSites: s.inlineSites, callShape, copyPlans: s.copyPlans, classTypes: s.classTypes, routineRefs: s.routineRefs, hostSignatures: s.hostSignatures });
 	}
@@ -299,7 +281,7 @@ export function createCompiledFunction(s: RaiserCompState, name: string, arity: 
 
 // Inside a chunk a function value stays a constant, never an immediate, so its linker can relocate it.
 export function emitLoadRoutine(s: RaiserCompState, reg: int32, funcIdx: int32): void {
-	if (_chunkLinks == null) {
+	if (s.funcMap.links == null) {
 		emitLoadConst(s, reg, raiserInt(funcIdx));
 		return;
 	}
@@ -310,8 +292,8 @@ export function emitLoadRoutine(s: RaiserCompState, reg: int32, funcIdx: int32):
 
 // A class key keeps one id for the life of the process, so a class compiled into a live image
 // after its ancestors carries the ancestors' ids.
-export function raiserClassId(key: string): int64 {
-	const links = _chunkLinks;
+export function raiserClassId(s: RaiserCompState, key: string): int64 {
+	const links = s.funcMap.links;
 	return links != null ? links.classId(key) : classIdOf(key);
 }
 
@@ -324,7 +306,7 @@ export function raiserClassKey(classSym: Symbol): string {
 
 export function resolveGlobal(s: RaiserCompState, sym: Symbol | null): int32 {
 	if (sym == null || !(sym.symFlags.has(SymbolFlag.Global) || sym.symFlags.has(SymbolFlag.Static))) return -1;
-	const links = _chunkLinks;
+	const links = s.funcMap.links;
 	if (links != null) return links.global(sym);
 	for (const entry of s.globals.items) {
 		if (entry.symbol == sym) return entry.index;
@@ -336,7 +318,7 @@ export function resolveGlobal(s: RaiserCompState, sym: Symbol | null): int32 {
 // whose initializer a reload runs only for new storage.
 export function resolveStaticInitGuard(s: RaiserCompState, sym: Symbol | null): int32 {
 	if (sym == null) return -1;
-	const links = _chunkLinks;
+	const links = s.funcMap.links;
 	if (links != null) return links.initGuard(sym);
 	if (!sym.symFlags.has(SymbolFlag.StaticLocal)) return -1;
 	for (const entry of s.globals.items) {
@@ -825,7 +807,7 @@ export function knownRoutineIndex(s: RaiserCompState, sym: Symbol | null): int32
 export function resolveRoutine(s: RaiserCompState, sym: Symbol | null): int32 {
 	if (sym == null || !isRoutineSym(sym)) return -1;
 	const routine: Symbol = sym;
-	const links = _chunkLinks;
+	const links = s.funcMap.links;
 	if (links != null) return links.routine(RaiserRoutineKind.Routine, emitted(s, routine));
 	return demandStd(s.funcMap, routine, (): int32 => demandIndex(s.funcMap, s.funcMap.symbolIndices.get(emitted(s, routine))));
 }
@@ -840,13 +822,13 @@ export function constructorKey(classSym: Symbol, body: Symbol | null): Symbol {
 }
 
 export function resolveConstructor(s: RaiserCompState, key: Symbol): int32 {
-	const links = _chunkLinks;
+	const links = s.funcMap.links;
 	if (links != null) return links.routine(RaiserRoutineKind.Constructor, emitted(s, key));
 	return demandStd(s.funcMap, key.ctorOwner ?? key, (): int32 => demandIndex(s.funcMap, s.funcMap.ctorIndices.get(emitted(s, key))));
 }
 
 export function resolveClassInit(s: RaiserCompState, classSym: Symbol): int32 {
-	const links = _chunkLinks;
+	const links = s.funcMap.links;
 	if (links != null) return links.routine(RaiserRoutineKind.ClassInit, placedInstanceOf(placedInstances(s.funcMap.instantiation), classSym));
 	return demandStd(s.funcMap, classSym, (): int32 => demandIndex(s.funcMap, s.funcMap.initIndices.get(placedInstanceOf(placedInstances(s.funcMap.instantiation), classSym))));
 }

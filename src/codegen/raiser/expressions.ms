@@ -2154,9 +2154,9 @@ function emitObjConv(s: RaiserCompState, node: Node, reg: int32): int32 {
 	return reg;
 }
 
-function unionMemberToken(m: Type): string {
+function unionMemberToken(s: RaiserCompState, m: Type): string {
 	const kind = jsMemberKind(m);
-	if (kind == "class") return "c" + classPackedKey(m, classTargetKey(m)).toString();
+	if (kind == "class") return "c" + classPackedKey(s, m, classTargetKey(m)).toString();
 	if (kind == "null") return "n";
 	if (kind == "boolean") return "b";
 	if (kind == "number") return "u";
@@ -2199,10 +2199,10 @@ function emitUnionConv(s: RaiserCompState, reg: int32, source: Type | null, targ
 	if (nullable) members.push(nullType());
 	const kept: string[] = [];
 	const aimed = isMaybeType(target) && target.typeReturn != null ? target.typeReturn : target;
-	for (const m of aimed.kind == TypeKind.Union ? aimed.typeChildren : [aimed]) kept.push(unionMemberToken(m));
+	for (const m of aimed.kind == TypeKind.Union ? aimed.typeChildren : [aimed]) kept.push(unionMemberToken(s, m));
 	if (isMaybeType(target)) kept.push("n");
 	if (keepsObjectHolders) {
-		for (const h of objectHolderSlots(union, targetPayload(target)!)) kept.push(unionMemberToken(union.typeChildren[h]));
+		for (const h of objectHolderSlots(union, targetPayload(target)!)) kept.push(unionMemberToken(s, union.typeChildren[h]));
 	}
 	const classes: Type[] = [];
 	const rest: Type[] = [];
@@ -2223,7 +2223,7 @@ function emitUnionConv(s: RaiserCompState, reg: int32, source: Type | null, targ
 	let plan = "";
 	let refuses = false;
 	for (const m of ordered) {
-		const token = unionMemberToken(m);
+		const token = unionMemberToken(s, m);
 		const allowed = kept.includes(token);
 		if (!allowed) refuses = true;
 		const shown = unionMemberDisplay(m);
@@ -4942,7 +4942,7 @@ export function classTypeOperand(s: RaiserCompState, className: string, classSym
 		up = classParentOf(up);
 	}
 	const display: int64[] = [];
-	for (let i = chain.length - 1; i >= 0; i -= 1) display.push(raiserClassId(chain[i]));
+	for (let i = chain.length - 1; i >= 0; i -= 1) display.push(raiserClassId(s, chain[i]));
 	const decl = classDeclNodeOf(classSym);
 	const shown = decl != null && decl.kind == NodeKind.ClassDecl && (decl.data as ClassDeclData).classDisplayName != "" ? (decl.data as ClassDeclData).classDisplayName : typeDisplayName(unwrapRef(classSym.symbolType));
 	const slotKinds = slotKindsOf(s, classSym.symbolType);
@@ -4970,7 +4970,7 @@ export function classTypeOperand(s: RaiserCompState, className: string, classSym
 	return s.classTypes.length;
 }
 
-function classPackedKey(t: Type | null, key: string): int64 {
+function classPackedKey(s: RaiserCompState, t: Type | null, key: string): int64 {
 	let up = classParentOf(t != null && t.kind == TypeKind.Union ? unwrapRefNullUnion(t) : t);
 	let depth = 0;
 	while (up != null && classTargetKey(up) != "") {
@@ -4978,12 +4978,12 @@ function classPackedKey(t: Type | null, key: string): int64 {
 		if (depth == 64) throw new Error(`internal: the class chain of '${key}' is deeper than 64`);
 		up = classParentOf(up);
 	}
-	return raiserClassId(key) * 64 + depth;
+	return raiserClassId(s, key) * 64 + depth;
 }
 
 // The operand InstanceOf and ObjConv carry: the id of the class `t` names and its depth, packed.
 export function classTargetOperand(s: RaiserCompState, t: Type | null, key: string): int32 {
-	return addConst(s, raiserInt(classPackedKey(t, key)));
+	return addConst(s, raiserInt(classPackedKey(s, t, key)));
 }
 
 function literalObjectType(t: Type | null): Type | null {

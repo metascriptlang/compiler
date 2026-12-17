@@ -15,7 +15,7 @@ import { RaiserValue, RaiserValueKind, createClassType, setClassPlacement, CLOSU
 import { isMetaWireSym } from "../../compiler/meta/nodeSym";
 import { createNameSet } from "../../transform/context";
 import { canFormAcycle } from "../../transform/cycles";
-import { RaiserCompState, emitInst, allocReg, allocWord, allocBool, allocRef, allocDyn, classOfReg, addConst, emitLoadConst, classOfConstant, emitBranchIfFalsy, emitJumpPlaceholder, patchJumpTo, codeLen, queueRaiserCompileError, emitTrap, emitTrapNil, resolveRoutine, slotInst, closurePairFields, closurePairKinds, classSymOfType, compilingChunk } from "./context";
+import { RaiserCompState, emitInst, allocReg, allocWord, allocBool, allocRef, allocDyn, classOfReg, addConst, emitLoadConst, classOfConstant, emitBranchIfFalsy, emitJumpPlaceholder, patchJumpTo, codeLen, queueRaiserCompileError, emitTrap, emitTrapNil, resolveRoutine, slotInst, closurePairFields, closurePairKinds, classSymOfType } from "./context";
 import { sameType, nonNullMemberOfNullable } from "../../checker/compat";
 import { sizeOfType, alignOfType } from "../../checker/types";
 
@@ -75,7 +75,7 @@ function copyPlan(s: RaiserCompState, valueType: Readonly<Type | null>): int32 {
 		if (body != valueType) return copyPlan(s, body);
 	}
 	if (valueType == null) return -1;
-	const byShape = compilingChunk();
+	const byShape = s.funcMap.links != null;
 	for (let i = 0; i < s.copyTypes.length; i += 1) {
 		if (s.copyTypes[i] == valueType || (byShape && sameType(s.copyTypes[i], valueType))) return i;
 	}
