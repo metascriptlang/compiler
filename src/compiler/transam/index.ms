@@ -77,7 +77,7 @@ import { lifecycleHookOp } from "../../checker/context";
 import { lookupInstanceHook } from "../../checker/instantiate";
 import { ExportRegistry, ExportedSymInfo, createExportRegistry, findModuleExports, registerModuleExports, updateModuleExports, findExportedSymbol, collectExports, buildExportInfo } from "../../checker/context";
 import { collectTopLevel } from "../../checker/collectPass";
-import { Adoption, adoptDecls, adoptStmt, moduleSymbols, settleAdoption } from "./adopt";
+import { Adoption, adoptDecls, adoptHook, moduleSymbols, settleAdoption } from "./adopt";
 import { resolveDeclarations } from "../../checker/resolvePass";
 import { ProgramData } from "../../ast/node";
 import { ModuleGraph, createModule, createModuleGraph, addModule, findModule, findModuleIndex, ImportEntry, createImportEntry, ParsedModule, setDispatchRegistry } from "../../module/graph";
@@ -1040,7 +1040,7 @@ function collectModuleExports(db: TransAmDb, depPath: string, depId: int32, depP
 	tmpCtx.outOfTree.push(collected);
 	const adoption = earlyAdoptions(db, depPath);
 	tmpCtx.adoptedDecls = adoption.decls;
-	tmpCtx.adoptStmt = (stmt: Node): void => adoptStmt(adoption, stmt);
+	tmpCtx.adoptStmt = adoptHook(adoption);
 	const withPlaceholders = bindsPlaceholders(db, depId, db.ensuring.has(depPath));
 	const owner = enterModuleOwner(db, depId);
 	try {
@@ -1386,7 +1386,7 @@ export function dbEnsureModuleExports(db: TransAmDb, filePath: string): void {
 	tmpCtx.outOfTree.push(collected);
 	const adoption = earlyAdoptions(db, filePath);
 	tmpCtx.adoptedDecls = adoption.decls;
-	tmpCtx.adoptStmt = (stmt: Node): void => adoptStmt(adoption, stmt);
+	tmpCtx.adoptStmt = adoptHook(adoption);
 	const withPlaceholders = bindsPlaceholders(db, fileId, db.ensuring.has(filePath));
 	const owner = enterModuleOwner(db, fileId);
 	try {
@@ -1592,7 +1592,7 @@ function dbBindModule(db: TransAmDb, filePath: string, program: Node, imports: I
 			program, db.exportRegistry, graph, mod,
 			prelude, db.cancelCtx, startVersion,
 			adoption.decls,
-			(stmt: Node): void => adoptStmt(adoption, stmt),
+			adoptHook(adoption),
 			true,
 			globalImportsLayer(db, globals),
 			null,

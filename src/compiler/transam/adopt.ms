@@ -296,6 +296,12 @@ export function moduleSymbols(
 	return out;
 }
 
+// Made apart from the collect, the hook's environment holds the adoption alone: a lambda written in a scope where another
+// lambda captures the collect's context shares that environment, and the context would hold itself through its hook.
+export function adoptHook(adoption: Adoption): (stmt: Node) => void {
+	return (stmt: Node): void => adoptStmt(adoption, stmt);
+}
+
 export function settleAdoption(adoption: Adoption): void {
 	placeDispatchOfModule(adoption.dispatchRegistry, adoption.old.modulePath, adoption.dispatchAt);
 	for (const p of adoption.pairs) {
