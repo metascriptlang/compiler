@@ -111,7 +111,7 @@ test "a third generation that does not build is a named self-host red" {
 test "self-host graph preserves the failure log and no usable candidate" {
 	const made = checkBootstrap(
 		"mismatch",
-		[65, 66, 67],
+		[68, 69, 70],
 		1,
 		"no fixed point after 3 generations",
 		true,
