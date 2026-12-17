@@ -22,7 +22,7 @@ import { isAssignableProfile } from "./compat";
 import { TargetInfo, hostTargetInfo, hasAsgnFlag, isPlainFunctionPointer, typeDisplayName, refuseWrittenSharedTypes, refuseWrittenInstances, shareGenericInstances, unifyTypeProfile, substituteParamsProfile, typeNameOfProfile, typeDisplayNameProfile, getPropertyProfile, findVariantByFieldNameProfile } from "./types";
 import { findAllExtensionsByNameProfile } from "./context";
 import { checkCallExprProfile } from "./callResolve";
-import { InstanceHookRows, instanceHookRows, instantiateProfile, instantiateTimings, registeredModuleCtx, replayModuleHooks, restartInstanceHooks, standsOnItsHooks, lookupModuleCtx, lookupModuleProgram, resetDeclarationTables } from "./instantiate";
+import { InstanceHookRows, instanceHookRows, instantiateProfile, instantiateTimings, registeredModuleCtx, replayModuleHooks, restartInstanceHooks, standsOnItsHooks, lookupModuleCtx, lookupModuleProgram } from "./instantiate";
 import { CheckedModuleUnit, immutableModuleConsts, judgeGraphModuleConsts } from "./effects";
 import { createVmOnlyPass, vmOnlyModuleChecked, vmOnlyFinish, KeptReferences } from "./vmOnly";
 import { KeptRuntimeUse } from "./importElision";
@@ -1335,7 +1335,6 @@ function sharedPreludeShape(ctx: CheckerContext): string {
 }
 
 test "a graph check leaves the prelude every build shares as it found it" {
-	resetDeclarationTables();
 	const shared = preludeContextFor("", ".cms", createDefineTable());
 	const before = sharedPreludeShape(shared);
 	const entries: MapEntry[] = [];

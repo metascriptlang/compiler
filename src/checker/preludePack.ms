@@ -181,7 +181,7 @@ export function emptyPreludeTables(): PreludeTables {
 
 export function replayPreludeTables(tables: PreludeTables, dispatchRegistry: DispatchRegistry): void {
 	replayDuVariants(tables.duVariants);
-	replayCtorRoutines(tables.ctorRoutines);
+	replayCtorRoutines(dispatchRegistry.ctors, tables.ctorRoutines);
 	replayDispatchRecords(dispatchRegistry, tables.dispatch);
 }
 
@@ -911,9 +911,10 @@ test "preludePack: a hit links a class and its constructor routine both ways and
 		tables.ctorRoutines.push({ owner, routine });
 		const key = preludePackKey("ctor-routine", ".test", createDefineTable());
 		writePreludePack(key, PK_STAMP, ctx, tables);
-		const outer = startCtorCapture();
-		const loaded = tryLoadPreludePack(key, PK_STAMP);
-		const captured = endCtorCapture(outer);
+		const registry = createDispatchRegistry();
+		const outer = startCtorCapture(registry.ctors);
+		const loaded = tryLoadPreludePack(key, PK_STAMP, registry);
+		const captured = endCtorCapture(registry.ctors, outer);
 		assert loaded != null;
 		const got = loaded.table.current.symbols.get(getIdentId(loaded.table.identCache, owner.name));
 		assert got != null && got != owner;

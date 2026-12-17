@@ -13,7 +13,7 @@ import { carriesPointer, calleeMayWrite, partitionsWalk } from "./varPartitions"
 import { MoveScan, MoveEvent, numberNodes, reachingMove } from "./moveCheck";
 import { Passed, isRefFormal, passedOf } from "./refExclusive";
 import {
-	Place, PlaceScope, RootKind, StepKind, Overlap, placeScope, placeOf, sourcesOf, overlap, structuralOverlap, placeText,
+	Place, PlaceScope, RootKind, StepKind, Overlap, placeScope, reachMemoOf, placeOf, sourcesOf, overlap, structuralOverlap, placeText,
 } from "./places";
 
 let listing: int32 = -1;
@@ -74,7 +74,7 @@ function collect(u: Unit, node: Node): void {
 }
 
 function listUnit(ctx: CheckerContext, path: string, routine: Node | null, body: Node): void {
-	const u: Unit = { ctx, path, scope: placeScope(routine, body), body, calls: [], moves: [] };
+	const u: Unit = { ctx, path, scope: placeScope(reachMemoOf(ctx), routine, body), body, calls: [], moves: [] };
 	collect(u, body);
 	for (const call of u.calls) { listCall(u, call); }
 	if (u.moves.length > 0) listMoves(u);
@@ -132,7 +132,7 @@ function listCall(u: Unit, call: Node): void {
 			const aRef = isRefFormal(a.formal);
 			const ap = placeOf(u.scope, a.node);
 			if (ap != null) {
-				if (overlap(rp, ap, false) == Overlap.Disjoint || byValueScalar(a)) continue;
+				if (overlap(u.scope.reach, rp, ap, false) == Overlap.Disjoint || byValueScalar(a)) continue;
 				if (aRef && ai < ri) {
 					refused = true;
 					continue;
@@ -151,7 +151,7 @@ function listCall(u: Unit, call: Node): void {
 			const closure = a.node.kind == NodeKind.ArrowFunction || a.node.kind == NodeKind.FunctionExpr;
 			if (!closure && !carriesPointer(a.node.nodeType)) continue;
 			for (const s of sourcesOf(u.scope, a.node)) {
-				if (overlap(rp, s, false) == Overlap.Disjoint) continue;
+				if (overlap(u.scope.reach, rp, s, false) == Overlap.Disjoint) continue;
 				const v = verdict(rp, s);
 				const what = `${ref} vs computed#${ai} from ${placeText(s)}`;
 				if (v == "hidden") {
@@ -401,7 +401,7 @@ function listMoves(u: Unit): void {
 		const refills = refillsPlace(u, t.place);
 		const text = `move ${placeText(t.place)} [${rootName(t.place.rootKind)}]`;
 		for (const r of reads) {
-			if (r.place.root != t.place.root || overlap(t.place, r.place, true) == Overlap.Disjoint) continue;
+			if (r.place.root != t.place.root || overlap(u.scope.reach, t.place, r.place, true) == Overlap.Disjoint) continue;
 			if (reachingMove(scan, r.anchor, events, clean, refills) != null) {
 				say(u, "5", "lock", t.move, `${text} read as ${placeText(r.place)} at ${r.anchor.location.line}:${r.anchor.location.column}`);
 				break;

@@ -1,97 +1,66 @@
 import { membersOf } from "./unitsInCheck";
 import { Node, NodeKind, ActorDeclData, DecoratedDeclData, ConstructorDeclData, Symbol, SymbolKind, SymbolState, Type, TypeKind, backEdges } from "../ast/node";
-import { CheckerContext, addError, newSym, stampOwner } from "./context";
+import { CheckerContext, addError, newSym, stampOwner, mintingCtx } from "./context";
+import { CtorRow, CtorTables } from "./declarationTables";
 import { RoutineFlag, SymbolFlag, classDeclNodeOf, hasFlag, initFnName, initSymbol, routineFlagSet, setFlag } from "./symbol";
 import { createFunction, setMinArity, voidType } from "./types";
 import { pickBodyCtx } from "./instantiate";
 
-export interface CtorRow {
-	owner: Symbol;
-	routine: Symbol;
-}
+export { CtorRow } from "./declarationTables";
 
-let _capture: CtorRow[] | null = null;
-let _variantDecls = new HashMap<Symbol, Node>();
-let _adoptedImpls = new HashMap<Symbol, Symbol>();
-let _adoptedSignatures = new HashMap<Symbol, Symbol[]>();
-let _adoptedBodies = new HashMap<Symbol, Symbol[]>();
-
-export function resetCtorRoutines(): void {
-	_capture = null;
-	_variantDecls = new HashMap<Symbol, Node>();
-	_adoptedImpls = new HashMap<Symbol, Symbol>();
-	_adoptedSignatures = new HashMap<Symbol, Symbol[]>();
-	_adoptedBodies = new HashMap<Symbol, Symbol[]>();
-}
-
-export class CtorRoutinesState {
-	variantDecls: HashMap<Symbol, Node>;
-	adoptedImpls: HashMap<Symbol, Symbol>;
-	adoptedSignatures: HashMap<Symbol, Symbol[]>;
-	adoptedBodies: HashMap<Symbol, Symbol[]>;
-}
-
-export function swapCtorRoutines(next: CtorRoutinesState | null): CtorRoutinesState {
-	const prev: CtorRoutinesState = { variantDecls: _variantDecls, adoptedImpls: _adoptedImpls, adoptedSignatures: _adoptedSignatures, adoptedBodies: _adoptedBodies };
-	resetCtorRoutines();
-	if (next != null) {
-		_variantDecls = next.variantDecls;
-		_adoptedImpls = next.adoptedImpls;
-		_adoptedSignatures = next.adoptedSignatures;
-		_adoptedBodies = next.adoptedBodies;
-	}
-	return prev;
+export function ctorTablesOf(ctx: CheckerContext): CtorTables {
+	return mintingCtx(ctx).dispatchRegistry.ctors;
 }
 
 // An adopted class keeps the constructor routines its earlier collection minted: a module of its import
 // cycle checked against that collection already bound them, so this check declares the same Symbols again.
-export function adoptCtorRoutines(owner: Symbol): void {
+export function adoptCtorRoutines(t: CtorTables, owner: Symbol): void {
 	const impl = owner.ctorRoutine;
 	owner.ctorRoutine = null;
-	_adoptedImpls.delete(owner);
-	_adoptedSignatures.delete(owner);
-	_adoptedBodies.delete(owner);
+	t.adoptedImpls.delete(owner);
+	t.adoptedSignatures.delete(owner);
+	t.adoptedBodies.delete(owner);
 	if (impl == null) return;
-	_adoptedImpls.set(owner, impl);
-	_adoptedSignatures.set(owner, ctorSignaturesOf(impl));
-	_adoptedBodies.set(owner, laterCtorBodies(impl));
+	t.adoptedImpls.set(owner, impl);
+	t.adoptedSignatures.set(owner, ctorSignaturesOf(impl));
+	t.adoptedBodies.set(owner, laterCtorBodies(impl));
 }
 
-function takeAdoptedImpl(owner: Symbol): Symbol | null {
-	const impl = _adoptedImpls.get(owner);
-	if (impl != null) _adoptedImpls.delete(owner);
+function takeAdoptedImpl(t: CtorTables, owner: Symbol): Symbol | null {
+	const impl = t.adoptedImpls.get(owner);
+	if (impl != null) t.adoptedImpls.delete(owner);
 	return impl;
 }
 
-function takeAdoptedSignature(owner: Symbol): Symbol | null {
-	const held = _adoptedSignatures.get(owner);
+function takeAdoptedSignature(t: CtorTables, owner: Symbol): Symbol | null {
+	const held = t.adoptedSignatures.get(owner);
 	if (held == null || held.length == 0) return null;
 	return held.shift()!;
 }
 
-function takeAdoptedBody(owner: Symbol): Symbol | null {
-	const held = _adoptedBodies.get(owner);
+function takeAdoptedBody(t: CtorTables, owner: Symbol): Symbol | null {
+	const held = t.adoptedBodies.get(owner);
 	if (held == null || held.length == 0) return null;
 	return held.shift()!;
 }
 
-export function startCtorCapture(): CtorRow[] | null {
-	const outer = _capture;
-	_capture = [];
+export function startCtorCapture(t: CtorTables): CtorRow[] | null {
+	const outer = t.capture;
+	t.capture = [];
 	return outer;
 }
 
-export function endCtorCapture(outer: CtorRow[] | null): CtorRow[] {
-	const captured = _capture;
-	_capture = outer;
+export function endCtorCapture(t: CtorTables, outer: CtorRow[] | null): CtorRow[] {
+	const captured = t.capture;
+	t.capture = outer;
 	return captured!;
 }
 
-export function replayCtorRoutines(rows: CtorRow[]): void {
+export function replayCtorRoutines(t: CtorTables, rows: CtorRow[]): void {
 	for (const row of rows) {
-		if (hasFlag(row.owner, SymbolFlag.OverloadSig)) linkSignatureRoutine(row.owner, row.routine);
-		else if (row.owner.ctorRoutine == null) registerCtorRoutine(row.owner, row.routine);
-		else if (_capture != null) _capture.push(row);
+		if (hasFlag(row.owner, SymbolFlag.OverloadSig)) linkSignatureRoutine(t, row.owner, row.routine);
+		else if (row.owner.ctorRoutine == null) registerCtorRoutine(t, row.owner, row.routine);
+		else if (t.capture != null) t.capture.push(row);
 	}
 }
 
@@ -101,10 +70,10 @@ export function signatureRoutine(sig: Symbol): Symbol | null {
 	return sig.ctorRoutine;
 }
 
-export function linkSignatureRoutine(sig: Symbol, routine: Symbol): void {
-	if (_capture != null) _capture.push({ owner: sig, routine });
+export function linkSignatureRoutine(t: CtorTables, sig: Symbol, routine: Symbol): void {
+	if (t.capture != null) t.capture.push({ owner: sig, routine });
 	sig.ctorRoutine = routine;
-	if (routine.declNode != null && routine.declNode.kind == NodeKind.ConstructorDecl && !_variantDecls.has(routine)) _variantDecls.set(routine, routine.declNode);
+	if (routine.declNode != null && routine.declNode.kind == NodeKind.ConstructorDecl && !t.variantDecls.has(routine)) t.variantDecls.set(routine, routine.declNode);
 	const receiver = routine.symbolType.typeChildren[0];
 	const body = receiver.kind == TypeKind.Ref && receiver.typeReturn != null ? receiver.typeReturn : receiver;
 	if (routine.ctorOwner == null && body.sym != null) routine.ctorOwner = body.sym;
@@ -124,21 +93,21 @@ export function ctorVariantIndex(routine: Readonly<Symbol | null>): int32 {
 }
 
 // Lowering points a routine's declNode at the function it lifts; each lowering copies this one.
-export function ctorVariantDecl(variant: Symbol): Node {
-	const decl = _variantDecls.get(variant);
+export function ctorVariantDecl(t: CtorTables, variant: Symbol): Node {
+	const decl = t.variantDecls.get(variant);
 	if (decl == null) throw new Error(`internal: the constructor variant '${variant.name}' has no declaration`);
 	return decl;
 }
 
 /** The variants this process minted, each keyed to the declaration lowering copies; a std unit carries them. */
-export function ctorVariantRoutines(): Symbol[] {
+export function ctorVariantRoutines(t: CtorTables): Symbol[] {
 	const out: Symbol[] = [];
-	for (const variant of _variantDecls.keys()) out.push(variant);
+	for (const variant of t.variantDecls.keys()) out.push(variant);
 	return out;
 }
 
-export function replayCtorVariant(variant: Symbol, decl: Node): void {
-	_variantDecls.set(variant, decl);
+export function replayCtorVariant(t: CtorTables, variant: Symbol, decl: Node): void {
+	t.variantDecls.set(variant, decl);
 }
 
 export function ctorVariantsOf(impl: Symbol | null): Symbol[] {
@@ -155,15 +124,16 @@ export function mintCtorVariant(ctx: CheckerContext, owner: Symbol, thisType: Ty
 	return newCtorRoutine(ctx, owner, owner.name, thisType, userTypes, userNames, declNode, [], null);
 }
 
-function registerCtorRoutine(owner: Symbol, routine: Symbol): void {
-	if (_capture != null) _capture.push({ owner, routine });
+function registerCtorRoutine(t: CtorTables, owner: Symbol, routine: Symbol): void {
+	if (t.capture != null) t.capture.push({ owner, routine });
 	owner.ctorRoutine = routine;
 	routine.ctorOwner = owner;
 }
 
 export function mintCtorRoutine(ctx: CheckerContext, owner: Symbol, ownerName: string, thisType: Type, userTypes: readonly Unowned<Type>[], userNames: string[], declNode: Node | null, defaults: Node[]): Symbol {
-	const routine = newCtorRoutine(ctx, owner, ownerName, thisType, userTypes, userNames, declNode, defaults, takeAdoptedImpl(owner));
-	registerCtorRoutine(owner, routine);
+	const t = ctorTablesOf(ctx);
+	const routine = newCtorRoutine(ctx, owner, ownerName, thisType, userTypes, userNames, declNode, defaults, takeAdoptedImpl(t, owner));
+	registerCtorRoutine(t, owner, routine);
 	return routine;
 }
 
@@ -203,7 +173,7 @@ export function isRefusedActorBody(owner: Symbol, member: Node): boolean {
 export function mintCtorBody(ctx: CheckerContext, owner: Symbol, ownerName: string, thisType: Type, userTypes: readonly Unowned<Type>[], userNames: string[], declNode: Node, defaults: Node[]): Symbol {
 	const head = owner.ctorRoutine;
 	if (head == null) throw new Error(`internal: a later constructor body of '${owner.name}' has no first body to join`);
-	const routine = newCtorRoutine(ctx, owner, ownerName, thisType, userTypes, userNames, declNode, defaults, takeAdoptedBody(owner));
+	const routine = newCtorRoutine(ctx, owner, ownerName, thisType, userTypes, userNames, declNode, defaults, takeAdoptedBody(ctorTablesOf(ctx), owner));
 	joinCtorBody(owner, head, routine);
 	return routine;
 }
@@ -250,7 +220,7 @@ function remintCtorRoutine(ctx: CheckerContext, routine: Symbol, name: string, s
 	routine.ctorRoutine = null;
 	routine.ctorOwner = null;
 	routine.subclasses = null;
-	_variantDecls.delete(routine);
+	ctorTablesOf(ctx).variantDecls.delete(routine);
 	stampOwner(ctx, routine);
 	return routine;
 }
@@ -260,7 +230,7 @@ export function isCtorSignature(member: Node): boolean {
 }
 
 export function mintCtorSignature(ctx: CheckerContext, owner: Symbol, ownerName: string, thisType: Type, userTypes: readonly Unowned<Type>[], userNames: string[], declNode: Node, defaults: Node[]): Symbol {
-	const routine = newCtorRoutine(ctx, owner, ownerName, thisType, userTypes, userNames, declNode, defaults, takeAdoptedSignature(owner));
+	const routine = newCtorRoutine(ctx, owner, ownerName, thisType, userTypes, userNames, declNode, defaults, takeAdoptedSignature(ctorTablesOf(ctx), owner));
 	setFlag(routine, SymbolFlag.OverloadSig);
 	setMinArity(routine.symbolType, requiredCtorArgs(userTypes, defaults) + 1);
 	return routine;
@@ -299,7 +269,7 @@ export function linkCtorSignatures(ctx: CheckerContext, owner: Symbol, body: Nod
 	if (last == null) return;
 	if (impl == null || implCount > 1) {
 		const at = implCount > 1 ? members.filter((m: Node): boolean => !isCtorSignature(m))[1] : last;
-		if (impl == null && last.resolvedSym != null) registerCtorRoutine(owner, last.resolvedSym);
+		if (impl == null && last.resolvedSym != null) registerCtorRoutine(ctorTablesOf(ctx), owner, last.resolvedSym);
 		addError(ctx, implCount > 1 ? `Overloaded constructor of '${owner.name}' has more than one implementation: only one definition may have a body` : `Overloaded constructor of '${owner.name}' has no implementation: one definition must have a body`, at.location.line, at.location.column);
 		return;
 	}

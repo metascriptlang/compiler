@@ -1,4 +1,4 @@
-import { instanceHookRows, resetDeclarationTables } from "../../checker/instantiate";
+import { instanceHookRows } from "../../checker/instantiate";
 import { createTransAmDb, dbSetFileText, dbSetStdPath, dbTypeCheck } from "../../compiler/transam/index";
 import { resolveRuntimeDir } from "../../utils/path";
 import { readFile } from "std/fs";
@@ -8,7 +8,6 @@ const heldInField = pinBox + 'struct PinHolder { box: PinBox<int32>; }\n';
 const takenAsParameter = pinBox + 'function pinTake(box: PinBox<int32>): void { }\n';
 
 function pinBoxHooksAfterCheck(preludeAddition: string, importer: string): string[] {
-	resetDeclarationTables();
 	const db = createTransAmDb();
 	const std = resolveRuntimeDir() + "/std";
 	dbSetStdPath(db, std);

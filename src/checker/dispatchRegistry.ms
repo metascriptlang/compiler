@@ -1,10 +1,11 @@
-import { Symbol } from "../ast/node";
+import { Symbol, Type } from "../ast/node";
 import { EffectsState, createEffectsState } from "./effectsState";
 import { RaisesState, createRaisesState } from "./raisesState";
 import { FlowMemos } from "./flowMemos";
 import { PartitionsState } from "./partitionsState";
 import { InstantiationState } from "./instantiationState";
 import { CheckWalk } from "./checkWalk";
+import { DefaultsTables, CtorTables } from "./declarationTables";
 import { HeaderFacts } from "../module/cimport/emit";
 
 export interface DispMethodEntry {
@@ -41,6 +42,9 @@ export class DispatchRegistry {
 	instantiation: InstantiationState;
 	headers: HeaderFacts;
 	walk: CheckWalk;
+	defaults: DefaultsTables;
+	ctors: CtorTables;
+	reach: HashMap<Type, Type[]>;
 }
 
 export function createDispatchRegistry(): DispatchRegistry {
@@ -62,6 +66,9 @@ export function createDispatchRegistry(): DispatchRegistry {
 		instantiation: new InstantiationState(),
 		headers: new HeaderFacts(),
 		walk: new CheckWalk(),
+		defaults: new DefaultsTables(),
+		ctors: new CtorTables(),
+		reach: new HashMap<Type, Type[]>(),
 	};
 }
 

@@ -6,6 +6,7 @@ import {
 	BinaryExprData, SpreadExprData, FunctionDeclData, ProgramData,
 } from "../ast/node";
 import { forEachChild } from "../ast/visitor";
+import { CheckerContext, mintingCtx } from "./context";
 import { receiverOf, routineBody } from "./effects";
 import { hasFlag, SymbolFlag } from "./symbol";
 import { isCountedRef, isOwnedRef, isReadonlyView, isViewType, isOutParam, TypeVisitSet, typeVisitAdd, skipModifier } from "./types";
@@ -78,10 +79,15 @@ export interface PlaceScope {
 	nodes: HashSet<Node>;
 	lets: HashMap<Symbol, Node[]>;
 	resolving: Symbol[];
+	reach: HashMap<Type, Type[]>;
 }
 
-export function placeScope(routine: Node | null, body: Node | null): PlaceScope {
-	const scope: PlaceScope = { routine, nodes: new HashSet<Node>(), lets: new HashMap<Symbol, Node[]>(), resolving: [] };
+export function reachMemoOf(ctx: CheckerContext): HashMap<Type, Type[]> {
+	return mintingCtx(ctx).dispatchRegistry.reach;
+}
+
+export function placeScope(reach: HashMap<Type, Type[]>, routine: Node | null, body: Node | null): PlaceScope {
+	const scope: PlaceScope = { routine, nodes: new HashSet<Node>(), lets: new HashMap<Symbol, Node[]>(), resolving: [], reach };
 	if (routine != null) scope.nodes.add(routine);
 	collectScope(scope, body);
 	return scope;
@@ -483,7 +489,7 @@ function addSources(scope: PlaceScope, node: Node | null, out: Place[]): void {
 			for (const a of (n.data as CallExprData).arguments) { if (carriesPointer(a.nodeType)) addSources(scope, a, out); }
 		},
 		NodeKind.ArrowFunction | NodeKind.FunctionExpr => {
-			const inner = placeScope(n, routineBody(n));
+			const inner = placeScope(scope.reach, n, routineBody(n));
 			addCaptures(scope, inner, routineBody(n), out);
 		},
 		_ => {},
@@ -518,26 +524,7 @@ function opaque(t: Type): boolean {
 	return t.kind == TypeKind.GenericParam || t.kind == TypeKind.Unknown || t.kind == TypeKind.TypeReference || t.kind == TypeKind.Pending;
 }
 
-let reachMemo = new HashMap<Type, Type[]>();
-
-export function resetReachMemo(): void {
-	reachMemo = new HashMap<Type, Type[]>();
-}
-
-export class ReachMemoState {
-	memo: HashMap<Type, Type[]>;
-}
-
-export function swapReachMemo(next: ReachMemoState | null): ReachMemoState {
-	const prev: ReachMemoState = { memo: reachMemo };
-	resetReachMemo();
-	if (next != null) {
-		reachMemo = next.memo;
-	}
-	return prev;
-}
-
-function reachableFrom(t: Type): Type[] {
+function reachableFrom(reachMemo: HashMap<Type, Type[]>, t: Type): Type[] {
 	const known = reachMemo.get(t);
 	if (known != null) return known;
 	const out: Type[] = [];
@@ -556,9 +543,9 @@ function reachableFrom(t: Type): Type[] {
 	return out;
 }
 
-export function reachesType(from: Type | null, target: Type | null): boolean {
+export function reachesType(reach: HashMap<Type, Type[]>, from: Type | null, target: Type | null): boolean {
 	if (from == null || target == null || opaque(target)) return true;
-	for (const t of reachableFrom(from)) {
+	for (const t of reachableFrom(reach, from)) {
 		if (opaque(t) || sameType(t, target)) return true;
 	}
 	return false;
@@ -572,21 +559,21 @@ function sideType(p: Place, at: int32): Type | null {
 	return at < 0 ? rootType(p) : p.steps[at].type;
 }
 
-function derefReached(a: Place, from: Type | null, after: int32): boolean {
+function derefReached(reach: HashMap<Type, Type[]>, a: Place, from: Type | null, after: int32): boolean {
 	for (let k = after + 1; k < a.steps.length; k += 1) {
-		if (a.steps[k].kind == StepKind.Deref && reachesType(from, a.steps[k].type)) return true;
+		if (a.steps[k].kind == StepKind.Deref && reachesType(reach, from, a.steps[k].type)) return true;
 	}
 	return false;
 }
 
-function valueReaches(a: Place, b: Place): boolean {
+function valueReaches(reach: HashMap<Type, Type[]>, a: Place, b: Place): boolean {
 	const value = b.written.nodeType;
-	return value != null && carriesPointer(value) && derefReached(a, value, -1);
+	return value != null && carriesPointer(value) && derefReached(reach, a, value, -1);
 }
 
-function reachOverlap(a: Place, b: Place, diverged: int32): boolean {
-	if (valueReaches(a, b) || valueReaches(b, a)) return true;
-	return derefReached(a, sideType(b, diverged), diverged) && derefReached(b, sideType(a, diverged), diverged);
+function reachOverlap(reach: HashMap<Type, Type[]>, a: Place, b: Place, diverged: int32): boolean {
+	if (valueReaches(reach, a, b) || valueReaches(reach, b, a)) return true;
+	return derefReached(reach, a, sideType(b, diverged), diverged) && derefReached(reach, b, sideType(a, diverged), diverged);
 }
 
 function sameIndex(a: PlaceStep, b: PlaceStep): boolean {
@@ -601,16 +588,16 @@ export function readsMovedValueThroughOwnCount(local: Symbol, read: Place, moved
 	return at == Overlap.Same || at == Overlap.Contains;
 }
 
-export function overlap(a: Place, b: Place, lockBias: boolean): Overlap {
-	return overlapIn(a, b, lockBias, !lockBias);
+export function overlap(reach: HashMap<Type, Type[]>, a: Place, b: Place, lockBias: boolean): Overlap {
+	return overlapIn(a, b, lockBias, lockBias ? null : reach);
 }
 
 export function structuralOverlap(a: Place, b: Place, lockBias: boolean): Overlap {
-	return overlapIn(a, b, lockBias, false);
+	return overlapIn(a, b, lockBias, null);
 }
 
-function overlapIn(a: Place, b: Place, lockBias: boolean, reach: boolean): Overlap {
-	if (a.root == null || a.root != b.root) return reach && reachOverlap(a, b, -1) ? Overlap.Maybe : Overlap.Disjoint;
+function overlapIn(a: Place, b: Place, lockBias: boolean, reach: HashMap<Type, Type[]> | null): Overlap {
+	if (a.root == null || a.root != b.root) return reach != null && reachOverlap(reach, a, b, -1) ? Overlap.Maybe : Overlap.Disjoint;
 	let maybe = false;
 	const common = a.steps.length < b.steps.length ? a.steps.length : b.steps.length;
 	for (let i = 0; i < common; i += 1) {
@@ -622,13 +609,13 @@ function overlapIn(a: Place, b: Place, lockBias: boolean, reach: boolean): Overl
 			StepKind.Field => {
 				if (sa.field != sb.field) {
 					if (sa.inUnion || sb.inUnion) return Overlap.Maybe;
-					return reach && reachOverlap(a, b, i) ? Overlap.Maybe : Overlap.Disjoint;
+					return reach != null && reachOverlap(reach, a, b, i) ? Overlap.Maybe : Overlap.Disjoint;
 				}
 			},
 			StepKind.Variant => {
 				if (sa.field != sb.field) {
 					if (!sa.checked || !sb.checked) return Overlap.Maybe;
-					return reach && reachOverlap(a, b, i) ? Overlap.Maybe : Overlap.Disjoint;
+					return reach != null && reachOverlap(reach, a, b, i) ? Overlap.Maybe : Overlap.Disjoint;
 				}
 			},
 			StepKind.Index => {
@@ -786,11 +773,11 @@ function pairsIn(node: Node | null, out: Node[]): void {
 function sourceOverlap(scope: PlaceScope, a: Node, b: Node, lockBias: boolean): Overlap {
 	const pa = placeOf(scope, a);
 	const pb = placeOf(scope, b);
-	if (pa != null && pb != null) return overlap(pa, pb, lockBias);
+	if (pa != null && pb != null) return overlap(scope.reach, pa, pb, lockBias);
 	let worst = Overlap.Disjoint;
 	for (const x of pa != null ? [pa] : sourcesOf(scope, a)) {
 		for (const y of pb != null ? [pb] : sourcesOf(scope, b)) {
-			const o = overlap(x, y, lockBias);
+			const o = overlap(scope.reach, x, y, lockBias);
 			if (worst == Overlap.Disjoint) worst = o;
 		}
 	}
@@ -807,7 +794,7 @@ function sameList<T>(a: T[], b: T[]): boolean {
 
 function answers(source: string, lockBias: boolean = false): Overlap[] {
 	const routine = probeBody("function pair<A, B>(a: A, b: B): void {}\n" + source);
-	const scope = placeScope(routine, routineBody(routine));
+	const scope = placeScope(new HashMap<Type, Type[]>(), routine, routineBody(routine));
 	const calls: Node[] = [];
 	pairsIn(routineBody(routine), calls);
 	const out: Overlap[] = [];
@@ -820,7 +807,7 @@ function answers(source: string, lockBias: boolean = false): Overlap[] {
 
 function rootKinds(source: string): RootKind[] {
 	const routine = probeBody(source);
-	const scope = placeScope(routine, routineBody(routine));
+	const scope = placeScope(new HashMap<Type, Type[]>(), routine, routineBody(routine));
 	const calls: Node[] = [];
 	pairsIn(routineBody(routine), calls);
 	const out: RootKind[] = [];
@@ -887,7 +874,7 @@ test "places: a local that only names a place takes that place's root" {
 test "places: varPath gives the string the partitions build today" {
 	const routine = probeBody("class N { key: int32 = 7; kids: Vec<N> = []; }\nstruct S { n: N; xs: int32[]; }\nfunction pair<A, B>(a: A, b: B): void {}\n"
 		+ "function probe(s: S, node: N, i: int32): void {\n\tpair(s.n.kids[i].key, s.xs[0]); pair(node, node.kids[0]); pair((node as N).key, node.kids[i]);\n}\n");
-	const scope = placeScope(routine, routineBody(routine));
+	const scope = placeScope(new HashMap<Type, Type[]>(), routine, routineBody(routine));
 	const calls: Node[] = [];
 	pairsIn(routineBody(routine), calls);
 	let compared = 0;

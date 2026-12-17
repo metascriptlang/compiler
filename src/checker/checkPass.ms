@@ -4754,7 +4754,7 @@ function buildPreludeUnderDefines(stdPath: string, backendExt: string, dispatchR
 	const packKey = preludePackKey(stdPath, backendExt, defines);
 	const packStamp = preludePackStamp(stdPath);
 	const duMark = duVariantMark();
-	const outerCtors = startCtorCapture();
+	const outerCtors = startCtorCapture(dispatchRegistry.ctors);
 	const outerDispatch = startDispatchCapture(dispatchRegistry);
 	const tables: PreludeTables = {
 		duVariants: [],
@@ -4769,7 +4769,7 @@ function buildPreludeUnderDefines(stdPath: string, backendExt: string, dispatchR
 		ctx = loaded ?? checkPreludeSource(stdPath, backendExt, defines, dispatchRegistry);
 	} finally {
 		tables.dispatch = endDispatchCapture(dispatchRegistry, outerDispatch);
-		tables.ctorRoutines = endCtorCapture(outerCtors);
+		tables.ctorRoutines = endCtorCapture(dispatchRegistry.ctors, outerCtors);
 		tables.duVariants = duVariantsFrom(duMark);
 	}
 	if (ctx == null) throw new Error("internal: prelude build produced no context");

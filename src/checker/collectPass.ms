@@ -10,7 +10,7 @@ import { constantLiteralOf, integerValueFits, typedIntegerLiteral } from "./cons
 import { makeIntNumber } from "./literalNodes";
 import { receiverBaseName, isEngineCheckMode, CheckerContext, ExportedSymInfo, exportSym, exportSymAs, noteImported, buildExportInfo, addError, findExportedSymbol, findModuleExports, registerExtension, createExtMethod, isStaticExtensionFlag, isGenericFn, getExtTypeName, sgRecordSym, dispatchRecordMethod, nextDisamb, addRuntimeConverter, reportDuplicateConverter, stampOwner, stampItem, replicaOriginOf, isStaticExtensionSym, newSym, isExportedBy, isNativePattern, reexportExt, isOutsideResolvedStd, routineKindFlag } from "./context";
 import { isGlobalImport } from "./prelude";
-import { adoptCtorRoutines } from "./ctorRoutine";
+import { adoptCtorRoutines, ctorTablesOf } from "./ctorRoutine";
 import { definedValue, hasSymbol, createDefineTable } from "../compiler/defines";
 import { isCHeaderPath } from "../module/loader";
 import { tiersDeclaring, raiserRefusal } from "../module/tiers";
@@ -785,7 +785,7 @@ function takeSymbol(ctx: CheckerContext, node: Node, name: string, kind: SymbolK
 	if (keptTypeParams.length > 0) retainedTypeParams.set(adopted, keptTypeParams);
 	adopted.instanceArgs = null;
 	adopted.instanceParams = null;
-	adoptCtorRoutines(adopted);
+	adoptCtorRoutines(ctorTablesOf(ctx), adopted);
 	adopted.ctorOwner = null;
 	return adopted;
 }

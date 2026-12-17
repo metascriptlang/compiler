@@ -15,7 +15,7 @@ import { getInputId, getFileChangedAt } from "../../../compiler/transam/fileInpu
 import { createDefineTable, initDefines } from "../../../compiler/defines";
 import { errorCount } from "../../../checker/context";
 import { checkModuleGraph } from "../../../checker/orchestrator";
-import { lookupModuleCtx, resetDeclarationTables } from "../../../checker/instantiate";
+import { lookupModuleCtx } from "../../../checker/instantiate";
 import { hashContent } from "../../../utils/contentHash";
 import { writeFile, ensureDir, removeAll } from "std/fs";
 import { cwd } from "std/process";
@@ -76,8 +76,6 @@ test "binding a graph records parsed empty modules and their type-only edges, no
 }
 
 test "graph checking registers parsed empty modules but leaves unresolved and prelude stubs alone" {
-	resetDeclarationTables();
-	defer resetDeclarationTables();
 	const path = "/emptySourceCheck/empty.ms";
 	const graph = loadModuleGraph(path, createMapProvider([
 		{ entryPath: path, entrySource: "" },

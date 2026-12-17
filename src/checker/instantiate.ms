@@ -13,13 +13,13 @@ import { decideInstanceTypeTests, decideParameterTypeTests, decideSignatureTypeT
 import { instanceIdentityFlags, boxedCountedReference, boxedReferenceRefusal, boundParamName, getAttachedOp, setAttachedOp, isMaybeType, createGenericParam, inferredType, isUnresolvedType, createFunction, createRef, createStruct, isStructType, typeDisplayName, voidType, createEnum, createEnumLiteral, int32Type, createUnifyBindings, unifyType, hasGenericParams, createGenericInstance, isAwaitable, unwrapRef, genericParamsOf, instantiateGenericBody, symGenericParams, peelTransparentInstance, classParentOf, runtimeClassSym, genericParamNamesOf, substituteParams, substituteBound, declaredTypeParams, TypeVisitSet, typeVisitAdd, isDeclaredStruct, UnifyBindings, bindParam, bindAt, boundSlot, isBrandDistinct } from "./types";
 import { ensureShaped, refuseHookInferredReturn } from "./resolvePass";
 import { lookupSymbol, makeSymbol, addSymbolToScope, globalScope, SymbolFlag, hasFlag, setFlag, openScope, Scope, ScopeKind } from "./symbol";
-import { mintCtorRoutine, mintCtorBody, joinCtorBody, ctorBodiesOf, ctorBodyPosition, isCtorSignature, mintCtorVariant, resetCtorRoutines, ctorRoutineOf, ctorSignaturesOf, ctorFormalTypes, signatureRoutine, linkSignatureRoutine } from "./ctorRoutine";
+import { mintCtorRoutine, mintCtorBody, joinCtorBody, ctorBodiesOf, ctorBodyPosition, isCtorSignature, mintCtorVariant, ctorTablesOf, ctorRoutineOf, ctorSignaturesOf, ctorFormalTypes, signatureRoutine, linkSignatureRoutine } from "./ctorRoutine";
 import { splitTopLevel } from "../utils/string";
 import { monoRoutineBaseName } from "../monomorphize/registry";
 import { callCheckExpr, boundModuleCtx } from "./checkerCallbacks";
 import { fitNode, adaptedValueOf } from "./fit";
 import { CheckerContext, stripGenFlag, getExtReceiverType, isExtensionFlag, registerExtension, truncateExtensions, addError, isEngineCheckMode, nominalTypeSym, newSym, stampItem, LIFECYCLE_HOOK_NAMES, isLifecycleHookName, lifecycleHookOp, hookReceiverSym, hookReceiverFormal, declaredTypeSym, ownExtensionCount, extensionsUnsharedWith } from "./context";
-import { createContext, resetDefaultsCheckedAtDeclaration, instantiationOf, mintingCtx } from "./context";
+import { createContext, instantiationOf, mintingCtx } from "./context";
 import { InstantiationState, InstanceHook, InstanceHookCheck, HookScan, HookedInstance, HostedHook, ScannedInstance } from "./instantiationState";
 import { monoCloneNode } from "../monomorphize/clone";
 import { mangleMonoName, monoInstanceNameOf } from "../monomorphize/registry";
@@ -204,11 +204,6 @@ export function preludeBodyCtx(ctx: CheckerContext, modulePath: string, st: Inst
 	const own = view ?? prelude;
 	views.set(modulePath, own);
 	return own;
-}
-
-export function resetDeclarationTables(): void {
-	resetCtorRoutines();
-	resetDefaultsCheckedAtDeclaration();
 }
 
 export function takeInstanceHookChecks(st: InstantiationState): InstanceHookCheck[] {
@@ -1941,7 +1936,7 @@ export function mintCtorVariants(ctx: CheckerContext, owner: Symbol): void {
 	home.instantiatingCtx = null as unknown as CheckerContext;
 	for (const sig of ctorSignaturesOf(impl)) {
 		if (signatureRoutine(sig) != null) continue;
-		linkSignatureRoutine(sig, impl);
+		linkSignatureRoutine(ctorTablesOf(home), sig, impl);
 		ctorVariant(home, owner, impl, sig);
 	}
 	home.instantiatingCtx = savedHost;
@@ -2001,7 +1996,7 @@ function ctorVariant(ctx: CheckerContext, owner: Symbol, impl: Symbol, sig: Symb
 	while (ctx.errors.length > errBefore) ctx.errors.pop();
 	ctx.table.current = callerScope;
 	if (!clean) return null;
-	linkSignatureRoutine(sig, routine);
+	linkSignatureRoutine(ctorTablesOf(ctx), sig, routine);
 	return routine;
 }
 

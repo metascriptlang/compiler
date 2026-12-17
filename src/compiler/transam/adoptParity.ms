@@ -9,7 +9,6 @@ import {
 } from "../../checker/context";
 import {
 	lookupInstanceHook,
-	resetDeclarationTables,
 } from "../../checker/instantiate";
 import { symbolKey } from "../../checker/symbol";
 import { unwrapRef } from "../../checker/types";
@@ -50,7 +49,6 @@ function exported(db: TransAmDb, path: string, name: string): Symbol {
 }
 
 function newDb(project: Project): TransAmDb {
-	resetDeclarationTables();
 	const db = createTransAmDb();
 	dbSetStdPath(db, resolveRuntimeDir() + "/std");
 	for (const path of project.order) {

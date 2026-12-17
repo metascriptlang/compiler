@@ -12,7 +12,7 @@ import { isAssignOp, isLogicalAssignOp } from "../ast/operators";
 import { TokenKind, createToken } from "../lexer/token";
 import { isJsKeptFunction, iterableElemType, signatureText, isLiteralKind, heldAt, isReadonlyArray, READONLY_ARRAY_WRITE, genericParamsOf, unownedSlotOf, ownedSlotOf, withoutOwned, isOwnedRef, peelTransparentInstance, isStdCollection, isTagCarriedUnion, symGenericParams, genericParamNamesOf, runtimeClassSym, soleUnionMember, isFunctionKind, isArrayShaped, inferredType, noneType, numberType, int32Type, float64Type, isFloatType, createReadonlyView, propagateReadonlyView, isReadonlyView, isNodeGraphType, createRef, createStruct, stringType, booleanType, charType, voidType, nullType, errorType, createArray, createTuple, isAtomicRef, createSpan, createFunction, createClosureType, closureStorageType, createPrimitive, anonStructName, isNumeric, isIntegerType, getElementType, getProperty, sizeOfType, typeNameOf, isIndexableMapType, unwrapRef, unwrapRefNullUnion, isDiscriminatedUnion, getDiscriminantName, findVariantByStringDiscriminant, findSharedStringDiscriminant, findSharedNumberDiscriminant, findVariantByNumberDiscriminant, findFieldInVariant, findUnionVariant, isAmbiguousVariant, hasGenericParams, getMinArity, setMinArity, skipModifier, createPromise, isAwaitable, isAffineAwaitable, awaitedType, asyncBodyType, isResult, getResultOkType, getAttachedOp, instantiateGenericBody, isStringLike, isPrimitiveKind, isStructType, isMaybeType, unwrapMaybeType, typeDisplayName, booleanLiteralValue, peelToStructOrUnion, unknownRefusal, unknownRefusalText, UnknownRefusal, smuggledIntoUnknown, objectConversion, ObjConv, isUnknownType, isUnresolvedType, distinctCallTarget, literalTagDiscriminant, withoutReadonlyView, isViewType, unwrapRefBase, spelled, peelThrough, PEEL_ALL, PEEL_ALIAS, literalBase, getResultErrType, isValuePointee, classParentOf, isNullableShape, isOutParam, distinctBody, genericInstanceMembers, functionSlotOf, holdsInferred, createNumberLiteral, numberLiteralBase, integerLiteralName, fractionLiteralName, widenNumberLiteralType, isIterator, isLockedRef, getBuiltinKind, withoutNullMember, nullableUnionOf, createUnion, isSendableFunction, copyTypeShallow, isLiteralSet, isEnumLiteral, withoutUnowned, classBodyOf, instantiatedUnionBehind, asyncIteratorYield, sendingIteratorSent, sendingAsyncIteratorSent, isGeneratorResult, generatorYieldType, generatorReturnType, asyncGeneratorReturnType, isSteppedIterator, findSharedBooleanDiscriminant, findVariantByBooleanDiscriminant } from "./types";
 import { ScopeKind, SymbolFlag, defineSymbol, isCapturableValue, isCapturedAcross, isFrameValue, lookupSymbol, makeSymbol, makeSymbolState, openScope, closeScope, hasOverloads, hasFlag, isDeclaredCompileTime, setFlag, markConsumed, classDeclNodeOf, parentClassSymOf, isVisibleSymbol, scopeHolding, Scope, RoutineFlag, routineFlagSet } from "./symbol";
-import { flowMemosOf, stdSymbol, markUsedIn, noteDefaultSource, noteDefaultCheckedAtDeclaration, CheckerContext, Severity, addError, addErrorRange, addWarning, findAllExtensionsByName, resolveOperatorCall, resolveUserOperator, ExtensionMethod, isCancelled, filterExtsByReceiverType, getExtFnType, sgRecordSym, findExportedSymbol, isGenericFn, isEngineCheckMode, macroConverterFor, isGeneratorFlags, routineFlags, routineSuspends, refusesTypeAsValue, extDeclaresReceiver, addFatalError, hasAccessor, dispatchMethodOf, instantiationOf } from "./context";
+import { defaultsOf, flowMemosOf, stdSymbol, markUsedIn, noteDefaultSource, noteDefaultCheckedAtDeclaration, CheckerContext, Severity, addError, addErrorRange, addWarning, findAllExtensionsByName, resolveOperatorCall, resolveUserOperator, ExtensionMethod, isCancelled, filterExtsByReceiverType, getExtFnType, sgRecordSym, findExportedSymbol, isGenericFn, isEngineCheckMode, macroConverterFor, isGeneratorFlags, routineFlags, routineSuspends, refusesTypeAsValue, extDeclaresReceiver, addFatalError, hasAccessor, dispatchMethodOf, instantiationOf } from "./context";
 import {
 	isAssignable, isReinterpretUnsafe, isUnnamedShape,
 	sameType, sameGenericBase, dropsReadonlyView, isValueStructDecl, sameNominal, expectsEnumMember, valueStructBaseDepth, numericConvRefuses, viewFieldNotHeld, numericRefusalReason, explainStructuralPrefix, fieldReprMismatch } from "./compat";
@@ -27,7 +27,7 @@ import { basename } from "std/fs/path";
 import { checkPointerAddress } from "./pointerAddress";
 import { markConsumedName, isConsumedName, reviveConsumedName, symbolConsumeKey, MOVED_PREFIX } from "./spawnAffinity";
 import { forEachChild } from "../ast/visitor";
-import { Overlap, Place, PlaceScope, RootKind, StepKind, overlap, placeOf, placesOf, readPlacesOf, placeScope, readsMovedValueThroughOwnCount } from "./places";
+import { Overlap, Place, PlaceScope, RootKind, StepKind, overlap, placeOf, placesOf, readPlacesOf, placeScope, reachMemoOf, readsMovedValueThroughOwnCount } from "./places";
 import { calledRoutineType, routineBody } from "./effects";
 import { markInitialized, isInitialized, getDeclBlock, breaksBlock, BreakState } from "./initTracker";
 import { bindContainerNames, releaseNames, paramSymbol } from "./bindNames";
@@ -1401,11 +1401,11 @@ function refilledInPlace(ctx: CheckerContext, place: Node, move: Node): boolean 
 	const value = ctx.refillValue;
 	const routine = ctx.currentFunction != null ? ctx.currentFunction.declNode : null;
 	if (target == null || value == null || routine == null || !reachedAsArgument(value, move)) return false;
-	const scope = placeScope(routine, routineBodyOf(ctx.currentFunction));
+	const scope = placeScope(reachMemoOf(ctx), routine, routineBodyOf(ctx.currentFunction));
 	const moved = placeOf(scope, place);
 	const refilled = placeOf(scope, target);
 	if (moved == null || refilled == null || moved.root == null || !ownsPathRoot(moved.rootKind)) return false;
-	if (overlap(moved, refilled, false) != Overlap.Same) return false;
+	if (overlap(scope.reach, moved, refilled, false) != Overlap.Same) return false;
 	const named = placesOf(scope, place);
 	if (named.some((m: Place): boolean => m.root != null && ctx.capturedSyms.has(m.root))) return false;
 	return !touchedBeforeRefill(scope, value, move, named);
@@ -1416,7 +1416,7 @@ function refilledInPlace(ctx: CheckerContext, place: Node, move: Node): boolean 
 function lockedUntilRefill(ctx: CheckerContext, place: Node, move: Node): boolean {
 	const routine = ctx.currentFunction != null ? ctx.currentFunction.declNode : null;
 	if (routine == null) return false;
-	const scope = placeScope(routine, routineBodyOf(ctx.currentFunction));
+	const scope = placeScope(reachMemoOf(ctx), routine, routineBodyOf(ctx.currentFunction));
 	const moved = placeOf(scope, place);
 	if (moved == null || moved.root == null || ctx.capturedSyms.has(moved.root) || placesOf(scope, place).length > 1) return false;
 	if (moved.rootKind != RootKind.Local && moved.rootKind != RootKind.OwnedParam && moved.rootKind != RootKind.SinkParam) return false;
@@ -5363,10 +5363,11 @@ export function checkDefaultInParamScope(ctx: CheckerContext, defaults: Node[], 
 			checked = fitNode(ctx, def, slot, stored);
 		}
 	}
-	noteDefaultSource(checked, source);
+	const declared = defaultsOf(ctx);
+	noteDefaultSource(declared, checked, source);
 	ctx.pendingHoisted.shrink(hoistMark);
-	noteDefaultCheckedAtDeclaration(def);
-	noteDefaultCheckedAtDeclaration(checked);
+	noteDefaultCheckedAtDeclaration(declared, def);
+	noteDefaultCheckedAtDeclaration(declared, checked);
 	defaults[at] = checked;
 	return slot;
 }

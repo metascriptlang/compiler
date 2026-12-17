@@ -3,15 +3,12 @@ import { CModuleOutput } from "../codegen/c/index";
 import { forEachChild } from "../ast/visitor";
 import { CheckSession, createCheckSession } from "../checker/orchestrator";
 import { instanceArgsOf } from "../checker/instantiate";
-import { swapCtorRoutines, CtorRoutinesState } from "../checker/ctorRoutine";
-import { swapDefaultsCheckedAtDeclaration, DefaultsCheckedState } from "../checker/context";
 import { KeptRaiseWalk } from "../checker/raisesState";
 import { swapDuVariantRegistry, DuVariantRegistry, swapHeldTypes, TypeHold, swapWellKnownTypes, clearHeldNoteLog } from "../checker/types";
 import { swapLinkState, LinkState } from "../utils/linkState";
 import { swapLiftedOps, LiftedOpsState } from "../transform/lowering/destructorLifting";
 import { CheckedWrite, undoCheckedWrites } from "../transform/context";
 import { swapTakenOverDecls, TakenOverDeclsState } from "../transform/util";
-import { swapReachMemo, ReachMemoState } from "../checker/places";
 import { swapModuleFlags, ModuleFlagsState } from "../transform/lowering/moduleTdz";
 import { swapWireDeclared, WireDeclaredState } from "./meta/bridge";
 import { swapExpansionState, ExpansionState } from "./meta/expand";
@@ -283,14 +280,11 @@ export function createBuildSession(keep: boolean, routines: HostRoutines = creat
 }
 
 export class BuildState {
-	ctorRoutines: CtorRoutinesState;
-	defaultsChecked: DefaultsCheckedState;
 	duVariants: DuVariantRegistry;
 	link: LinkState;
 	takenOver: TakenOverDeclsState;
 	lifted: LiftedOpsState;
 	opMemos: OpMemosState;
-	reach: ReachMemoState;
 	moduleFlags: ModuleFlagsState;
 	wire: WireDeclaredState;
 	expansion: ExpansionState;
@@ -301,14 +295,11 @@ export class BuildState {
 
 export function swapBuildState(next: BuildState | null): BuildState {
 	return {
-		ctorRoutines: swapCtorRoutines(next != null ? next.ctorRoutines : null),
-		defaultsChecked: swapDefaultsCheckedAtDeclaration(next != null ? next.defaultsChecked : null),
 		duVariants: swapDuVariantRegistry(next != null ? next.duVariants : null),
 		link: swapLinkState(next != null ? next.link : null),
 		takenOver: swapTakenOverDecls(next != null ? next.takenOver : null),
 		lifted: swapLiftedOps(next != null ? next.lifted : null),
 		opMemos: swapOpMemos(next != null ? next.opMemos : null),
-		reach: swapReachMemo(next != null ? next.reach : null),
 		moduleFlags: swapModuleFlags(next != null ? next.moduleFlags : null),
 		wire: swapWireDeclared(next != null ? next.wire : null),
 		expansion: swapExpansionState(next != null ? next.expansion : null),

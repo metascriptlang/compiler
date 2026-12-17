@@ -8,7 +8,7 @@ import {
 import { forEachChild } from "../ast/visitor";
 import { isAssignOp } from "../ast/operators";
 import { CheckerContext, LockedMove, addOnce } from "./context";
-import { Overlap, Place, PlaceScope, StepKind, overlap, placeOf, readPlacesOf, placeScope, readsMovedValueThroughOwnCount, pathBase, pathText } from "./places";
+import { Overlap, Place, PlaceScope, StepKind, overlap, placeOf, readPlacesOf, placeScope, reachMemoOf, readsMovedValueThroughOwnCount, pathBase, pathText } from "./places";
 import { routineBody } from "./effects";
 import { recordBodyRead } from "./bodyReads";
 import { hasFlag, SymbolFlag, classDeclNodeOf, parentClassSymOf } from "./symbol";
@@ -614,7 +614,7 @@ function checkByAddressCalls(ctx: CheckerContext, root: Node, scan: MoveScan): v
 		const key = routine != null ? routine : root;
 		let scope = scopes.get(key);
 		if (scope == null) {
-			scope = routine != null ? placeScope(routine, routineBody(routine)) : placeScope(null, root);
+			scope = routine != null ? placeScope(reachMemoOf(ctx), routine, routineBody(routine)) : placeScope(reachMemoOf(ctx), null, root);
 			scopes.set(key, scope);
 		}
 		checkCallExclusivity(ctx, scope, scan.byAddress[i]);
@@ -698,7 +698,7 @@ function writtenIndex(w: LockWalk, node: Node): Node | null {
 function refillsPlace(w: LockWalk, target: Node | null): boolean {
 	const p = placeOf(w.scope, target);
 	if (p == null || p.root != w.moved.root) return false;
-	const o = overlap(p, w.moved, false);
+	const o = overlap(w.scope.reach, p, w.moved, false);
 	return o == Overlap.Same || o == Overlap.Contains;
 }
 
@@ -710,7 +710,7 @@ function refillsElement(w: LockWalk, call: Node): boolean {
 	const moved = w.moved;
 	if (holder == null || holder.root != moved.root || holder.steps.length + 1 != moved.steps.length) return false;
 	const last = moved.steps[moved.steps.length - 1];
-	if (last.kind != StepKind.Index || overlap(holder, moved, false) != Overlap.Contains) return false;
+	if (last.kind != StepKind.Index || overlap(w.scope.reach, holder, moved, false) != Overlap.Contains) return false;
 	const index = stripHidden(d.arguments[0]);
 	if (index == null) return false;
 	if (index.kind == NodeKind.Identifier) return last.indexSym != null && index.resolvedSym == last.indexSym;
@@ -781,7 +781,7 @@ function aliasesOf(w: LockWalk, node: Node | null): void {
 function checkLockedMoves(ctx: CheckerContext, scan: MoveScan, locked: LockedMove[]): void {
 	for (const lm of locked) {
 		const body = routineBodyNode(lm.routine);
-		const scope = placeScope(lm.routine, body);
+		const scope = placeScope(reachMemoOf(ctx), lm.routine, body);
 		const arg = (lm.move.data as MoveExprData).moveArg;
 		const moved = placeOf(scope, arg);
 		const event = rootIdentOf(arg);
@@ -805,11 +805,11 @@ function checkLockedMoves(ctx: CheckerContext, scan: MoveScan, locked: LockedMov
 			continue;
 		}
 		for (const read of w.reads) {
-			if (read.ident.flowNode == null || overlap(moved, read.place, true) == Overlap.Disjoint) continue;
+			if (read.ident.flowNode == null || overlap(scope.reach, moved, read.place, true) == Overlap.Disjoint) continue;
 			const taker = reachingMove(scan, read.ident, events, clean, refilled);
 			if (taker == null) continue;
 			const where = `${lm.move.location.line}:${lm.move.location.column}`;
-			const message = overlap(moved, read.place, true) == Overlap.Contains
+			const message = overlap(scope.reach, moved, read.place, true) == Overlap.Contains
 				? `cannot use '${pathText(read.at)}': '${pathText(arg)}' was moved out of it at ${where} and is not put back yet — put a value back into '${pathText(arg)}' first`
 				: `cannot use '${pathText(read.at)}': '${pathText(arg)}' was moved out at ${where} and is not put back yet — write '${pathText(arg)}' first`;
 			addOnce(ctx, message, read.at);

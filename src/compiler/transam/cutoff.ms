@@ -19,7 +19,6 @@ import { CheckerContext, CheckerError } from "../../checker/context";
 import { lookupLocal, symbolKey } from "../../checker/symbol";
 import { typeDisplayName } from "../../checker/types";
 import { ifaceDigest } from "./digest";
-import { resetDeclarationTables } from "../../checker/instantiate";
 import {
 	lowerIterInline,
 	offerIterBodies,
@@ -57,7 +56,6 @@ function openDb(
 	edges: int32[][],
 	stdPath: string = "",
 ): TransAmDb {
-	resetDeclarationTables();
 	const db = createTransAmDb();
 	if (stdPath != "") {
 		dbSetStdPath(db, stdPath);

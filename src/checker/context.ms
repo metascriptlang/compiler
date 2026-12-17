@@ -1,6 +1,8 @@
 import { platform } from "std/process";
 import { DispatchRegistry, DispatchRecords, DispatchReadSink, DispMethodEntry, createDispatchRegistry } from "./dispatchRegistry";
 import type { FlowMemos } from "./flowMemos";
+import { DefaultsRows, DefaultsTables } from "./declarationTables";
+export { DefaultsRows, DefaultsTables } from "./declarationTables";
 import { HookedInstance, HostedHook, InstantiationState } from "./instantiationState";
 import { DefineTable, createDefineTable } from "../compiler/defines";
 export { DispatchRegistry, DispatchRecords, DispatchReadSink, DispMethodEntry, createDispatchRegistry } from "./dispatchRegistry";
@@ -287,94 +289,63 @@ export function reexportExt(ext: ExtensionMethod, methodName: string, sourcePath
 	return createExtMethod(methodName, sourcePath, ext.isStatic, sym, scopeDepth);
 }
 
-let _defaultsCheckedAtDeclaration: HashSet<Node> = new HashSet<Node>();
-
-let _defaultSources: HashMap<Node, Node> = new HashMap<Node, Node>();
-
-export function resetDefaultsCheckedAtDeclaration(): void {
-	_defaultsCheckedAtDeclaration = new HashSet<Node>();
-	_defaultSources = new HashMap<Node, Node>();
-	_defaultsLog = new DefaultsRows();
-}
-
-export class DefaultsCheckedState {
-	checked: HashSet<Node>;
-	sources: HashMap<Node, Node>;
-	log: DefaultsRows;
-}
-
-export function swapDefaultsCheckedAtDeclaration(next: DefaultsCheckedState | null): DefaultsCheckedState {
-	const prev: DefaultsCheckedState = { checked: _defaultsCheckedAtDeclaration, sources: _defaultSources, log: _defaultsLog };
-	resetDefaultsCheckedAtDeclaration();
-	if (next != null) {
-		_defaultsCheckedAtDeclaration = next.checked;
-		_defaultSources = next.sources;
-		_defaultsLog = next.log;
-	}
-	return prev;
-}
-
 export class DefaultsMark {
 	checked: int32 = 0;
 	stored: int32 = 0;
 }
 
-export function defaultsMark(): DefaultsMark {
+export function defaultsMark(t: DefaultsTables): DefaultsMark {
 	const mark = new DefaultsMark();
-	mark.checked = _defaultsLog.checked.length as int32;
-	mark.stored = _defaultsLog.stored.length as int32;
+	mark.checked = t.log.checked.length as int32;
+	mark.stored = t.log.stored.length as int32;
 	return mark;
 }
 
-export function defaultsFrom(mark: DefaultsMark): DefaultsRows {
+export function defaultsFrom(t: DefaultsTables, mark: DefaultsMark): DefaultsRows {
 	const rows = new DefaultsRows();
-	rows.checked = _defaultsLog.checked.slice(mark.checked);
-	rows.stored = _defaultsLog.stored.slice(mark.stored);
-	rows.sources = _defaultsLog.sources.slice(mark.stored);
+	rows.checked = t.log.checked.slice(mark.checked);
+	rows.stored = t.log.stored.slice(mark.stored);
+	rows.sources = t.log.sources.slice(mark.stored);
 	return rows;
 }
 
-export class DefaultsRows {
-	checked: Node[] = [];
-	stored: Node[] = [];
-	sources: Node[] = [];
-}
-
-let _defaultsLog: DefaultsRows = new DefaultsRows();
-
-export function defaultsRows(): DefaultsRows {
+export function defaultsRows(t: DefaultsTables): DefaultsRows {
 	const rows = new DefaultsRows();
-	for (const def of _defaultsCheckedAtDeclaration) rows.checked.push(def);
-	for (const [stored, source] of _defaultSources) {
+	for (const def of t.checked) rows.checked.push(def);
+	for (const [stored, source] of t.sources) {
 		rows.stored.push(stored);
 		rows.sources.push(source);
 	}
 	return rows;
 }
 
-export function replayDefaults(rows: DefaultsRows): void {
-	for (const def of rows.checked) _defaultsCheckedAtDeclaration.add(def);
-	for (let i = 0; i < rows.stored.length; i += 1) _defaultSources.set(rows.stored[i], rows.sources[i]);
+export function replayDefaults(t: DefaultsTables, rows: DefaultsRows): void {
+	for (const def of rows.checked) t.checked.add(def);
+	for (let i = 0; i < rows.stored.length; i += 1) t.sources.set(rows.stored[i], rows.sources[i]);
 }
 
-export function noteDefaultSource(stored: Node, source: Node): void {
-	_defaultSources.set(stored, source);
-	_defaultsLog.stored.push(stored);
-	_defaultsLog.sources.push(source);
+export function defaultsOf(ctx: CheckerContext): DefaultsTables {
+	return mintingCtx(ctx).dispatchRegistry.defaults;
 }
 
-export function sourceOfDefault(stored: Node): Node {
-	const source = _defaultSources.get(stored);
+export function noteDefaultSource(t: DefaultsTables, stored: Node, source: Node): void {
+	t.sources.set(stored, source);
+	t.log.stored.push(stored);
+	t.log.sources.push(source);
+}
+
+export function sourceOfDefault(t: DefaultsTables, stored: Node): Node {
+	const source = t.sources.get(stored);
 	return source != null ? source : stored;
 }
 
-export function noteDefaultCheckedAtDeclaration(def: Node): void {
-	_defaultsCheckedAtDeclaration.add(def);
-	_defaultsLog.checked.push(def);
+export function noteDefaultCheckedAtDeclaration(t: DefaultsTables, def: Node): void {
+	t.checked.add(def);
+	t.log.checked.push(def);
 }
 
-export function defaultCheckedAtDeclaration(def: Node): boolean {
-	return _defaultsCheckedAtDeclaration.has(def);
+export function defaultCheckedAtDeclaration(t: DefaultsTables, def: Node): boolean {
+	return t.checked.has(def);
 }
 
 // Both dedup rules need an equal methodName, so only that name's chains are scanned.

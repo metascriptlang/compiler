@@ -203,7 +203,7 @@ export function tableMarks(db: TransAmDb): string[] {
 		`${hookChangeMark(db.dispatchRegistry.instantiation)}`,
 		`${linkFlags().size + linkObjects().size}`, `${wellKnownShape()}`,
 		`${db.exportRegistry.cTags.size}`, `${compileTimeReadCount()}/${db.routines != null ? db.routines.unrecordedCalls : 0}`, `${db.externalReads.paths.length}`, `${localGenericCount(db.dispatchRegistry.instantiation)}`, `${forwardTablesPending()}`,
-		`${ctorVariantRoutines().length}`,
+		`${ctorVariantRoutines(db.dispatchRegistry.ctors).length}`,
 	];
 }
 
@@ -254,7 +254,7 @@ export function openWindow(db: TransAmDb): WindowOpen {
 	w.scans = hookScanMark(db.dispatchRegistry.instantiation);
 	w.maybes = maybeMark();
 	w.duVariants = duVariantMark();
-	w.defaults = defaultsMark();
+	w.defaults = defaultsMark(db.dispatchRegistry.defaults);
 	w.flagKeys = routineFlagMark();
 	w.flagTextKeys = routineFlagTextMark();
 	return w;
@@ -268,7 +268,7 @@ export function closeWindow(db: TransAmDb, w: WindowOpen): WindowRecords {
 	records.scans = hookScansFrom(db.dispatchRegistry.instantiation, w.scans);
 	records.maybes = maybeEntriesFrom(w.maybes);
 	records.duVariants = duVariantsFrom(w.duVariants);
-	records.defaults = defaultsFrom(w.defaults);
+	records.defaults = defaultsFrom(db.dispatchRegistry.defaults, w.defaults);
 	records.flagKeys = routineFlagKeysFrom(w.flagKeys);
 	records.flagTextKeys = routineFlagTextKeysFrom(w.flagTextKeys);
 	return records;
@@ -749,7 +749,7 @@ export function restoreSegment(read: SegmentRead, db: TransAmDb): void {
 	replayHookScans(db.dispatchRegistry.instantiation, read.records.scans);
 	replayMaybeEntries(read.records.maybes);
 	replayDuVariants(read.records.duVariants);
-	replayDefaults(read.records.defaults);
+	replayDefaults(db.dispatchRegistry.defaults, read.records.defaults);
 	prewarmRoutineFlags(read.records.flagKeys);
 	prewarmRoutineFlagTexts(read.records.flagTextKeys);
 	dbRestoreCheck(db, m.path, m.ctx, m.program, m.record);
@@ -1010,7 +1010,7 @@ export function beginTurn(this s: GraphSegments, path: string): void {
 	turn.collected = s.db.cache.collected;
 	for (const bound of s.db.bound.keys()) turn.bound.add(bound);
 	turn.window = openWindow(s.db);
-	turn.outerCtors = startCtorCapture();
+	turn.outerCtors = startCtorCapture(s.db.dispatchRegistry.ctors);
 	s.turn = turn;
 }
 
@@ -1019,7 +1019,7 @@ export function endTurn(this s: GraphSegments, path: string, ctx: CheckerContext
 	s.turn = null;
 	if (turn == null || turn.path != path) return;
 	s.records.set(path, closeWindow(s.db, turn.window));
-	s.ctors.set(path, endCtorCapture(turn.outerCtors));
+	s.ctors.set(path, endCtorCapture(s.db.dispatchRegistry.ctors, turn.outerCtors));
 	for (const bound of s.db.bound.keys()) {
 		if (turn.bound.has(bound)) continue;
 		if (!s.earlyBinder.has(bound)) s.earlyBinder.set(bound, path);
@@ -1540,7 +1540,7 @@ test "a module's segment carries the defaults its check noted, and its restore n
 	const appRead = restored(warm, homes, appText);
 	const checked = [...libRead.records.defaults.checked, ...appRead.records.defaults.checked];
 	assert checked.length > 0;
-	for (const def of checked) assert defaultCheckedAtDeclaration(def);
+	for (const def of checked) assert defaultCheckedAtDeclaration(warm.db.dispatchRegistry.defaults, def);
 }
 
 const EXTENSION_SOURCE = "export class Crate {\n\tv: int32 = 0;\n}\nexport function bumpCrate(this c: Crate, by: int32): int32 { return c.v + by; }";

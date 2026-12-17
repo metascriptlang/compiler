@@ -305,6 +305,9 @@ export const DISPATCH_REGISTRY_FIELD_ROLES: { [K in keyof DispatchRegistry]-?: F
 	instantiation: encodedAs("rows h/H/c/C/k/K: the instance hooks; the restored modules register themselves, no local generic is open (asserted at write) and placement starts after the checks"),
 	headers: derivedAs("the graphs that take the reading registry: loading a graph reads every C header it holds"),
 	walk: derivedAs("fresh, as a reading registry makes it: no routine, field or block check is in flight between checks (asserted at write)"),
+	defaults: encodedAs("rows d/D: the defaults checked at their declaration and the source each stored default was checked from"),
+	ctors: encodedAs("row ~: the constructor variants and their declarations; no capture or adoption runs in a graph check"),
+	reach: derivedAs("fresh, as a reading registry makes it: a memo of the types each type reaches, rebuilt on demand"),
 };
 
 export const DISP_METHOD_ENTRY_FIELD_ROLES: { [K in keyof DispMethodEntry]-?: FieldRole } = {
@@ -432,11 +435,11 @@ export function processFreshness(registry: DispatchRegistry | null): string {
 	if (_graphChecks.load() > 0) return "this process ran an earlier graph check";
 	if (maybeCacheSize() != 0) return "the Maybe cache is not empty";
 	if (duVariantsSinceReset() != 0) return "the union variant registry holds more than a reset leaves";
-	if (ctorVariantRoutines().length != 0) return "the constructor variant table is not empty";
+	if (registry != null && ctorVariantRoutines(registry.ctors).length != 0) return "the constructor variant table is not empty";
 	if (opMark() != 0) return "the type-bound op table is not empty";
 	if (linkFlags().size != 0 || linkObjects().size != 0) return "the link state is not empty";
 	if (moduleItemPaths().length != 0) return "module item ids were interned";
-	const defaults = defaultsRows();
+	const defaults = registry != null ? defaultsRows(registry.defaults) : new DefaultsRows();
 	if (defaults.checked.length != 0 || defaults.stored.length != 0) return "default-argument tables are not empty";
 	const st = registry != null ? registry.instantiation : new InstantiationState();
 	const hooks = instanceHookRows(st);
@@ -879,15 +882,16 @@ function putGlobals(o: UnitOut, u: StdUnitInput): void {
 	o.begin("v");
 	o.putTypes(duVariantsFrom(0));
 	o.end();
-	const variants = sortedSyms(o, ctorVariantRoutines());
+	const ctors = u.db.dispatchRegistry.ctors;
+	const variants = sortedSyms(o, ctorVariantRoutines(ctors));
 	o.begin("~");
 	o.putInt(variants.length);
 	for (const variant of variants) {
 		o.putSym(variant);
-		o.putNode(ctorVariantDecl(variant));
+		o.putNode(ctorVariantDecl(ctors, variant));
 	}
 	o.end();
-	const defaults = defaultsRows();
+	const defaults = defaultsRows(u.db.dispatchRegistry.defaults);
 	o.begin("d");
 	o.putNodes(sortedNodes(o, defaults.checked));
 	o.end();
@@ -2870,7 +2874,7 @@ export function applyStdUnit(loaded: StdUnitLoaded, db: TransAmDb, graph: Module
 	applyWellKnown(loaded.wellKnown);
 	replayMaybeCache(loaded.maybeKeys, loaded.maybeTypes);
 	replayDuVariants(loaded.duVariants);
-	for (let i = 0; i < loaded.ctorVariants.length; i += 1) replayCtorVariant(loaded.ctorVariants[i], loaded.ctorVariantDecls[i]);
+	for (let i = 0; i < loaded.ctorVariants.length; i += 1) replayCtorVariant(db.dispatchRegistry.ctors, loaded.ctorVariants[i], loaded.ctorVariantDecls[i]);
 	prewarmRoutineFlags(loaded.flagKeys);
 	prewarmRoutineFlagTexts(loaded.flagTextKeys);
 	for (let i = 0; i < loaded.itemPaths.length; i += 1) {
@@ -2879,7 +2883,7 @@ export function applyStdUnit(loaded: StdUnitLoaded, db: TransAmDb, graph: Module
 	for (const m of loaded.modules) {
 		if (m.ctx.itemModule != moduleItemId(m.path)) throw new Error(`internal: the std unit restored ${m.path} as item module ${m.ctx.itemModule}`);
 	}
-	replayDefaults(loaded.defaults);
+	replayDefaults(db.dispatchRegistry.defaults, loaded.defaults);
 	replayInstanceHooks(db.dispatchRegistry.instantiation, loaded.hooks);
 	replayHeldBeyond(loaded.held);
 	restoreEffectsAfterPrelude(loaded.effects, graph);
