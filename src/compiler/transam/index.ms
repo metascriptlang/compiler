@@ -17,7 +17,7 @@ import { ResolverConfig, createDefaultConfig, resolveImportWithConfig, Backend, 
 import { definesForBackend } from "../../parser/context";
 import { CheckerContext, CheckerError, CancelCtx, createContext, createContextWithCache, nextDisamb, extensionsOf, isCancelled, contextHold } from "../../checker/context";
 import type { HostRoutines } from "../../raiser/hostRegistry";
-import { CompileArena, GenerationFrame, openGeneration, enterGeneration, leaveGeneration, liveGenerations, sealGeneration, resealModule, auditLiveGenerations } from "../../checker/generation";
+import { CompileArena, GenerationFrame, openGeneration, enterGeneration, leaveGeneration, liveGenerations, sealGeneration, resealModule, settleGenerations, auditLiveGenerations } from "../../checker/generation";
 import { processTypeCount, generationOwnedTypes, heldForProcess } from "../../checker/types";
 import { lookupLocal, lookupSymbol, defineSymbolAs, builtinKindName, openScope, ScopeKind, forgetImmutableModuleConst, markImmutableModuleConst, processSymbolCount } from "../../checker/symbol";
 import { intrinsicBuiltins } from "../../checker/decoratorHelpers";
@@ -2423,6 +2423,11 @@ export function dbCompileToJS(db: TransAmDb, source: string): Node | null {
 	const filePath = "__inline__.ms";
 	dbSetFileText(db, filePath, source);
 	return dbTransform(db, filePath);
+}
+
+// The work an edit leaves for when its answer is out: the module reseals its checks asked for.
+export function dbSettle(db: TransAmDb): void {
+	if (db.generations) settleGenerations();
 }
 
 export function dbStats(db: TransAmDb): string {

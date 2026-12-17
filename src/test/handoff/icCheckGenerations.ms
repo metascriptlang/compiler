@@ -4,7 +4,7 @@ import { CheckerError } from "../../checker/context";
 import { processSymbolCount } from "../../checker/symbol";
 import { processTypeCount, generationOwnedTypes } from "../../checker/types";
 import { liveGenerations, auditLiveGenerations } from "../../checker/generation";
-import { TransAmDb, createTransAmDb, dbSetFileText, dbSetStdPath, dbTypeCheck, dbGetCheckedProgram, getFileId } from "../../compiler/transam/index";
+import { dbSettle, TransAmDb, createTransAmDb, dbSetFileText, dbSetStdPath, dbTypeCheck, dbGetCheckedProgram, getFileId } from "../../compiler/transam/index";
 import { recordModuleImport } from "../../compiler/transam/moduleDeps";
 import { resolveRuntimeDir } from "../../utils/path";
 
@@ -19,8 +19,11 @@ function kept(files: string[][], imports: string[][]): TransAmDb {
 	return db;
 }
 
+// A check's answer, then the db settled as the LSP settles it once the answer is out.
 function messages(db: TransAmDb, path: string): string {
-	return dbTypeCheck(db, path)!.errors.map((e: CheckerError): string => e.message).join("\n");
+	const found = dbTypeCheck(db, path)!.errors.map((e: CheckerError): string => e.message).join("\n");
+	dbSettle(db);
+	return found;
 }
 
 // What the db holds: the process's Symbols and Types, the generations alive, and the types those generations hold.

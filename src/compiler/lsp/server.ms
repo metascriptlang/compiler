@@ -9,7 +9,7 @@ import {
 } from "./protocol";
 import { parseJson } from "std/serialize/json/parser";
 import { JsonKind, JsonValue } from "std/serialize/json/types";
-import { TransAmDb, createTransAmDb, dbEnsurePrelude, dbSetStdPath, dbSetResolverConfig, dbSetGlobalImports, dbSetFileText, dbStats, getFileId, dbTypeCheck } from "../transam/index";
+import { TransAmDb, createTransAmDb, dbEnsurePrelude, dbSetStdPath, dbSetResolverConfig, dbSetGlobalImports, dbSetFileText, dbStats, dbSettle, getFileId, dbTypeCheck } from "../transam/index";
 import { TaQueryKind } from "../transam/revision";
 import { extraGlobalImports, extraGlobalImportOrigin } from "../../checker/prelude";
 import { findProjectRoot } from "../../utils/path";
@@ -341,6 +341,7 @@ export function lspServe(io: LspTransport, loopLimit: int64 = 0): int32 {
 		// Only the FINAL content state gets type-checked — intermediate keystrokes skipped.
 		const pendingDiag = publishPendingDiagnostics(state.db);
 		if (pendingDiag.length > 0) io.write(pendingDiag);
+		dbSettle(state.db);
 		resetCancel(state.db.cancelCtx);
 		writeStderr(`[LSP-STATS] ${dbStats(state.db)}\n`);
 		if (!streamOpen) return streamExitCode(streamEnd);

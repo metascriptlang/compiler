@@ -135,7 +135,23 @@ export function sealGeneration(gen: CompileArena, held: CompileArena | null): Co
 // When a module's result is replaced, every generation of it still alive points again into the generations that hold
 // its objects now: an object the newest check took over is held there, so a replaced generation a reader keeps holds the
 // newest one, never the chain of checks between them.
+// A reseal waits until the db settles (`settleGenerations`, after the LSP publishes an edit's diagnostics), so it costs
+// the edit nothing and the collect, bind and check of one edit reseal their module once: until then an old generation
+// still reads the generation an object moved from, which holds that object too.
+const _resealsPending = new HashSet<string>();
+
 export function resealModule(modulePath: string): void {
+	_resealsPending.add(modulePath);
+}
+
+export function settleGenerations(): void {
+	const paths: string[] = [];
+	for (const path of _resealsPending) paths.push(path);
+	_resealsPending.clear();
+	for (const path of paths) resealModuleNow(path);
+}
+
+function resealModuleNow(modulePath: string): void {
 	const gens = _moduleGenerations.get(modulePath);
 	if (gens == null) return;
 	const alive: CompileArena[] = [];
