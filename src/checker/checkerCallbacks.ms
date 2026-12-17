@@ -1,66 +1,15 @@
-// Checker Callbacks — breaks circular dependency between checkExprPass.ms and checkPass.ms
-// Same pattern as parser/statements/callbacks.ms.
-
-import { Node, Type, Symbol } from "../ast/node";
+import { Node, Type, Symbol, SourceLocation, makeLoc } from "../ast/node";
 import { CheckerContext, isEngineCheckMode } from "./context";
-import { SourceLocation } from "../ast/node";
+import { checkExpr, reportReadonlyField } from "./checkExprPass";
+import { checkStmt, checkFunctionBody, checkLocalInstance, checkActorInstance, demandReturnType, demandBindingType, demandFieldType, selfReadType, undefinedVariableMessage } from "./checkPass";
+import { instantiateGenericFunction, instantiateHooksInType, bindGenericTypeHook, actorInstanceType } from "./instantiate";
 
-type ExprCheckerFn = (ctx: CheckerContext, node: Node, expectedType: Type | null) => void;
-type StmtCheckerFn = (ctx: CheckerContext, node: Node) => void;
-type BodyCheckerFn = (ctx: CheckerContext, sym: Symbol, params: string[], body: Node, paramLocs: SourceLocation[] | null) => Symbol[];
-type LocalInstanceCheckerFn = (ctx: CheckerContext, node: Node, declared: (sym: Symbol) => void) => Symbol | null;
-type ActorInstanceCheckerFn = (ctx: CheckerContext, node: Node, declared: (sym: Symbol) => void) => Symbol;
-type ActorInstanceTypeFn = (ctx: CheckerContext, sym: Symbol, args: Unowned<Type>[]) => Type | null;
-type InstantiateGenericFn = (sym: Symbol, params: Type[], concreteTypes: Type[], ctx: CheckerContext, callLoc: SourceLocation) => Symbol | null;
 type EvalComptimeBlockFn = (node: Node, ctx: CheckerContext) => Node;
 type ExpandMacroInvocationFn = (node: Node, ctx: CheckerContext, depth: int32) => Node;
 type ApplyDecoratorsFn = (ctx: CheckerContext, program: Node) => void;
 type ApplyModulePassesFn = (ctx: CheckerContext, program: Node) => void;
 type DecoratorDefersFn = (ctx: CheckerContext, stmt: Node) => boolean;
 type ApplyDecoratedStmtFn = (ctx: CheckerContext, stmt: Node, after: Node[]) => Node;
-type DemandFieldFn = (ctx: CheckerContext, owner: Symbol, name: string, isStatic: boolean, read: Node) => void;
-type DemandFn = (ctx: CheckerContext, sym: Symbol, read: Node) => void;
-type SelfReadTypeFn = (callee: Node) => Type | null;
-type TypeInstanceHooksFn = (instType: Type, ctx: CheckerContext, line: int32, col: int32) => void;
-type GenericTypeHookFn = (ctx: CheckerContext, hookSym: Symbol, receiver: Type, hook: string, at: SourceLocation) => void;
-type UndefinedVariableMessageFn = (ctx: CheckerContext, name: string) => string;
-type ReadonlyFieldWriteFn = (ctx: CheckerContext, target: Node) => void;
-
-let typeInstanceHooksFn: TypeInstanceHooksFn = (instType: Type, ctx: CheckerContext, line: int32, col: int32): void => {
-	throw new Error("internal: checker callback typeInstanceHooks was called before it was installed");
-};
-
-let genericTypeHookFn: GenericTypeHookFn = (ctx: CheckerContext, hookSym: Symbol, receiver: Type, hook: string, at: SourceLocation): void => {
-	throw new Error(`internal: no binder for the hook '${hook}' of a generic type is installed`);
-};
-
-let exprCheckerFn: ExprCheckerFn = (ctx: CheckerContext, node: Node, expectedType: Type | null): void => {
-	throw new Error("internal: checker callback checkExpr was called before it was installed");
-};
-
-let stmtCheckerFn: StmtCheckerFn = (ctx: CheckerContext, node: Node): void => {
-	throw new Error("internal: checker callback checkStmt was called before it was installed");
-};
-
-let bodyCheckerFn: BodyCheckerFn = (ctx: CheckerContext, sym: Symbol, params: string[], body: Node, paramLocs: SourceLocation[] | null): Symbol[] => {
-	throw new Error("internal: checker callback checkFunctionBody was called before it was installed");
-};
-
-let localInstanceCheckerFn: LocalInstanceCheckerFn = (ctx: CheckerContext, node: Node, declared: (sym: Symbol) => void): Symbol | null => {
-	throw new Error("internal: checker callback checkLocalInstance was called before it was installed");
-};
-
-let actorInstanceCheckerFn: ActorInstanceCheckerFn = (ctx: CheckerContext, node: Node, declared: (sym: Symbol) => void): Symbol => {
-	throw new Error("internal: checker callback checkActorInstance was called before it was installed");
-};
-
-let actorInstanceTypeFn: ActorInstanceTypeFn = (ctx: CheckerContext, sym: Symbol, args: Unowned<Type>[]): Type | null => {
-	throw new Error("internal: checker callback actorInstanceType was called before it was installed");
-};
-
-let instantiateGenericFn: InstantiateGenericFn = (sym: Symbol, params: Type[], concreteTypes: Type[], ctx: CheckerContext, callLoc: SourceLocation): Symbol | null => {
-	throw new Error("internal: checker callback instantiateGeneric was called before it was installed");
-};
 
 let evalComptimeBlockFn: EvalComptimeBlockFn = (node: Node, ctx: CheckerContext): Node => {
 	throw new Error("internal: checker callback evalComptimeBlock was called before it was installed");
@@ -79,58 +28,40 @@ let decoratorDefersFn: DecoratorDefersFn = (ctx: CheckerContext, stmt: Node): bo
 let applyDecoratedStmtFn: ApplyDecoratedStmtFn = (ctx: CheckerContext, stmt: Node, after: Node[]): Node => {
 	return stmt;
 };
-let demandReturnFn: DemandFn = (ctx: CheckerContext, sym: Symbol, read: Node): void => {
-	throw new Error("internal: checker callback demandReturn was called before it was installed");
-};
-let demandBindingFn: DemandFn = (ctx: CheckerContext, sym: Symbol, read: Node): void => {
-	throw new Error("internal: checker callback demandBinding was called before it was installed");
-};
-let demandFieldFn: DemandFieldFn = (ctx: CheckerContext, owner: Symbol, name: string, isStatic: boolean, read: Node): void => {
-};
-let selfReadTypeFn: SelfReadTypeFn = (callee: Node): Type | null => {
-	throw new Error("internal: checker callback selfReadType was called before it was installed");
-};
-let readonlyFieldWriteFn: ReadonlyFieldWriteFn = (ctx: CheckerContext, target: Node): void => {
-	throw new Error("internal: checker callback readonlyFieldWrite was called before it was installed");
-};
-let undefinedVariableMessageFn: UndefinedVariableMessageFn = (ctx: CheckerContext, name: string): string => {
-	throw new Error("internal: checker callback undefinedVariableMessage was called before it was installed");
-};
-
 
 export function callCheckExpr(ctx: CheckerContext, node: Node, expectedType: Type | null): void {
-	exprCheckerFn(ctx, node, expectedType);
+	checkExpr(ctx, node, expectedType);
 }
 
 export function checkInTypeSlot(ctx: CheckerContext, node: Node): void {
 	const saved = ctx.typeExprSlot;
 	ctx.typeExprSlot = node;
-	exprCheckerFn(ctx, node, null);
+	checkExpr(ctx, node, null);
 	ctx.typeExprSlot = saved;
 }
 
 export function callCheckStmt(ctx: CheckerContext, node: Node): void {
-	stmtCheckerFn(ctx, node);
+	checkStmt(ctx, node);
 }
 
 export function callCheckFunctionBody(ctx: CheckerContext, sym: Symbol, params: string[], body: Node, paramLocs: SourceLocation[] | null): Symbol[] {
-	return bodyCheckerFn(ctx, sym, params, body, paramLocs);
+	return checkFunctionBody(ctx, sym, params, body, paramLocs);
 }
 
 export function callCheckLocalInstance(ctx: CheckerContext, node: Node, declared: (sym: Symbol) => void): Symbol | null {
-	return localInstanceCheckerFn(ctx, node, declared);
+	return checkLocalInstance(ctx, node, declared);
 }
 
 export function callCheckActorInstance(ctx: CheckerContext, node: Node, declared: (sym: Symbol) => void): Symbol {
-	return actorInstanceCheckerFn(ctx, node, declared);
+	return checkActorInstance(ctx, node, declared);
 }
 
 export function callActorInstanceType(ctx: CheckerContext, sym: Symbol, args: Unowned<Type>[]): Type | null {
-	return actorInstanceTypeFn(ctx, sym, args);
+	return actorInstanceType(ctx, sym, args);
 }
 
 export function callInstantiateGeneric(sym: Symbol, params: Type[], concreteTypes: Type[], ctx: CheckerContext, callLoc: SourceLocation): Symbol | null {
-	return instantiateGenericFn(sym, params, concreteTypes, ctx, callLoc);
+	return instantiateGenericFunction(sym, params, concreteTypes, ctx, callLoc);
 }
 
 export function callEvalComptimeBlock(node: Node, ctx: CheckerContext): Node {
@@ -139,34 +70,6 @@ export function callEvalComptimeBlock(node: Node, ctx: CheckerContext): Node {
 
 export function callExpandMacroInvocation(node: Node, ctx: CheckerContext, depth: int32): Node {
 	return expandMacroInvocationFn(node, ctx, depth);
-}
-
-export function registerCheckExpr(fn: ExprCheckerFn): void {
-	exprCheckerFn = fn;
-}
-
-export function registerCheckStmt(fn: StmtCheckerFn): void {
-	stmtCheckerFn = fn;
-}
-
-export function registerCheckFunctionBody(fn: BodyCheckerFn): void {
-	bodyCheckerFn = fn;
-}
-
-export function registerCheckLocalInstance(fn: LocalInstanceCheckerFn): void {
-	localInstanceCheckerFn = fn;
-}
-
-export function registerCheckActorInstance(fn: ActorInstanceCheckerFn): void {
-	actorInstanceCheckerFn = fn;
-}
-
-export function registerActorInstanceType(fn: ActorInstanceTypeFn): void {
-	actorInstanceTypeFn = fn;
-}
-
-export function registerInstantiateGeneric(fn: InstantiateGenericFn): void {
-	instantiateGenericFn = fn;
 }
 
 export function registerEvalComptimeBlock(fn: EvalComptimeBlockFn): void {
@@ -210,67 +113,35 @@ export function registerApplyDecoratedStmt(fn: ApplyDecoratedStmtFn): void {
 }
 
 export function callDemandReturn(ctx: CheckerContext, sym: Symbol, read: Node): void {
-	demandReturnFn(ctx, sym, read);
-}
-
-export function registerDemandReturn(fn: DemandFn): void {
-	demandReturnFn = fn;
+	demandReturnType(ctx, sym, read);
 }
 
 export function callDemandBinding(ctx: CheckerContext, sym: Symbol, read: Node): void {
-	demandBindingFn(ctx, sym, read);
+	demandBindingType(ctx, sym, read);
 }
 
 export function callReadonlyFieldWrite(ctx: CheckerContext, target: Node): void {
-	readonlyFieldWriteFn(ctx, target);
-}
-
-export function registerReadonlyFieldWrite(fn: ReadonlyFieldWriteFn): void {
-	readonlyFieldWriteFn = fn;
-}
-
-export function registerDemandBinding(fn: DemandFn): void {
-	demandBindingFn = fn;
+	reportReadonlyField(ctx, target);
 }
 
 export function callDemandField(ctx: CheckerContext, owner: Symbol, name: string, isStatic: boolean, read: Node): void {
-	demandFieldFn(ctx, owner, name, isStatic, read);
-}
-
-export function registerDemandField(fn: DemandFieldFn): void {
-	demandFieldFn = fn;
+	demandFieldType(ctx, owner, name, isStatic, read);
 }
 
 export function callSelfReadType(callee: Node): Type | null {
-	return selfReadTypeFn(callee);
-}
-
-export function registerSelfReadType(fn: SelfReadTypeFn): void {
-	selfReadTypeFn = fn;
+	return selfReadType(callee);
 }
 
 export function callUndefinedVariableMessage(ctx: CheckerContext, name: string): string {
-	return undefinedVariableMessageFn(ctx, name);
-}
-
-export function registerUndefinedVariableMessage(fn: UndefinedVariableMessageFn): void {
-	undefinedVariableMessageFn = fn;
+	return undefinedVariableMessage(ctx, name);
 }
 
 export function callTypeInstanceHooks(instType: Type, ctx: CheckerContext, line: int32, col: int32): void {
-	typeInstanceHooksFn(instType, ctx, line, col);
-}
-
-export function registerTypeInstanceHooks(fn: TypeInstanceHooksFn): void {
-	typeInstanceHooksFn = fn;
+	instantiateHooksInType(instType, ctx, makeLoc(line, col), 0);
 }
 
 export function callGenericTypeHook(ctx: CheckerContext, hookSym: Symbol, receiver: Type, hook: string, at: SourceLocation): void {
-	genericTypeHookFn(ctx, hookSym, receiver, hook, at);
-}
-
-export function registerGenericTypeHook(fn: GenericTypeHookFn): void {
-	genericTypeHookFn = fn;
+	bindGenericTypeHook(ctx, hookSym, receiver, hook, at);
 }
 
 let _boundModuleFn: (modulePath: string) => CheckerContext | null = (modulePath: string): CheckerContext | null => null;

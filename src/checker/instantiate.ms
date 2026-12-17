@@ -23,7 +23,7 @@ import { createContext, resetDefaultsCheckedAtDeclaration, instantiationOf, mint
 import { InstantiationState, InstanceHook, InstanceHookCheck, HookScan, HookedInstance, HostedHook, ScannedInstance } from "./instantiationState";
 import { monoCloneNode } from "../monomorphize/clone";
 import { mangleMonoName, monoInstanceNameOf } from "../monomorphize/registry";
-import { callCheckFunctionBody, callCheckLocalInstance, callCheckActorInstance, registerActorInstanceType, registerInstantiateGeneric, registerTypeInstanceHooks, registerGenericTypeHook } from "./checkerCallbacks";
+import { callCheckFunctionBody, callCheckLocalInstance, callCheckActorInstance } from "./checkerCallbacks";
 import { checkRoutineBorrows } from "./varPartitions";
 import { checkMovesIn } from "./moveCheck";
 import { listMovePaths } from "./movePathsList";
@@ -488,7 +488,7 @@ function instantiateBoundHook(genericSym: Symbol, instType: Type, op: AttachedOp
 	st.hookChecks.push({ sym: inst, generic: hookSym, hook: hookSym.name, ownerName: typeDisplayName(instType), at: loc });
 }
 
-function bindGenericTypeHook(ctx: CheckerContext, hookSym: Symbol, receiver: Type, hook: string, at: SourceLocation): void {
+export function bindGenericTypeHook(ctx: CheckerContext, hookSym: Symbol, receiver: Type, hook: string, at: SourceLocation): void {
 	const genericSym = hookReceiverSym(receiver);
 	const formal = hookReceiverFormal(receiver);
 	if (genericSym == null || formal.kind != TypeKind.GenericInstance) throw new Error(`internal: hook '${hook}' binds to a generic type, but its receiver is no generic instance`);
@@ -564,7 +564,7 @@ export function withoutInstanceHooks(st: InstantiationState, collect: () => void
 	}
 }
 
-function instantiateHooksInType(t: Type | null, ctx: CheckerContext, loc: SourceLocation, depth: int32): void {
+export function instantiateHooksInType(t: Type | null, ctx: CheckerContext, loc: SourceLocation, depth: int32): void {
 	const st = instantiationOf(ctx);
 	if (st.hooksHeld || t == null || depth > 8) return;
 	const k = t.kind;
@@ -1783,7 +1783,7 @@ function instantiateActor(actorSym: Symbol, decl: Node, params: Type[], types: r
 	return instSym;
 }
 
-function actorInstanceType(ctx: CheckerContext, sym: Symbol, args: Unowned<Type>[]): Type | null {
+export function actorInstanceType(ctx: CheckerContext, sym: Symbol, args: Unowned<Type>[]): Type | null {
 	const names = splitTopLevel(genericParamNamesOf(symGenericParams(sym)), ",").map((n: string): string => n.trim());
 	if (args.length != names.length) return null;
 	const inst = instantiateClassConstructor(sym, names, args, ctx);
@@ -2016,11 +2016,6 @@ function dropFilledDefaults(node: Node): void {
 	forEachChild(node, (child: Node): void => { dropFilledDefaults(child); });
 }
 
-// Register callback at module load time
-registerInstantiateGeneric((sym: Symbol, params: Type[], concreteTypes: Type[], ctx: CheckerContext, callLoc: SourceLocation): Symbol => { return instantiateGenericFunction(sym, params, concreteTypes, ctx, callLoc); });
-registerTypeInstanceHooks((instType: Type, ctx: CheckerContext, line: int32, col: int32): void => { instantiateHooksInType(instType, ctx, makeLoc(line, col), 0); });
-registerGenericTypeHook(bindGenericTypeHook);
-registerActorInstanceType(actorInstanceType);
 
 test "an instantiation past the depth limit is an error naming the generic" {
 	const ctx = createContext();

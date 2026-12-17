@@ -55,7 +55,7 @@ import { DispatchRegistry, createDispatchRegistry, copyDispatchRegistry } from "
 import { replayDispatchRecords } from "./context";
 import type { HostRoutines } from "../raiser/hostRegistry";
 import { preludePackKey, preludePackStamp, tryLoadPreludePack, writePreludePack, PreludeTables, replayPreludeTables } from "./preludePack";
-import { boundModuleCtx, callApplyDecorators, callApplyModulePasses, callDecoratorDefers, callExpandMacroInvocation, callApplyDecoratedStmt, registerCheckStmt, registerCheckFunctionBody, registerCheckLocalInstance, registerCheckActorInstance, registerDemandReturn, registerDemandBinding, registerDemandField, registerSelfReadType, registerUndefinedVariableMessage } from "./checkerCallbacks";
+import { boundModuleCtx, callApplyDecorators, callApplyModulePasses, callDecoratorDefers, callExpandMacroInvocation, callApplyDecoratedStmt } from "./checkerCallbacks";
 import "./instantiate"; // side-effect: registers instantiateGenericFunction callback
 import { isLetter, isAlphanumeric } from "../lexer/chars";
 import { forEachChild, literalHeldClosures } from "../ast/visitor";
@@ -373,7 +373,7 @@ function checkActorStmt(ctx: CheckerContext, node: Node): void {
 	hoistNestedInits(ctx, after);
 }
 
-function checkActorInstance(ctx: CheckerContext, node: Node, declared: (sym: Symbol) => void): Symbol {
+export function checkActorInstance(ctx: CheckerContext, node: Node, declared: (sym: Symbol) => void): Symbol {
 	mintActor(ctx, node);
 	const sym = node.resolvedSym;
 	if (sym == null) throw new Error(`internal: the actor instance '${(node.data as ActorDeclData).actorName}' declared no symbol`);
@@ -1370,7 +1370,7 @@ function readOwnReturn(ctx: CheckerContext, sym: Symbol, read: Node): void {
 	_selfReads.push({ read, sym, seen });
 }
 
-function selfReadType(callee: Node): Type | null {
+export function selfReadType(callee: Node): Type | null {
 	for (let i = _selfReads.length - 1; i >= 0; i -= 1) {
 		if (_selfReads[i].read == callee) return _selfReads[i].seen;
 	}
@@ -1395,7 +1395,7 @@ function settleSelfReads(ctx: CheckerContext, sym: Symbol): void {
 	_selfReads.shrink(kept);
 }
 
-function demandReturnType(ctx: CheckerContext, sym: Symbol, read: Node): void {
+export function demandReturnType(ctx: CheckerContext, sym: Symbol, read: Node): void {
 	const fnType = sym.symbolType;
 	if (fnType == null || fnType.kind != TypeKind.Function) return;
 	if (recordsConsumed() && returnInferredFromBody(sym)) recordConsumed(sym.modulePath);
@@ -1569,7 +1569,7 @@ function refuseInferenceCycle(ctx: CheckerContext, at: number, read: Node, what:
 		read.location.line, read.location.column);
 }
 
-function demandBindingType(ctx: CheckerContext, sym: Symbol, read: Node): void {
+export function demandBindingType(ctx: CheckerContext, sym: Symbol, read: Node): void {
 	const decl = sym.declNode;
 	if (decl == null || decl.kind != NodeKind.VariableDecl || decl.resolvedSym != sym) return;
 	const d = decl.data as VariableDeclData;
@@ -2260,7 +2260,7 @@ function inferredFieldDecl(classDecl: Node, name: string, isStatic: boolean): No
 	return null;
 }
 
-function demandFieldType(ctx: CheckerContext, owner: Symbol, name: string, isStatic: boolean, read: Node): void {
+export function demandFieldType(ctx: CheckerContext, owner: Symbol, name: string, isStatic: boolean, read: Node): void {
 	let declaring: Symbol | null = owner;
 	let member: Node | null = null;
 	let classDecl: Node | null = null;
@@ -3120,7 +3120,7 @@ function forwardDeclareLocal(ctx: CheckerContext, node: Node): void {
 	_forwardLocals.add(sym);
 }
 
-function undefinedVariableMessage(ctx: CheckerContext, name: string): string {
+export function undefinedVariableMessage(ctx: CheckerContext, name: string): string {
 	if (name == "this" && insideObjectLiteralFunction()) return "'this' in a function inside an object literal is not supported: write an arrow function or a class";
 	const undefinedName = "Undefined variable '" + name + "'";
 	for (let b = _blocksInFlight.length - 1; b >= 0; b -= 1) {
@@ -3187,7 +3187,7 @@ function placeLocalInstances(ctx: CheckerContext, stmts: Node[]): void {
 	}
 }
 
-function checkLocalInstance(ctx: CheckerContext, node: Node, declared: (sym: Symbol) => void): Symbol | null {
+export function checkLocalInstance(ctx: CheckerContext, node: Node, declared: (sym: Symbol) => void): Symbol | null {
 	rewriteNestedFunctionDecl(ctx, node);
 	forwardDeclareLocal(ctx, node);
 	const name = (node.data as VariableDeclData).declName;
@@ -5269,16 +5269,6 @@ export function checkProgramWithRegistryCancellable(
 	return checkProgramCore(program, preludeCtx, registry, graph, mod, cancelCtx, cancelVersion, adoptedDecls, applyModulePasses);
 }
 
-// Register callbacks at module load time
-registerCheckStmt((ctx: CheckerContext, node: Node): void => { checkStmt(ctx, node); });
-registerCheckLocalInstance((ctx: CheckerContext, node: Node, declared: (sym: Symbol) => void): Symbol | null => { return checkLocalInstance(ctx, node, declared); });
-registerCheckActorInstance((ctx: CheckerContext, node: Node, declared: (sym: Symbol) => void): Symbol => { return checkActorInstance(ctx, node, declared); });
-registerCheckFunctionBody((ctx: CheckerContext, sym: Symbol, params: string[], body: Node, paramLocs: SourceLocation[] | null): Symbol[] => { return checkFunctionBody(ctx, sym, params, body, paramLocs); });
-registerDemandReturn(demandReturnType);
-registerDemandBinding(demandBindingType);
-registerDemandField(demandFieldType);
-registerSelfReadType(selfReadType);
-registerUndefinedVariableMessage(undefinedVariableMessage);
 
 // ===== Tests =====
 

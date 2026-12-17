@@ -5,7 +5,7 @@ import { recordsConsumed } from "./bodyReads";
 import { InstantiationState } from "./instantiationState";
 import { membersOf } from "./unitsInCheck";
 import { refuseUnassignedRead, refuseHookValue, refusePatternExternValue, requiresInit, noDefaultReason, hiddenHolder, refusePrivateField, refuseActorAsObject, declaresReadonlyField, hiddenPrivateField, declaringSymOf, fieldDeclarer, befriend, unfriend, expansionOf, markExpansion } from "./visibility";
-import { callCheckStmt, checkInTypeSlot, registerCheckExpr, registerReadonlyFieldWrite, callDemandReturn, callDemandBinding, callUndefinedVariableMessage, callExpandMacroInvocation, callEvalComptimeBlock } from "./checkerCallbacks";
+import { callCheckStmt, checkInTypeSlot, callDemandReturn, callDemandBinding, callUndefinedVariableMessage, callExpandMacroInvocation, callEvalComptimeBlock } from "./checkerCallbacks";
 import { Node, NodeKind, NodeData, backEdges, DeclKind, createNode, createNodeAt, NodeFlag, makeLoc, SourceLocation, IdentifierData, TestDeclData, WhileStmtData, DoWhileStmtData, ForStmtData, ForOfStmtData, ForInStmtData, BinaryExprData, UnaryExprData, UpdateExprData, NumberLiteralData, CallExprData, MemberExprData, ArrayAccessData, ObjectLiteralData, ArrayLiteralData, ConditionalExprData, TypeAssertionData, SatisfiesExprData, SpreadExprData, NewExprData, AwaitExprData, YieldExprData, MoveExprData, OutExprData, SizeofExprData, HiddenDerefData, HiddenStdConvData, MacroInvocationData, StringLiteralData, ArrowFunctionData, FunctionExprData, ActorDeclData, PropertyDeclData, DecoratedDeclData, BlockStmtData, ReturnStmtData, VariableDeclData, Type, TypeKind, Symbol, SymbolKind, SymbolState, BooleanLiteralData, collectConcatParts, JSXElementData, JSXFragmentData, JSXExpressionContainerData, JSXAttributeData, JSXSpreadAttributeData, ComputedPropertyData, AttachedOp, BuiltinKind } from "../ast/node";
 import { getIdentId } from "./idents";
 import { isAssignOp, isLogicalAssignOp } from "../ast/operators";
@@ -381,7 +381,7 @@ function refuseNamespaceWrite(ctx: CheckerContext, target: Node): boolean {
 	return true;
 }
 
-function reportReadonlyField(ctx: CheckerContext, target: Node): void {
+export function reportReadonlyField(ctx: CheckerContext, target: Node): void {
 	const md = target.data as MemberExprData;
 	if (refuseNamespaceWrite(ctx, target)) return;
 	if (md.object.nodeType == null) return;
@@ -5633,9 +5633,6 @@ function bodyIntoBlock(body: Node, temps: Node[]): void {
 }
 
 
-// Register callback at module load time
-registerCheckExpr((ctx: CheckerContext, node: Node, expectedType: Type | null): void => { checkExpr(ctx, node, expectedType); });
-registerReadonlyFieldWrite(reportReadonlyField);
 
 
 function checkedDistinctBase(srcType: Type, targetType: Type): Type | null {
@@ -5661,12 +5658,17 @@ function distinctClassFromValue(srcType: Type, targetType: Type): boolean {
 	if (distinctClassBase(targetType) == null) return false;
 	const bare = skipModifier(srcType) ?? srcType;
 	const body = bare.kind == TypeKind.Ref && bare.typeReturn != null ? bare.typeReturn : bare;
-	return isNumeric(body) || NOT_AN_OBJECT.indexOf(body.kind) >= 0;
+	return isNumeric(body) || isNotAnObject(body.kind);
 }
 
-const NOT_AN_OBJECT: TypeKind[] = [TypeKind.String, TypeKind.Boolean, TypeKind.Char, TypeKind.Array, TypeKind.SizedArray,
-	TypeKind.Span, TypeKind.Function, TypeKind.Tuple, TypeKind.CString, TypeKind.Enum, TypeKind.StringLiteral, TypeKind.EnumLiteral,
-	TypeKind.BooleanLiteral, TypeKind.NumberLiteral, TypeKind.BigInt, TypeKind.Set];
+function isNotAnObject(kind: TypeKind): boolean {
+	return match (kind) {
+		TypeKind.String | TypeKind.Boolean | TypeKind.Char | TypeKind.Array | TypeKind.SizedArray
+			| TypeKind.Span | TypeKind.Function | TypeKind.Tuple | TypeKind.CString | TypeKind.Enum | TypeKind.StringLiteral | TypeKind.EnumLiteral
+			| TypeKind.BooleanLiteral | TypeKind.NumberLiteral | TypeKind.BigInt | TypeKind.Set => true,
+		_ => false,
+	};
+}
 
 // `x as U` takes the base conversion whenever the two types overlap in either direction once
 // every distinct layer is peeled (TS comparability; a numeric, text, boolean, function or pointer
