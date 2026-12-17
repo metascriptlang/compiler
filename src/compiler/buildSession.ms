@@ -18,7 +18,7 @@ import { swapModuleFlags, ModuleFlagsState } from "../transform/lowering/moduleT
 import { swapWireDeclared, WireDeclaredState } from "./meta/bridge";
 import { swapExpansionState, ExpansionState } from "./meta/expand";
 import { swapLowerKeyMemos, LowerKeyMemosState } from "./transam/lowerReads";
-import { swapEngine, EngineState } from "../codegen/raiser/eval";
+import { swapEngine, ComptimeEngine } from "../codegen/raiser/eval";
 import { ModuleError } from "../module/graph";
 import { monoTypeKey } from "../monomorphize/registry";
 import { HcrIndirectModule, HcrStorageEntry } from "../transform/native/hcrIndirect";
@@ -300,7 +300,7 @@ export class BuildState {
 	expansion: ExpansionState;
 	lowerKeys: LowerKeyMemosState;
 	wellKnown: Type[];
-	engine: EngineState;
+	engine: ComptimeEngine | null;
 }
 
 export function swapBuildState(next: BuildState | null): BuildState {

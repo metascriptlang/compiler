@@ -95,19 +95,16 @@ function raiserPreludeCtx(): CheckerContext {
 	return _raiserPreludeCtx;
 }
 
-let _lastEngineCheckErrors: CheckerError[] = [];
-let _lastEngineGuardFail: RaiserModuleInput | null = null;
-
-
-// On-demand helper compiles (ensureCompiledIntoEngine) run their own check pass
-// whose errors belong to no wrapper. Without this queue a type-broken helper
-// becomes garbage bytecode with no diagnostic (BUGS.md §2 row 9).
-let _pendingHelperErrors: CheckerError[] = [];
+interface EngineLowering {
+	program: Node;
+	errors: CheckerError[];
+	guardFail: RaiserModuleInput;
+}
 
 // Check + lower over a synthetic Program, ready for
 // bytecode generation. Runs the inner pipeline destructively, so the caller must
 // pass a Program whose real-module decls are CLONED (never the canonical nodes).
-function transformForEngine(program: Node, lifted: LiftedOpsState, dispatchRegistry: DispatchRegistry, routines: HostRoutines): Node {
+function transformForEngine(program: Node, lifted: LiftedOpsState, dispatchRegistry: DispatchRegistry, routines: HostRoutines): EngineLowering {
 	registerTypeQueryHostFns(routines);
 	const outer = getComptimeOuterCtx();
 	const hasFullOuterCtx = outer != null
@@ -117,17 +114,15 @@ function transformForEngine(program: Node, lifted: LiftedOpsState, dispatchRegis
 		&& outer.preludeCtx != null;
 	const prevEngineMode = setEngineCheckMode(true);
 	defer setEngineCheckMode(prevEngineMode);
-	return keepingComptimeOuter((): Node => {
+	return keepingComptimeOuter((): EngineLowering => {
 		const checkerCtx = underLiftedOps(lifted, (): CheckerContext => hasFullOuterCtx
 			? checkProgramWithRegistry(program, outer.registry, outer.graph, outer.module, raiserPreludeCtx())
 			: checkProgramOnPrelude(program, preludeBuilding() ? raiserPreludeCtx() : standalonePreludeCtx(), dispatchRegistry));
 		if (checkerCtx.dispatchRegistry != dispatchRegistry) throw new Error("internal: engine checker and emitter have different dispatch owners");
-		_lastEngineCheckErrors = checkerCtx.errors;
 		keepEngineInstances(checkerCtx);
 		const transformed = readingEngineFamilies(dispatchRegistry, (): Node => lowerForRaiser(program, checkerCtx, lifted, new CallInlining([], routines)));
 		keepEngineNodes(checkerCtx, transformed);
-		_lastEngineGuardFail = guardFailModule(checkerCtx, lifted, routines);
-		return transformed;
+		return { program: transformed, errors: checkerCtx.errors, guardFail: guardFailModule(checkerCtx, lifted, routines) };
 	});
 }
 
@@ -136,7 +131,6 @@ function transformForEngine(program: Node, lifted: LiftedOpsState, dispatchRegis
 function transformCheckedForEngine(program: Node, bodyCtx: CheckerContext): Node {
 	const routines = _engine.funcMap.routines!;
 	registerTypeQueryHostFns(routines);
-	_lastEngineCheckErrors = [];
 	const transformed = readingEngineFamilies(bodyCtx.dispatchRegistry, (): Node => lowerForRaiser(program, bodyCtx, _engine.lifted, new CallInlining([], routines)));
 	if (_engine != null) _engine.kept.push(transformed);
 	return transformed;
@@ -155,7 +149,7 @@ function compileCheckedBodyIntoEngine(sym: Symbol, decl: Node, engineName: strin
 	defer closeEngineFrame(frame, before, sym, sym.modulePath);
 	const clone = cloneNodeKeepSem(decl);
 	if (clone.kind == NodeKind.FunctionDecl) (clone.data as FunctionDeclData).fnName = engineName;
-	if (_engineToken != null) callHelperBindSymBaker(clone, sym, _engineToken);
+	if (_engine.token != null) callHelperBindSymBaker(clone, sym, _engine.token);
 	const program = createNode(NodeKind.Program, { programStmts: [clone] }, synthToken(decl.location));
 	const transformed = transformCheckedForEngine(program, bodyCtx);
 	return underLiftedOps(_engine.lifted, (): int32 => appendProgramToImage(_engine.image, _engine.funcMap, transformed, engineName, sym));
@@ -180,15 +174,14 @@ function engineDispatchRegistry(): DispatchRegistry {
 export function evalASTFull(program: Node, routines: HostRoutines): RaiserContext {
 	const lifted = _engine != null ? _engine.lifted : freshLiftedOps();
 	const dispatchRegistry = engineDispatchRegistry();
-	const transformed = transformForEngine(program, lifted, dispatchRegistry, routines);
+	const lowered = transformForEngine(program, lifted, dispatchRegistry, routines);
 	const ctx = createContext(routines);
-	for (const e of _lastEngineCheckErrors) {
+	for (const e of lowered.errors) {
 		if (e.severity != Severity.Error) continue;
 		ctx.lastError = e.message;
 		return ctx;
 	}
-	const guardFail = _lastEngineGuardFail!;
-	load(ctx, underLiftedOps(lifted, (): RaiserModule => generateRaiserProject([guardFail, { modulePath: "main", program: transformed }], createFuncMap(dispatchRegistry, routines))));
+	load(ctx, underLiftedOps(lifted, (): RaiserModule => generateRaiserProject([lowered.guardFail, { modulePath: "main", program: lowered.program }], createFuncMap(dispatchRegistry, routines))));
 	execute(ctx);
 	return ctx;
 }
@@ -200,7 +193,12 @@ export function evalASTFull(program: Node, routines: HostRoutines): RaiserContex
 // and re-enters through vmCallFunction. A kept check database's later builds are
 // the same compilation; a module it checks again leaves stale the work compiled from it.
 
-interface ComptimeEngine {
+export interface ComptimeEngine {
+	token: CheckerContext;       // the context of the module whose macro or fold is being compiled
+	graph: ModuleGraph;
+	frames: EngineFrame[];
+	helperErrors: CheckerError[];         // what the checks of on-demand helpers reported: they belong to no wrapper, and a type-broken helper would otherwise run as garbage
+	tierHost: CheckerContext | null;      // where a Raiser tier generic is instantiated while a build-checked helper lowers
 	image: RaiserModule;
 	funcMap: RaiserFuncMap;
 	vm: RaiserVM;
@@ -240,22 +238,11 @@ class EngineFrame {
 }
 
 let _engine: ComptimeEngine = null as unknown as ComptimeEngine;
-let _engineToken: CheckerContext = null as unknown as CheckerContext;
-let _engineGraph: ModuleGraph = null as unknown as ModuleGraph;
-const _engineFrames: EngineFrame[] = [];
 
-export class EngineState {
-	engine: ComptimeEngine;
-	token: CheckerContext;
-	graph: ModuleGraph;
-}
-
-export function swapEngine(next: EngineState | null): EngineState {
-	if (_engineFrames.length > 0) throw new Error("internal: the comptime engine changes hands while it compiles");
-	const prev: EngineState = { engine: _engine, token: _engineToken, graph: _engineGraph };
-	_engine = next != null ? next.engine : null as unknown as ComptimeEngine;
-	_engineToken = next != null ? next.token : null as unknown as CheckerContext;
-	_engineGraph = next != null ? next.graph : null as unknown as ModuleGraph;
+export function swapEngine(next: ComptimeEngine | null): ComptimeEngine | null {
+	if (_engine != null && _engine.frames.length > 0) throw new Error("internal: the comptime engine changes hands while it compiles");
+	const prev = _engine;
+	_engine = next != null ? next : null as unknown as ComptimeEngine;
 	return prev;
 }
 
@@ -263,8 +250,8 @@ export function swapEngine(next: EngineState | null): EngineState {
 // registry every graph checked by one check database shares, or a context outside any graph.
 function inEngineCompilation(token: CheckerContext): boolean {
 	if (_engine == null) return false;
-	if (token.moduleGraph != null) return _engineGraph != null && token.moduleGraph.dispatchRegistry == _engineGraph.dispatchRegistry;
-	return _engineGraph == null && token == _engineToken;
+	if (token.moduleGraph != null) return _engine.graph != null && token.moduleGraph.dispatchRegistry == _engine.graph.dispatchRegistry;
+	return _engine.graph == null && token == _engine.token;
 }
 
 // A view of the process's Raiser prelude instantiates for the compile the engine serves.
@@ -280,7 +267,7 @@ function engineRoutines(token: CheckerContext): HostRoutines {
 	return routines;
 }
 
-function freshEngine(dispatchRegistry: DispatchRegistry, routines: HostRoutines): ComptimeEngine {
+function freshEngine(dispatchRegistry: DispatchRegistry, routines: HostRoutines, token: CheckerContext, graph: ModuleGraph): ComptimeEngine {
 	// Seed with a never-called Halt entry so createVM has a valid entry frame;
 	// macro functions append at index 1+.
 	const entryCode: RaiserInstruction[] = [raiserABC(RaiserOpcode.Halt, 0, 0, 0)];
@@ -295,6 +282,7 @@ function freshEngine(dispatchRegistry: DispatchRegistry, routines: HostRoutines)
 	const bodyCtxs = new HashMap<CheckerContext, CheckerContext>();
 	const instanceCtxs = new HashMap<Symbol, CheckerContext>();
 	return {
+		token, graph, frames: [], helperErrors: [], tierHost: null,
 		image, funcMap, vm, bodyCtxs, sources: new HashMap<string, Node>(), metaSeeds: null, instanceCtxs, lifted: freshLiftedOps(), owners: new HashMap<int32, EngineOwner>(), kept: [],
 		groups: [], families: new HashMap<Symbol, HashMap<string, Symbol[]>>(), rechecked: new HashSet<string>(), importsOf: (modulePath: string): string[] => [], closures: new HashMap<string, HashSet<string>>(), dispatchVersion: dispatchRegistryVersion(dispatchRegistry),
 	};
@@ -401,15 +389,15 @@ function openEngineFrame(): EngineFrame {
 		frame.reads.add(modulePath);
 		if (frame.outerSink != null) frame.outerSink!(modulePath);
 	});
-	if (_engineFrames.length == 0) frame.outerDecls = swapCheckedDecls([]);
-	_engineFrames.push(frame);
+	if (_engine.frames.length == 0) frame.outerDecls = swapCheckedDecls([]);
+	_engine.frames.push(frame);
 	return frame;
 }
 
 function closeEngineFrame(frame: EngineFrame, before: int32, sym: Symbol | null, modulePath: string): void {
-	_engineFrames.pop();
+	_engine.frames.pop();
 	installBodyReadSink(frame.outerSink);
-	if (_engineFrames.length == 0) restoreCheckedDecls(swapCheckedDecls(frame.outerDecls)!);
+	if (_engine.frames.length == 0) restoreCheckedDecls(swapCheckedDecls(frame.outerDecls)!);
 	frame.families.forEach((methods: HashMap<string, Symbol[]>, owner: Symbol): void => {
 		let held = _engine.families.get(owner);
 		if (held == null) {
@@ -440,8 +428,8 @@ function typeModules(t: Type | null, into: HashSet<string>, seen: HashSet<Type>)
 }
 
 function readingEngineFamilies<T>(registry: DispatchRegistry, body: () => T): T {
-	if (_engineFrames.length == 0) return body();
-	const frame = _engineFrames[_engineFrames.length - 1];
+	if (_engine == null || _engine.frames.length == 0) return body();
+	const frame = _engine.frames[_engine.frames.length - 1];
 	let outer: DispatchReadSink | null = null;
 	outer = installDispatchObserver(registry, (owner: Symbol, method: string): void => {
 		if (outer != null) outer!(owner, method);
@@ -462,7 +450,7 @@ function readingEngineFamilies<T>(registry: DispatchRegistry, body: () => T): T 
 function withMetaSeeds(seeds: NamedSymbol[]): NamedSymbol[] {
 	let meta = _engine.metaSeeds;
 	if (meta == null) {
-		meta = metaTypeSeeds(_engineGraph, _engineToken);
+		meta = metaTypeSeeds(_engine.graph, _engine.token);
 		if (seedsComplete(meta)) _engine.metaSeeds = meta;
 	}
 	const all: NamedSymbol[] = [];
@@ -635,23 +623,23 @@ function noteEngineRun(vm: RaiserVM, ran: int32[]): void {
 
 observeComptimeRuns(noteEngineRun);
 
-function compileProgramIntoEngine(program: Node, seeds: NamedSymbol[], exts: ExtensionMethod[], wantFn: string, ownerPath: string, wantSym: Symbol | null = null): int32 {
+interface EngineCompiled {
+	idx: int32;   // -1 when its own check failed
+	errors: CheckerError[];
+}
+
+function compileProgramIntoEngine(program: Node, seeds: NamedSymbol[], exts: ExtensionMethod[], wantFn: string, ownerPath: string, wantSym: Symbol | null = null): EngineCompiled {
 	enterEngineCompile();
 	defer leaveEngineCompile();
 	const before = _engine.image.functions.length as int32;
 	const frame = openEngineFrame();
 	defer closeEngineFrame(frame, before, wantSym, ownerPath);
 	registerSeedSymbols(withMetaSeeds(seeds), exts);
-	const transformed = transformForEngine(program, _engine.lifted, _engine.funcMap.dispatchRegistry, _engine.funcMap.routines!);
+	const lowered = transformForEngine(program, _engine.lifted, _engine.funcMap.dispatchRegistry, _engine.funcMap.routines!);
 	clearSeedSymbols();
-	// appendProgramToImage triggers on-demand helper compiles (ensureCompiledIntoEngine)
-	// whose nested transformForEngine overwrites _lastEngineCheckErrors — restore this
-	// program's own check errors so the caller reads them, not the last helper's (bug053).
-	const ownErrors = _lastEngineCheckErrors;
-	for (const e of ownErrors) if (e.severity == Severity.Error) return -1;
-	const idx = underLiftedOps(_engine.lifted, (): int32 => appendProgramToImage(_engine.image, _engine.funcMap, transformed, wantFn, wantSym));
-	_lastEngineCheckErrors = ownErrors;
-	return idx;
+	for (const e of lowered.errors) if (e.severity == Severity.Error) return { idx: -1, errors: lowered.errors };
+	const idx = underLiftedOps(_engine.lifted, (): int32 => appendProgramToImage(_engine.image, _engine.funcMap, lowered.program, wantFn, wantSym));
+	return { idx, errors: lowered.errors };
 }
 
 export function compileMacroIntoEngine(program: Node, token: CheckerContext, macroFnName: string, declCtx: CheckerContext): EngineMacroResult {
@@ -683,10 +671,9 @@ function compileIntoEngineSeeded(program: Node, token: CheckerContext, macroFnNa
 	const nested = engineCompiling();
 	if (!nested) {
 		if (!inEngineCompilation(token)) {
-			_engine = freshEngine(token.dispatchRegistry, engineRoutines(token));
-			_engineGraph = token.moduleGraph;
+			_engine = freshEngine(token.dispatchRegistry, engineRoutines(token), token, token.moduleGraph);
 		}
-		_engineToken = token;
+		_engine.token = token;
 		settleEngine();
 	}
 	const seeds: NamedSymbol[] = [];
@@ -695,17 +682,17 @@ function compileIntoEngineSeeded(program: Node, token: CheckerContext, macroFnNa
 	const reserved = reservedNameErrors(seeds, declCtx);
 	if (reserved.length > 0) return { vm: _engine.vm, funcIdx: -1, errors: reserved };
 	const exts = seedExtensionsOf(declCtx, null);
-	const outerHelperErrors = _pendingHelperErrors;
-	_pendingHelperErrors = [];
+	const outerHelperErrors = _engine.helperErrors;
+	_engine.helperErrors = [];
 	const outerCompileErrors = takeRaiserCompileErrors(_engine.funcMap);
-	const funcIdx = compileProgramIntoEngine(program, seeds, exts, macroFnName, declCtx.modulePath);
+	const compiled = compileProgramIntoEngine(program, seeds, exts, macroFnName, declCtx.modulePath);
 	const errors: CheckerError[] = [];
-	for (const e of _lastEngineCheckErrors) errors.push(e);
-	for (const e of _pendingHelperErrors) errors.push(e);
+	for (const e of compiled.errors) errors.push(e);
+	for (const e of _engine.helperErrors) errors.push(e);
 	for (const e of takeRaiserCompileErrors(_engine.funcMap)) errors.push(e);
-	_pendingHelperErrors = nested ? outerHelperErrors : [];
+	_engine.helperErrors = nested ? outerHelperErrors : [];
 	if (nested) _engine.funcMap.errors = outerCompileErrors;
-	return { vm: _engine.vm, funcIdx: engineLegacyEntry(funcIdx), errors };
+	return { vm: _engine.vm, funcIdx: engineLegacyEntry(compiled.idx), errors };
 }
 
 registerMacroEngineCompiler(compileMacroIntoEngine);
@@ -757,15 +744,15 @@ function raiserCounterpartSeed(seed: NamedSymbol): NamedSymbol {
 function seedCtxForSym(sym: Symbol): CheckerContext {
 	// A body ctx re-checking a generic instance carries the instantiating module's path over
 	// the defining module's scope; a helper of the instantiating module takes that module's ctx.
-	if (_engineToken != null) {
-		const host = _engineToken.instantiatingCtx;
-		if (host != null && host != _engineToken && sym.modulePath == host.modulePath) return host;
+	if (_engine.token != null) {
+		const host = _engine.token.instantiatingCtx;
+		if (host != null && host != _engine.token && sym.modulePath == host.modulePath) return host;
 	}
-	if (sym.modulePath != "" && _engineToken != null && sym.modulePath != _engineToken.modulePath) {
-		const mc = lookupModuleCtx(engineInstantiation(), sym.modulePath) ?? preludeModuleCtx(_engineToken, sym.modulePath) ?? cleanBoundModuleCtx(sym.modulePath);
+	if (sym.modulePath != "" && _engine.token != null && sym.modulePath != _engine.token.modulePath) {
+		const mc = lookupModuleCtx(engineInstantiation(), sym.modulePath) ?? preludeModuleCtx(_engine.token, sym.modulePath) ?? cleanBoundModuleCtx(sym.modulePath);
 		if (mc != null) return mc;
 	}
-	if (_engineToken != null) return _engineToken;
+	if (_engine.token != null) return _engine.token;
 	return null as unknown as CheckerContext;
 }
 
@@ -841,7 +828,7 @@ function tierClassTwinIn(cls: Symbol, tier: Symbol[]): Symbol | null {
 	const twin = tier.find((head: Symbol): boolean => head.name == origin.name && head.symbolKind == SymbolKind.Class) ?? null;
 	if (twin == null || cls.instantiatedFrom == null) return twin;
 	const names = instanceParamsOf(cls).map((p: Type): string => p.typeName);
-	return instantiateClassConstructor(twin, names, [...instanceArgsOf(cls)], _tierInstanceHost ?? tierModuleView(twin));
+	return instantiateClassConstructor(twin, names, [...instanceArgsOf(cls)], _engine.tierHost ?? tierModuleView(twin));
 }
 
 function staticOwnerOf(sym: Symbol): string {
@@ -906,8 +893,6 @@ function tierGenericOf(generic: Symbol, tier: Symbol[]): Symbol | null {
 	return same.length == 1 ? same[0] : null;
 }
 
-let _tierInstanceHost: CheckerContext | null = null;
-
 function tierInstanceOf(inst: Symbol, tier: Symbol[]): Symbol | null {
 	const generic = tierGenericOf(inst.instantiatedFrom!, tier);
 	if (generic == null) return null;
@@ -943,12 +928,12 @@ function tierModuleView(generic: Symbol): CheckerContext {
 }
 
 function instantiateTier(generic: Symbol, types: Type[], built: Symbol): Symbol | null {
-	const at = _tierInstanceHost ?? tierModuleView(generic);
+	const at = _engine.tierHost ?? tierModuleView(generic);
 	return instantiatedInTier(at, built, (): Symbol | null => instantiateGenericFunction(generic, generic.typeParams, types, at, built.declNode != null ? built.declNode.location : makeLoc(1, 1)));
 }
 
 function tierCtorBody(generic: Symbol, inst: Symbol, declared: Symbol, built: Symbol): Symbol {
-	const at = _tierInstanceHost ?? tierModuleView(generic);
+	const at = _engine.tierHost ?? tierModuleView(generic);
 	return instantiatedInTier(at, built, (): Symbol => instanceCtorBody(at, generic, inst, declared, [...instanceArgsOf(inst)], built.location));
 }
 
@@ -958,7 +943,7 @@ function instantiatedInTier<T>(at: CheckerContext, built: Symbol, instantiate: (
 	for (let i = errorsBefore; i < at.errors.length; i += 1) {
 		const e = at.errors[i];
 		if (e.severity != Severity.Error) continue;
-		_pendingHelperErrors.push({
+		_engine.helperErrors.push({
 			message: `helper '${built.name}': ${e.message}`,
 			line: e.line, column: e.column, endLine: e.endLine, endColumn: e.endColumn,
 			fatal: e.fatal, severity: e.severity, tags: e.tags,
@@ -986,8 +971,14 @@ function noteRecheck(reason: string): void {
 	_engineRecheckReasons.set(reason, (_engineRecheckReasons.get(reason) ?? 0) + 1);
 }
 
-const BUILD_LOWERING_BLOCKED: int32 = -2;
-let _buildLoweringBlockedBy = "";
+interface BuildCheckedLowering {
+	idx: int32;
+	blockedBy: string;   // why the build's checked body cannot run in the engine, "" when it was lowered
+}
+
+function blockedLowering(reason: string): BuildCheckedLowering {
+	return { idx: -1, blockedBy: reason };
+}
 
 function unservedCall(call: Node): string {
 	const sym = (call.data as CallExprData).callee.resolvedSym;
@@ -1034,52 +1025,46 @@ function declaresEngineProcs(bodyCtx: CheckerContext): boolean {
 	return true;
 }
 
-function lowerBuildCheckedHelper(sym: Symbol): int32 {
+function lowerBuildCheckedHelper(sym: Symbol): BuildCheckedLowering {
 	if (!isCheckedRoutineDecl(sym.declNode)) {
-		_buildLoweringBlockedBy = "not checked";
-		return BUILD_LOWERING_BLOCKED;
+		return blockedLowering("not checked");
 	}
 	if (sym.modulePath.endsWith(".jms")) {
-		_buildLoweringBlockedBy = "js prelude routine";
-		return BUILD_LOWERING_BLOCKED;
+		return blockedLowering("js prelude routine");
 	}
 	const bodyCtx = buildBodyCtx(sym);
 	if (bodyCtx == null) {
-		_buildLoweringBlockedBy = "no build context";
-		return BUILD_LOWERING_BLOCKED;
+		return blockedLowering("no build context");
 	}
 	if (!declaresEngineProcs(bodyCtx)) {
-		_buildLoweringBlockedBy = "build std lacks engine procs";
-		return BUILD_LOWERING_BLOCKED;
+		return blockedLowering("build std lacks engine procs");
 	}
 	const blocked = blockedForm(sym.declNode, false);
 	if (blocked != "") {
-		_buildLoweringBlockedBy = blocked;
-		return BUILD_LOWERING_BLOCKED;
+		return blockedLowering(blocked);
 	}
 	enterEngineCompile();
 	defer leaveEngineCompile();
 	const before = _engine.image.functions.length as int32;
 	const frame = openEngineFrame();
 	defer closeEngineFrame(frame, before, sym, sym.modulePath);
-	const outerHost = _tierInstanceHost;
+	const outerHost = _engine.tierHost;
 	const host = engineBodyCtx(sym.modulePath, sym, true);
-	if (host != null) _tierInstanceHost = host;
-	defer { _tierInstanceHost = outerHost; }
+	if (host != null) _engine.tierHost = host;
+	defer { _engine.tierHost = outerHost; }
 	const clone = cloneNodeKeepSem(sym.declNode);
 	let engineName = "$comptime:helper";
 	if (clone.kind == NodeKind.ClassDecl) engineName = (clone.data as ClassDeclData).className + "_new";
 	else (clone.data as FunctionDeclData).fnName = engineName;
-	if (_engineToken != null) callHelperBindSymBaker(clone, sym, _engineToken);
+	if (_engine.token != null) callHelperBindSymBaker(clone, sym, _engine.token);
 	const program = createNode(NodeKind.Program, { programStmts: [clone] }, synthToken(sym.declNode.location));
 	const transformed = transformCheckedForEngine(program, bodyCtx);
 	const unserved = blockedForm(transformed, true);
 	if (unserved != "") {
-		_buildLoweringBlockedBy = unserved;
-		return BUILD_LOWERING_BLOCKED;
+		return blockedLowering(unserved);
 	}
 	_engineBuildLowered += 1;
-	return underLiftedOps(_engine.lifted, (): int32 => appendProgramToImage(_engine.image, _engine.funcMap, transformed, engineName, sym));
+	return { idx: underLiftedOps(_engine.lifted, (): int32 => appendProgramToImage(_engine.image, _engine.funcMap, transformed, engineName, sym)), blockedBy: "" };
 }
 
 const _engineBodyNames: string[] = [];
@@ -1262,8 +1247,8 @@ function ensureCompiledIntoEngine(sym: Symbol): int32 {
 	let recheckReason = vmStd ? "vm std" : "";
 	if (recheckReason == "") {
 		const lowered = lowerBuildCheckedHelper(sym);
-		if (lowered != BUILD_LOWERING_BLOCKED) return lowered;
-		recheckReason = _buildLoweringBlockedBy;
+		if (lowered.blockedBy == "") return lowered.idx;
+		recheckReason = lowered.blockedBy;
 		const twin = vmPreludeTwin(sym);
 		if (twin == sym) return -1;
 		if (twin != null) {
@@ -1298,8 +1283,8 @@ function ensureCompiledIntoEngine(sym: Symbol): int32 {
 		engineName = "$comptime:helper";
 		(clone.data as FunctionDeclData).fnName = engineName;
 	}
-	callComptimeHelperPreparer(clone, seedCtx != null ? seedCtx : _engineToken);
-	if (_engineToken != null) callHelperBindSymBaker(clone, sym, _engineToken);
+	callComptimeHelperPreparer(clone, seedCtx != null ? seedCtx : _engine.token);
+	if (_engine.token != null) callHelperBindSymBaker(clone, sym, _engine.token);
 	if (isClass) declareReplica(clone, sym);
 	defer forgetReplica(clone);
 	const decls: Node[] = [clone];
@@ -1307,10 +1292,10 @@ function ensureCompiledIntoEngine(sym: Symbol): int32 {
 	_engineRecheckCount += 1;
 	const compiled = compileProgramIntoEngine(program, seeds, exts, engineName, sym.modulePath, sym);
 	if (isClass) indexMembersAsRechecked(sym.declNode, clone);
-	const idx = isClass && declaresSeveralCtorBodies(sym) ? indexCtorBodiesAsRechecked(sym, clone) : compiled;
-	for (const e of _lastEngineCheckErrors) {
+	const idx = isClass && declaresSeveralCtorBodies(sym) ? indexCtorBodiesAsRechecked(sym, clone) : compiled.idx;
+	for (const e of compiled.errors) {
 		if (e.severity != Severity.Error) continue;
-		_pendingHelperErrors.push({
+		_engine.helperErrors.push({
 			message: `helper '${name}': ${e.message}`,
 			line: e.line, column: e.column, endLine: e.endLine, endColumn: e.endColumn,
 			fatal: e.fatal, severity: e.severity, tags: e.tags,
@@ -1477,7 +1462,7 @@ function engineCompileAcrossRebind(rebound: (base: Symbol, first: Symbol) => Sym
 	body.sym = base;
 	const first = familyMethod(base, 2);
 	dispatchRecordMethod(registry, base, "name", first);
-	const outer = swapEngine({ engine: freshEngine(registry, compileHostRoutines(null)), token: null as unknown as CheckerContext, graph: null as unknown as ModuleGraph });
+	const outer = swapEngine(freshEngine(registry, compileHostRoutines(null), null as unknown as CheckerContext, null as unknown as ModuleGraph));
 	try {
 		_engine.importsOf = (path: string): string[] => path == FAMILY_MAIN ? [FAMILY_BASE] : [];
 		const before = _engine.image.functions.length as int32;
@@ -1510,7 +1495,7 @@ test "engine: a module bound again while an engine compile reads dispatch drops 
 
 test "engine: a dispatch change under an engine compile inside a cached query is still refused" {
 	const registry = createDispatchRegistry();
-	const outer = swapEngine({ engine: freshEngine(registry, compileHostRoutines(null)), token: null as unknown as CheckerContext, graph: null as unknown as ModuleGraph });
+	const outer = swapEngine(freshEngine(registry, compileHostRoutines(null), null as unknown as CheckerContext, null as unknown as ModuleGraph));
 	const query = installDispatchReadSink(registry, (owner: Symbol, method: string): void => {});
 	let message = "";
 	try {
@@ -2929,9 +2914,9 @@ return k;
 
 // bug053 guard: the wrapper's own check errors must survive on-demand helper
 // compiles. appendProgramToImage lazily compiles `helper` (a seed from the
-// outer ctx) via ensureCompiledIntoEngine, whose nested transformForEngine
-// used to overwrite _lastEngineCheckErrors before compileMacroIntoEngine
-// read it — swallowing the wrapper's member error entirely.
+// outer ctx) via ensureCompiledIntoEngine, whose nested check's errors used to
+// take the wrapper's place before compileMacroIntoEngine
+// read them — swallowing the wrapper's member error entirely.
 test "engine: macro body errors survive on-demand helper compiles" {
 	const outerPr = parseSource("export function helper(x: number): number { return x; }", createDefineTable());
 	assert outerPr.ok;
