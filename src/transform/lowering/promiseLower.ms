@@ -21,11 +21,12 @@
 // — shared by asyncBridge, builtinLower, and promiseLower. Keeping it in any one
 // of them would create a circular import.
 
-import { Node, NodeKind, NodeFlag, SourceLocation, CallExprData, MemberExprData, Type, TypeKind, SymbolKind, BuiltinKind } from "../../ast/node";
-import { awaitedType, unwrapRef, createFunction, typeDisplayName, literalBase, unwrapRefNullUnion } from "../../checker/types";
+import { Node, NodeKind, NodeFlag, createNodeAt, SourceLocation, CallExprData, MemberExprData, Type, TypeKind, SymbolKind, BuiltinKind } from "../../ast/node";
+import { awaitedType, unwrapRef, createFunction, typeDisplayName, literalBase, isAwaitable, createRef, createArray, createPromise, voidType, unwrapRefNullUnion } from "../../checker/types";
 import { TransformContext, mintSym } from "../context";
+import { clonePlace } from "../place";
 import { promisePendingAlloc, makeRetFutAlloc, ownedCompletion } from "./asyncBridge";
-import { makeCall, makeNumber, inlineInFuture, boxedInFuture, runtimeRef, generatedProcSym, makeTypedIdentResolved, makeValueShareFn, makeLocalDecl, makeReturn, makeBlock, makeFnDecl, generatedFnCount, addGeneratedFn, ownedInFuture, makeFutureDropClosure, futureRepr, makeFutureRead, cloneIdent, makeIdentResolved } from "../util";
+import { makeCall, makeNumber, inlineInFuture, boxedInFuture, runtimeRef, generatedProcSym, makeTypedIdentResolved, makeValueShareFn, makeLocalDecl, makeReturn, makeBlock, makeFnDecl, generatedFnCount, addGeneratedFn, ownedInFuture, makeFutureDropClosure, futureRepr, makeFutureRead, cloneIdent, makeIdentResolved, makeArrayAccess, makeNull } from "../util";
 
 // ===== Type-tag dispatch =====
 
@@ -242,6 +243,7 @@ function lowerPromiseAll(node: Node, loc: SourceLocation, ctx: TransformContext)
 	const cd = node.data as CallExprData;
 	if (cd.arguments.length < 1 || cd.arguments[0].nodeType == null) return node;
 	const argArrType = unwrapRef(cd.arguments[0].nodeType!);
+	if (argArrType.kind == TypeKind.Tuple) return awaitedType(node.nodeType)!.kind == TypeKind.Void ? lowerPromiseJoinSlots(node, loc) : node;
 	// argArrType peels Ref<Array<Promise<T>>> to Array<Promise<T>>;
 	// typeReturn is Promise<T>; awaitedType is T.
 	const elementPromise = argArrType.typeReturn;
@@ -276,12 +278,58 @@ function lowerPromiseFirst(node: Node, builtinKind: BuiltinKind, loc: SourceLoca
 	return typedCall;
 }
 
+function slotOf(values: Node, index: int32, loc: SourceLocation): Node {
+	const slot = makeArrayAccess(clonePlace(values, loc), makeNumber(index, loc), loc);
+	slot.nodeType = values.nodeType!.typeChildren[index];
+	return slot;
+}
+
+function slotRead(values: Node, index: int32, ctx: TransformContext, loc: SourceLocation): Node {
+	const slot = values.nodeType!.typeChildren[index];
+	if (!isAwaitable(slot)) return slotOf(values, index, loc);
+	const held = awaitedType(slot)!;
+	return held.kind == TypeKind.Void ? makeNull(loc) : makeFutureRead((): Node => slotOf(values, index, loc), held, ctx.raiserBackend, loc);
+}
+
+function tupleSlots(values: Node): readonly Unowned<Type>[] {
+	const t = values.nodeType;
+	if (t == null || t.kind != TypeKind.Tuple) throw new Error("internal: a tuple of promises has type " + (t != null ? typeDisplayName(t) : "none"));
+	return t.typeChildren;
+}
+
+// msPromiseJoinSlots(values): settles as Promise.all of the tuple's promises does, with no value.
+function lowerPromiseJoinSlots(node: Node, loc: SourceLocation): Node {
+	const values = (node.data as CallExprData).arguments[0];
+	const slots = tupleSlots(values);
+	const promises: Node[] = [];
+	for (let i = 0; i < slots.length; i += 1) {
+		if (isAwaitable(slots[i])) promises.push(slotOf(values, i, loc));
+	}
+	const list = createNodeAt(NodeKind.ArrayLiteral, { elements: promises }, loc);
+	list.nodeType = createRef(createArray(createPromise(voidType())));
+	const join = mkTypedCall("msPromiseAll", [list], node.nodeType, loc);
+	join.flags = node.flags;
+	return join;
+}
+
+// msPromiseReadSlots(values): the tuple of what each settled promise holds, and of the other slots as they are.
+function lowerPromiseReadSlots(node: Node, loc: SourceLocation, ctx: TransformContext): Node {
+	const values = (node.data as CallExprData).arguments[0];
+	const slots = tupleSlots(values);
+	const reads: Node[] = [];
+	for (let i = 0; i < slots.length; i += 1) reads.push(slotRead(values, i, ctx, loc));
+	const tuple = createNodeAt(NodeKind.ArrayLiteral, { elements: reads }, loc);
+	tuple.nodeType = node.nodeType;
+	return tuple;
+}
+
 // msPromiseRead<T>(p): the value of a finished promise, by the routine its T selects. The argument
 // is read more than once by the owning arm, so it is a plain identifier.
 function lowerPromiseRead(node: Node, loc: SourceLocation, ctx: TransformContext): Node {
 	const cd = node.data as CallExprData;
 	const arg = cd.arguments[0];
 	const t = node.nodeType;
+	if (arg.nodeType != null && arg.nodeType.kind == TypeKind.Tuple) return lowerPromiseReadSlots(node, loc, ctx);
 	if (arg.kind != NodeKind.Identifier) throw new Error("internal: msPromiseRead takes a plain identifier, got " + arg.kind);
 	if (t == null) throw new Error("internal: msPromiseRead has no result type");
 	if (t.kind == TypeKind.Void) {

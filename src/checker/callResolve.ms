@@ -1198,7 +1198,35 @@ function adoptPromiseInputs(ctx: CheckerContext, node: Node, expected: Type | nu
 		callCheckExpr(ctx, el, null);
 		elements[i] = adoptThenable(ctx, el, `An element of 'Promise.${name}'`);
 	}
+	if (name == "race" || name == "any") joinRacedPromises(ctx, elements);
 	return expected;
+}
+
+// TypeScript types Promise.race and Promise.any as a promise of the union of what the elements hold, so each
+// element that holds another type is awaited into a promise of that union, and a plain value is a settled promise.
+function joinRacedPromises(ctx: CheckerContext, elements: Node[]): void {
+	const held: Type[] = [];
+	for (const el of elements) {
+		const t = el.nodeType;
+		if (el.kind == NodeKind.SpreadExpr || t == null || isUnresolvedType(t) || hasGenericParams(t)) return;
+		const value = isAwaitable(t) ? awaitedType(t) : t;
+		if (value == null || value.kind == TypeKind.Void) return;
+		held.push(value);
+	}
+	const settling = held.filter((t: Type): boolean => t.kind != TypeKind.Never);
+	if (settling.length == 0) return;
+	const joined = settling.every((t: Type): boolean => sameType(t, settling[0])) ? settling[0] : joinBranchTypes(settling);
+	if (isUnresolvedType(joined)) return;
+	for (let i = 0; i < elements.length; i += 1) {
+		const plain = !isAwaitable(elements[i].nodeType);
+		if (!plain && (held[i].kind == TypeKind.Never || sameType(held[i], joined))) continue;
+		const adopter = plain ? "promiseOfValue" : "promiseOfJoined";
+		const routine = ctx.compilerFuncs.get(adopter);
+		if (routine == null) throw new Error(`internal: the prelude declares no @compilerFunc ${adopter}`);
+		const call = boundCallOf(routine, [elements[i]], elements[i].location);
+		callCheckExpr(ctx, call, createPromise(joined));
+		elements[i] = call;
+	}
 }
 
 function refusePromiseOfThenable(ctx: CheckerContext, node: Node, result: Type): void {
@@ -1207,6 +1235,17 @@ function refusePromiseOfThenable(ctx: CheckerContext, node: Node, result: Type):
 	const promised = thenablePromised(ctx, held);
 	if (held == null || promised == null) return;
 	addError(ctx, `this call makes '${typeDisplayName(result)}', a promise of a thenable, which is refused: a promise adopts what a thenable delivers, so it holds '${typeDisplayName(promised)}'`, node.location.line, node.location.column);
+}
+
+function refuseJoinOfValues(ctx: CheckerContext, node: Node): void {
+	if (node.kind != NodeKind.CallExpr) return;
+	const d = node.data as CallExprData;
+	if (d.arguments.length != 1 || promiseStaticOf(ctx, d.callee) != "all") return;
+	const list = d.arguments[0].nodeType;
+	if (list == null || isUnresolvedType(list) || !isArrayType(list)) return;
+	const element = getElementType(unwrapRef(list));
+	if (element == null || isAwaitable(element) || isUnresolvedType(element) || hasGenericParams(element)) return;
+	addError(ctx, `'Promise.all' over an array needs elements of one promise type, and got '${typeDisplayName(list)}': pass an array of one promise type, or write the elements in an array literal`, d.arguments[0].location.line, d.arguments[0].location.column);
 }
 
 function checkPromiseConstruction(ctx: CheckerContext, node: Node, expected: Type | null): Type {
@@ -2397,6 +2436,7 @@ export function checkCallExpr(ctx: CheckerContext, node: Node, expectedType: Typ
 	let r = checkCallExprInner(ctx, node, adoptPromiseInputs(ctx, node, expectedType));
 	if (node.kind == NodeKind.CallExpr) for (const arg of (node.data as CallExprData).arguments) iterateSpreadSource(ctx, arg);
 	refusePromiseOfThenable(ctx, node, r);
+	refuseJoinOfValues(ctx, node);
 	tracker.argIdents.shrink(identsFrom);
 	settleUnassignedArgs(ctx, readsFrom);
 	const seen = node.kind == NodeKind.CallExpr && isUnresolvedType(r) ? callSelfReadType((node.data as CallExprData).callee) : null;

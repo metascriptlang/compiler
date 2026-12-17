@@ -91,7 +91,7 @@ function isEffectFree(n: Node): boolean {
 	return n.kind == NodeKind.Identifier || n.kind == NodeKind.NullLiteral;
 }
 
-function retypeDeclSymbol(decl: Node): void {
+export function retypeDeclSymbol(decl: Node): void {
 	if (decl.resolvedSym != null && decl.resolvedSym.symbolType != null
 		&& decl.resolvedSym.symbolType.kind == TypeKind.Void) {
 		retypeChecked(decl.resolvedSym, nullType());

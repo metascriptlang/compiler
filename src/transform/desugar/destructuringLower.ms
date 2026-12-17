@@ -14,9 +14,10 @@ import { sameType } from "../../checker/compat";
 import { declaredNames } from "../../checker/bindNames";
 import { forEachChild } from "../../ast/visitor";
 import { nullishLowered } from "../coercion/nullishCoalesce";
+import { retypeDeclSymbol } from "./voidBindLower";
 import { boundPushStmt } from "./arraySpreadLower";
 import { lowerIteratorPattern, defaultMayThrow, IteratorElement, IteratorRest } from "./iteratorPattern";
-import { makeIdentResolved, makeVarDecl, makeNumber, makeArrayAccess, makeMember, makeCall, boolToDeclKind, makeWhile, makeBinary, makeAssign, makeExprStmt, makeBlock, makeTypedObjectLiteral, makeConditional, syntheticToken, counterType, makeCounterStep, takeOverDecl } from "../util";
+import { makeIdentResolved, makeVarDecl, makeNumber, makeArrayAccess, makeMember, makeCall, boolToDeclKind, makeWhile, makeBinary, makeAssign, makeExprStmt, makeBlock, makeTypedObjectLiteral, makeConditional, syntheticToken, counterType, makeCounterStep, takeOverDecl, makeNull } from "../util";
 import { stmtCountAfter, firstStmtKindAfter, parseInput, makeCtx, getStmts } from "../testUtil";
 
 const REST_NOT_LAST_REACHED = "internal: a rest element before the end of a destructuring pattern reached the lowering; the checker refuses it";
@@ -155,12 +156,21 @@ export function expandArrayRet(
 				}
 				const elemDecl = makeVarDecl(id.name, init, declKind, loc);
 				elemDecl.resolvedSym = elem.resolvedSym;
+				bindVoidSlot(elemDecl);
 				takeOverDecl(elemDecl, elem.resolvedSym);
 				items.push(elemDecl);
 			}
 		}
 	}
 	return items;
+}
+
+// A name bound to a void slot or field holds no value, as a `const x = voidCall()` does after lowerVoidBind.
+function bindVoidSlot(decl: Node): void {
+	const d = decl.data as VariableDeclData;
+	if (d.initializer == null || d.initializer.nodeType == null || d.initializer.nodeType.kind != TypeKind.Void) return;
+	d.initializer = makeNull(decl.location);
+	retypeDeclSymbol(decl);
 }
 
 function restIdentifier(apd: ArrayPatternData, i: int32): Node | null {
@@ -172,6 +182,7 @@ function restIdentifier(apd: ArrayPatternData, i: int32): Node | null {
 function declareBinding(target: Node, value: Node, declKind: DeclKind, loc: SourceLocation, out: Node[]): void {
 	const decl = makeVarDecl((target.data as IdentifierData).name, value, declKind, loc);
 	decl.resolvedSym = target.resolvedSym;
+	bindVoidSlot(decl);
 	takeOverDecl(decl, target.resolvedSym);
 	out.push(decl);
 }
@@ -272,6 +283,7 @@ export function expandObjectRet(
 			if (p.propDefault != null) init = nullishLowered(memberAccess, p.propDefault, loc, fieldType, ctx);
 			const propDecl = makeVarDecl(id.name, init, declKind, loc);
 			propDecl.resolvedSym = p.propAlias.resolvedSym;
+			bindVoidSlot(propDecl);
 			takeOverDecl(propDecl, p.propAlias.resolvedSym);
 			items.push(propDecl);
 		}

@@ -11,6 +11,8 @@
 export extern class Promise<T> {
 	@builtin("PromiseAll")
 	static extern all<T>(promises: Promise<T>[]): Promise<T[]>;
+	@builtin("PromiseAll")
+	static extern all<T extends readonly unknown[] | []>(values: T): Promise<{ -readonly [P in keyof T]: Awaited<T[P]> }>;
 	@builtin("PromiseRace")
 	static extern race<T>(promises: Promise<T>[]): Promise<T>;
 	@builtin("PromiseAllSettled")
@@ -54,6 +56,11 @@ function raisedError(reason: string | Error): Error {
 }
 
 extern function msQueueJob(job: () => void): void from "queueMicrotask(#)";
+
+@compilerFunc
+export async function promiseOfJoined<T, U>(promise: Promise<T>): Promise<U> {
+	return await promise;
+}
 
 @compilerFunc
 export function promiseOfValue<T>(value: T): Promise<T> {

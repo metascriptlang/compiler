@@ -52,6 +52,8 @@ export class Promise<T> {
 
 	@builtin("PromiseAll")
 	static extern all<T>(promises: Promise<T>[]): Promise<T[]> from "msPromiseAll";
+	@builtin("PromiseAll")
+	static extern all<T extends readonly unknown[] | []>(values: T): Promise<{ -readonly [P in keyof T]: Awaited<T[P]> }> from "msPromiseAll";
 	@builtin("PromiseRace")
 	static extern race<T>(promises: Promise<T>[]): Promise<T> from "msPromiseRace";
 	@builtin("PromiseAllSettled")
@@ -266,6 +268,11 @@ export function asyncSendingReturningGeneratorDriver<T, R, N>(): AsyncSendingRet
 			return: (): Promise<IteratorYieldResult<T> | IteratorReturnResult<R>> => q.enqueue(true, []),
 		},
 	};
+}
+
+@compilerFunc
+export async function promiseOfJoined<T, U>(promise: Promise<T>): Promise<U> {
+	return await promise;
 }
 
 @compilerFunc

@@ -19,25 +19,29 @@ function outcome(body: string): string {
 	return result.ok ? "compiled" : result.error;
 }
 
-test "promiseArrayElementTypes: an array of promises of different types is refused, because the join would read each as the first" {
+test "promiseArrayElementTypes: an array that holds promises of different types as its elements is refused" {
 	const cases = [
-		{ name: "two class layouts", body: "const r = await Promise.all([pa(), pb(), pa()]);" },
-		{ name: "array beside scalar", body: "const r = await Promise.all([texts(), n32()]);" },
-		{ name: "two spawn result types", body: "const r = await Promise.all([spawn((): string => mk(1)), spawn((): int32 => sq(2))]);" },
-		{ name: "int32 beside int64", body: "const r = await Promise.all([n32(), n64()]);" },
-		{ name: "a bare array literal", body: "const ps = [pa(), pb()];" },
+		{ name: "a bare array literal", body: "const ps = [pa(), pb()];", says: MIXED },
+		{ name: "a spread beside another type", body: "const ps = [pa()]; const r = await Promise.all([...ps, pb()]);", says: "needs elements of one promise type" },
+		{ name: "a race with a void promise", body: "const r = await Promise.race([n32(), sleepAsync(1)]);", says: MIXED },
+		{ name: "an array of values", body: "const ns: int32[] = [1, 2]; const r = await Promise.all(ns);", says: "needs elements of one promise type" },
+		{ name: "a handle read after its join", body: "const h = spawn((): int32 => sq(3)); const r = await Promise.all([h, texts()]); const again = await h;", says: "already" },
 	];
 	for (const c of cases) {
 		const got = outcome(c.body);
-		assert got.includes(MIXED), c.name + ": " + got;
+		assert got.includes(c.says), c.name + ": " + got;
 	}
 }
 
-test "promiseArrayElementTypes: promises of one type, a spawn beside an async call, and a never promise still join" {
+test "promiseArrayElementTypes: a list whose elements share no type resolves to a tuple, and a list of one type to an array" {
 	const cases = [
 		{ name: "one type", body: "const r = await Promise.all([pa(), pa()]);" },
 		{ name: "spawn beside async call", body: "const r = await Promise.all([spawn((): int32 => sq(3)), n32()]);" },
 		{ name: "never after", body: "const r = await Promise.all([n32(), never()]);" },
+		{ name: "two class layouts", body: "const r: [CA, CB, CA] = await Promise.all([pa(), pb(), pa()]);" },
+		{ name: "array beside scalar", body: "const [a, b] = await Promise.all([texts(), n32()]); const c: string[] = a;" },
+		{ name: "two spawn result types", body: "const r: [string, int32] = await Promise.all([spawn((): string => mk(1)), spawn((): int32 => sq(2))]);" },
+		{ name: "race of two types", body: "const r: string[] | int32 = await Promise.race([texts(), n32()]);" },
 		{ name: "never first", body: "const r = await Promise.all([never(), n32()]);" },
 	];
 	for (const c of cases) {

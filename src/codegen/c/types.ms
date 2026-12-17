@@ -2952,7 +2952,7 @@ function genTupleType(g: CGen, t: Readonly<Type>): string {
 	ensureForwardDecl(g, name);
 
 	const fieldDescs: string[] = [];
-	for (const child of t.typeChildren) fieldDescs.push(getTypeDesc(g, child));
+	for (const child of t.typeChildren) fieldDescs.push(child.kind == TypeKind.Void ? "void*" : getTypeDesc(g, child));
 
 	const b = sec(g, CSection.Types);
 	addLine(b, `#ifndef ${name}_DEFINED`);

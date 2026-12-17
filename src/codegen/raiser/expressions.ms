@@ -3577,12 +3577,17 @@ function compileCallExprBody(s: RaiserCompState, node: Node): int32 {
 	const combine = combineOf(asyncKind);
 	const combineArity = combine == (RaiserCombine.Any as int32) ? 2 : 1;
 	if (combine >= 0 && d.arguments.length == combineArity) {
+		const listed = d.arguments[0];
+		const plainTuple = listed.nodeType?.kind == TypeKind.Tuple && vmLayoutOf(s.layouts, listed.nodeType!).kind == MemKind.Block && makesFreshCell(s, listed);
+		const borrowed = plainTuple ? allocRef(s) : -1;
 		const dest = callBlock(s, node.nodeType, d.arguments, null);
 		emitCallArgs(s, dest, d.arguments);
+		if (plainTuple) emitInst(s, raiserABC(RaiserOpcode.Move, borrowed, dest + 1, 0));
 		const gathered = combine == (RaiserCombine.All as int32) && node.nodeType != null ? awaitedType(node.nodeType) : null;
 		const gatheredArray = gathered != null ? peelTransparentInstance(unwrapRef(gathered)) : null;
 		const elementClass = gatheredArray != null && gatheredArray.kind == TypeKind.Array ? blockElementClassOperand(s, getElementType(gatheredArray)) : 0;
 		emitInst(s, raiserABC(RaiserOpcode.FutureCombine, dest, combine | (elementClass << 8), d.arguments.length));
+		if (plainTuple) emitInst(s, raiserABC(RaiserOpcode.RcDec, borrowed, 0, 0));
 		return dest;
 	}
 	if (asyncKind == BuiltinKind.PromiseResolve && d.arguments.length == 1) {

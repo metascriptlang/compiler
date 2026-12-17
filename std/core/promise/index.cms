@@ -101,6 +101,12 @@ export class Promise<T> {
 	// Static combinators
 	@builtin("PromiseAll")
 	static extern all<T>(promises: Promise<T>[]): Promise<T[]> from "msPromiseAll";
+	@builtin("PromiseAll")
+	static async all<T extends readonly unknown[] | []>(values: T): Promise<{ -readonly [P in keyof T]: Awaited<T[P]> }> {
+		await msPromiseJoinSlots(values);
+		const read = msPromiseReadSlots<T, { -readonly [P in keyof T]: Awaited<T[P]> }>(values);
+		return read;
+	}
 	@builtin("PromiseRace")
 	static extern race<T>(promises: Promise<T>[]): Promise<T> from "msPromiseRace";
 	@builtin("PromiseAllSettled")
@@ -120,6 +126,11 @@ export class Promise<T> {
 export extern function catch(this promise: Promise<void>, callback: (error: Error) => void): Promise<void> from "msFutureCatch";
 @builtin("PromiseFinally")
 export extern function finally(this promise: Promise<void>, callback: () => void): Promise<void> from "msFutureFinally";
+
+@builtin("PromiseAll")
+extern function msPromiseJoinSlots<T>(values: T): Promise<void> from "msPromiseAll";
+@builtin("PromiseRead")
+extern function msPromiseReadSlots<T, R>(values: T): R from "msPromiseRead";
 
 @builtin("PromisePending")
 extern function msPromisePending<T>(): Promise<T> from "msFutureCreate";
@@ -291,6 +302,11 @@ export function asyncSendingReturningGeneratorDriver<T, R, N>(): AsyncSendingRet
 			return: (): Promise<IteratorYieldResult<T> | IteratorReturnResult<R>> => q.enqueue(true, []),
 		},
 	};
+}
+
+@compilerFunc
+export async function promiseOfJoined<T, U>(promise: Promise<T>): Promise<U> {
+	return await promise;
 }
 
 @compilerFunc

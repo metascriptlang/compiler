@@ -3744,6 +3744,14 @@ function overlapsMember(source: Type, member: Type): boolean {
 		|| viewFieldNotHeld(from, to) == "" || viewFieldNotHeld(to, from) == "";
 }
 
+function consumeHandles(ctx: CheckerContext, elements: Node[]): void {
+	for (const el of elements) {
+		if (el.kind != NodeKind.Identifier || el.resolvedSym == null || el.nodeType == null || !isAffineAwaitable(el.nodeType)) continue;
+		markConsumedName(ctx.affineTracker, symbolConsumeKey(el.resolvedSym));
+		markConsumed(el.resolvedSym);
+	}
+}
+
 function checkArrayLiteral(ctx: CheckerContext, node: Node, expectedType: Type | null): void {
 	const d = node.data as ArrayLiteralData;
 	// Reference parity: semArrayConstr does expectedType.skipTypes(abstractRange)
@@ -3834,6 +3842,7 @@ function checkArrayLiteral(ctx: CheckerContext, node: Node, expectedType: Type |
 			if (te != null) d.elements[ti] = fitNode(ctx, d.elements[ti], te, d.elements[ti].nodeType);
 			slots.push(te != null ? te : d.elements[ti].nodeType!);
 		}
+		consumeHandles(ctx, d.elements);
 		fitTupleLength(ctx, node, d.elements, arrExpected);
 		while (slots.length < arrExpected.typeChildren.length) slots.push(arrExpected.typeChildren[slots.length]);
 		node.nodeType = takesElementTypes ? createTuple(slots) : arrExpected;
@@ -3871,19 +3880,7 @@ function checkArrayLiteral(ctx: CheckerContext, node: Node, expectedType: Type |
 		// passed to Promise.all or similar homogeneous consumer). The individual
 		// handles cannot be awaited again because the array itself will be.
 		// This covers the `await Promise.all([h1, h2])` pattern.
-		let ei = 0;
-		while (ei < d.elements.length) {
-			const el = d.elements[ei];
-			const elType = el.nodeType;
-			if (elType != null && isAffineAwaitable(elType) && el.kind == NodeKind.Identifier) {
-				const elSym = el.resolvedSym;
-				if (elSym != null) {
-					markConsumedName(ctx.affineTracker, symbolConsumeKey(elSym));
-					markConsumed(elSym);
-				}
-			}
-			ei = ei + 1;
-		}
+		consumeHandles(ctx, d.elements);
 		// PARALOCK §5.4 — mixed awaitable elements: if the first element is an
 		// affine Promise (from spawn) but any other element is a plain Promise
 		// (from async function, actor CALL, etc.), unify the element type to the

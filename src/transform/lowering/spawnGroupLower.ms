@@ -93,7 +93,7 @@ function awaitedSpawnSlots(awaitArg: Node): SpawnSlot[] {
 
 // ===== Expansion =====
 
-function expandSpawnGroup(slots: SpawnSlot[], loc: SourceLocation, ctx: TransformContext, isAsync: boolean): { stmts: Node[], resultExpr: Node | null } {
+function expandSpawnGroup(slots: SpawnSlot[], joined: Type | null, loc: SourceLocation, ctx: TransformContext, isAsync: boolean): { stmts: Node[], resultExpr: Node | null } {
 	const n = slots.length;
 	const stmts: Node[] = [];
 
@@ -183,6 +183,7 @@ function expandSpawnGroup(slots: SpawnSlot[], loc: SourceLocation, ctx: Transfor
 			values.push(read.value);
 		}
 		resultExpr = n == 1 ? values[0] : createNodeAt(NodeKind.ArrayLiteral, { elements: values }, loc);
+		if (joined != null && joined.kind == TypeKind.Tuple) resultExpr.nodeType = joined;
 	}
 
 	// 4. Wait
@@ -222,7 +223,7 @@ function expandStmt(stmt: Node, ctx: TransformContext): Node[] {
 				const ad = d.initializer.data as AwaitExprData;
 				const slots = awaitedSpawnSlots(ad.awaitArg);
 				if (slots.length > 0) {
-					const expansion = expandSpawnGroup(slots, stmt.location, ctx, _isAsync);
+					const expansion = expandSpawnGroup(slots, d.initializer.nodeType, stmt.location, ctx, _isAsync);
 					if (expansion.resultExpr != null) {
 						// Synthetic ArrayLiteral must carry type — codegen reads initializer nodeType
 						if (expansion.resultExpr.nodeType == null && stmt.nodeType != null) {
@@ -241,7 +242,7 @@ function expandStmt(stmt: Node, ctx: TransformContext): Node[] {
 				const ad = d.expr.data as AwaitExprData;
 				const slots = awaitedSpawnSlots(ad.awaitArg);
 				if (slots.length > 0) {
-					const expansion = expandSpawnGroup(slots, stmt.location, ctx, _isAsync);
+					const expansion = expandSpawnGroup(slots, d.expr.nodeType, stmt.location, ctx, _isAsync);
 					return expansion.stmts;
 				}
 			}
@@ -249,7 +250,7 @@ function expandStmt(stmt: Node, ctx: TransformContext): Node[] {
 			if (assigned != null) {
 				const slots = awaitedSpawnSlots((assigned.right.data as AwaitExprData).awaitArg);
 				if (slots.length > 0) {
-					const expansion = expandSpawnGroup(slots, stmt.location, ctx, _isAsync);
+					const expansion = expandSpawnGroup(slots, assigned.right.nodeType, stmt.location, ctx, _isAsync);
 					if (expansion.resultExpr == null) return expansion.stmts;
 					if (expansion.resultExpr.nodeType == null) expansion.resultExpr.nodeType = assigned.right.nodeType;
 					assigned.right = expansion.resultExpr;
@@ -264,7 +265,7 @@ function expandStmt(stmt: Node, ctx: TransformContext): Node[] {
 				const ad = d.argument.data as AwaitExprData;
 				const slots = awaitedSpawnSlots(ad.awaitArg);
 				if (slots.length > 0) {
-					const expansion = expandSpawnGroup(slots, stmt.location, ctx, _isAsync);
+					const expansion = expandSpawnGroup(slots, d.argument.nodeType, stmt.location, ctx, _isAsync);
 					if (expansion.resultExpr != null) {
 						d.argument = expansion.resultExpr;
 					} else {
