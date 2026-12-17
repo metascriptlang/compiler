@@ -4,6 +4,7 @@ import { RaisesState, createRaisesState } from "./raisesState";
 import { FlowMemos } from "./flowMemos";
 import { PartitionsState } from "./partitionsState";
 import { InstantiationState } from "./instantiationState";
+import { HeaderFacts } from "../module/cimport/emit";
 
 export interface DispMethodEntry {
 	classSym: Symbol;
@@ -37,6 +38,7 @@ export class DispatchRegistry {
 	flow: FlowMemos;
 	partitions: PartitionsState;
 	instantiation: InstantiationState;
+	headers: HeaderFacts;
 }
 
 export function createDispatchRegistry(): DispatchRegistry {
@@ -56,6 +58,7 @@ export function createDispatchRegistry(): DispatchRegistry {
 		flow: new FlowMemos(),
 		partitions: new PartitionsState(),
 		instantiation: new InstantiationState(),
+		headers: new HeaderFacts(),
 	};
 }
 

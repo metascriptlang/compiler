@@ -3092,8 +3092,9 @@ function translatedLayout(ctx: CheckerContext, cName: string, d: InterfaceDeclDa
 	const t = headerTarget(ctx.defines);
 	if (t == null) return none;
 	const key = completeStructKey(`${t.os}-${t.cpu}`, cName, d.interfaceFields, d.interfaceFieldTypes);
-	if (isCompleteStruct(key)) return none.incl(TypeFlag.CompleteStruct);
-	if (isCompleteUnion(key)) return none.incl(TypeFlag.CompleteStruct).incl(TypeFlag.CUnion);
+	const facts = ctx.dispatchRegistry.headers;
+	if (isCompleteStruct(facts, key)) return none.incl(TypeFlag.CompleteStruct);
+	if (isCompleteUnion(facts, key)) return none.incl(TypeFlag.CompleteStruct).incl(TypeFlag.CUnion);
 	return none;
 }
 

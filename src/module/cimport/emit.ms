@@ -244,7 +244,18 @@ function fieldType(t: CType, at: string, recordName: string, site: RecordSite): 
 // size and alignment; the checker folds that layout and the C backend asserts it. A union's
 // key carries UNION_KEY_MARK, so the checker lays its members over each other.
 
-const completeStructKeys = new HashSet<string>();
+// What the headers a compile loaded declare beyond their module source.
+export class HeaderFacts {
+	completeStructs: HashSet<string> = new HashSet<string>();  // completeStructKey of each record declared whole
+	includes: HashMap<string, string[]> = new HashMap<string, string[]>();  // header path -> the headers it includes
+	inheritedSearch: HashMap<string, string[]> = new HashMap<string, string[]>();  // header path -> the search paths of the first header that included it
+}
+
+export function addHeaderFacts(into: HeaderFacts, from: HeaderFacts): void {
+	for (const key of from.completeStructs) into.completeStructs.add(key);
+	for (const [header, included] of from.includes) into.includes.set(header, included);
+	for (const [header, search] of from.inheritedSearch) if (!into.inheritedSearch.has(header)) into.inheritedSearch.set(header, search);
+}
 
 export function completeStructKey(targetName: string, cName: string, fieldNames: string[], fieldTypes: string[]): string {
 	let key = `${targetName}\t${cName}`;
@@ -254,29 +265,14 @@ export function completeStructKey(targetName: string, cName: string, fieldNames:
 	return key;
 }
 
-export function registerCompleteStruct(key: string): void {
-	completeStructKeys.add(key);
-}
-
-export function isCompleteStruct(key: string): boolean {
-	return completeStructKeys.has(key);
+export function isCompleteStruct(facts: HeaderFacts, key: string): boolean {
+	return facts.completeStructs.has(key);
 }
 
 const UNION_KEY_MARK = "\tunion";
 
-export function isCompleteUnion(key: string): boolean {
-	return completeStructKeys.has(key + UNION_KEY_MARK);
-}
-
-const includedByHeader = new HashMap<string, string[]>();
-
-export function registerHeaderIncludes(header: string, included: string[]): void {
-	includedByHeader.set(header, included);
-}
-
-// The include table, handed to emission through its facts.
-export function headerIncludeTable(): HashMap<string, string[]> {
-	return includedByHeader;
+export function isCompleteUnion(facts: HeaderFacts, key: string): boolean {
+	return facts.completeStructs.has(key + UNION_KEY_MARK);
 }
 
 const NO_INCLUDES: Readonly<string[]> = [];
@@ -495,7 +491,7 @@ export function translateHeaderModule(source: string, headerPath: string = "head
 	return { source: head + ownShape + tags, ownShape, includedShapes };
 }
 
-// `complete`: the struct layout this translation registers as complete, for the header that
+// `complete`: whether a struct layout declared whole is reported in `outCompleteKeys`, for the header that
 // declares it; an included file's declarations register in that file's own translation.
 function emitObj(obj: Obj, objs: Obj[], tg: TargetInfo, emittedEnums: string[], outCompleteKeys: string[] | null, complete: boolean, diags: Diagnostic[]): string {
 	const prefix = "export ";
@@ -514,10 +510,8 @@ function emitObj(obj: Obj, objs: Obj[], tg: TargetInfo, emittedEnums: string[], 
 				emittedEnums.push(obj.name);
 				return emitEnum(objs, obj.type, obj.name, prefix);
 			}
-			if (complete && emitsStructBody(obj) && isCompleteTranslation(obj.type, objs, tg)) {
-				const key = translatedStructKey(obj.name, obj.type, tg);
-				registerCompleteStruct(key);
-				if (outCompleteKeys != null) outCompleteKeys.push(key);
+			if (outCompleteKeys != null && complete && emitsStructBody(obj) && isCompleteTranslation(obj.type, objs, tg)) {
+				outCompleteKeys.push(translatedStructKey(obj.name, obj.type, tg));
 			}
 			return emitTypedef(obj, prefix, diags);
 		},
@@ -855,8 +849,10 @@ test "a union whose members all translate exactly is complete and keyed as a uni
 	}
 	assert unions.join(",") == "U,PadUnion,Mixed,Nest", unions.join(",");
 	assert structs.join(",") == "HoldsUnion,HoldsUnionDeep,Padded", structs.join(",");
-	assert isCompleteUnion(completeStructKey("linux-x86_64", "Mixed", ["c", "q"], ["int8[5]", "int64"]));
-	assert !isCompleteStruct(completeStructKey("linux-x86_64", "Mixed", ["c", "q"], ["int8[5]", "int64"]));
+	const facts = new HeaderFacts();
+	for (const k of keys) facts.completeStructs.add(k);
+	assert isCompleteUnion(facts, completeStructKey("linux-x86_64", "Mixed", ["c", "q"], ["int8[5]", "int64"]));
+	assert !isCompleteStruct(facts, completeStructKey("linux-x86_64", "Mixed", ["c", "q"], ["int8[5]", "int64"]));
 }
 
 test "a fixed C array is spelled T[N]" {

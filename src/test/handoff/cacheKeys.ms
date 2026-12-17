@@ -6,6 +6,7 @@ import { cwd } from "std/process";
 import { createDefineTable } from "../../compiler/defines";
 import { hashContent } from "../../utils/contentHash";
 import { headerModuleSource, createFileSystemProvider, registerHeaderCache, takeHeaderTimings } from "../../module/loader";
+import { HeaderFacts } from "../../module/cimport/emit";
 import { headerModuleKey, lookupHeaderModule, storeHeaderModule } from "../../compiler/cache";
 import { preludePackStamp } from "../../checker/preludePack";
 
@@ -62,9 +63,9 @@ const RUN_TAG = hashContent(`${Date.now()}`).slice(0, 16);
 function headerHitsOfTwoLoads(path: string, between: () => void): int32 {
 	registerHeaderCache(headerModuleKey, lookupHeaderModule, storeHeaderModule);
 	takeHeaderTimings();
-	headerModuleSource(path, createDefineTable(), createFileSystemProvider(), null, []);
+	headerModuleSource(path, createDefineTable(), createFileSystemProvider(), null, new HeaderFacts(), []);
 	between();
-	headerModuleSource(path, createDefineTable(), createFileSystemProvider(), null, []);
+	headerModuleSource(path, createDefineTable(), createFileSystemProvider(), null, new HeaderFacts(), []);
 	return takeHeaderTimings().hits;
 }
 

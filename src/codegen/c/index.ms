@@ -24,7 +24,6 @@ import { emitStringPoolDecls } from "./literals";
 import { emitTestHeader, emitTestTable, emitModuleRecords } from "./test";
 import { emitIncludeDirectives, emitIncludes, emitReadRows, noteEmitRead } from "./context";
 import { placedInstances } from "../../checker/instantiate";
-import { headerIncludeTable } from "../../module/cimport/emit";
 import { emitOwnedTypeInfos, refArrayCellName, arcCellName, typeInfoCName, defineDeferredElements, isHcrImageModule, objectTypeInfoKey, hookOps, hookHomes, opRanks, emitEverywhere } from "./types";
 import { collectModuleTypeInfoDemands } from "../../checker/reachability";
 import { DynamicModulePlan } from "../../module/graph";
@@ -109,7 +108,7 @@ function bindRegistryFacts(facts: CEmissionFacts, dispatchRegistry: DispatchRegi
 	if (facts.hookHomes == null) facts.hookHomes = emitEverywhere() ? hookHomes() : new HashMap<string, string>();
 	if (facts.opRanks == null) facts.opRanks = emitEverywhere() ? opRanks() : new HashMap<string, int32>();
 	if (facts.placedInstances == null) facts.placedInstances = placedInstances(dispatchRegistry.instantiation);
-	if (facts.headerIncludes == null) facts.headerIncludes = headerIncludeTable();
+	if (facts.headerIncludes == null) facts.headerIncludes = dispatchRegistry.headers.includes;
 }
 
 export function registerTypeInfoDemands(demands: AliveSet, facts: CEmissionFacts): void {

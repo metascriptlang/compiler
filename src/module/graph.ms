@@ -3,6 +3,7 @@
 import { Node, Symbol } from "../ast/node";
 import { DispatchRegistry, createDispatchRegistry } from "../checker/dispatchRegistry";
 import { System } from "../utils/system";
+import { addHeaderFacts } from "./cimport/emit";
 
 // ===== Module State Machine =====
 
@@ -144,6 +145,12 @@ export function createModule(path: string): Module {
 
 export function createImportEntry(names: string[], aliases: string[], sourcePath: string, sourceSpecifier: string, dynamic: boolean = false): ImportEntry {
 	return { names, aliases, sourcePath, sourceSpecifier, dynamic, typeOnly: false };
+}
+
+// A check's registry takes over from the graph's own, with what loading the graph's headers put there.
+export function setDispatchRegistry(graph: ModuleGraph, registry: DispatchRegistry): void {
+	if (graph.dispatchRegistry != registry) addHeaderFacts(registry.headers, graph.dispatchRegistry.headers);
+	graph.dispatchRegistry = registry;
 }
 
 // ===== Module Lookup =====

@@ -301,6 +301,7 @@ export const DISPATCH_REGISTRY_FIELD_ROLES: { [K in keyof DispatchRegistry]-?: F
 	flow: derivedAs("fresh, as a reading registry makes it: memos of flow queries over checked bodies, cleared at each module bind"),
 	partitions: derivedAs("fresh, as a reading registry makes it: summaries of checked bodies, rebuilt on demand; no lend waits on a cycle once its graph is checked"),
 	instantiation: encodedAs("rows h/H/c/C/k/K: the instance hooks; the restored modules register themselves, no local generic is open (asserted at write) and placement starts after the checks"),
+	headers: derivedAs("the graphs that take the reading registry: loading a graph reads every C header it holds"),
 };
 
 export const DISP_METHOD_ENTRY_FIELD_ROLES: { [K in keyof DispMethodEntry]-?: FieldRole } = {

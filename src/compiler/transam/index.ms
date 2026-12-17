@@ -79,7 +79,7 @@ import { collectTopLevel } from "../../checker/collectPass";
 import { Adoption, adoptDecls, adoptStmt, moduleSymbols, settleAdoption } from "./adopt";
 import { resolveDeclarations } from "../../checker/resolvePass";
 import { ProgramData } from "../../ast/node";
-import { ModuleGraph, createModule, createModuleGraph, addModule, findModule, findModuleIndex, ImportEntry, createImportEntry, ParsedModule } from "../../module/graph";
+import { ModuleGraph, createModule, createModuleGraph, addModule, findModule, findModuleIndex, ImportEntry, createImportEntry, ParsedModule, setDispatchRegistry } from "../../module/graph";
 import { getDirectImports } from "./moduleDeps";
 import { headerModuleSource, createTaReadProvider, createFileSystemProvider, moduleIdentity, SourceProvider, MapEntry, createMapProvider, loadModuleGraph, parseModuleLexedLenient } from "../../module/loader";
 import { cloneNodeForCheck, cloneNodeKeepSem } from "../../monomorphize/clone";
@@ -119,7 +119,7 @@ export function dbBindGraph(db: TransAmDb, graph: ModuleGraph): void {
 	for (const consts of db.constsImmutable.values()) {
 		for (const sym of consts) forgetImmutableModuleConst(sym);
 	}
-	graph.dispatchRegistry = db.dispatchRegistry;
+	setDispatchRegistry(graph, db.dispatchRegistry);
 	const fDispatch = flowStart();
 	scopeDispatchToProgram(db.dispatchRegistry, graph.loadOrder);
 	flowStop("bind.dispatch", fDispatch);
@@ -627,7 +627,7 @@ export function dbPreprocess(db: TransAmDb, filePath: string): string {
 	if (graphMod != null && graphMod.source != "") {
 		out = graphMod.source;
 	} else if (filePath.endsWith(".h")) {
-		out = headerModuleSource(filePath, db.resolverConfig.defines, createTaSourceProvider(db, -1), null, []);
+		out = headerModuleSource(filePath, db.resolverConfig.defines, createTaSourceProvider(db, -1), null, db.dispatchRegistry.headers, []);
 	}
 
 	let changedAt = db.revision.value;

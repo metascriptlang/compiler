@@ -7,7 +7,7 @@ import { Node, NodeKind, VariableDeclData, Symbol, ClassDeclData, Type, TypeKind
 import { CheckerContext, Severity, GcMode, ExportRegistry, collectExports, isStaticExtensionSym, moduleItemId, findExportedSymbol, extensionsOf } from "./context";
 import { forEachChild } from "../ast/visitor";
 import { lookupLocal, moduleScopeSymbols, SymbolFlag, hasFlag } from "./symbol";
-import { ModuleGraph, Module, findModule, createModuleError, ErrorSeverity } from "../module/graph";
+import { ModuleGraph, Module, findModule, createModuleError, ErrorSeverity, setDispatchRegistry } from "../module/graph";
 import { threePassTimings, buildPreludeContext, preludeContextFor, createGraphPreludeContext, promoteModuleIntoPrelude, promoteStdModuleIntoPrelude, bindModulePassesFrom, setSlowTrace } from "./checkPass";
 import { defaultGlobalImports, extraGlobalImports, extraGlobalImportOrigin, hasExtraGlobalImports, setExtraGlobalImports, modulePasses, setModulePassExempt } from "./prelude";
 import { createModuleGraph } from "../module/graph";
@@ -194,7 +194,7 @@ export function checkModuleGraph(graph: ModuleGraph, stdPath: string, backendExt
 	const unitStats = session != null ? session.unitStats : new StdUnitStats();
 	const db = kept != null ? kept : createTransAmDb(session != null && session.keep);
 	db.routines = session != null ? session.routines : null;
-	graph.dispatchRegistry = db.dispatchRegistry;
+	setDispatchRegistry(graph, db.dispatchRegistry);
 	const _tpre0 = performance.now();
 	const resolverConfig = config != null ? config : createDefaultConfig(backendOfExtension(backendExt), stdPath);
 	const holdsPrelude = graphHoldsPrelude(graph);
