@@ -22,6 +22,7 @@ when (!manual && !solana) {
 		rcSum: IntPtr;
 		keepThreshold: boolean;
 		typeFlags: uint8;
+		reachesEmptyArrays: boolean;
 	}
 	export extern struct RefHeader from "msRefHeader" { rc: int64; type: Readonly<Ptr<TypeInfo>>; rootIdx: int32; allocSize: uint32; }
 

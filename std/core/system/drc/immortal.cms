@@ -143,6 +143,7 @@ when (!manual && !solana) {
 	function immortalize(p: Ptr<void>): void {
 		if (p == null || msIsImmortal(p) || staysMortal(p)) return;
 		let j: GcEnv = {};
+		j.reachesEmptyArrays = true;
 		const env = j as Ptr<GcEnv>;
 		msCellSeqInit(j.traceStack as Ptr<CellSeq>);
 		markImmortal(p);
@@ -156,6 +157,7 @@ when (!manual && !solana) {
 	@checks(false)
 	function immortalBegin(): Ptr<void> {
 		msCellSeqInit(immortalPending.traceStack as Ptr<CellSeq>);
+		immortalPending.reachesEmptyArrays = true;
 		return (immortalPending as Ptr<GcEnv>) as Ptr<void>;
 	}
 
@@ -187,6 +189,7 @@ when (!manual && !solana) {
 		const cellsPtr = cells as Ptr<CellSeq>;
 		msCellSeqInit(cellsPtr);
 		let j: GcEnv = {};
+		j.reachesEmptyArrays = true;
 		const env = j as Ptr<GcEnv>;
 		msCellSeqInit(j.traceStack as Ptr<CellSeq>);
 		for (let i: int32 = 0; i < immortalRoots.len; i = i + 1) {

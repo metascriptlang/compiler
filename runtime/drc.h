@@ -768,13 +768,14 @@ typedef struct {
 	intptr_t rcSum;
 	bool keepThreshold;
 	uint8_t typeFlags;
+	bool reachesEmptyArrays;
 } msGcEnv;
 
 static inline void msOrcTraceRef(void* slotAddr, void* env) {
 	void* child = *(void**)slotAddr;
 	if (child == NULL) return;
 	const msTypeInfo* type = msHeader(child)->type;
-	if (type != NULL && (type->flags & MS_TYPE_FLAG_ARRAY_CELL) && *(const int64_t*)child == 0) return;
+	if (type != NULL && (type->flags & MS_TYPE_FLAG_ARRAY_CELL) && *(const int64_t*)child == 0 && !((msGcEnv*)env)->reachesEmptyArrays) return;
 	msCell cell = { slotAddr, type };
 	msCellSeqPush(&((msGcEnv*)env)->traceStack, cell);
 }
