@@ -1549,10 +1549,10 @@ function lowerKept(session: BuildSession, modPath: string, job: A2Job): Node | n
 	return tree;
 }
 
-function analyzeKept(session: BuildSession, modPath: string, analyze: () => Node): Node {
+function analyzeKept(session: BuildSession, tables: WriteSummaries, modPath: string, analyze: () => Node): Node {
 	const cursors: Symbol[] = [];
-	const outer = logInferredCursors(cursors);
-	defer logInferredCursors(outer);
+	const outer = logInferredCursors(tables, cursors);
+	defer logInferredCursors(tables, outer);
 	const analyzed = analyze();
 	session.analysedCursors.set(modPath, cursors);
 	return analyzed;
@@ -6071,7 +6071,7 @@ resetLiftedOps();
 		noteBodiesBeforeAnalysis(modPath, st.tree);
 		if (readNow) noteGreen("green.tree.bodyDigests", 1);
 		if (unitBuild) writeTables.factViews.set(modPath, job.opView);
-		const analyzedTree = session.keep ? dbAnalyzeLowered(session.check.db!, modPath, (): Node => analyzeKept(session, modPath, (): Node => analyzeModuleA2(st.tree, cm.ctx, job))) : analyzeModuleA2(st.tree, cm.ctx, job);
+		const analyzedTree = session.keep ? dbAnalyzeLowered(session.check.db!, modPath, (): Node => analyzeKept(session, writeTables, modPath, (): Node => analyzeModuleA2(st.tree, cm.ctx, job))) : analyzeModuleA2(st.tree, cm.ctx, job);
 		if (readNow && unitBuild && loweredAProbeVerifyOn()) {
 			const held = reuse!.loaded.get(modPath)!.pub;
 			const why = storedFactsDiffer(writeTables, modPath, held.facts, held.contracts);
@@ -9259,7 +9259,7 @@ function lowerRaiserUnitsOnce(graph: ModuleGraph, opts: CliOptions, exportRoutin
 				continue;
 			}
 			const analyze = (): Node => readingBodies(reuse != null ? reuse.reads[i] : null, reuse != null ? reuse.declReads[i] : null, unitPaths[i], (): Node => readingFamilies(graph.dispatchRegistry, reuse != null ? reuse.families[i] : null, (): Node => analyzeForRaiser(lowered[i], modCtx, writeTables)));
-			const analyzed = reuse != null ? analyzeKept(reuse.session, unitPaths[i], analyze) : analyze();
+			const analyzed = reuse != null ? analyzeKept(reuse.session, writeTables, unitPaths[i], analyze) : analyze();
 			if (mod != null) exitOnCheckerErrors(opts, modCtx, unitPaths[i], mod.rawSource);
 			if (reuse != null) {
 				const fresh = reuse.lowered[i]!;

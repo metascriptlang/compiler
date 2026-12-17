@@ -38,7 +38,7 @@ import { parseSource } from "../parser/statements/validation";
 import { checkProgram } from "../checker/checkPass";
 import { CK_ROOT_OF, Partitions, createPartitions, variableId, registerVariable as registerPartitionVariable, ufRoot, ufConnect, potentialMutation, dangerousMutation, containsPointer, holdsRefOrPtr } from "../checker/varPartitions";
 import { calledRoutineType, judgedImmutableModuleConst, isViewCall, receiverOf, routineBody, viewCallSources } from "../checker/effects";
-import { ANY_HEAP_SLOT, APPEND_SLOT, UNOWNED_TARGET_SLOT, addressSlots, callerDefsOf, callsPlainRoutine, canAlias, canOwn, collectsHeld, createRoutineDecls, createWriteSummaries, holdsUnownedRead, LocalDefs, mayWrite, noteHeldAcrossCallbacks, reachesModuleState, readsArrayData, readsUnownedEdge, releasesAnything, retainsArg, runsCallbacks, runsHooks, stepSlot, storesUnownedEdge, valueFieldSlots, viewReturnSlots, WriteEffects, writesInstantiation } from "./writeEffects";
+import { ANY_HEAP_SLOT, APPEND_SLOT, UNOWNED_TARGET_SLOT, addressSlots, callerDefsOf, callsPlainRoutine, canAlias, canOwn, collectsHeld, createRoutineDecls, createWriteSummaries, holdsUnownedRead, LocalDefs, mayWrite, noteHeldAcrossCallbacks, reachesModuleState, readsArrayData, readsUnownedEdge, releasesAnything, retainsArg, runsCallbacks, runsHooks, stepSlot, storesUnownedEdge, valueFieldSlots, viewReturnSlots, WriteEffects, WriteSummaries, writesInstantiation } from "./writeEffects";
 import { makeCtx } from "../transform/testUtil";
 import { RcInfo, classifyType } from "./classify";
 import { isAwaitable, isReadonlyView, withoutReadonlyView, ownedEdgeOf, isSinkTypeForParam } from "../checker/types";
@@ -57,39 +57,47 @@ const VF_ASSIGNED: int32 = 32;
 const VF_ALIASES_GLOBAL: int32 = 64;
 const VF_NOT_A_BORROW: int32 = VF_PREVENT_CURSOR | VF_ALIASES_GLOBAL;
 
-let borrowedSlots: string[][] = [];
-let viewSources: int32[][] = [];
-let writeSites: Node[] = [];
+interface CursorPartitions extends Partitions {
+	writes: WriteEffects;
+	callerDefs: LocalDefs;
+	borrowedSlots: string[][];
+	viewSources: int32[][];
+	writeSites: Node[];
+	writeTimes: int32[];
+	unownedViews: boolean[];
+	boundByEdgeRead: boolean[];
+	boundOtherwise: boolean[];
+	restsOn: int32[][];
+	bindSites: Node[];
+	bindTimes: int32[];
+	closureNames: HashMap<Node, Symbol[]>;
+	holderNames: HashMap<Symbol, Symbol[]>;
+	capturedLocals: Symbol[];
+	assignedInClosures: Symbol[];
+	envEscapes: boolean;
+}
 
-let writeTimes: int32[] = [];
-let unownedViews: boolean[] = [];
-let boundByEdgeRead: boolean[] = [];
-let boundOtherwise: boolean[] = [];
-let restsOn: int32[][] = [];
-let bindSites: Node[] = [];
-let bindTimes: int32[] = [];
-let analysis: WriteEffects | null = null;
-let cursorLog: Symbol[] | null = null;
+function createCursorPartitions(writes: WriteEffects, callerDefs: LocalDefs): CursorPartitions {
+	return {
+		...createPartitions(), writes, callerDefs,
+		borrowedSlots: [], viewSources: [], writeSites: [], writeTimes: [], unownedViews: [], boundByEdgeRead: [], boundOtherwise: [], restsOn: [], bindSites: [], bindTimes: [],
+		closureNames: new HashMap<Node, Symbol[]>(), holderNames: new HashMap<Symbol, Symbol[]>(), capturedLocals: [], assignedInClosures: [], envEscapes: false,
+	};
+}
 
-export function logInferredCursors(log: Symbol[] | null): Symbol[] | null {
-	const outer = cursorLog;
-	cursorLog = log;
+export function logInferredCursors(tables: WriteSummaries, log: Symbol[] | null): Symbol[] | null {
+	const outer = tables.cursorLog;
+	tables.cursorLog = log;
 	return outer;
 }
-let closureNames: HashMap<Node, Symbol[]> = new HashMap<Node, Symbol[]>();
-let holderNames: HashMap<Symbol, Symbol[]> = new HashMap<Symbol, Symbol[]>();
-let capturedLocals: Symbol[] = [];
-let assignedInClosures: Symbol[] = [];
-let envEscapes = false;
-let callerDefs: LocalDefs | null = null;
 
-function registerVariable(p: Partitions, sym: Symbol | null, isParam: boolean): void {
+function registerVariable(p: CursorPartitions, sym: Symbol | null, isParam: boolean): void {
 	registerPartitionVariable(p, sym, isParam, VF_IS_PARAM);
 }
 
 // ===== Helpers =====
 
-function isViewVar(p: Partitions, id: int32): boolean {
+function isViewVar(p: CursorPartitions, id: int32): boolean {
 	const sym = p.vars[id].sym;
 	return sym != null && (isReadonlyView(sym.symbolType) || lentOwnedElement(sym));
 }
@@ -100,11 +108,11 @@ function getIdentSym(node: Node): Symbol | null {
 	return null;
 }
 
-function graphCanHold(holder: Type | null, part: Type | null): boolean {
-	return containsPointer(holder, 0) && canAlias(analysis!, part, holder);
+function graphCanHold(p: CursorPartitions, holder: Type | null, part: Type | null): boolean {
+	return containsPointer(holder, 0) && canAlias(p.writes, part, holder);
 }
 
-function lentSources(call: Node): Node[] {
+function lentSources(p: CursorPartitions, call: Node): Node[] {
 	const sources: Node[] = [];
 	viewCallSources(call, sources);
 	if (call.nodeType != null && call.nodeType.kind == TypeKind.Borrow) return borrowedFirstSource(call, sources);
@@ -115,7 +123,7 @@ function lentSources(call: Node): Node[] {
 	const out: Node[] = [];
 	for (const a of sources) {
 		const fi = a === recv ? shift - 1 : args.indexOf(a) + shift;
-		if (formals == null || fi < 0 || fi >= formals.length || graphCanHold(formals[fi], call.nodeType)) out.push(a);
+		if (formals == null || fi < 0 || fi >= formals.length || graphCanHold(p, formals[fi], call.nodeType)) out.push(a);
 	}
 	return out;
 }
@@ -127,14 +135,14 @@ function borrowedFirstSource(call: Node, sources: Node[]): Node[] {
 	return [first];
 }
 
-function lentTempInit(p: Partitions, sym: Symbol | null): Node | null {
+function lentTempInit(p: CursorPartitions, sym: Symbol | null): Node | null {
 	for (let i = 0; i < p.lentTemps.length; i += 1) {
 		if (p.lentTemps[i] == sym) return p.lentInits[i];
 	}
 	return null;
 }
 
-function allRoots(p: Partitions, node: Node, result: Symbol[]): void {
+function allRoots(p: CursorPartitions, node: Node, result: Symbol[]): void {
 	if (node == null) return;
 	match (node.kind) {
 		NodeKind.Identifier => {
@@ -160,14 +168,14 @@ function allRoots(p: Partitions, node: Node, result: Symbol[]): void {
 			if (readsUnownedEdge(node)) {
 				allRoots(p, (node.data as CallExprData).arguments[0], result);
 			} else if (isViewCall(node)) {
-				for (const a of lentSources(node)) { allRoots(p, a, result); }
+				for (const a of lentSources(p, node)) { allRoots(p, a, result); }
 			} else if (containsPointer(node.nodeType, 0)) {
 				const formals = callFormals(node);
 				const receiverFormals = node.flags.has(NodeFlag.ExtCall) ? 1 : 0;
 				const args = (node.data as CallExprData).arguments;
 				for (let ai = 0; ai < args.length; ai += 1) {
 					const fi = ai + receiverFormals;
-					if (formals == null || fi >= formals.length || canAlias(analysis!, formals[fi], node.nodeType)) allRoots(p, args[ai], result);
+					if (formals == null || fi >= formals.length || canAlias(p.writes, formals[fi], node.nodeType)) allRoots(p, args[ai], result);
 				}
 			}
 		},
@@ -175,7 +183,7 @@ function allRoots(p: Partitions, node: Node, result: Symbol[]): void {
 	};
 }
 
-function sourceSlots(w: WriteEffects, p: Partitions, node: Node, out: string[]): void {
+function sourceSlots(w: WriteEffects, p: CursorPartitions, node: Node, out: string[]): void {
 	if (node == null) return;
 	const slot = stepSlot(w, node);
 	if (slot != null) out.push(slot!);
@@ -206,7 +214,7 @@ function sourceSlots(w: WriteEffects, p: Partitions, node: Node, out: string[]):
 				const inner = viewReturnSlots(w, node);
 				if (inner == null) out.push(ANY_HEAP_SLOT);
 				else for (const slot of inner) out.push(slot);
-				for (const a of lentSources(node)) { sourceSlots(w, p, a, out); }
+				for (const a of lentSources(p, node)) { sourceSlots(w, p, a, out); }
 			} else if (containsPointer(node.nodeType, 0)) {
 				for (const a of (node.data as CallExprData).arguments) { sourceSlots(w, p, a, out); }
 			}
@@ -220,7 +228,7 @@ function holdsAddress(sym: Symbol | null): boolean {
 	return t == null || t.kind == TypeKind.Borrow || t.kind == TypeKind.Lent || t.kind == TypeKind.Var || t.kind == TypeKind.Ptr;
 }
 
-function onlyOtherPartitions(p: Partitions, roots: Symbol[], viewRoot: int32): boolean {
+function onlyOtherPartitions(p: CursorPartitions, roots: Symbol[], viewRoot: int32): boolean {
 	if (roots.length == 0) return false;
 	for (const r of roots) {
 		const id = variableId(p, r);
@@ -229,7 +237,7 @@ function onlyOtherPartitions(p: Partitions, roots: Symbol[], viewRoot: int32): b
 	return true;
 }
 
-function callArgumentRoots(w: WriteEffects, p: Partitions, call: Node, roots: Symbol[]): boolean {
+function callArgumentRoots(w: WriteEffects, p: CursorPartitions, call: Node, roots: Symbol[]): boolean {
 	const recv = receiverOf(call);
 	const operands: Node[] = recv != null ? [recv] : [];
 	for (const a of (call.data as CallExprData).arguments) { operands.push(a); }
@@ -280,13 +288,13 @@ function appendsOnlyHandles(call: Node): boolean {
 	return at != null && at.kind == TypeKind.Array && isHandleType(at.typeReturn);
 }
 
-function summaryIsExact(w: WriteEffects, call: Node): boolean {
+function summaryIsExact(w: WriteEffects, p: CursorPartitions, call: Node): boolean {
 	const sym = call.resolvedSym!;
 	if (hasFlag(sym, SymbolFlag.OverloadSig) || (hasFlag(sym, SymbolFlag.ImportC) && !isNativePush(sym))) return false;
-	return !mayWrite(w, call, [APPEND_SLOT], callerDefs) || appendsOnlyHandles(call);
+	return !mayWrite(w, call, [APPEND_SLOT], p.callerDefs) || appendsOnlyHandles(call);
 }
 
-function callLeavesGraphAlone(w: WriteEffects, p: Partitions, call: Node, roots: Symbol[]): boolean {
+function callLeavesGraphAlone(w: WriteEffects, p: CursorPartitions, call: Node, roots: Symbol[]): boolean {
 	if (!callsPlainRoutine(call) || isAwaitable(call.nodeType) || !callArgumentRoots(w, p, call, roots) || roots.length == 0) return false;
 	const recv = receiverOf(call);
 	if (recv != null && isAwaitable(recv.nodeType)) return false;
@@ -301,17 +309,17 @@ function callLeavesGraphAlone(w: WriteEffects, p: Partitions, call: Node, roots:
 		if (parts.indexOf(part) >= 0) return false;
 		parts.push(part);
 	}
-	return !reachesModuleState(w, call, callerDefs) && summaryIsExact(w, call);
+	return !reachesModuleState(w, call, p.callerDefs) && summaryIsExact(w, p, call);
 }
 
-function keepAliveToCall(p: Partitions, roots: Symbol[]): void {
+function keepAliveToCall(p: CursorPartitions, roots: Symbol[]): void {
 	for (const r of roots) {
 		const id = variableId(p, r);
 		if (id >= 0 && p.abstractTime > p.vars[id].aliveEnd) p.vars[id].aliveEnd = p.abstractTime;
 	}
 }
 
-function writesOtherPartition(w: WriteEffects, p: Partitions, site: Node, viewRoot: int32, defs: LocalDefs): boolean {
+function writesOtherPartition(w: WriteEffects, p: CursorPartitions, site: Node, viewRoot: int32, defs: LocalDefs): boolean {
 	const roots: Symbol[] = [];
 	if (site.kind == NodeKind.CallExpr) {
 		if (!callsPlainRoutine(site) || !callArgumentRoots(w, p, site, roots)) return false;
@@ -324,21 +332,21 @@ function writesOtherPartition(w: WriteEffects, p: Partitions, site: Node, viewRo
 	return onlyOtherPartitions(p, roots, viewRoot);
 }
 
-function writtenWhileAlive(w: WriteEffects, p: Partitions, vid: int32, slots: string[], defs: LocalDefs): boolean {
+function writtenWhileAlive(w: WriteEffects, p: CursorPartitions, vid: int32, slots: string[], defs: LocalDefs): boolean {
 	if (slots.length == 0) return false;
 	const v = p.vars[vid];
 	const viewRoot = ufRoot(p, vid);
 	const viewsModuleState = slots.some((slot: string): boolean => slot.startsWith("G:"));
-	for (let k = 0; k < writeSites.length; k += 1) {
-		if (writeTimes[k] < v.aliveStart || writeTimes[k] > v.aliveEnd) continue;
-		if (mayWrite(w, writeSites[k], slots, defs) && (viewsModuleState || !writesOtherPartition(w, p, writeSites[k], viewRoot, defs)) && !(unownedViews[vid] && assignsUnownedView(p, vid, writeSites[k]))) return true;
+	for (let k = 0; k < p.writeSites.length; k += 1) {
+		if (p.writeTimes[k] < v.aliveStart || p.writeTimes[k] > v.aliveEnd) continue;
+		if (mayWrite(w, p.writeSites[k], slots, defs) && (viewsModuleState || !writesOtherPartition(w, p, p.writeSites[k], viewRoot, defs)) && !(p.unownedViews[vid] && assignsUnownedView(p, vid, p.writeSites[k]))) return true;
 	}
 	return false;
 }
 
-function recordWrite(p: Partitions, site: Node): void {
-	writeSites.push(site);
-	writeTimes.push(p.abstractTime);
+function recordWrite(p: CursorPartitions, site: Node): void {
+	p.writeSites.push(site);
+	p.writeTimes.push(p.abstractTime);
 }
 
 function holdsOnlyReadonlyViews(t: Type | null): boolean {
@@ -348,23 +356,23 @@ function holdsOnlyReadonlyViews(t: Type | null): boolean {
 	return isReadonlyView(bare);
 }
 
-function recordBind(p: Partitions, site: Node): void {
-	bindSites.push(site);
-	bindTimes.push(p.abstractTime);
+function recordBind(p: CursorPartitions, site: Node): void {
+	p.bindSites.push(site);
+	p.bindTimes.push(p.abstractTime);
 }
 
-function releasedWhileAlive(w: WriteEffects, p: Partitions, vid: int32, defs: LocalDefs): boolean {
+function releasedWhileAlive(w: WriteEffects, p: CursorPartitions, vid: int32, defs: LocalDefs): boolean {
 	const v = p.vars[vid];
 	const held = v.sym != null ? v.sym.symbolType : null;
 	const rebound = (v.flags & VF_ASSIGNED) != 0;
-	for (let k = 0; k < writeSites.length; k += 1) {
-		if (writeTimes[k] < v.aliveStart || writeTimes[k] > v.aliveEnd) continue;
-		if (releasesAnything(w, writeSites[k], held, defs) && !restsOnLocal(p, vid, localAssignedAt(writeSites[k]))) return true;
+	for (let k = 0; k < p.writeSites.length; k += 1) {
+		if (p.writeTimes[k] < v.aliveStart || p.writeTimes[k] > v.aliveEnd) continue;
+		if (releasesAnything(w, p.writeSites[k], held, defs) && !restsOnLocal(p, vid, localAssignedAt(p.writeSites[k]))) return true;
 	}
-	for (let k = 0; k < bindSites.length; k += 1) {
-		if (bindTimes[k] < v.aliveStart || bindTimes[k] > v.aliveEnd) continue;
-		const releases = releasesAnything(w, bindSites[k], held, defs) || (rebound && reassignedAfter(p, vid, bindTimes[k]) && bindsOwnerThatCanHold(bindSites[k], v.sym, held));
-		if (releases && !bindsLentValue(p, vid, bindSites[k]) && !restsOnLocal(p, vid, bindSites[k].kind == NodeKind.VariableDecl ? bindSites[k].resolvedSym : null)) return true;
+	for (let k = 0; k < p.bindSites.length; k += 1) {
+		if (p.bindTimes[k] < v.aliveStart || p.bindTimes[k] > v.aliveEnd) continue;
+		const releases = releasesAnything(w, p.bindSites[k], held, defs) || (rebound && reassignedAfter(p, vid, p.bindTimes[k]) && bindsOwnerThatCanHold(p, p.bindSites[k], v.sym, held));
+		if (releases && !bindsLentValue(p, vid, p.bindSites[k]) && !restsOnLocal(p, vid, p.bindSites[k].kind == NodeKind.VariableDecl ? p.bindSites[k].resolvedSym : null)) return true;
 	}
 	return false;
 }
@@ -373,41 +381,41 @@ function localAssignedAt(site: Node): Symbol | null {
 	return site.kind == NodeKind.BinaryExpr ? getIdentSym((site.data as BinaryExprData).left) : null;
 }
 
-function restsOnLocal(p: Partitions, vid: int32, local: Symbol | null): boolean {
+function restsOnLocal(p: CursorPartitions, vid: int32, local: Symbol | null): boolean {
 	const id = variableId(p, local);
 	if (id < 0) return false;
-	if (id != vid) restsOn[vid].push(id);
+	if (id != vid) p.restsOn[vid].push(id);
 	return true;
 }
 
 // A view rebound after its declaration may point at a target owned only by a local bound later,
 // which its block's end releases while the view still reads it.
-function bindsOwnerThatCanHold(site: Node, view: Symbol | null, held: Type | null): boolean {
+function bindsOwnerThatCanHold(p: CursorPartitions, site: Node, view: Symbol | null, held: Type | null): boolean {
 	if (site.kind != NodeKind.VariableDecl || site.resolvedSym == null || site.resolvedSym === view) return false;
 	const init = (site.data as VariableDeclData).initializer;
 	if (init != null && readsUnownedEdge(skipConvDfa(init))) return false;
-	return analysis!.rcOf(site.resolvedSym.symbolType).needsCleanup && canOwn(analysis!, held, site.resolvedSym.symbolType);
+	return p.writes.rcOf(site.resolvedSym.symbolType).needsCleanup && canOwn(p.writes, held, site.resolvedSym.symbolType);
 }
 
-function reassignedAfter(p: Partitions, vid: int32, time: int32): boolean {
-	for (let k = 0; k < writeSites.length; k += 1) {
-		const site = writeSites[k];
-		if (writeTimes[k] > time && site.kind == NodeKind.BinaryExpr && isAssignOp((site.data as BinaryExprData).operator) && variableId(p, getIdentSym((site.data as BinaryExprData).left)) == vid) return true;
+function reassignedAfter(p: CursorPartitions, vid: int32, time: int32): boolean {
+	for (let k = 0; k < p.writeSites.length; k += 1) {
+		const site = p.writeSites[k];
+		if (p.writeTimes[k] > time && site.kind == NodeKind.BinaryExpr && isAssignOp((site.data as BinaryExprData).operator) && variableId(p, getIdentSym((site.data as BinaryExprData).left)) == vid) return true;
 	}
 	return false;
 }
 
-function assignsUnownedView(p: Partitions, vid: int32, site: Node): boolean {
+function assignsUnownedView(p: CursorPartitions, vid: int32, site: Node): boolean {
 	if (site.kind != NodeKind.BinaryExpr) return false;
 	const id = variableId(p, getIdentSym((site.data as BinaryExprData).left));
-	if (id < 0 || !unownedViews[id]) return false;
-	if (id != vid) restsOn[vid].push(id);
+	if (id < 0 || !p.unownedViews[id]) return false;
+	if (id != vid) p.restsOn[vid].push(id);
 	return true;
 }
 
 // A binding read through another Unowned view moves nothing only while that view is a cursor too,
 // so the decision rests on it and is dropped with it (dropViewsResting).
-function bindsLentValue(p: Partitions, vid: int32, site: Node): boolean {
+function bindsLentValue(p: CursorPartitions, vid: int32, site: Node): boolean {
 	if (site.kind != NodeKind.VariableDecl) return false;
 	const roots: Symbol[] = [];
 	allRoots(p, (site.data as VariableDeclData).initializer, roots);
@@ -417,14 +425,14 @@ function bindsLentValue(p: Partitions, vid: int32, site: Node): boolean {
 		const id = variableId(p, r);
 		if (id < 0) return false;
 		const lentParam = (p.vars[id].flags & VF_IS_PARAM) != 0 && r.symbolKind == SymbolKind.Parameter && borrowedParam(r);
-		if (!lentParam && !unownedViews[id]) return false;
+		if (!lentParam && !p.unownedViews[id]) return false;
 		if (!lentParam && id != vid) rests.push(id);
 	}
-	for (const id of rests) restsOn[vid].push(id);
+	for (const id of rests) p.restsOn[vid].push(id);
 	return true;
 }
 
-function dropViewsResting(p: Partitions, chosen: Symbol[]): Symbol[] {
+function dropViewsResting(p: CursorPartitions, chosen: Symbol[]): Symbol[] {
 	let kept = chosen;
 	let changed = true;
 	while (changed) {
@@ -432,7 +440,7 @@ function dropViewsResting(p: Partitions, chosen: Symbol[]): Symbol[] {
 		const next: Symbol[] = [];
 		for (const sym of kept) {
 			const id = variableId(p, sym);
-			if (restsOn[id].some((r: int32): boolean => kept.indexOf(p.vars[r].sym) < 0)) changed = true;
+			if (p.restsOn[id].some((r: int32): boolean => kept.indexOf(p.vars[r].sym) < 0)) changed = true;
 			else next.push(sym);
 		}
 		kept = next;
@@ -440,7 +448,7 @@ function dropViewsResting(p: Partitions, chosen: Symbol[]): Symbol[] {
 	return kept;
 }
 
-function connectStore(p: Partitions, targets: Symbol[], destType: Type | null, src: Node): void {
+function connectStore(p: CursorPartitions, targets: Symbol[], destType: Type | null, src: Node): void {
 	if (!containsPointer(destType, 0)) return;
 	const sources: Symbol[] = [];
 	allRoots(p, src, sources);
@@ -474,7 +482,7 @@ function isViewArg(arg: Node): boolean {
 	return arg.kind == NodeKind.Identifier && arg.resolvedSym != null && isReadonlyView(arg.resolvedSym.symbolType);
 }
 
-function potentialMutationViaArg(p: Partitions, arg: Node, formal: Type | null): void {
+function potentialMutationViaArg(p: CursorPartitions, arg: Node, formal: Type | null): void {
 	if (arg == null || arg.kind == NodeKind.HiddenAddr) return;
 	const shared = formal != null && formal.kind == TypeKind.Ref;
 	if (shared ? !containsPointer(arg.nodeType, 0) : !holdsRefOrPtr(arg.nodeType)) return;
@@ -483,7 +491,7 @@ function potentialMutationViaArg(p: Partitions, arg: Node, formal: Type | null):
 	for (const r of roots) { potentialMutation(p, r); }
 }
 
-function potentialMutationViaReceiver(p: Partitions, recv: Node): void {
+function potentialMutationViaReceiver(p: CursorPartitions, recv: Node): void {
 	if (!containsPointer(recv.nodeType, 0)) return;
 	const roots: Symbol[] = [];
 	allRoots(p, recv, roots);
@@ -494,7 +502,7 @@ function potentialMutationViaReceiver(p: Partitions, recv: Node): void {
 // If dest owns → marked ownsData → cannot be cursor.
 // If dest borrows → connected via union-find → cursor candidate.
 
-function destMightOwn(w: WriteEffects, p: Partitions, destIdx: int32, src: Node): void {
+function destMightOwn(w: WriteEffects, p: CursorPartitions, destIdx: int32, src: Node): void {
 	if (src == null) return;
 
 	match (src.kind) {
@@ -567,7 +575,7 @@ function destMightOwn(w: WriteEffects, p: Partitions, destIdx: int32, src: Node)
 			if (readsUnownedEdge(src)) {
 				destMightOwn(w, p, destIdx, (src.data as CallExprData).arguments[0]);
 			} else if (isViewCall(src)) {
-				for (const a of lentSources(src)) { destMightOwn(w, p, destIdx, a); }
+				for (const a of lentSources(p, src)) { destMightOwn(w, p, destIdx, a); }
 			} else {
 				p.vars[destIdx].flags = p.vars[destIdx].flags | VF_OWNS_DATA;
 			}
@@ -607,7 +615,7 @@ function isClassRef(t: Type | null): boolean {
 	return t.kind == TypeKind.Ref || unwrapRefNullUnion(t) != null;
 }
 
-function convMightOwn(w: WriteEffects, p: Partitions, destIdx: int32, conv: Node, operand: Node): void {
+function convMightOwn(w: WriteEffects, p: CursorPartitions, destIdx: int32, conv: Node, operand: Node): void {
 	const made = destroyHookOf(writesInstantiation(w), conv.nodeType);
 	if (made != null && !isClassRef(conv.nodeType) && made != destroyHookOf(writesInstantiation(w), operand != null ? operand.nodeType : null)) {
 		p.vars[destIdx].flags = p.vars[destIdx].flags | VF_OWNS_DATA;
@@ -616,14 +624,14 @@ function convMightOwn(w: WriteEffects, p: Partitions, destIdx: int32, conv: Node
 	destMightOwn(w, p, destIdx, operand);
 }
 
-function markReassigned(p: Partitions, vid: int32): void {
+function markReassigned(p: CursorPartitions, vid: int32): void {
 	p.vars[vid].flags = p.vars[vid].flags | VF_IS_REASSIGNED;
 	if (p.inConditional > 0 && p.inLoop > 0) {
 		p.vars[vid].flags = p.vars[vid].flags | VF_IS_COND_REASSIGNED;
 	}
 }
 
-function liveRanges(p: Partitions, node: Node | null): void {
+function liveRanges(p: CursorPartitions, node: Node | null): void {
 	if (node == null) return;
 	p.abstractTime += 1;
 
@@ -681,7 +689,7 @@ function liveRanges(p: Partitions, node: Node | null): void {
 				if (p.abstractTime > p.vars[id].aliveEnd) p.vars[id].aliveEnd = p.abstractTime;
 				if (p.abstractTime < p.vars[id].aliveStart) p.vars[id].aliveStart = p.abstractTime;
 			}
-			if (node.resolvedSym != null) keepAlive(p, holderNames.get(node.resolvedSym!));
+			if (node.resolvedSym != null) keepAlive(p, p.holderNames.get(node.resolvedSym!));
 		},
 
 		NodeKind.CallExpr => {
@@ -753,7 +761,7 @@ function liveRanges(p: Partitions, node: Node | null): void {
 		NodeKind.FunctionDecl | NodeKind.ArrowFunction | NodeKind.FunctionExpr | NodeKind.MethodDecl | NodeKind.ConstructorDecl
 			| NodeKind.ClassDecl | NodeKind.ActorDecl | NodeKind.TestDecl => {
 			p.abstractTime -= 1;
-			keepAlive(p, closureNames.get(node));
+			keepAlive(p, p.closureNames.get(node));
 		},
 
 		// Compound traversal
@@ -819,7 +827,7 @@ function liveRanges(p: Partitions, node: Node | null): void {
 	};
 }
 
-function keepAlive(p: Partitions, names: Symbol[] | null): void {
+function keepAlive(p: CursorPartitions, names: Symbol[] | null): void {
 	if (names == null) return;
 	const reached = new HashSet<Symbol>();
 	const pending: Symbol[] = names!.slice(0);
@@ -829,7 +837,7 @@ function keepAlive(p: Partitions, names: Symbol[] | null): void {
 		reached.add(sym);
 		const id = variableId(p, sym);
 		if (id >= 0 && p.abstractTime > p.vars[id].aliveEnd) p.vars[id].aliveEnd = p.abstractTime;
-		const held = holderNames.get(sym);
+		const held = p.holderNames.get(sym);
 		if (held != null) for (const h of held!) pending.push(h);
 	}
 }
@@ -847,14 +855,14 @@ function closureLiteral(n: Node | null): Node | null {
 	return t.kind == NodeKind.ArrowFunction || t.kind == NodeKind.FunctionExpr ? t : null;
 }
 
-function assignedLocal(target: Node | null): void {
+function assignedLocal(p: CursorPartitions, target: Node | null): void {
 	if (target == null) return;
 	let t = skipConvDfa(target);
 	while (t.kind == NodeKind.HiddenDeref || t.kind == NodeKind.HiddenAddr) t = skipConvDfa((t.data as { expr: Node }).expr);
-	if (t.kind == NodeKind.Identifier && t.resolvedSym != null) assignedInClosures.push(t.resolvedSym!);
+	if (t.kind == NodeKind.Identifier && t.resolvedSym != null) p.assignedInClosures.push(t.resolvedSym!);
 }
 
-function namesOf(routine: Node): Symbol[] {
+function namesOf(p: CursorPartitions, routine: Node): Symbol[] {
 	const names: Symbol[] = [];
 	const seen = new HashSet<Symbol>();
 	const step = (n: Node): void => {
@@ -868,11 +876,11 @@ function namesOf(routine: Node): Symbol[] {
 			},
 			NodeKind.BinaryExpr => {
 				const bd = n.data as BinaryExprData;
-				if (isAssignOp(bd.operator)) assignedLocal(bd.left);
+				if (isAssignOp(bd.operator)) assignedLocal(p, bd.left);
 			},
-			NodeKind.UpdateExpr => assignedLocal((n.data as { updateOp: string, updateArg: Node, isPrefix: boolean }).updateArg),
-			NodeKind.HiddenAddr => assignedLocal(n),
-			NodeKind.OutExpr => assignedLocal((n.data as { outArg: Node }).outArg),
+			NodeKind.UpdateExpr => assignedLocal(p, (n.data as { updateOp: string, updateArg: Node, isPrefix: boolean }).updateArg),
+			NodeKind.HiddenAddr => assignedLocal(p, n),
+			NodeKind.OutExpr => assignedLocal(p, (n.data as { outArg: Node }).outArg),
 			_ => {},
 		};
 		forEachChild(n, step);
@@ -913,8 +921,8 @@ function literalSuspends(lit: Node): boolean {
 	return flags.has(RoutineFlag.Async) || flags.has(RoutineFlag.Generator) || lit.flags.has(NodeFlag.WasAsync);
 }
 
-function scanClosures(w: WriteEffects, body: Node | null, top: boolean, outer: HashSet<Symbol>[]): void {
-	if (body == null || (!top && envEscapes)) return;
+function scanClosures(w: WriteEffects, p: CursorPartitions, body: Node | null, top: boolean, outer: HashSet<Symbol>[]): void {
+	if (body == null || (!top && p.envEscapes)) return;
 	const moduleScope = top ? moduleRoutines(body) : new HashSet<Node>();
 	const level: Symbol[] = [];
 	levelHolders(body, level);
@@ -931,28 +939,28 @@ function scanClosures(w: WriteEffects, body: Node | null, top: boolean, outer: H
 	};
 	const isHolder = (n: Node): boolean => n.kind == NodeKind.Identifier && n.resolvedSym != null && isVisible(n.resolvedSym!);
 	const routine = (lit: Node, holder: Symbol | null): void => {
-		if (literalSuspends(lit)) envEscapes = true;
+		if (literalSuspends(lit)) p.envEscapes = true;
 		if (top && !moduleScope.has(lit)) {
-			const names = namesOf(lit);
-			closureNames.set(lit, names);
-			if (holder != null) holderNames.set(holder!, names);
-			for (const sym of names) capturedLocals.push(sym);
+			const names = namesOf(p, lit);
+			p.closureNames.set(lit, names);
+			if (holder != null) p.holderNames.set(holder!, names);
+			for (const sym of names) p.capturedLocals.push(sym);
 		}
-		scanClosures(w, routineBody(lit), false, visible);
+		scanClosures(w, p, routineBody(lit), false, visible);
 	};
 	const step = (n: Node): void => {
 		match (n.kind) {
 			NodeKind.ArrowFunction | NodeKind.FunctionExpr => {
-				envEscapes = true;
+				p.envEscapes = true;
 				routine(n, null);
 			},
 			NodeKind.FunctionDecl => routine(n, n.resolvedSym),
 			NodeKind.MethodDecl | NodeKind.ConstructorDecl | NodeKind.ClassDecl | NodeKind.ActorDecl => {
-				envEscapes = true;
+				p.envEscapes = true;
 				routine(n, null);
 			},
 			NodeKind.Identifier => {
-				if (n.resolvedSym != null && isVisible(n.resolvedSym!)) envEscapes = true;
+				if (n.resolvedSym != null && isVisible(n.resolvedSym!)) p.envEscapes = true;
 			},
 			NodeKind.VariableDecl => {
 				const lit = closureLiteral((n.data as VariableDeclData).initializer);
@@ -975,7 +983,7 @@ function scanClosures(w: WriteEffects, body: Node | null, top: boolean, outer: H
 						step(a);
 						continue;
 					}
-					if (retainsArg(w, n, ai as int32)) envEscapes = true;
+					if (retainsArg(w, n, ai as int32)) p.envEscapes = true;
 					if (lit != null) routine(lit!, null);
 				}
 			},
@@ -985,13 +993,13 @@ function scanClosures(w: WriteEffects, body: Node | null, top: boolean, outer: H
 	step(body);
 }
 
-function preventCaptures(p: Partitions): void {
-	for (const sym of assignedInClosures) {
+function preventCaptures(p: CursorPartitions): void {
+	for (const sym of p.assignedInClosures) {
 		const id = variableId(p, sym);
 		if (id >= 0) p.vars[id].flags = p.vars[id].flags | VF_PREVENT_CURSOR | VF_IS_REASSIGNED | VF_ASSIGNED;
 	}
-	if (!envEscapes) return;
-	for (const sym of capturedLocals) {
+	if (!p.envEscapes) return;
+	for (const sym of p.capturedLocals) {
 		const id = variableId(p, sym);
 		if (id >= 0) p.vars[id].flags = p.vars[id].flags | VF_PREVENT_CURSOR | VF_ASSIGNED;
 	}
@@ -1009,38 +1017,38 @@ function lentModuleElement(sym: Symbol): boolean {
 	return lentOwnedElement(sym) || (hasFlag(sym, SymbolFlag.ForVar) && isHandleType(sym.symbolType));
 }
 
-function unassignedTemp(p: Partitions, id: int32): boolean {
+function unassignedTemp(p: CursorPartitions, id: int32): boolean {
 	const v = p.vars[id];
 	return v.sym != null && v.sym.symbolKind == SymbolKind.Temp && (v.flags & VF_ASSIGNED) == 0 && v.reassignedTo == null;
 }
 
 // NIM-REF AN-41: an Unowned target is owned by no location the read names, so what writes or ends
 // its holder leaves it alive and only a release in the live range decides the view.
-function bindEdgeRead(destId: int32): void {
-	boundByEdgeRead[destId] = true;
-	unownedViews[destId] = true;
-	if (!borrowedSlots[destId].includes(UNOWNED_TARGET_SLOT)) borrowedSlots[destId].push(UNOWNED_TARGET_SLOT);
+function bindEdgeRead(p: CursorPartitions, destId: int32): void {
+	p.boundByEdgeRead[destId] = true;
+	p.unownedViews[destId] = true;
+	if (!p.borrowedSlots[destId].includes(UNOWNED_TARGET_SLOT)) p.borrowedSlots[destId].push(UNOWNED_TARGET_SLOT);
 }
 
-function readsOnlyEdges(id: int32): boolean {
-	return boundByEdgeRead[id] && !boundOtherwise[id];
+function readsOnlyEdges(p: CursorPartitions, id: int32): boolean {
+	return p.boundByEdgeRead[id] && !p.boundOtherwise[id];
 }
 
-function deps(w: WriteEffects, p: Partitions, dest: Symbol | null, src: Node): void {
+function deps(w: WriteEffects, p: CursorPartitions, dest: Symbol | null, src: Node): void {
 	const destId = variableId(p, dest);
 	if (destId < 0) return;
 	if (src == null) return;
 
 	if (containsPointer(dest!.symbolType, 0) && readsUnownedEdge(skipConvDfa(src))) {
-		bindEdgeRead(destId);
+		bindEdgeRead(p, destId);
 		return;
 	}
-	boundOtherwise[destId] = true;
+	p.boundOtherwise[destId] = true;
 	// Classify: does dest own data or borrow?
 	destMightOwn(w, p, destId, src);
-	sourceSlots(w, p, src, borrowedSlots[destId]);
+	sourceSlots(w, p, src, p.borrowedSlots[destId]);
 	const viewsThroughEdges = containsPointer(dest!.symbolType, 0);
-	if (viewsThroughEdges && (holdsUnownedRead(src) || borrowedSlots[destId].includes(UNOWNED_TARGET_SLOT))) unownedViews[destId] = true;
+	if (viewsThroughEdges && (holdsUnownedRead(src) || p.borrowedSlots[destId].includes(UNOWNED_TARGET_SLOT))) p.unownedViews[destId] = true;
 
 	// Source checks: prevent cursor when borrowing from unsafe sources
 	const srcRoots: Symbol[] = [];
@@ -1048,14 +1056,14 @@ function deps(w: WriteEffects, p: Partitions, dest: Symbol | null, src: Node): v
 	for (const srcSym of srcRoots) {
 		if (srcSym == dest) continue; // self-assign ok (it = it.next)
 		const viewedId = variableId(p, srcSym);
-		if (viewsThroughEdges && viewedId >= 0 && unownedViews[viewedId]) unownedViews[destId] = true;
+		if (viewsThroughEdges && viewedId >= 0 && p.unownedViews[viewedId]) p.unownedViews[destId] = true;
 		if (hasFlag(srcSym, SymbolFlag.Global)) {
 			if (!judgedImmutableModuleConst(srcSym) && !lentModuleElement(dest!)) p.vars[destId].flags = p.vars[destId].flags | VF_ALIASES_GLOBAL;
 			continue;
 		}
 		const srcId = variableId(p, srcSym);
 		if (srcId >= 0 && isViewVar(p, destId) && isViewVar(p, srcId)) {
-			if ((p.vars[srcId].flags & VF_IS_PARAM) == 0) viewSources[destId].push(srcId);
+			if ((p.vars[srcId].flags & VF_IS_PARAM) == 0) p.viewSources[destId].push(srcId);
 			continue;
 		}
 		if (srcId >= 0) {
@@ -1065,8 +1073,8 @@ function deps(w: WriteEffects, p: Partitions, dest: Symbol | null, src: Node): v
 				p.vars[destId].flags = p.vars[destId].flags | VF_PREVENT_CURSOR;
 			}
 			if ((p.vars[srcId].flags & VF_ALIASES_GLOBAL) != 0 && lentModuleElement(dest!)) {
-				for (const slot of borrowedSlots[srcId]) {
-					if (slot.startsWith("G:") && !borrowedSlots[destId].includes(slot)) borrowedSlots[destId].push(slot);
+				for (const slot of p.borrowedSlots[srcId]) {
+					if (slot.startsWith("G:") && !p.borrowedSlots[destId].includes(slot)) p.borrowedSlots[destId].push(slot);
 				}
 			}
 			// Source is reassigned or prevented → can't borrow
@@ -1082,7 +1090,7 @@ function deps(w: WriteEffects, p: Partitions, dest: Symbol | null, src: Node): v
 	}
 }
 
-function writeThroughPath(p: Partitions, target: Node): Symbol[] {
+function writeThroughPath(p: CursorPartitions, target: Node): Symbol[] {
 	const roots: Symbol[] = [];
 	allRoots(p, target, roots);
 	if (target.kind != NodeKind.Identifier) {
@@ -1091,7 +1099,7 @@ function writeThroughPath(p: Partitions, target: Node): Symbol[] {
 	return roots;
 }
 
-function trav(w: WriteEffects, p: Partitions, node: Node | null): void {
+function trav(w: WriteEffects, p: CursorPartitions, node: Node | null): void {
 	if (node == null) return;
 	p.abstractTime += 1;
 
@@ -1333,7 +1341,7 @@ function trav(w: WriteEffects, p: Partitions, node: Node | null): void {
 
 // ===== Cursor Decision =====
 
-function computeCursorDecisions(w: WriteEffects, p: Partitions, defs: LocalDefs): Symbol[] {
+function computeCursorDecisions(w: WriteEffects, p: CursorPartitions, defs: LocalDefs): Symbol[] {
 	const result: Symbol[] = [];
 	let i = 0;
 	while (i < p.vars.length) {
@@ -1350,12 +1358,12 @@ function computeCursorDecisions(w: WriteEffects, p: Partitions, defs: LocalDefs)
 		const r = ufRoot(p, i);
 		if (p.vars[r].con.kind == CK_ROOT_OF) {
 			const g = p.graphs[p.vars[r].con.target];
-			if (!readsOnlyEdges(i) && dangerousMutation(g, v)) { i += 1; continue; }
+			if (!readsOnlyEdges(p, i) && dangerousMutation(g, v)) { i += 1; continue; }
 		}
-		const slots = holdsAddress(v.sym) ? addressSlots(borrowedSlots[i]) : borrowedSlots[i].slice(0);
-		if (borrowedSlots[i].length > 0) valueFieldSlots(w, v.sym != null ? v.sym.symbolType : null, slots);
-		if (!readsOnlyEdges(i) && writtenWhileAlive(w, p, i, slots, defs)) { i += 1; continue; }
-		if (unownedViews[i] && releasedWhileAlive(w, p, i, defs)) { i += 1; continue; }
+		const slots = holdsAddress(v.sym) ? addressSlots(p.borrowedSlots[i]) : p.borrowedSlots[i].slice(0);
+		if (p.borrowedSlots[i].length > 0) valueFieldSlots(w, v.sym != null ? v.sym.symbolType : null, slots);
+		if (!readsOnlyEdges(p, i) && writtenWhileAlive(w, p, i, slots, defs)) { i += 1; continue; }
+		if (p.unownedViews[i] && releasedWhileAlive(w, p, i, defs)) { i += 1; continue; }
 
 		result.push(v.sym);
 		i += 1;
@@ -1369,7 +1377,7 @@ function computeCursorDecisions(w: WriteEffects, p: Partitions, defs: LocalDefs)
 	return kept;
 }
 
-function dropViewsOfOwners(p: Partitions, chosen: Symbol[]): Symbol[] {
+function dropViewsOfOwners(p: CursorPartitions, chosen: Symbol[]): Symbol[] {
 	let kept = chosen;
 	let changed = true;
 	while (changed) {
@@ -1378,7 +1386,7 @@ function dropViewsOfOwners(p: Partitions, chosen: Symbol[]): Symbol[] {
 		for (const sym of kept) {
 			const id = variableId(p, sym);
 			let borrowsOwner = false;
-			for (const src of viewSources[id]) {
+			for (const src of p.viewSources[id]) {
 				if (kept.indexOf(p.vars[src].sym) < 0) borrowsOwner = true;
 			}
 			if (borrowsOwner) changed = true;
@@ -1396,17 +1404,13 @@ export function inferCursors(w: WriteEffects, body: Node): LocalDefs | null {
 	if (body == null) return null;
 	if (body.kind != NodeKind.BlockStmt && body.kind != NodeKind.Program) return null;
 
-	analysis = w;
-	try {
-		const defs = callerDefsOf(w, body);
-		for (const sym of inferCursorsIn(w, body, defs)) {
-			if (cursorLog != null && !hasFlag(sym, SymbolFlag.Cursor)) cursorLog!.push(sym);
-			setFlag(sym, SymbolFlag.Cursor);
-		}
-		return defs;
-	} finally {
-		analysis = null;
+	const defs = callerDefsOf(w, body);
+	const log = w.tables.cursorLog;
+	for (const sym of inferCursorsIn(w, createCursorPartitions(w, defs), body, defs)) {
+		if (log != null && !hasFlag(sym, SymbolFlag.Cursor)) log.push(sym);
+		setFlag(sym, SymbolFlag.Cursor);
 	}
+	return defs;
 }
 
 export class CaptureCursors {
@@ -1417,23 +1421,20 @@ export class CaptureCursors {
 export function inferCaptureCursors(w: WriteEffects, body: Node, params: Symbol[] | null): CaptureCursors {
 	const lent = new HashSet<Symbol>();
 	if (body.kind != NodeKind.BlockStmt) return { lent, envEscapes: true };
-	analysis = w;
-	try {
-		const chosen = inferCursorsIn(w, body, callerDefsOf(w, body));
-		const captured = new HashSet<Symbol>();
-		for (const sym of capturedLocals) captured.add(sym);
-		for (const sym of chosen) {
-			if (captured.has(sym)) lent.add(sym);
-		}
-		if (!envEscapes && params != null) {
-			for (const p of params!) {
-				if (captured.has(p) && !assignedInClosures.includes(p) && borrowedParam(p)) lent.add(p);
-			}
-		}
-		return { lent, envEscapes };
-	} finally {
-		analysis = null;
+	const defs = callerDefsOf(w, body);
+	const p = createCursorPartitions(w, defs);
+	const chosen = inferCursorsIn(w, p, body, defs);
+	const captured = new HashSet<Symbol>();
+	for (const sym of p.capturedLocals) captured.add(sym);
+	for (const sym of chosen) {
+		if (captured.has(sym)) lent.add(sym);
 	}
+	if (!p.envEscapes && params != null) {
+		for (const param of params!) {
+			if (captured.has(param) && !p.assignedInClosures.includes(param) && borrowedParam(param)) lent.add(param);
+		}
+	}
+	return { lent, envEscapes: p.envEscapes };
 }
 
 function borrowedParam(p: Symbol): boolean {
@@ -1441,14 +1442,8 @@ function borrowedParam(p: Symbol): boolean {
 	return t != null && !isSinkTypeForParam(t) && t.kind != TypeKind.Var;
 }
 
-function inferCursorsIn(w: WriteEffects, body: Node, defs: LocalDefs): Symbol[] {
-	const p = createPartitions();
-	closureNames = new HashMap<Node, Symbol[]>();
-	holderNames = new HashMap<Symbol, Symbol[]>();
-	capturedLocals = [];
-	assignedInClosures = [];
-	envEscapes = false;
-	scanClosures(w, body, true, []);
+function inferCursorsIn(w: WriteEffects, p: CursorPartitions, body: Node, defs: LocalDefs): Symbol[] {
+	scanClosures(w, p, body, true, []);
 
 	// Pass 1: compute live ranges and register variables
 	liveRanges(p, body);
@@ -1456,25 +1451,14 @@ function inferCursorsIn(w: WriteEffects, body: Node, defs: LocalDefs): Symbol[] 
 
 	// Reset time for pass 2 (consistent abstractTime required)
 	p.abstractTime = 0;
-	borrowedSlots = [];
-	viewSources = [];
-	unownedViews = [];
-	boundByEdgeRead = [];
-	boundOtherwise = [];
-	restsOn = [];
 	for (let i = 0; i < p.vars.length; i += 1) {
-		borrowedSlots.push([]);
-		viewSources.push([]);
-		unownedViews.push(false);
-		boundByEdgeRead.push(false);
-		boundOtherwise.push(false);
-		restsOn.push([]);
+		p.borrowedSlots.push([]);
+		p.viewSources.push([]);
+		p.unownedViews.push(false);
+		p.boundByEdgeRead.push(false);
+		p.boundOtherwise.push(false);
+		p.restsOn.push([]);
 	}
-	writeSites = [];
-	writeTimes = [];
-	bindSites = [];
-	bindTimes = [];
-	callerDefs = defs;
 
 	// Pass 2: build union-find graphs and track mutations
 	trav(w, p, body);
@@ -1485,14 +1469,14 @@ function inferCursorsIn(w: WriteEffects, body: Node, defs: LocalDefs): Symbol[] 
 	return chosen;
 }
 
-function noteCursorsAcrossCallbacks(w: WriteEffects, p: Partitions, chosen: Symbol[]): void {
+function noteCursorsAcrossCallbacks(w: WriteEffects, p: CursorPartitions, chosen: Symbol[]): void {
 	if (!collectsHeld(w)) return;
 	for (const sym of chosen) {
 		const i = variableId(p, sym);
 		const v = p.vars[i];
-		for (let k = 0; k < writeSites.length; k += 1) {
-			if (writeTimes[k] >= v.aliveStart && writeTimes[k] <= v.aliveEnd && runsCallbacks(w, writeSites[k])) {
-				noteHeldAcrossCallbacks(w, holdsAddress(sym) ? addressSlots(borrowedSlots[i]) : borrowedSlots[i]);
+		for (let k = 0; k < p.writeSites.length; k += 1) {
+			if (p.writeTimes[k] >= v.aliveStart && p.writeTimes[k] <= v.aliveEnd && runsCallbacks(w, p.writeSites[k])) {
+				noteHeldAcrossCallbacks(w, holdsAddress(sym) ? addressSlots(p.borrowedSlots[i]) : p.borrowedSlots[i]);
 			}
 		}
 	}
