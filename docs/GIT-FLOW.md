@@ -122,6 +122,8 @@ Before asking to publish, test the archives where the ladder does not look, beca
 - Run the Linux x86_64 archive on a host without AVX-512: 0.4.0's stopped there with an illegal instruction.
 - Run `msc check` on neon, alloium and the site, and the site's doc samples (`node tests/samples.mjs` in `landing/site`), with the archive. On 0.5.0 the check found overloads that changed meaning, and the samples, run only after publishing, found a `sort()` that fails in C and the documentation the release made wrong.
 
+The release scripts of 0.5.0 (`linux.sh`, `archive-test.sh`, `publish.sh`, `install-test/`) are in `~/work/msc-release-050` on the release Mac; start the next release or a hotfix from a copy of them, because they pin the tag, the checksums and the public downloads step by step.
+
 Push the tag before running the release script. `tools/release.sh --upload` calls `gh release create v<VERSION>`, and when that tag does not exist on GitHub yet, `gh` creates it on the tip of `main` instead of the release branch.
 
 ```bash
@@ -181,6 +183,8 @@ done
 ```
 
 A path reported as having local changes belongs to work in progress, and its index entry still holds the pre-merge version. Whoever commits that file next must first apply the printed `git diff` on top of their change; committing it as-is reverts the release's fix to that file.
+
+A merge-back can meet a mechanism `main` has built since the cut. Keep `main`'s and express the release's case in it, as 0.4.1's merge did.
 
 When the merge has landed, remove the release worktree. The branch stays; the tag is the permanent pointer to what shipped.
 
