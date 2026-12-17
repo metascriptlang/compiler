@@ -175,33 +175,9 @@ function nodeOwner(i: int32, n: Node): string {
 	return `node ${i} (${n.kind.toString()})`;
 }
 
-// Writer-side node/type index views for the top-level payload emitter —
-// emitObjectRows assigns the writer's maps here before emitting N rows.
-let _wnodeIdx = new HashMap<Node, int32>();
-let _wtypeIdx = new HashMap<Type, int32>();
-
-function idxNodeP(n: Node | null): int32 {
-	if (n == null || !_wnodeIdx.has(n)) return -1;
-	const v = _wnodeIdx.get(n);
-	return v == null ? -1 : v;
-}
-
-function idxTypeP(t: Type | null): int32 {
-	if (t == null || !_wtypeIdx.has(t)) return -1;
-	const v = _wtypeIdx.get(t);
-	return v == null ? -1 : v;
-}
-
-function idxsP(arr: Node[] | null): string {
-	if (arr == null) return "-";
-	const ids: int32[] = [];
-	for (const n of arr) ids.push(idxNodeP(n));
-	return intListText(ids);
-}
-
-function nestedIdxsP(rows: Node[][]): string {
+function nestedIdxs(this w: RowWriter, rows: Node[][]): string {
 	const parts: string[] = [];
-	for (const row of rows) parts.push(idxsP(row));
+	for (const row of rows) parts.push(w.idxs(row));
 	return `${parts.length}:${parts.join(";")}`;
 }
 
@@ -223,52 +199,55 @@ function nullRowPath<T>(rows: T[][] | null): string | null {
 	return null;
 }
 
-// Emit-phase sink: appends each field's serialized column.
-let _payloadCols: string[] = [];
-let _payloadAt: int32 = -1;
-let _payloadNode: Node | null = null;
-
-function payloadNullList(field: string): Error {
-	return nullListError(nodeOwner(_payloadAt, _payloadNode!), field);
+class NodePayload {
+	cols: string[] = [];
+	at: int32 = -1;
+	node: Node | null = null;
 }
 
-const emitSink: FieldSink = {
-	node: (name: string, x: Node | null): void => { _payloadCols.push(`${idxNodeP(x)}`); },
-	nodes: (name: string, a: Node[] | null): void => {
-		if (a == null) throw payloadNullList(name);
-		_payloadCols.push(idxsP(a));
-	},
-	nodesNested: (name: string, a: Node[][] | null): void => {
-		const missing = nullRowPath(a);
-		if (missing != null) throw payloadNullList(name + missing);
-		_payloadCols.push(nestedIdxsP(a!));
-	},
-	typ: (name: string, t: Type | null): void => { _payloadCols.push(`${idxTypeP(t)}`); },
-	str: (name: string, s: string): void => { _payloadCols.push(escapeP(s)); },
-	strArr: (name: string, a: string[] | null): void => {
-		if (a == null) throw payloadNullList(name);
-		_payloadCols.push(strListText(a));
-	},
-	integer: (name: string, v: int64): void => { _payloadCols.push(`${v}`); },
-	float: (name: string, v: float64): void => { _payloadCols.push(floatText(v)); },
-	bool: (name: string, b: boolean): void => { _payloadCols.push(b ? "1" : "0"); },
-	loc: (name: string, l: SourceLocation | null): void => { _payloadCols.push(locText(l)); },
-	locs: (name: string, l: SourceLocation[] | null): void => {
-		if (l == null) throw payloadNullList(name);
-		_payloadCols.push(locListText(l));
-	},
-	floats: (name: string, a: number[] | null): void => {
-		if (a == null) throw payloadNullList(name);
-		_payloadCols.push(floatListText(a));
-	},
-};
+function payloadNullList(p: NodePayload, field: string): Error {
+	return nullListError(nodeOwner(p.at, p.node!), field);
+}
 
-function emitNodePayloadViaSink(at: int32, n: Node): string {
-	_payloadCols = [];
-	_payloadAt = at;
-	_payloadNode = n;
-	nodeFields(n, emitSink);
-	return _payloadCols.join("\t");
+function emitSink(w: RowWriter, p: NodePayload): FieldSink {
+	return {
+		node: (name: string, x: Node | null): void => { p.cols.push(`${w.idxNode(x)}`); },
+		nodes: (name: string, a: Node[] | null): void => {
+			if (a == null) throw payloadNullList(p, name);
+			p.cols.push(w.idxs(a));
+		},
+		nodesNested: (name: string, a: Node[][] | null): void => {
+			const missing = nullRowPath(a);
+			if (missing != null) throw payloadNullList(p, name + missing);
+			p.cols.push(w.nestedIdxs(a!));
+		},
+		typ: (name: string, t: Type | null): void => { p.cols.push(`${w.idxType(t)}`); },
+		str: (name: string, s: string): void => { p.cols.push(escapeP(s)); },
+		strArr: (name: string, a: string[] | null): void => {
+			if (a == null) throw payloadNullList(p, name);
+			p.cols.push(strListText(a));
+		},
+		integer: (name: string, v: int64): void => { p.cols.push(`${v}`); },
+		float: (name: string, v: float64): void => { p.cols.push(floatText(v)); },
+		bool: (name: string, b: boolean): void => { p.cols.push(b ? "1" : "0"); },
+		loc: (name: string, l: SourceLocation | null): void => { p.cols.push(locText(l)); },
+		locs: (name: string, l: SourceLocation[] | null): void => {
+			if (l == null) throw payloadNullList(p, name);
+			p.cols.push(locListText(l));
+		},
+		floats: (name: string, a: number[] | null): void => {
+			if (a == null) throw payloadNullList(p, name);
+			p.cols.push(floatListText(a));
+		},
+	};
+}
+
+function nodePayload(sink: FieldSink, p: NodePayload, at: int32, n: Node): string {
+	p.cols = [];
+	p.at = at;
+	p.node = n;
+	nodeFields(n, sink);
+	return p.cols.join("\t");
 }
 
 // ===== Reader =====
@@ -1191,8 +1170,8 @@ function frameAt(this w: RowWriter, f: InlineFrame | null): int32 {
 	return v == null ? -1 : v;
 }
 
-function withExtras(this w: RowWriter, payload: string, n: Node): string {
-	return _payloadCols.length == 0 ? w.loweredExtras(n) : `${payload}\t${w.loweredExtras(n)}`;
+function withExtras(this w: RowWriter, p: NodePayload, payload: string, n: Node): string {
+	return p.cols.length == 0 ? w.loweredExtras(n) : `${payload}\t${w.loweredExtras(n)}`;
 }
 
 function loweredExtras(this w: RowWriter, n: Node): string {
@@ -1444,8 +1423,8 @@ export function emitObjectRows(this w: RowWriter, lines: string[]): void {
 		lines.push(`T\t${i}\t${t.kind as int32}\t${w.writtenTypeFlags(t) as uint32}\t${t.typeValue}\t${t.callConv as int32}\t${escapeP(t.typeName)}\t${strListText(t.typeNames)}\t${w.typeIdxs(t.typeChildren)}\t${w.idxType(t.typeReturn)}\t${w.idxType(t.typeExtra)}\t${w.idxSym(t.sym)}\t${strListText(t.optionalFields)}\t${strListText(t.readonlyFields)}\t${w.heldIdxs(t.heldFields)}\t${intListText(ops)}\t${w.idxType(w.writtenReadonlyView(t))}\t${w.idxType(w.writtenMutableView(t))}\t${w.idxType(t.typeInst)}\t${w.idxType(t.typeParamDefault)}\t${w.idxType(t.ownedType)}\t${w.idxType(t.plainType)}\t${wellKnownIndex(wellKnown, t)}\t${w.idxSym(t.defaultsFrom)}`);
 	}
 
-	_wnodeIdx = w.nodeIdx;
-	_wtypeIdx = w.typeIdx;
+	const payload = new NodePayload();
+	const sink = emitSink(w, payload);
 	for (let i = 0; i < w.nodes.length; i += 1) {
 		const n = w.nodes[i];
 		if (!w.lowered) {
@@ -1460,7 +1439,7 @@ export function emitObjectRows(this w: RowWriter, lines: string[]): void {
 			for (const value of n.genericDefaults) ids.push(w.idxNode(value));
 			defaults = ids;
 		}
-		lines.push(`N\t${i}\t${n.kind as int32}\t${n.flags as uint64}\t${loc.line}\t${loc.column}\t${loc.endLine}\t${loc.endColumn}\t${w.nodeTypeCol(n)}\t${w.idxSym(n.resolvedSym)}\t${w.idxNode(n.typeExpr)}\t${w.idxs(n.typeExprs)}\t${locListText(n.paramLocations)}\t${escapeP(n.typeArg)}\t${n.variantSlot}\t${w.symIdxs(n.paramSyms)}\t${w.idxs(n.baseExprs)}\t${intListText(defaults)}\t${w.idxNode(n.nodeTypeAst)}\t${w.lowered ? w.withExtras(emitNodePayloadViaSink(i, n), n) : emitNodePayloadViaSink(i, n)}`);
+		lines.push(`N\t${i}\t${n.kind as int32}\t${n.flags as uint64}\t${loc.line}\t${loc.column}\t${loc.endLine}\t${loc.endColumn}\t${w.nodeTypeCol(n)}\t${w.idxSym(n.resolvedSym)}\t${w.idxNode(n.typeExpr)}\t${w.idxs(n.typeExprs)}\t${locListText(n.paramLocations)}\t${escapeP(n.typeArg)}\t${n.variantSlot}\t${w.symIdxs(n.paramSyms)}\t${w.idxs(n.baseExprs)}\t${intListText(defaults)}\t${w.idxNode(n.nodeTypeAst)}\t${w.lowered ? w.withExtras(payload, nodePayload(sink, payload, i, n), n) : nodePayload(sink, payload, i, n)}`);
 	}
 
 	for (let i = 0; i < w.syms.length; i += 1) {
@@ -1472,7 +1451,7 @@ export function emitObjectRows(this w: RowWriter, lines: string[]): void {
 		const nullList = symbolNullList(s);
 		if (nullList != "") throw nullListError(`symbol ${i} (${s.name})`, nullList);
 		const loc = s.location;
-		lines.push(`S\t${i}\t${s.symbolKind as int32}\t${s.state as int32}\t${s.symFlags as uint64}\t${s.overloadIdx}\t${s.mutatedParams}\t${s.sunkParams}\t${s.duVariantSlot}\t${loc !== null ? loc.line : 0}\t${loc !== null ? loc.column : 0}\t${loc !== null ? loc.endLine : 0}\t${loc !== null ? loc.endColumn : 0}\t${w.roots.has(s) ? 1 : 0}\t${escapeP(s.name)}\t${escapeP(portableModulePath(buildModuleNameRoots(), s.modulePath))}\t${escapeP(s.nativeName)}\t${escapeP(builtinKindName(s.builtinKind))}\t${escapeP(s.headerPath)}\t${escapeP(s.jsModulePath)}\t${w.idxType(s.symbolType)}\t${w.symIdxs(s.overloads)}\t${w.symIdxs(s.staticFields)}\t${w.lowered ? -1 : w.idxNode(s.declNode)}\t${w.lowered ? w.idxs([]) : w.idxs(strongOrNull(s.defaultParams))}\t${s.disamb}\t${escapeP(s.exportName)}\t${w.idxSym(s.staticOwner)}\t${w.typeIdxs(s.typeParams)}\t${w.idxSym(s.instantiatedFrom)}\t${w.idxSym(s.typeParamOwner)}\t${w.typeIdxs(s.instanceArgs)}\t${w.typeIdxs(s.instanceParams)}\t${strListText(s.fieldDecoratorNames)}\t${w.lowered ? nestedIdxsP([]) : nestedIdxsP(strongRows(s.fieldDecorators))}\t${strListText(s.metaKeys)}\t${w.lowered ? w.idxs([]) : w.idxs(strongOrNull(s.metaValues))}\t${strListText(s.nonisolatedFields)}\t${w.itemModuleCol(s)}\t${s.item}\t${w.idxSym(s.ctorRoutine)}\t${w.idxSym(s.ctorOwner)}\t${w.idxSym(s.borrowedFrom)}\t${w.typeIdxs(w.writtenSubclasses(s))}\t${escapeP(s.codegenDecl)}\t${escapeP(s.errorReason)}`);
+		lines.push(`S\t${i}\t${s.symbolKind as int32}\t${s.state as int32}\t${s.symFlags as uint64}\t${s.overloadIdx}\t${s.mutatedParams}\t${s.sunkParams}\t${s.duVariantSlot}\t${loc !== null ? loc.line : 0}\t${loc !== null ? loc.column : 0}\t${loc !== null ? loc.endLine : 0}\t${loc !== null ? loc.endColumn : 0}\t${w.roots.has(s) ? 1 : 0}\t${escapeP(s.name)}\t${escapeP(portableModulePath(buildModuleNameRoots(), s.modulePath))}\t${escapeP(s.nativeName)}\t${escapeP(builtinKindName(s.builtinKind))}\t${escapeP(s.headerPath)}\t${escapeP(s.jsModulePath)}\t${w.idxType(s.symbolType)}\t${w.symIdxs(s.overloads)}\t${w.symIdxs(s.staticFields)}\t${w.lowered ? -1 : w.idxNode(s.declNode)}\t${w.lowered ? w.idxs([]) : w.idxs(strongOrNull(s.defaultParams))}\t${s.disamb}\t${escapeP(s.exportName)}\t${w.idxSym(s.staticOwner)}\t${w.typeIdxs(s.typeParams)}\t${w.idxSym(s.instantiatedFrom)}\t${w.idxSym(s.typeParamOwner)}\t${w.typeIdxs(s.instanceArgs)}\t${w.typeIdxs(s.instanceParams)}\t${strListText(s.fieldDecoratorNames)}\t${w.lowered ? w.nestedIdxs([]) : w.nestedIdxs(strongRows(s.fieldDecorators))}\t${strListText(s.metaKeys)}\t${w.lowered ? w.idxs([]) : w.idxs(strongOrNull(s.metaValues))}\t${strListText(s.nonisolatedFields)}\t${w.itemModuleCol(s)}\t${s.item}\t${w.idxSym(s.ctorRoutine)}\t${w.idxSym(s.ctorOwner)}\t${w.idxSym(s.borrowedFrom)}\t${w.typeIdxs(w.writtenSubclasses(s))}\t${escapeP(s.codegenDecl)}\t${escapeP(s.errorReason)}`);
 	}
 }
 
