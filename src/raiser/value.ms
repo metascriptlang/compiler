@@ -2245,7 +2245,7 @@ function copyObjectShell(srcObj: RaiserObjectHeap, dstArr: RaiserArrayHeap, dstO
 function copyShell(srcArr: RaiserArrayHeap, srcObj: RaiserObjectHeap, dstArr: RaiserArrayHeap, dstObj: RaiserObjectHeap, val: RaiserValue, map: RaiserCopyMap): RaiserValue {
 	if (val.kind == RaiserValueKind.Array) return copyArrayShell(srcArr, dstArr, val, map);
 	if (val.kind == RaiserValueKind.Object) return copyObjectShell(srcObj, dstArr, dstObj, val, map);
-	if (val.kind == RaiserValueKind.String && handleHeapKind(val.intVal) == RaiserHeapKind.String && !map.sharesHeap) {
+	if (val.kind == RaiserValueKind.String && !map.sharesHeap && (handleHeapKind(val.intVal) == RaiserHeapKind.String || handleHeapKind(val.intVal) == RaiserHeapKind.ConstString && !isFrozenConstant(val.intVal))) {
 		const text = heapAllocString(dstArr, heapStringText(srcArr, val));
 		disownFresh(dstArr, dstObj, text.intVal);
 		return text;
@@ -2912,6 +2912,27 @@ test "a graph copy into another heap keeps each value's kind and the handle that
 	assert heapStringText(dArr, heapObjectGetField(dArr, dObj, copied.intVal, "text")) == "heap";
 	assert heapStringText(dArr, heapBoxValue(dArr, heapObjectGetField(dArr, dObj, copied.intVal, "box").intVal)) == "boxed";
 	assert heapBoxLive(dArr) == 1 && heapBoxLive(sArr) == 1;
+}
+
+test "a graph copy into another heap copies an image's constant as a heap string and passes a frozen one, so the copy outlives the image" {
+	const index = new Map<string, int64>();
+	const memory = createVmMemory();
+	const sArr = createArrayHeap();
+	const sObj = createStructHeap();
+	const dArr = createArrayHeap();
+	const dObj = createStructHeap();
+	const konst = testConstant(index, memory, "kept by the copy");
+	const copied = copyGraph(sArr, sObj, dArr, dObj, konst);
+	assert handleHeapKind(copied.intVal) == RaiserHeapKind.String && heapStringText(dArr, copied) == "kept by the copy";
+	const holder = heapAllocArray(sArr);
+	heapArrayPush(sArr, holder, konst);
+	const list = copyGraph(sArr, sObj, dArr, dObj, raiserArray(holder));
+	assert handleHeapKind(heapArrayGet(dArr, list.intVal, 0).intVal) == RaiserHeapKind.String;
+	for (const text of ["", "a"]) {
+		const frozen = testConstant(index, memory, text);
+		assert copyGraph(sArr, sObj, dArr, dObj, frozen).intVal == frozen.intVal, text;
+	}
+	assert copyGraph(sArr, sObj, sArr, sObj, konst).intVal == konst.intVal;
 }
 
 test "a box shares through its handle and frees its held value when its last holder lets go" {

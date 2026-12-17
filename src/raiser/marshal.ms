@@ -229,11 +229,26 @@ export function returnToVm(
 
 // --- Tests ---
 
-import { createVM } from "./vm";
-import { createRaiserModule } from "./module";
+import { createVM, execLoop } from "./vm";
+import { createRaiserModule, makeTestModule } from "./module";
+import { RaiserOpcode, raiserABx, raiserABC } from "./bytecode";
+import { RaiserHeapKind, handleHeapKind } from "./value";
 
 function testCall(): HostCall {
 	return createVM(createRaiserModule("host", [], -1), null);
+}
+
+function keptFromProgram(text: string): RaiserHostValue {
+	const vm = createVM(makeTestModule([raiserABx(RaiserOpcode.LoadConst, 0, 0), raiserABC(RaiserOpcode.Halt, 0, 0, 0)], [text]), null);
+	execLoop(vm);
+	return copyToHost(vm.arrayHeap, vm.objectHeap, vm.exitValue);
+}
+
+test "a string constant the host keeps is its own copy, which reads the same once its program and image are gone" {
+	const kept = keptFromProgram("kept after its program");
+	assert handleHeapKind(kept.root.intVal) == RaiserHeapKind.String;
+	const next = keptFromProgram("a later program's text");
+	assert kept.text() == "kept after its program" && next.text() == "a later program's text";
 }
 
 test "unboxString from string value" {

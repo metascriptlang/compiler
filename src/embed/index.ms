@@ -1095,6 +1095,21 @@ test "callRoutine passes floats and strings and returns them" {
 	removeAll(dir);
 }
 
+import { RaiserHeapKind, handleHeapKind } from "../raiser/value";
+
+test "a string constant a routine returns stays the host's once a new evalModule drops its program" {
+	const dir = scratchDir();
+	writeFile(`${dir}/main.ms`, `export function title(): string { return "kept by the host after its program"; }\n`);
+	const interp = evaluatedInterpreter(`${dir}/main.ms`);
+	const kept = callRoutine(interp, routineOf(interp, "title"), []);
+	assert kept.ok;
+	writeFile(`${dir}/main.ms`, `export function title(): string { return "the next program's own title text"; }\n`);
+	assert evalModule(interp, `${dir}/main.ms`).ok;
+	assert textCall(interp, "title") == "the next program's own title text";
+	if (kept.ok) assert kept.value.text() == "kept by the host after its program" && handleHeapKind(kept.value.root.intVal) == RaiserHeapKind.String;
+	removeAll(dir);
+}
+
 test "callRoutine returns the JSON of a typed config that spreads an imported theme" {
 	const dir = scratchDir();
 	writeFile(`${dir}/theme.ms`, `export interface Config { fontSize: int32; background: string; }\nexport const night: Config = { fontSize: 11, background: "#16161e" };\n`);
