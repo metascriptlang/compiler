@@ -13,7 +13,6 @@ import { swapLiftedOps, LiftedOpsState } from "../transform/lowering/destructorL
 import { CheckedWrite, undoCheckedWrites } from "../transform/context";
 import { swapTakenOverDecls, TakenOverDeclsState } from "../transform/util";
 import { swapReachMemo, ReachMemoState } from "../checker/places";
-import { swapSummaryDigests, SummaryDigestsState } from "../analyzer/writeEffects";
 import { swapModuleFlags, ModuleFlagsState } from "../transform/lowering/moduleTdz";
 import { swapWireDeclared, WireDeclaredState } from "./meta/bridge";
 import { swapExpansionState, ExpansionState } from "./meta/expand";
@@ -294,7 +293,6 @@ export class BuildState {
 	lifted: LiftedOpsState;
 	opMemos: OpMemosState;
 	reach: ReachMemoState;
-	digests: SummaryDigestsState;
 	moduleFlags: ModuleFlagsState;
 	wire: WireDeclaredState;
 	expansion: ExpansionState;
@@ -314,7 +312,6 @@ export function swapBuildState(next: BuildState | null): BuildState {
 		lifted: swapLiftedOps(next != null ? next.lifted : null),
 		opMemos: swapOpMemos(next != null ? next.opMemos : null),
 		reach: swapReachMemo(next != null ? next.reach : null),
-		digests: swapSummaryDigests(next != null ? next.digests : null),
 		moduleFlags: swapModuleFlags(next != null ? next.moduleFlags : null),
 		wire: swapWireDeclared(next != null ? next.wire : null),
 		expansion: swapExpansionState(next != null ? next.expansion : null),

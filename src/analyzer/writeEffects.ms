@@ -80,6 +80,7 @@ class WriteSummary {
 	low: int32;
 	onStack: boolean;
 	done: boolean;
+	digest: string | null;
 }
 
 export interface RoutineDecls {
@@ -361,7 +362,7 @@ function finishedCopy(w: WriteEffects, s: WriteSummary, params: Symbol[] | null)
 	c.index = 0;
 	c.low = 0;
 	c.done = true;
-	if (lowerReadsOn()) _summaryDigests.set(c, summaryDigest(w, s));
+	if (lowerReadsOn()) c.digest = summaryDigest(w, s);
 	return c;
 }
 
@@ -382,7 +383,7 @@ function notLoweredYet(w: WriteEffects, s: WriteSummary): boolean {
 function newSummary(kind: SummaryKind, sym: Symbol | null, hooks: Symbol[]): WriteSummary {
 	return {
 		kind, sym, literal: null, hooks, hooksUnit: "", slots: [], slotSet: new HashSet<string>(), refParamWrites: 0, refParamElementWrites: 0, returnsFresh: false, fresh: null, unknown: false, paramCalls: [], paramsAssigned: new HashSet<Symbol>(), edgeReads: [], callsOpenValue: false, refTargets: null,
-		edges: [], forwards: [], linked: new HashSet<Cursor<WriteSummary>>(), reads: new HashSet<string>(), index: -1, low: -1, onStack: false, done: false,
+		edges: [], forwards: [], linked: new HashSet<Cursor<WriteSummary>>(), reads: new HashSet<string>(), index: -1, low: -1, onStack: false, done: false, digest: null,
 	};
 }
 
@@ -2071,39 +2072,20 @@ function constructionSummary(w: WriteEffects, cls: Symbol): WriteSummary {
 	return s;
 }
 
-let _summaryDigests = new HashMap<WriteSummary, string>();
-
-export function resetSummaryDigests(): void {
-	_summaryDigests = new HashMap<WriteSummary, string>();
-}
-
-export class SummaryDigestsState {
-	digests: HashMap<WriteSummary, string>;
-}
-
-export function swapSummaryDigests(next: SummaryDigestsState | null): SummaryDigestsState {
-	const prev: SummaryDigestsState = { digests: _summaryDigests };
-	resetSummaryDigests();
-	if (next != null) {
-		_summaryDigests = next.digests;
-	}
-	return prev;
-}
-
 function slotKey(w: WriteEffects, slot: string): string {
 	const holder = slotHolder(w, slot);
 	return holder == null ? slot : bareSlot(slot) + HOLDER_MARK + lowerTypeKey(holder);
 }
 
 function summaryDigest(w: WriteEffects, s: WriteSummary): string {
-	const memo = _summaryDigests.get(s);
+	const memo = s.digest;
 	if (memo != null) return memo;
 	const edges = new HashSet<string>();
 	for (const t of s.edgeReads) edges.add(lowerTypeKey(t));
 	const calls = new HashSet<string>();
 	for (const p of s.paramCalls) calls.add(lowerSymKey(p));
 	const digest = lowerDigest(`${s.unknown}|${s.callsOpenValue}|${s.refParamWrites}|${s.refParamElementWrites}|${s.returnsFresh}|${slotsText(w, s.slots)}|${sortedText(edges)}|${sortedText(calls)}|${sortedText(s.reads)}`);
-	if (s.done) _summaryDigests.set(s, digest);
+	if (s.done) s.digest = digest;
 	return digest;
 }
 
@@ -2296,7 +2278,7 @@ function factsOfClaims(w: WriteEffects, claims: FactClaim[], contracts: Contract
 		s.index = 0;
 		s.low = 0;
 		s.done = true;
-		_summaryDigests.set(s, c.digest);
+		s.digest = c.digest;
 		if (c.construction) {
 			facts.constructions.set(c.sym, s);
 			continue;
