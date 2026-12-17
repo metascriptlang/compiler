@@ -40,7 +40,7 @@ import { CK_ROOT_OF, Partitions, createPartitions, variableId, registerVariable 
 import { calledRoutineType, judgedImmutableModuleConst, isViewCall, receiverOf, routineBody, viewCallSources } from "../checker/effects";
 import { ANY_HEAP_SLOT, APPEND_SLOT, UNOWNED_TARGET_SLOT, addressSlots, callerDefsOf, callsPlainRoutine, canAlias, canOwn, collectsHeld, createRoutineDecls, createWriteSummaries, holdsUnownedRead, LocalDefs, mayWrite, noteHeldAcrossCallbacks, reachesModuleState, readsArrayData, readsUnownedEdge, releasesAnything, retainsArg, runsCallbacks, runsHooks, stepSlot, storesUnownedEdge, valueFieldSlots, viewReturnSlots, WriteEffects, WriteSummaries, writesInstantiation } from "./writeEffects";
 import { makeCtx } from "../transform/testUtil";
-import { RcInfo, classifyType } from "./classify";
+import { RcInfo, classifyType, HookSymbols } from "./classify";
 import { isAwaitable, isReadonlyView, withoutReadonlyView, ownedEdgeOf, isSinkTypeForParam } from "../checker/types";
 import { skipConvDfa } from "./alias";
 import { checkedScalarTarget } from "../transform/native/intCheckInject";
@@ -1490,7 +1490,7 @@ function inferredIn(input: string, pick: (stmts: Node[]) => Node): Node {
 	const prog = result.value;
 	const checker = checkProgram(prog);
 	const ctx = makeCtx();
-	const writes: WriteEffects = { tables: createWriteSummaries(createRoutineDecls(), [], checker.dispatchRegistry), checker, unit: "", rcOf: (t: Type | null): RcInfo => classifyType(t, ctx, false), aliasMemo: new HashMap<Type, HashMap<Type, int32>>() };
+	const writes: WriteEffects = { tables: createWriteSummaries(createRoutineDecls(), [], checker.dispatchRegistry), checker, unit: "", rcOf: (t: Type | null): RcInfo => classifyType(t, ctx, HookSymbols.IfLifted), aliasMemo: new HashMap<Type, HashMap<Type, int32>>() };
 	const body = pick((prog.data as ProgramData).programStmts);
 	inferCursors(writes, body);
 	return body;

@@ -9,7 +9,7 @@ import {
 import { makeSymbol } from "../../checker/symbol";
 import { declaresUserHook } from "../../checker/instantiate";
 import {
-	raiserPackedEligible, raiserCountedBlockEligible, classifyType,
+	raiserPackedEligible, raiserCountedBlockEligible, classifyType, HookSymbols,
 } from "../../analyzer/classify";
 import { createTransformContext } from "../../transform/context";
 import { createVmLayouts, vmLayoutOf } from "../../codegen/raiser/layout";
@@ -211,7 +211,7 @@ test "raiserPackedPlaces: eligibility does not suppress legacy cleanup or alloca
 	const ctx = createTransformContext();
 	ctx.raiserBackend = true;
 	assert raiserPackedEligible(noInstances, t);
-	assert classifyType(t, ctx, false).needsCleanup;
+	assert classifyType(t, ctx, HookSymbols.IfLifted).needsCleanup;
 	const s = createCompState();
 	const reg = allocFor(s, t);
 	assert s.regClasses[reg] == RaiserRegClass.Ref;

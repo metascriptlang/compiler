@@ -159,20 +159,19 @@ export function noRcInfo(): RcInfo {
 
 // ===== RC Info Factory — reduces verbose inline literals =====
 
-let opSymbolsLeftOut = false;
+export enum HookSymbols {
+	Required,
+	IfLifted,
+	LeftOut,
+}
 
 /** The classification of `classifyType` without the hook symbols, for a caller that asks only whether a value needs cleanup and never emits a hook call (the JS view-argument pass). */
 export function classifyCleanupOnly(t: Type | null, ctx: TransformContext): RcInfo {
-	opSymbolsLeftOut = true;
-	try {
-		return classifyType(t, ctx, false);
-	} finally {
-		opSymbolsLeftOut = false;
-	}
+	return classifyType(t, ctx, HookSymbols.LeftOut);
 }
 
-function makeRcInfo(kind: RcKind, typeName: string, destroy: string, copy: string, wasMoved: string, sink: string, seqLike: boolean): RcInfo {
-	if (opSymbolsLeftOut) return { rcKind: kind, typeName, needsCleanup: true, seqLike, destroyFn: null, copyFn: null, wasMovedFn: null, sinkFn: null, dupFn: null };
+function makeRcInfo(hooks: HookSymbols, kind: RcKind, typeName: string, destroy: string, copy: string, wasMoved: string, sink: string, seqLike: boolean): RcInfo {
+	if (hooks == HookSymbols.LeftOut) return { rcKind: kind, typeName, needsCleanup: true, seqLike, destroyFn: null, copyFn: null, wasMovedFn: null, sinkFn: null, dupFn: null };
 	return {
 		rcKind: kind, typeName, needsCleanup: true, seqLike,
 		destroyFn: destroy != "" ? attachedOpSym(destroy, AttachedOp.AttachedDestructor) : null,
@@ -183,26 +182,26 @@ function makeRcInfo(kind: RcKind, typeName: string, destroy: string, copy: strin
 	};
 }
 
-function countedRefInfo(cyclic: boolean, readonlyView: boolean): RcInfo {
+function countedRefInfo(hooks: HookSymbols, cyclic: boolean, readonlyView: boolean): RcInfo {
 	const flavor = readonlyView ? "Ro" : "";
 	return cyclic
-		? makeRcInfo(RcKind.Ref, "", "msDecrefCyclic" + flavor, "msIncrefCyclic" + flavor, "msPtrWasMoved", "", false)
-		: makeRcInfo(RcKind.Ref, "", "msDecref" + flavor, "msIncref" + flavor, "msPtrWasMoved", "", false);
+		? makeRcInfo(hooks, RcKind.Ref, "", "msDecrefCyclic" + flavor, "msIncrefCyclic" + flavor, "msPtrWasMoved", "", false)
+		: makeRcInfo(hooks, RcKind.Ref, "", "msDecref" + flavor, "msIncref" + flavor, "msPtrWasMoved", "", false);
 }
 
-function makeOpsInfo(kind: RcKind, typeName: string, t: Type, seqLike: boolean, requireOps: boolean): RcInfo {
+function makeOpsInfo(kind: RcKind, typeName: string, t: Type, seqLike: boolean, hooks: HookSymbols): RcInfo {
 	return {
 		rcKind: kind, typeName, needsCleanup: true, seqLike,
-		destroyFn: lookupOp(t, AttachedOp.AttachedDestructor, requireOps),
-		copyFn: lookupOp(t, AttachedOp.AttachedAsgn, requireOps),
-		wasMovedFn: lookupOp(t, AttachedOp.AttachedWasMoved, requireOps),
-		sinkFn: lookupOp(t, AttachedOp.AttachedSink, requireOps),
+		destroyFn: lookupOp(t, AttachedOp.AttachedDestructor, hooks),
+		copyFn: lookupOp(t, AttachedOp.AttachedAsgn, hooks),
+		wasMovedFn: lookupOp(t, AttachedOp.AttachedWasMoved, hooks),
+		sinkFn: lookupOp(t, AttachedOp.AttachedSink, hooks),
 		dupFn: userDupOf(t),
 	};
 }
 
-function lookupOp(t: Type, op: AttachedOp, requireOps: boolean): Symbol | null {
-	return requireOps ? requireOpByKey(t, op) : getOpByKey(t, op);
+function lookupOp(t: Type, op: AttachedOp, hooks: HookSymbols): Symbol | null {
+	return hooks == HookSymbols.Required ? requireOpByKey(t, op) : getOpByKey(t, op);
 }
 
 function userDupOf(t: Type): Symbol | null {
@@ -213,37 +212,37 @@ function userDupOf(t: Type): Symbol | null {
 // ===== Array Subclassification =====
 // Reference parity: use hasAsgnFlag (propagated at type creation) instead of runtime element inspection.
 
-function classifyArray(t: Type, ctx: TransformContext, requireOps: boolean): RcInfo {
+function classifyArray(t: Type, ctx: TransformContext, hooks: HookSymbols): RcInfo {
 	const elem = t.typeReturn;
 	const elemBody = distinctBody(elem);
-	if (elemBody != null) return classifyArray(createArray(elemBody), ctx, requireOps);
+	if (elemBody != null) return classifyArray(createArray(elemBody), ctx, hooks);
 	const elemInst = elem != null ? peelTransparentInstance(elem) : null;
-	if (elemInst != null && elemInst != elem) return classifyArray(createArray(elemInst), ctx, requireOps);
+	if (elemInst != null && elemInst != elem) return classifyArray(createArray(elemInst), ctx, hooks);
 	if (elem != null && elem.kind == TypeKind.Uint8) {
-		return makeRcInfo(RcKind.Array, "", "msArrayUint8Destroy", "msArrayUint8Copy", "msArrayUint8WasMoved", "msArrayUint8Sink", false);
+		return makeRcInfo(hooks, RcKind.Array, "", "msArrayUint8Destroy", "msArrayUint8Copy", "msArrayUint8WasMoved", "msArrayUint8Sink", false);
 	}
 	if (elem == null || isPrimitiveKind(elem.kind) || elem.kind == TypeKind.Set || isPlainFunctionPointer(elem)) {
-		return makeRcInfo(RcKind.Array, "", "msArrayDestroy", "msArrayCopy", "msArrayNumberWasMoved", "msArrayNumberSink", false);
+		return makeRcInfo(hooks, RcKind.Array, "", "msArrayDestroy", "msArrayCopy", "msArrayNumberWasMoved", "msArrayNumberSink", false);
 	}
 	if (elem.kind == TypeKind.String) {
-		return makeRcInfo(RcKind.Named, "", "msArrayStringDestroy", "msArrayStringCopy", "msArrayStringWasMoved", "msArrayStringSink", true);
+		return makeRcInfo(hooks, RcKind.Named, "", "msArrayStringDestroy", "msArrayStringCopy", "msArrayStringWasMoved", "msArrayStringSink", true);
 	}
-	if (elem.kind == TypeKind.Array) return makeOpsInfo(RcKind.Named, arrayCTypeName(t), t, true, requireOps);
+	if (elem.kind == TypeKind.Array) return makeOpsInfo(RcKind.Named, arrayCTypeName(t), t, true, hooks);
 	if (elem.kind == TypeKind.BigInt) {
-		return makeRcInfo(RcKind.Named, "", "msArrayRefDestroy", "msArrayBigIntCopy", "msArrayRefWasMoved", "msArrayRefSink", true);
+		return makeRcInfo(hooks, RcKind.Named, "", "msArrayRefDestroy", "msArrayBigIntCopy", "msArrayRefWasMoved", "msArrayRefSink", true);
 	}
 	if (elem.kind == TypeKind.Tuple || elem.kind == TypeKind.SizedArray) {
-		if (!classifyType(elem, ctx, requireOps).needsCleanup) {
-			return makeRcInfo(RcKind.Array, "", "msArrayDestroy", "msArrayCopy", "msArrayNumberWasMoved", "msArrayNumberSink", false);
+		if (!classifyType(elem, ctx, hooks).needsCleanup) {
+			return makeRcInfo(hooks, RcKind.Array, "", "msArrayDestroy", "msArrayCopy", "msArrayNumberWasMoved", "msArrayNumberSink", false);
 		}
-		return makeOpsInfo(RcKind.Named, arrayCTypeName(t), t, true, requireOps);
+		return makeOpsInfo(RcKind.Named, arrayCTypeName(t), t, true, hooks);
 	}
 	// Named struct/union elements — use hasAsgnFlag to decide if per-type hooks
 	// are needed. Reference parity: fillBody checks tfHasAsgn regardless of
 	// kind (Struct/Union/GenericInstance). GenericInstance whose base
 	// (typeExtra) is a Struct with fields also qualifies.
 	if (isAwaitable(elem)) {
-		return makeRcInfo(RcKind.Named, "", "msArrayRefDestroy", "msArrayRefCopy", "msArrayRefWasMoved", "msArrayRefSink", true);
+		return makeRcInfo(hooks, RcKind.Named, "", "msArrayRefDestroy", "msArrayRefCopy", "msArrayRefWasMoved", "msArrayRefSink", true);
 	}
 	let structElem = elem;
 	if (elem.kind == TypeKind.GenericInstance && elem.typeExtra != null && (elem.typeExtra.kind == TypeKind.Struct || elem.typeExtra.kind == TypeKind.Union)) {
@@ -258,58 +257,58 @@ function classifyArray(t: Type, ctx: TransformContext, requireOps: boolean): RcI
 		// Without this, arrays of a mono'd generic struct (Entry__string[]) misclassify as non-RC
 		// → no per-element destroy → leak on field-reassign/scope-exit.
 		const bodyAsgn = elem.kind == TypeKind.GenericInstance && elem.typeReturn != null && hasAsgnFlag(elem.typeReturn);
-		if (hasAsgnFlag(structElem) || bodyAsgn) return makeOpsInfo(RcKind.Named, arrayCTypeName(t), t, true, requireOps);
+		if (hasAsgnFlag(structElem) || bodyAsgn) return makeOpsInfo(RcKind.Named, arrayCTypeName(t), t, true, hooks);
 		// POD elements: no per-element hooks, but the seq payload is still owned —
 		// Nim lifts =destroy/=copy for every tySequence regardless of element
 		// triviality (liftdestructors fillSeqOp). The generic macros size the
 		// stride from the per-type C array (sizeof data[0]), so they are exact.
-		return makeRcInfo(RcKind.Array, "", "msArrayDestroy", "msArrayCopy", "msArrayNumberWasMoved", "msArrayNumberSink", false);
+		return makeRcInfo(hooks, RcKind.Array, "", "msArrayDestroy", "msArrayCopy", "msArrayNumberWasMoved", "msArrayNumberSink", false);
 	}
 	if (elem.kind == TypeKind.Union && elem.typeName == "" && unwrapRefNullUnion(elem) == null
 			&& !isAllStringLiteralUnion(elem)) {
-		if (anonUnionOwnsRc(elem, ctx, requireOps)) return makeOpsInfo(RcKind.Named, arrayCTypeName(t), t, true, requireOps);
-		return makeRcInfo(RcKind.Array, "", "msArrayDestroy", "msArrayCopy", "msArrayNumberWasMoved", "msArrayNumberSink", false);
+		if (anonUnionOwnsRc(elem, ctx, hooks)) return makeOpsInfo(RcKind.Named, arrayCTypeName(t), t, true, hooks);
+		return makeRcInfo(hooks, RcKind.Array, "", "msArrayDestroy", "msArrayCopy", "msArrayNumberWasMoved", "msArrayNumberSink", false);
 	}
 	if (isUncountedElement(elem)) {
-		return makeRcInfo(RcKind.Array, "", "msArrayDestroy", "msArrayCopy", "msArrayNumberWasMoved", "msArrayNumberSink", false);
+		return makeRcInfo(hooks, RcKind.Array, "", "msArrayDestroy", "msArrayCopy", "msArrayNumberWasMoved", "msArrayNumberSink", false);
 	}
 	if (readonlyCountedElement(t, elem)) {
-		return makeRcInfo(RcKind.Named, "", "msArrayRoRefDestroy", "msArrayRoRefCopy", "msArrayRefWasMoved", "msArrayRoRefSink", true);
+		return makeRcInfo(hooks, RcKind.Named, "", "msArrayRoRefDestroy", "msArrayRoRefCopy", "msArrayRefWasMoved", "msArrayRoRefSink", true);
 	}
 	if (isUnownedSlot(elem) && (isReadonlyView(t) || isReadonlyUnownedSlot(elem))) {
-		return makeRcInfo(RcKind.Named, "", "msArrayUnownedRoRefDestroy", "msArrayUnownedRoRefCopy", "msArrayRefWasMoved", "msArrayUnownedRoRefSink", true);
+		return makeRcInfo(hooks, RcKind.Named, "", "msArrayUnownedRoRefDestroy", "msArrayUnownedRoRefCopy", "msArrayRefWasMoved", "msArrayUnownedRoRefSink", true);
 	}
 	if (isUnownedSlot(elem)) {
-		return makeRcInfo(RcKind.Named, "", "msArrayUnownedRefDestroy", "msArrayUnownedRefCopy", "msArrayRefWasMoved", "msArrayUnownedRefSink", true);
+		return makeRcInfo(hooks, RcKind.Named, "", "msArrayUnownedRefDestroy", "msArrayUnownedRefCopy", "msArrayRefWasMoved", "msArrayUnownedRefSink", true);
 	}
 	if (isAcyclicRefElement(elem, ctx.cyclicCache, ctx.acyclicCache)) {
-		return makeRcInfo(RcKind.Named, "", "msArrayAcyclicRefDestroy", "msArrayAcyclicRefCopy", "msArrayRefWasMoved", "msArrayAcyclicRefSink", true);
+		return makeRcInfo(hooks, RcKind.Named, "", "msArrayAcyclicRefDestroy", "msArrayAcyclicRefCopy", "msArrayRefWasMoved", "msArrayAcyclicRefSink", true);
 	}
 	// Ref/Ptr elements (class arrays) — msRefArray (all pointers are void*)
 	// Actor elements are exempt from DRC (managed by actor runtime).
 	if (elem.kind == TypeKind.Ref || elem.kind == TypeKind.Ptr) {
 		if (elem.sym != null && elem.sym.symbolKind == SymbolKind.Actor) {
-			return makeRcInfo(RcKind.Array, "", "msArrayDestroy", "msArrayCopy", "msArrayNumberWasMoved", "msArrayNumberSink", false);
+			return makeRcInfo(hooks, RcKind.Array, "", "msArrayDestroy", "msArrayCopy", "msArrayNumberWasMoved", "msArrayNumberSink", false);
 		}
 		// Ref-array elements keep their per-type struct (codegen elemIsRefArray, types.ms:1270)
 		// instead of collapsing to msRefArray, so the hooks must match that name.
 		if (elem.kind == TypeKind.Ref && elem.typeReturn != null && elem.typeReturn.kind == TypeKind.Array) {
-			return makeOpsInfo(RcKind.Named, arrayCTypeName(t), t, true, requireOps);
+			return makeOpsInfo(RcKind.Named, arrayCTypeName(t), t, true, hooks);
 		}
 		if (isAtomicRef(elem)) {
-			return makeRcInfo(RcKind.Named, "", "msArrayAtomicRefDestroy", "msArrayAtomicRefCopy", "msArrayRefWasMoved", "msArrayAtomicRefCopy", true);
+			return makeRcInfo(hooks, RcKind.Named, "", "msArrayAtomicRefDestroy", "msArrayAtomicRefCopy", "msArrayRefWasMoved", "msArrayAtomicRefCopy", true);
 		}
-		return makeRcInfo(RcKind.Named, "", "msArrayRefDestroy", "msArrayRefCopy", "msArrayRefWasMoved", "msArrayRefSink", true);
+		return makeRcInfo(hooks, RcKind.Named, "", "msArrayRefDestroy", "msArrayRefCopy", "msArrayRefWasMoved", "msArrayRefSink", true);
 	}
 	// Closure element (function type) — msClosureArray stores msClosure structs
 	// INLINE (16B stride), NOT as void* pointers. Routing to msArrayRefDestroy
 	// would misread struct data as void* → misalignment crash on cleanup
 	// (BUG #3). Use the dedicated runtime helper.
 	if (elem.kind == TypeKind.Function && (isSendableFunction(elem) || isReadonlyView(t))) {
-		return makeRcInfo(RcKind.Named, "", "msArrayClosureRoDestroy", "msArrayClosureRoCopy", "msArrayClosureWasMoved", "msArrayClosureRoSink", true);
+		return makeRcInfo(hooks, RcKind.Named, "", "msArrayClosureRoDestroy", "msArrayClosureRoCopy", "msArrayClosureWasMoved", "msArrayClosureRoSink", true);
 	}
 	if (elem.kind == TypeKind.Function) {
-		return makeRcInfo(RcKind.Named, "", "msArrayClosureDestroy", "msArrayClosureCopy", "msArrayClosureWasMoved", "msArrayClosureSink", true);
+		return makeRcInfo(hooks, RcKind.Named, "", "msArrayClosureDestroy", "msArrayClosureCopy", "msArrayClosureWasMoved", "msArrayClosureSink", true);
 	}
 	// Distinct nominal wrapper — share underlying type's representation
 	// (codegen emits underlying T as the storage). Recurse with the wrapped
@@ -317,7 +316,7 @@ function classifyArray(t: Type, ctx: TransformContext, requireOps: boolean): RcI
 	// `distinct int32` → primitive path → msArrayDestroy (4B stride correct).
 	if (elem.kind == TypeKind.Distinct && elem.typeReturn != null) {
 		const unwrapped = createArray(elem.typeReturn);
-		return classifyArray(unwrapped, ctx, requireOps);
+		return classifyArray(unwrapped, ctx, hooks);
 	}
 	// Catch-all assumes void*-stride layout. Correct ONLY when the element
 	// is pointer-indirected (which the Ref/Ptr branch above already covers).
@@ -325,7 +324,7 @@ function classifyArray(t: Type, ctx: TransformContext, requireOps: boolean): RcI
 	// BUG #3 family — msArrayRefDestroy will misread struct data. Future
 	// TypeKind additions in element position must add an explicit case
 	// above (verify with a runtime cleanup probe before falling through).
-	return makeRcInfo(RcKind.Named, "", "msArrayRefDestroy", "msArrayRefCopy", "msArrayRefWasMoved", "msArrayRefSink", true);
+	return makeRcInfo(hooks, RcKind.Named, "", "msArrayRefDestroy", "msArrayRefCopy", "msArrayRefWasMoved", "msArrayRefSink", true);
 }
 
 // ===== Sub-classifiers for complex arms =====
@@ -366,7 +365,7 @@ function isDuVariantHashName(name: string): boolean {
 	return nameSetContains(_duHashes, name);
 }
 
-function classifyObject(t: Type, ctx: TransformContext, requireOps: boolean): RcInfo {
+function classifyObject(t: Type, ctx: TransformContext, hooks: HookSymbols): RcInfo {
 	// Objects are always value types now — Ref<Object> is handled by TypeKind.Ref arm
 	// Anon structs (typeName "" or checker "__anon" pseudo-name) are named msAnon_<hash>
 	// by codegen (anonTypeName); destructorLifting's field recursion generates their
@@ -380,10 +379,10 @@ function classifyObject(t: Type, ctx: TransformContext, requireOps: boolean): Rc
 	if (resolvedName != "") {
 		// Reference parity: hasAsgnFlag checks propagated flag (set at type creation)
 		if (hasAsgnFlag(t)) {
-			return makeOpsInfo(RcKind.Named, resolvedName, t, false, requireOps);
+			return makeOpsInfo(RcKind.Named, resolvedName, t, false, hooks);
 		}
 	}
-	if (ctx.raiserBackend) return isMaybeType(t) && !classifyType(unwrapMaybeType(t), ctx, requireOps).needsCleanup ? noRcInfo() : structCellInfo();
+	if (ctx.raiserBackend) return isMaybeType(t) && !classifyType(unwrapMaybeType(t), ctx, hooks).needsCleanup ? noRcInfo() : structCellInfo();
 	return noRcInfo();
 }
 
@@ -511,14 +510,14 @@ export function unwrapGenericInstance(gi: Type): { mangledName: string, body: Ty
 	return { mangledName, body };
 }
 
-export function classifyType(t: Type | null, ctx: TransformContext, requireOps: boolean = true): RcInfo {
+export function classifyType(t: Type | null, ctx: TransformContext, hooks: HookSymbols = HookSymbols.Required): RcInfo {
 	if (t == null) return noRcInfo();
 	if (isPrimitiveKind(t.kind)) return noRcInfo();
 
 	return match (t.kind) {
-		TypeKind.String => makeRcInfo(RcKind.String, "", "msStringDecref", "msStringCopy", "msStringWasMoved", "msStringSink", false),
-		TypeKind.BigInt => makeRcInfo(RcKind.String, "", "msDecref", "msBigIntCopy", "msPtrWasMoved", "msBigIntSink", false),
-		TypeKind.Array => classifyArray(t, ctx, requireOps),
+		TypeKind.String => makeRcInfo(hooks, RcKind.String, "", "msStringDecref", "msStringCopy", "msStringWasMoved", "msStringSink", false),
+		TypeKind.BigInt => makeRcInfo(hooks, RcKind.String, "", "msDecref", "msBigIntCopy", "msPtrWasMoved", "msBigIntSink", false),
+		TypeKind.Array => classifyArray(t, ctx, hooks),
 		TypeKind.Ref => {
 			// Actors are exempt from DRC — their lifecycle is managed by the actor
 			// runtime (mailbox processing, supervision, ORCA-style collection).
@@ -527,11 +526,11 @@ export function classifyType(t: Type | null, ctx: TransformContext, requireOps: 
 			// reachable; Malebolgia parity: concurrency primitives bypass GC entirely.
 			if (t.sym != null && t.sym.symbolKind == SymbolKind.Actor) return noRcInfo();
 			if (isForeignPointer(t)) return noRcInfo();
-			if (isAtomicRef(t)) return makeRcInfo(RcKind.Ref, "", "msAtomicDecref", "msAtomicIncref", "msPtrWasMoved", "", false);
+			if (isAtomicRef(t)) return makeRcInfo(hooks, RcKind.Ref, "", "msAtomicDecref", "msAtomicIncref", "msPtrWasMoved", "", false);
 			// Reference atomicRefOp (liftdestructors.nim:725): cyclic ops — which unregister
 			// from the ORC rootset BEFORE the destructor (:748) — only for pointees that can
 			// be part of a cycle; plain RC otherwise.
-			return countedRefInfo(canFormAcycle(t, ctx.cyclicCache, ctx.acyclicCache), isReadonlyView(t) || isReadonlyArray(t));
+			return countedRefInfo(hooks, canFormAcycle(t, ctx.cyclicCache, ctx.acyclicCache), isReadonlyView(t) || isReadonlyArray(t));
 		},
 		TypeKind.GenericInstance => {
 			// Awaitables (`Promise<T>`, plain or affine) are Ref-shaped heap allocs
@@ -539,10 +538,10 @@ export function classifyType(t: Type | null, ctx: TransformContext, requireOps: 
 			// msFutureDeferredRelease (Amendment H — deferred decref to dispatcher,
 			// serializing with the drain decref to eliminate the concurrent-decref
 			// race without atomic rc).
-			if (isAwaitable(t)) return makeRcInfo(RcKind.Ref, "", "msDecrefFuture", "msIncref", "msPtrWasMoved", "", false);
-			if (distinctBody(t) != null) return classifyDistinct(t, ctx, requireOps);
+			if (isAwaitable(t)) return makeRcInfo(hooks, RcKind.Ref, "", "msDecrefFuture", "msIncref", "msPtrWasMoved", "", false);
+			if (distinctBody(t) != null) return classifyDistinct(t, ctx, hooks);
 			const transparentInner = peelTransparentInstance(t);
-			if (transparentInner != t) return classifyType(transparentInner, ctx, requireOps);
+			if (transparentInner != t) return classifyType(transparentInner, ctx, hooks);
 			// Result is a boolean-discriminated match-type Union post-migration —
 			// flow through the standard mangled hook generation below.
 			// Monomorphized struct instance: build hook names via `monoInstanceName` so they match
@@ -559,10 +558,10 @@ export function classifyType(t: Type | null, ctx: TransformContext, requireOps: 
 				if (hasAsgnFlag(t) || bodyHasAsgn) {
 					const canonical = unwrapGenericInstance(t);
 					if (canonical.mangledName != "" && getOpByKey(t, AttachedOp.AttachedDestructor) == null) {
-						return classifyType(canonical.body, ctx, requireOps);
+						return classifyType(canonical.body, ctx, hooks);
 					}
 					const mangled = monoInstanceName(t);
-					return makeOpsInfo(RcKind.Named, mangled, t, false, requireOps);
+					return makeOpsInfo(RcKind.Named, mangled, t, false, hooks);
 				}
 			}
 			if (ctx.raiserBackend && (isIteratorResult(t) || (t.typeReturn != null && isStructType(t.typeReturn)))) return structCellInfo();
@@ -576,13 +575,13 @@ export function classifyType(t: Type | null, ctx: TransformContext, requireOps: 
 		TypeKind.Function => {
 			if (t.callConv != CallingConvention.CcClosure) return noRcInfo();
 			const flavor = isSendableFunction(t) ? "Ro" : "";
-			return makeRcInfo(RcKind.Closure, "", "msClosureDestroy" + flavor, "msClosureCopy" + flavor, "msClosureWasMoved", "msClosureSink" + flavor, true);
+			return makeRcInfo(hooks, RcKind.Closure, "", "msClosureDestroy" + flavor, "msClosureCopy" + flavor, "msClosureWasMoved", "msClosureSink" + flavor, true);
 		},
-		TypeKind.Struct => classifyObject(t, ctx, requireOps),
+		TypeKind.Struct => classifyObject(t, ctx, hooks),
 		TypeKind.TypeReference => noRcInfo(),
-		TypeKind.Distinct => classifyDistinct(t, ctx, requireOps),
-		TypeKind.Alias => classifyType(t.typeReturn, ctx, requireOps),
-		TypeKind.Sink => { if (t.typeReturn != null) { return classifyType(t.typeReturn, ctx, requireOps); } else { return noRcInfo(); } },
+		TypeKind.Distinct => classifyDistinct(t, ctx, hooks),
+		TypeKind.Alias => classifyType(t.typeReturn, ctx, hooks),
+		TypeKind.Sink => { if (t.typeReturn != null) { return classifyType(t.typeReturn, ctx, hooks); } else { return noRcInfo(); } },
 		TypeKind.Union => {
 			// Anonymous nullable-Ref union (`Ref<T> | Null` / `Ptr<T> | Null`):
 			// codegen lowers this to a bare T* (see types.ms unwrapRefNullUnion +
@@ -592,10 +591,10 @@ export function classifyType(t: Type | null, ctx: TransformContext, requireOps: 
 			// when the original allocation is destroyed.
 			let refInner = unwrapRefNullUnion(t);
 			while (distinctLayerBody(refInner) != null) {
-				if (distinctBody(refInner) != null && getOpByKey(refInner as Type, AttachedOp.AttachedDestructor) != null) return makeOpsInfo(RcKind.Named, anonUnionCName(t), t, false, requireOps);
+				if (distinctBody(refInner) != null && getOpByKey(refInner as Type, AttachedOp.AttachedDestructor) != null) return makeOpsInfo(RcKind.Named, anonUnionCName(t), t, false, hooks);
 				refInner = distinctLayerBody(refInner);
 			}
-			if (refInner != null && refInner.kind == TypeKind.BigInt) return classifyType(refInner, ctx, requireOps);
+			if (refInner != null && refInner.kind == TypeKind.BigInt) return classifyType(refInner, ctx, hooks);
 			if (refInner != null) {
 				// Ptr<T> | null shares the bare-pointer C repr with Ref<T> | null,
 				// but Ptr is UNMANAGED — incref/decref on a raw pointer (e.g. a
@@ -603,35 +602,35 @@ export function classifyType(t: Type | null, ctx: TransformContext, requireOps: 
 				if (refInner.kind == TypeKind.Ptr || refInner.kind == TypeKind.Cursor || refInner.kind == TypeKind.CString || isPlainFunctionPointer(refInner)) return noRcInfo();
 				if (refInner.sym != null && refInner.sym.symbolKind == SymbolKind.Actor) return noRcInfo();
 				if (isForeignPointer(refInner)) return noRcInfo();
-				if (isAtomicRef(refInner)) return makeRcInfo(RcKind.Ref, "", "msAtomicDecref", "msAtomicIncref", "msPtrWasMoved", "", false);
-				if (isAwaitable(refInner) && !canFormAcycle(t, ctx.cyclicCache, ctx.acyclicCache)) return makeRcInfo(RcKind.Ref, "", "msDecrefFuture", "msIncref", "msPtrWasMoved", "", false);
-				return countedRefInfo(canFormAcycle(t, ctx.cyclicCache, ctx.acyclicCache), isReadonlyView(t) || isReadonlyView(refInner) || isReadonlyArray(refInner));
+				if (isAtomicRef(refInner)) return makeRcInfo(hooks, RcKind.Ref, "", "msAtomicDecref", "msAtomicIncref", "msPtrWasMoved", "", false);
+				if (isAwaitable(refInner) && !canFormAcycle(t, ctx.cyclicCache, ctx.acyclicCache)) return makeRcInfo(hooks, RcKind.Ref, "", "msDecrefFuture", "msIncref", "msPtrWasMoved", "", false);
+				return countedRefInfo(hooks, canFormAcycle(t, ctx.cyclicCache, ctx.acyclicCache), isReadonlyView(t) || isReadonlyView(refInner) || isReadonlyArray(refInner));
 			}
 			// Pure string-literal union — msString at runtime (genUnionType), so the
 			// String ops apply; the Named path would fabricate <Alias>{Destroy,Copy}
 			// hooks for a typedef that never exists.
 			if (isAllStringLiteralUnion(t)) {
-				return makeRcInfo(RcKind.String, "", "msStringDecref", "msStringCopy", "msStringWasMoved", "msStringSink", false);
+				return makeRcInfo(hooks, RcKind.String, "", "msStringDecref", "msStringCopy", "msStringWasMoved", "msStringSink", false);
 			}
 			if (ctx.raiserBackend && raiserBareUnion(t) && getOpByKey(t, AttachedOp.AttachedDestructor) == null) {
-				if (canFormAcycle(t, ctx.cyclicCache, ctx.acyclicCache)) return makeRcInfo(RcKind.Ref, "", "msDecrefCyclic", "msIncrefCyclic", "msPtrWasMoved", "", false);
-				return makeRcInfo(RcKind.Ref, "", "msDecref", "msIncref", "msPtrWasMoved", "", false);
+				if (canFormAcycle(t, ctx.cyclicCache, ctx.acyclicCache)) return makeRcInfo(hooks, RcKind.Ref, "", "msDecrefCyclic", "msIncrefCyclic", "msPtrWasMoved", "", false);
+				return makeRcInfo(hooks, RcKind.Ref, "", "msDecref", "msIncref", "msPtrWasMoved", "", false);
 			}
 			if (ctx.raiserBackend && (raiserFlatCellUnion(t) || storesUnionTag(t))) return unionCellInfo(t);
 			if (t.typeName != "" && hasAsgnFlag(t)) {
-				return makeOpsInfo(RcKind.Named, t.typeName, t, false, requireOps);
+				return makeOpsInfo(RcKind.Named, t.typeName, t, false, hooks);
 			}
-			if (t.typeName == "" && anonUnionOwnsRc(t, ctx, requireOps)) {
+			if (t.typeName == "" && anonUnionOwnsRc(t, ctx, hooks)) {
 				const an = anonUnionCName(t);
-				return makeOpsInfo(RcKind.Named, an, t, false, requireOps);
+				return makeOpsInfo(RcKind.Named, an, t, false, hooks);
 			}
 			if (ctx.raiserBackend && (t.typeFlags.has(TypeFlag.ValueUnion) || storesUnionTag(t))) return structCellInfo();
 			return noRcInfo();
 		},
 		TypeKind.SizedArray => {
-			if (!classifyType(t.typeReturn, ctx, requireOps).needsCleanup) return ctx.raiserBackend ? structCellInfo() : noRcInfo();
+			if (!classifyType(t.typeReturn, ctx, hooks).needsCleanup) return ctx.raiserBackend ? structCellInfo() : noRcInfo();
 			const sn = sizedArrayHookName(t);
-			return makeOpsInfo(RcKind.Named, sn, t, false, requireOps);
+			return makeOpsInfo(RcKind.Named, sn, t, false, hooks);
 		},
 		TypeKind.Tuple => {
 			// RC tuples get first-class named hooks (destructorLifting ensureTupleHooks); the
@@ -639,32 +638,32 @@ export function classifyType(t: Type | null, ctx: TransformContext, requireOps: 
 			// moveOrCopy's msTuple_<hash>{Copy,Destroy} calls resolve.
 			let hasRc = false;
 			for (const child of t.typeChildren) {
-				if (classifyType(child, ctx, requireOps).needsCleanup) { hasRc = true; }
+				if (classifyType(child, ctx, hooks).needsCleanup) { hasRc = true; }
 			}
 			if (!hasRc) return ctx.raiserBackend ? structCellInfo() : noRcInfo();
-			return makeOpsInfo(RcKind.Named, tupleTypeName(t), t, false, requireOps);
+			return makeOpsInfo(RcKind.Named, tupleTypeName(t), t, false, hooks);
 		},
-		TypeKind.Set => setRepr(t) != null ? classifyType(setRepr(t), ctx, requireOps) : noRcInfo(),
-		TypeKind.Unknown => countedRefInfo(true, isReadonlyView(t)),
+		TypeKind.Set => setRepr(t) != null ? classifyType(setRepr(t), ctx, hooks) : noRcInfo(),
+		TypeKind.Unknown => countedRefInfo(hooks, true, isReadonlyView(t)),
 		_ => noRcInfo(),
 	};
 }
 
-function classifyDistinct(t: Type, ctx: TransformContext, requireOps: boolean): RcInfo {
-	if (getOpByKey(t, AttachedOp.AttachedDestructor) != null) return makeOpsInfo(RcKind.Named, t.kind == TypeKind.GenericInstance ? monoInstanceName(t) : t.typeName, t, false, requireOps);
-	return classifyType(distinctBody(t), ctx, requireOps);
+function classifyDistinct(t: Type, ctx: TransformContext, hooks: HookSymbols): RcInfo {
+	if (getOpByKey(t, AttachedOp.AttachedDestructor) != null) return makeOpsInfo(RcKind.Named, t.kind == TypeKind.GenericInstance ? monoInstanceName(t) : t.typeName, t, false, hooks);
+	return classifyType(distinctBody(t), ctx, hooks);
 }
 
 export function sizedArrayHookName(t: Type): string {
 	return "msSized_" + hashToBase36(typeKey(t));
 }
 
-export function anonUnionOwnsRc(t: Type, ctx: TransformContext, requireOps: boolean = true): boolean {
+export function anonUnionOwnsRc(t: Type, ctx: TransformContext, hooks: HookSymbols = HookSymbols.Required): boolean {
 	if (t.typeChildren == null || t.typeChildren.length < 2) return false;
 	let owns = false;
 	for (const c of t.typeChildren) {
 		if (c == null || c.kind == TypeKind.Null || c.kind == TypeKind.Ptr) return false;
-		if (classifyType(c, ctx, requireOps).needsCleanup) owns = true;
+		if (classifyType(c, ctx, hooks).needsCleanup) owns = true;
 	}
 	return owns;
 }

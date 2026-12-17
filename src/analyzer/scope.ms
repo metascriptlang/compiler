@@ -9,7 +9,7 @@
 // Arrays passed by pointer — bare T[] types (wrappers removed).
 
 import { Node, NodeKind, makeLoc, ExprStmtData, CallExprData, Symbol, SymbolKind, AttachedOp, Type } from "../ast/node";
-import { RcInfo, RcKind, noRcInfo, classifyType } from "./classify";
+import { RcInfo, RcKind, noRcInfo, classifyType, HookSymbols } from "./classify";
 import { hasFlag, makeSymbol, SymbolFlag } from "../checker/symbol";
 import { CfgCache, createCfgCache } from "./cfg";
 import { LocalDefs, WriteEffects, WriteSummaries, createRoutineDecls, createWriteSummaries } from "./writeEffects";
@@ -139,7 +139,7 @@ function classifyBeforeLift(t: Type | null, ctx: TransformContext, memo: HashMap
 	if (t == null) return noRcInfo();
 	const hit = memo.get(t);
 	if (hit != null) return hit;
-	const info = classifyType(t, ctx, false);
+	const info = classifyType(t, ctx, HookSymbols.IfLifted);
 	if (!info.needsCleanup || info.destroyFn != null) memo.set(t, info);
 	return info;
 }

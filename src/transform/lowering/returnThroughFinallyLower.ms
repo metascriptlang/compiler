@@ -12,7 +12,7 @@ import { TransformContext, freshOwnedSym } from "../context";
 import { walkNode, mapChildren, isFuncBoundary } from "../walker";
 import { makeBool, makeBlock, makeBreak, makeVarDecl, makeIdentResolved, makeAssign, makeExprStmt, makeReturn, syntheticToken } from "../util";
 import { isGenericFn, routineKindFlag } from "../../checker/context";
-import { classifyType, RcKind } from "../../analyzer/classify";
+import { classifyType, RcKind, HookSymbols } from "../../analyzer/classify";
 import { awaitedType, isAwaitable } from "../../checker/types";
 import { bodyAwaits } from "../../ast/visitor";
 
@@ -58,7 +58,7 @@ function processBody(fn: Node, body: Node, ctx: TransformContext, everyValue: bo
 		const exit = freshOwnedSym(ctx, "exit", null);
 		return makeBlock([exitBlock(rewriteReturns(body, exit, false, true), exit)], loc);
 	}
-	if (retType == null || (!everyValue && !settlesFuture && !bodyAwaits(body) && classifyType(retType, ctx, false).rcKind == RcKind.None)) return body;
+	if (retType == null || (!everyValue && !settlesFuture && !bodyAwaits(body) && classifyType(retType, ctx, HookSymbols.IfLifted).rcKind == RcKind.None)) return body;
 	if (!returnsThroughFinally(body, false, false)) return body;
 
 	const result = freshOwnedSym(ctx, "result", retType);

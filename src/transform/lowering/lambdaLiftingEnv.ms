@@ -17,7 +17,7 @@ import { forEachChild } from "../../ast/visitor";
 import { isAssignOp } from "../../ast/operators";
 import { CaptureCursors, inferCaptureCursors } from "../../analyzer/cursors";
 import { WriteEffects, createRoutineDecls, createWriteSummaries } from "../../analyzer/writeEffects";
-import { RcInfo, RcKind, classifyType } from "../../analyzer/classify";
+import { RcInfo, RcKind, classifyType, HookSymbols } from "../../analyzer/classify";
 import { hasFlag, setFlag, SymbolFlag } from "../../checker/symbol";
 import { DetectionState, createDetectionState } from "./lambdaLiftingDetect";
 import { ScopeStack, createScopeStack, isModuleLevelVar } from "./lambdaLiftingScope";
@@ -243,7 +243,7 @@ export function liftWrites(ctx: TransformContext): WriteEffects {
 		tables: ctx.liftTables ?? createWriteSummaries(createRoutineDecls(), [], ctx.checkerCtx.dispatchRegistry),
 		checker: ctx.checkerCtx,
 		unit: ctx.checkerCtx != null ? ctx.checkerCtx.modulePath : "",
-		rcOf: (t: Type | null): RcInfo => classifyType(t, ctx, false),
+		rcOf: (t: Type | null): RcInfo => classifyType(t, ctx, HookSymbols.IfLifted),
 		aliasMemo: new HashMap<Type, HashMap<Type, int32>>(),
 	};
 }
@@ -254,10 +254,10 @@ export function capturedFieldType(state: LiftState, sym: Symbol, held: Type): Ty
 
 function heldUncounted(state: LiftState, t: Type | null): boolean {
 	const held = t != null && t.kind == TypeKind.Union ? unwrapRefNullUnion(t) : t;
-	if (held != null && held.kind == TypeKind.Function) return held == t && classifyType(t, state.ctx, false).rcKind == RcKind.Closure;
+	if (held != null && held.kind == TypeKind.Function) return held == t && classifyType(t, state.ctx, HookSymbols.IfLifted).rcKind == RcKind.Closure;
 	return held != null && (isAwaitable(t) || held.kind == TypeKind.Ref &&
 		held.typeReturn != null && held.typeReturn.kind == TypeKind.Struct) &&
-		classifyType(t, state.ctx, false).rcKind == RcKind.Ref;
+		classifyType(t, state.ctx, HookSymbols.IfLifted).rcKind == RcKind.Ref;
 }
 
 // Lift-state context discriminator. `tryLiftClosure` invokes `saveSharedEnv`
