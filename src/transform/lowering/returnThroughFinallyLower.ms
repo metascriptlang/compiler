@@ -54,9 +54,7 @@ function processBody(fn: Node, body: Node, ctx: TransformContext, everyValue: bo
 	const retType = settlesFuture ? awaitedType(fn.nodeType.typeReturn) : fn.nodeType.typeReturn;
 	const loc = body.location;
 	if (settlesFuture && (retType == null || retType.kind == TypeKind.Void)) {
-		if (!returnsThroughFinally(body, false, true)) return body;
-		const exit = freshOwnedSym(ctx, "exit", null);
-		return makeBlock([exitBlock(rewriteReturns(body, exit, false, true), exit)], loc);
+		return exitPastFinally(body, ctx);
 	}
 	if (retType == null || (!everyValue && !settlesFuture && !bodyAwaits(body) && classifyType(retType, ctx, HookSymbols.IfLifted).rcKind == RcKind.None)) return body;
 	if (!returnsThroughFinally(body, false, false)) return body;
@@ -67,6 +65,12 @@ function processBody(fn: Node, body: Node, ctx: TransformContext, everyValue: bo
 	decl.nodeType = retType;
 	decl.resolvedSym = result;
 	return makeBlock([decl, exitBlock(wrapped, result), makeReturn(makeIdentResolved(result, loc), loc)], loc);
+}
+
+export function exitPastFinally(body: Node, ctx: TransformContext): Node {
+	if (!returnsThroughFinally(body, false, true)) return body;
+	const exit = freshOwnedSym(ctx, "exit", null);
+	return makeBlock([exitBlock(rewriteReturns(body, exit, false, true), exit)], body.location);
 }
 
 export function holdResultPastBody(body: Node, result: Symbol): Node {

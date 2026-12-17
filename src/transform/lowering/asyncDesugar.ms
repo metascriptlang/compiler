@@ -15,6 +15,7 @@ import { mapChildren, isFuncBoundary, walkExpandBlocksHooked } from "../walker";
 import { stdErrorType } from "./generatorLower";
 import { expandForAwait, stepAsyncDelegate } from "../desugar/forAwaitLower";
 import { stepValueRead } from "./forOfLower";
+import { exitPastFinally } from "./returnThroughFinallyLower";
 import { stmtCountAfter, firstStmtKindAfter, parseInput, makeCtx } from "../testUtil";
 
 function rewriteAwaits(node: Node): Node {
@@ -206,7 +207,7 @@ function desugarAsyncGeneratorBody(body: Node, ctx: TransformContext): void {
 	refuseValueYields(inner, ctx);
 
 	const wait = turnToWait(driver, loc, ctx);
-	const run = makeIf(makeUnary("!", makeIdentResolved(wait.resolvedSym!, loc), loc), inner, null as unknown as Node, loc);
+	const run = makeIf(makeUnary("!", makeIdentResolved(wait.resolvedSym!, loc), loc), exitPastFinally(inner, ctx), null as unknown as Node, loc);
 	const errorType = stdErrorType(ctx);
 	if (errorType == null) throw new Error("internal: an async generator found no std Error type for the failure it reports");
 	const caught = makeCatchSym(ctx, "$e");
