@@ -33,30 +33,18 @@ import {
 
 // ===== FlowNode Constructors =====
 
-// A flow node names its AST node without owning it; the binding's caller keeps every named node for as long
-// as the graph lives, so a pass that later rewrites the tree leaves the graph pointing at a live node.
-let flowNamed: Node[] = [];
-
-function named(node: Node): Node {
-	flowNamed.push(node);
+function named(state: BinderState, node: Node): Node {
+	state.named.push(node);
 	return node;
 }
 
-function restoreNamed(outer: Node[]): void {
-	flowNamed = outer;
+function createFlowNode(state: BinderState, flag: FlowFlag): FlowNode {
+	return heldFlowNode(state.flows, flag);
 }
 
-// Every flow node a binding makes, kept by the caller's holder: a label's antecedent list and a reduce label's
-// target name their flow node Unowned, because a loop's back edge would otherwise make the graph a cycle.
-let flowHeld: FlowNode[] = [];
-
-function restoreHeld(outer: FlowNode[]): void {
-	flowHeld = outer;
-}
-
-function createFlowNode(flag: FlowFlag): FlowNode {
+function heldFlowNode(flows: FlowNode[], flag: FlowFlag): FlowNode {
 	const f = new FlowNode();
-	flowHeld.push(f);
+	flows.push(f);
 	f.flags = (0 as BitSet<FlowFlag>).incl(flag);
 	f.node = null;
 	f.antecedent = null;
@@ -66,35 +54,35 @@ function createFlowNode(flag: FlowFlag): FlowNode {
 	return f;
 }
 
-function createUnreachableFlow(): FlowNode {
-	return createFlowNode(FlowFlag.Unreachable);
+function createUnreachableFlow(state: BinderState): FlowNode {
+	return createFlowNode(state, FlowFlag.Unreachable);
 }
 
-function createStartFlow(container: Node): FlowNode {
-	const f = createFlowNode(FlowFlag.Start);
-	f.node = named(container);
+function createStartFlow(state: BinderState, container: Node): FlowNode {
+	const f = createFlowNode(state, FlowFlag.Start);
+	f.node = named(state, container);
 	return f;
 }
 
-function createBranchLabel(): FlowNode {
-	return createFlowNode(FlowFlag.BranchLabel);
+function createBranchLabel(state: BinderState): FlowNode {
+	return createFlowNode(state, FlowFlag.BranchLabel);
 }
 
-function createLoopLabel(): FlowNode {
-	return createFlowNode(FlowFlag.LoopLabel);
+function createLoopLabel(state: BinderState): FlowNode {
+	return createFlowNode(state, FlowFlag.LoopLabel);
 }
 
-function createFlowCondition(flag: FlowFlag, antecedent: FlowNode, expr: Node): FlowNode {
+function createFlowCondition(state: BinderState, flag: FlowFlag, antecedent: FlowNode, expr: Node): FlowNode {
 	// flag must be TrueCondition or FalseCondition
 	if (antecedent == null || antecedent.flags.has(FlowFlag.Unreachable)) {
 		return antecedent;
 	}
 	if (expr.kind == NodeKind.BooleanLiteral && (expr.data as BooleanLiteralData).boolValue == (flag == FlowFlag.FalseCondition)) {
-		return createUnreachableFlow();
+		return createUnreachableFlow(state);
 	}
-	const f = createFlowNode(flag);
+	const f = createFlowNode(state, flag);
 	f.antecedent = antecedent;
-	f.node = named(expr);
+	f.node = named(state, expr);
 	setFlowNodeReferenced(antecedent);
 	return f;
 }
@@ -104,16 +92,16 @@ function createFlowMutation(state: BinderState, flag: FlowFlag, antecedent: Flow
 	if (antecedent == null) return antecedent;
 	// Short-circuit on unreachable — no point recording a mutation in dead code.
 	if (antecedent.flags.has(FlowFlag.Unreachable)) return antecedent;
-	const f = createFlowNode(flag);
+	const f = createFlowNode(state, flag);
 	f.antecedent = antecedent;
-	f.node = named(node);
+	f.node = named(state, node);
 	setFlowNodeReferenced(antecedent);
 	addAntecedent(state.currentExceptionTarget, f);
 	return f;
 }
 
-function createReduceLabel(target: FlowNode, antecedents: FlowList, antecedent: FlowNode): FlowNode {
-	const f = createFlowNode(FlowFlag.ReduceLabel);
+function createReduceLabel(state: BinderState, target: FlowNode, antecedents: FlowList, antecedent: FlowNode): FlowNode {
+	const f = createFlowNode(state, FlowFlag.ReduceLabel);
 	f.antecedent = antecedent;
 	f.reduceLabelData = { target: target, antecedents: antecedents };
 	return f;
@@ -124,11 +112,11 @@ function combineFlowLists(head: FlowList | null, tail: FlowList | null): FlowLis
 	return { flow: head.flow, next: combineFlowLists(head.next, tail) };
 }
 
-function createFlowSwitchClause(antecedent: FlowNode, switchStmt: Node, clauseStart: int32, clauseEnd: int32): FlowNode {
+function createFlowSwitchClause(state: BinderState, antecedent: FlowNode, switchStmt: Node, clauseStart: int32, clauseEnd: int32): FlowNode {
 	if (antecedent == null) return antecedent;
-	const f = createFlowNode(FlowFlag.SwitchClause);
+	const f = createFlowNode(state, FlowFlag.SwitchClause);
 	f.antecedent = antecedent;
-	const data: FlowSwitchClauseData = { switchStatement: named(switchStmt), clauseStart, clauseEnd };
+	const data: FlowSwitchClauseData = { switchStatement: named(state, switchStmt), clauseStart, clauseEnd };
 	f.switchClauseData = data;
 	setFlowNodeReferenced(antecedent);
 	return f;
@@ -149,8 +137,8 @@ function addAntecedent(label: FlowNode | null, ante: FlowNode | null): void {
 	setFlowNodeReferenced(ante);
 }
 
-function finishFlowLabel(label: FlowNode): FlowNode {
-	if (label.antecedents == null) return createUnreachableFlow();
+function finishFlowLabel(state: BinderState, label: FlowNode): FlowNode {
+	if (label.antecedents == null) return createUnreachableFlow(state);
 	if (label.antecedents.next == null) return label.antecedents.flow;
 	return label;
 }
@@ -184,6 +172,12 @@ export class BinderState {
 	currentExceptionTarget: FlowNode | null; // throw adds antecedent to this
 	activeLabels: ActiveLabel[];             // enclosing labelled loops, innermost last
 	unreachableFlow: FlowNode;
+	// A flow node names its AST node without owning it; the binding's caller keeps every named node for as long
+	// as the graph lives, so a pass that later rewrites the tree leaves the graph pointing at a live node.
+	named: Node[];
+	// Every flow node a binding makes, kept by the caller's holder: a label's antecedent list and a reduce label's
+	// target name their flow node Unowned, because a loop's back edge would otherwise make the graph a cycle.
+	flows: FlowNode[];
 }
 
 class ActiveLabel {
@@ -192,8 +186,8 @@ class ActiveLabel {
 	continueTarget: FlowNode;
 }
 
-function createBinderState(): BinderState {
-	const unreachable = createUnreachableFlow();
+function createBinderState(named: Node[], flows: FlowNode[]): BinderState {
+	const unreachable = heldFlowNode(flows, FlowFlag.Unreachable);
 	return {
 		currentFlow: unreachable,
 		currentBreakTarget: null,
@@ -202,6 +196,8 @@ function createBinderState(): BinderState {
 		currentExceptionTarget: null,
 		activeLabels: [],
 		unreachableFlow: unreachable,
+		named,
+		flows,
 	};
 }
 
@@ -210,14 +206,8 @@ function createBinderState(): BinderState {
 export function bindFlowGraph(program: Node, keep: Node[], flows: FlowNode[]): void {
 	if (program == null) return;
 	if (program.kind != NodeKind.Program) return;
-	const outer = flowNamed;
-	flowNamed = keep;
-	defer restoreNamed(outer);
-	const outerHeld = flowHeld;
-	flowHeld = flows;
-	defer restoreHeld(outerHeld);
-	const state = createBinderState();
-	state.currentFlow = createStartFlow(program);
+	const state = createBinderState(keep, flows);
+	state.currentFlow = createStartFlow(state, program);
 	const d = program.data as ProgramData;
 	for (const stmt of d.programStmts) {
 		bindStatement(state, stmt);
@@ -229,13 +219,7 @@ export function bindFlowGraph(program: Node, keep: Node[], flows: FlowNode[]): v
 // instantiation body re-check silently fall back to declared types unless the
 // clone gets its own flow graph.
 export function bindFunctionFlow(container: Node, body: Node, keep: Node[], flows: FlowNode[]): void {
-	const outer = flowNamed;
-	flowNamed = keep;
-	defer restoreNamed(outer);
-	const outerHeld = flowHeld;
-	flowHeld = flows;
-	defer restoreHeld(outerHeld);
-	const state = createBinderState();
+	const state = createBinderState(keep, flows);
 	bindContainer(state, container, body);
 }
 
@@ -246,13 +230,7 @@ export function bindFunctionFlow(container: Node, body: Node, keep: Node[], flow
 // `_ =>` fallback dispatches expressions, so one entry covers both shapes.
 export function bindExpandedSubtree(subtree: Node | null, seed: FlowNode | null, keep: Node[], flows: FlowNode[]): void {
 	if (subtree == null || seed == null) return;
-	const outer = flowNamed;
-	flowNamed = keep;
-	defer restoreNamed(outer);
-	const outerHeld = flowHeld;
-	flowHeld = flows;
-	defer restoreHeld(outerHeld);
-	const state = createBinderState();
+	const state = createBinderState(keep, flows);
 	state.currentFlow = seed;
 	bindStatement(state, subtree);
 }
@@ -267,11 +245,11 @@ function bindContainer(state: BinderState, container: Node, body: Node): void {
 	const savedException = state.currentExceptionTarget;
 	const savedLabels = state.activeLabels;
 
-	state.currentFlow = createStartFlow(container);
+	state.currentFlow = createStartFlow(state, container);
 	state.activeLabels = [];
 	state.currentBreakTarget = null;
 	state.currentContinueTarget = null;
-	state.currentReturnTarget = createBranchLabel();
+	state.currentReturnTarget = createBranchLabel(state);
 	state.currentExceptionTarget = null;
 
 	if (body != null) bindStatement(state, body);
@@ -352,22 +330,22 @@ function bindBlockStmt(state: BinderState, node: Node): void {
 
 function bindIfStmt(state: BinderState, node: Node): void {
 	const d = node.data as IfStmtData;
-	const thenLabel = createBranchLabel();
-	const elseLabel = createBranchLabel();
-	const postLabel = createBranchLabel();
+	const thenLabel = createBranchLabel(state);
+	const elseLabel = createBranchLabel(state);
+	const postLabel = createBranchLabel(state);
 	if (node.flags.has(NodeFlag.WhenRaiser)) {
 		addAntecedent(thenLabel, state.currentFlow);
 		addAntecedent(elseLabel, state.currentFlow);
 	} else {
 		bindCondition(state, d.condition, thenLabel, elseLabel);
 	}
-	state.currentFlow = finishFlowLabel(thenLabel);
+	state.currentFlow = finishFlowLabel(state, thenLabel);
 	bindStatement(state, d.consequent);
 	addAntecedent(postLabel, state.currentFlow);
-	state.currentFlow = finishFlowLabel(elseLabel);
+	state.currentFlow = finishFlowLabel(state, elseLabel);
 	if (d.alternate != null) bindStatement(state, d.alternate);
 	addAntecedent(postLabel, state.currentFlow);
-	state.currentFlow = finishFlowLabel(postLabel);
+	state.currentFlow = finishFlowLabel(state, postLabel);
 }
 
 function bindWhileStmt(state: BinderState, node: Node): void {
@@ -376,16 +354,16 @@ function bindWhileStmt(state: BinderState, node: Node): void {
 		bindDeadLoop(state, [d.whileCondition, d.whileBody]);
 		return;
 	}
-	const preLoop = createLoopLabel();
-	const preBody = createBranchLabel();
-	const postLoop = createBranchLabel();
+	const preLoop = createLoopLabel(state);
+	const preBody = createBranchLabel(state);
+	const postLoop = createBranchLabel(state);
 	addAntecedent(preLoop, state.currentFlow);  // FIRST antecedent = pre-loop (invariant!)
 	state.currentFlow = preLoop;
 	bindCondition(state, d.whileCondition, preBody, postLoop);
-	state.currentFlow = finishFlowLabel(preBody);
+	state.currentFlow = finishFlowLabel(state, preBody);
 	bindLoopBody(state, d.whileLabel, d.whileBody, postLoop, preLoop);
 	addAntecedent(preLoop, state.currentFlow);  // back-edge
-	state.currentFlow = finishFlowLabel(postLoop);
+	state.currentFlow = finishFlowLabel(state, postLoop);
 }
 
 function bindDoWhileStmt(state: BinderState, node: Node): void {
@@ -394,16 +372,16 @@ function bindDoWhileStmt(state: BinderState, node: Node): void {
 		bindDeadLoop(state, [d.doBody, d.doCondition]);
 		return;
 	}
-	const preLoop = createLoopLabel();
-	const preCond = createBranchLabel();
-	const postLoop = createBranchLabel();
+	const preLoop = createLoopLabel(state);
+	const preCond = createBranchLabel(state);
+	const postLoop = createBranchLabel(state);
 	addAntecedent(preLoop, state.currentFlow);
 	state.currentFlow = preLoop;
 	bindLoopBody(state, d.dwLabel, d.doBody, postLoop, preCond);
 	addAntecedent(preCond, state.currentFlow);
-	state.currentFlow = finishFlowLabel(preCond);
+	state.currentFlow = finishFlowLabel(state, preCond);
 	bindCondition(state, d.doCondition, preLoop, postLoop);
-	state.currentFlow = finishFlowLabel(postLoop);
+	state.currentFlow = finishFlowLabel(state, postLoop);
 }
 
 function bindForStmt(state: BinderState, node: Node): void {
@@ -413,10 +391,10 @@ function bindForStmt(state: BinderState, node: Node): void {
 		bindDeadLoop(state, [d.forCondition, d.forBody, d.forUpdate]);
 		return;
 	}
-	const preLoop = createLoopLabel();
-	const preBody = createBranchLabel();
-	const preIncr = createBranchLabel();
-	const postLoop = createBranchLabel();
+	const preLoop = createLoopLabel(state);
+	const preBody = createBranchLabel(state);
+	const preIncr = createBranchLabel(state);
+	const postLoop = createBranchLabel(state);
 	addAntecedent(preLoop, state.currentFlow);
 	state.currentFlow = preLoop;
 	if (d.forCondition != null) {
@@ -424,13 +402,13 @@ function bindForStmt(state: BinderState, node: Node): void {
 	} else {
 		addAntecedent(preBody, state.currentFlow);
 	}
-	state.currentFlow = finishFlowLabel(preBody);
+	state.currentFlow = finishFlowLabel(state, preBody);
 	bindLoopBody(state, d.forLabel, d.forBody, postLoop, preIncr);
 	addAntecedent(preIncr, state.currentFlow);
-	state.currentFlow = finishFlowLabel(preIncr);
+	state.currentFlow = finishFlowLabel(state, preIncr);
 	if (d.forUpdate != null) bindExpression(state, d.forUpdate);
 	addAntecedent(preLoop, state.currentFlow);  // back-edge
-	state.currentFlow = finishFlowLabel(postLoop);
+	state.currentFlow = finishFlowLabel(state, postLoop);
 }
 
 function bindForOfStmt(state: BinderState, node: Node): void {
@@ -440,8 +418,8 @@ function bindForOfStmt(state: BinderState, node: Node): void {
 		bindDeadLoop(state, [d.forOfBody]);
 		return;
 	}
-	const preLoop = createLoopLabel();
-	const postLoop = createBranchLabel();
+	const preLoop = createLoopLabel(state);
+	const postLoop = createBranchLabel(state);
 	addAntecedent(preLoop, state.currentFlow);
 	state.currentFlow = preLoop;
 	// Loop var is implicitly assigned each iteration
@@ -449,7 +427,7 @@ function bindForOfStmt(state: BinderState, node: Node): void {
 	bindLoopBody(state, d.forOfLabel, d.forOfBody, postLoop, preLoop);
 	addAntecedent(preLoop, state.currentFlow);
 	addAntecedent(postLoop, preLoop);
-	state.currentFlow = finishFlowLabel(postLoop);
+	state.currentFlow = finishFlowLabel(state, postLoop);
 }
 
 function bindForInStmt(state: BinderState, node: Node): void {
@@ -459,15 +437,15 @@ function bindForInStmt(state: BinderState, node: Node): void {
 		bindDeadLoop(state, [d.forInBody]);
 		return;
 	}
-	const preLoop = createLoopLabel();
-	const postLoop = createBranchLabel();
+	const preLoop = createLoopLabel(state);
+	const postLoop = createBranchLabel(state);
 	addAntecedent(preLoop, state.currentFlow);
 	state.currentFlow = preLoop;
 	state.currentFlow = createFlowMutation(state, FlowFlag.Assignment, state.currentFlow, node);
 	bindLoopBody(state, d.forInLabel, d.forInBody, postLoop, preLoop);
 	addAntecedent(preLoop, state.currentFlow);
 	addAntecedent(postLoop, preLoop);
-	state.currentFlow = finishFlowLabel(postLoop);
+	state.currentFlow = finishFlowLabel(state, postLoop);
 }
 
 function bindLoopBody(state: BinderState, label: string, body: Node | null, postLoop: FlowNode, continueTarget: FlowNode): void {
@@ -505,7 +483,7 @@ function bindSwitchStmt(state: BinderState, node: Node): void {
 	const d = node.data as SwitchStmtData;
 	bindExpression(state, d.switchDisc);
 	const preSwitch = state.currentFlow;
-	const postLabel = createBranchLabel();
+	const postLabel = createBranchLabel(state);
 	const savedBreak = state.currentBreakTarget;
 	state.currentBreakTarget = postLabel;
 	let hasDefault = false;
@@ -515,7 +493,7 @@ function bindSwitchStmt(state: BinderState, node: Node): void {
 		const caseData = caseNode.data as SwitchCaseData;
 		// Each case body inherits from preSwitch. Phase 1: treat each case
 		// independently (no fallthrough flow merge — refine in Phase 6).
-		state.currentFlow = createFlowSwitchClause(preSwitch, node, i, i + 1);
+		state.currentFlow = createFlowSwitchClause(state, preSwitch, node, i, i + 1);
 		let ti = 0;
 		while (ti < caseData.caseTests.length) {
 			bindExpression(state, caseData.caseTests[ti]);
@@ -534,26 +512,26 @@ function bindSwitchStmt(state: BinderState, node: Node): void {
 	state.currentBreakTarget = savedBreak;
 	if (!hasDefault) {
 		// Implicit fall-through: no case matched
-		addAntecedent(postLabel, createFlowSwitchClause(preSwitch, node, 0, 0));
+		addAntecedent(postLabel, createFlowSwitchClause(state, preSwitch, node, 0, 0));
 	}
-	state.currentFlow = finishFlowLabel(postLabel);
+	state.currentFlow = finishFlowLabel(state, postLabel);
 }
 
 function bindMatchStmt(state: BinderState, node: Node): void {
 	const d = node.data as MatchStmtData;
 	bindExpression(state, d.matchStmtDisc);
 	const preMatch = state.currentFlow;
-	const postLabel = createBranchLabel();
+	const postLabel = createBranchLabel(state);
 	let i = 0;
 	while (i < d.matchStmtCases.length) {
 		const caseNode = d.matchStmtCases[i];
-		state.currentFlow = matchArmFlow(preMatch, node, d.matchStmtDisc, i);
+		state.currentFlow = matchArmFlow(state, preMatch, node, d.matchStmtDisc, i);
 		bindMatchCase(state, caseNode);
 		addAntecedent(postLabel, state.currentFlow);
 		i = i + 1;
 	}
 	// Match must be exhaustive; no implicit fallthrough
-	state.currentFlow = finishFlowLabel(postLabel);
+	state.currentFlow = finishFlowLabel(state, postLabel);
 }
 
 function bindMatchCase(state: BinderState, caseNode: Node): void {
@@ -566,7 +544,7 @@ function bindMatchCase(state: BinderState, caseNode: Node): void {
 
 // An arm whose patterns are all values holds when the discriminant equals one of them: a true condition
 // over the arm, read by the narrowing through the match and the arm's index, as a switch clause is.
-function matchArmFlow(preMatch: FlowNode, match: Node, disc: Node | null, arm: int32): FlowNode {
+function matchArmFlow(state: BinderState, preMatch: FlowNode, match: Node, disc: Node | null, arm: int32): FlowNode {
 	if (disc == null || preMatch == null || preMatch.flags.has(FlowFlag.Unreachable)) return preMatch;
 	const cases = match.kind == NodeKind.MatchStmt ? (match.data as MatchStmtData).matchStmtCases : (match.data as MatchExprData).matchCases;
 	const caseNode = cases[arm];
@@ -575,10 +553,10 @@ function matchArmFlow(preMatch: FlowNode, match: Node, disc: Node | null, arm: i
 	for (const pat of cd.casePatterns) {
 		if (pat == null || pat.kind == NodeKind.Identifier) return preMatch;
 	}
-	const f = createFlowNode(FlowFlag.TrueCondition);
+	const f = createFlowNode(state, FlowFlag.TrueCondition);
 	f.antecedent = preMatch;
-	f.node = named(caseNode);
-	const data: FlowSwitchClauseData = { switchStatement: named(match), clauseStart: arm, clauseEnd: arm + 1 };
+	f.node = named(state, caseNode);
+	const data: FlowSwitchClauseData = { switchStatement: named(state, match), clauseStart: arm, clauseEnd: arm + 1 };
 	f.switchClauseData = data;
 	setFlowNodeReferenced(preMatch);
 	return f;
@@ -626,9 +604,9 @@ function bindTryStmt(state: BinderState, node: Node): void {
 	const d = node.data as TryCatchStmtData;
 	const savedReturn = state.currentReturnTarget;
 	const savedException = state.currentExceptionTarget;
-	const normalExitLabel = createBranchLabel();
-	const returnLabel = createBranchLabel();
-	let exceptionLabel = createBranchLabel();
+	const normalExitLabel = createBranchLabel(state);
+	const returnLabel = createBranchLabel(state);
+	let exceptionLabel = createBranchLabel(state);
 	const hasFinally = d.finallyBody != null && (!d.hasCatchClause || d.finallyBody.kind != NodeKind.BlockStmt || (d.finallyBody.data as BlockStmtData).statements.length > 0);
 	if (hasFinally) state.currentReturnTarget = returnLabel;
 	addAntecedent(exceptionLabel, state.currentFlow);
@@ -636,8 +614,8 @@ function bindTryStmt(state: BinderState, node: Node): void {
 	if (d.tryBody != null) bindStatement(state, d.tryBody);
 	addAntecedent(normalExitLabel, state.currentFlow);
 	if (d.hasCatchClause) {
-		state.currentFlow = finishFlowLabel(exceptionLabel);
-		exceptionLabel = createBranchLabel();
+		state.currentFlow = finishFlowLabel(state, exceptionLabel);
+		exceptionLabel = createBranchLabel(state);
 		addAntecedent(exceptionLabel, state.currentFlow);
 		state.currentExceptionTarget = exceptionLabel;
 		if (d.catchName != "") state.currentFlow = createFlowMutation(state, FlowFlag.Assignment, state.currentFlow, node);
@@ -647,10 +625,10 @@ function bindTryStmt(state: BinderState, node: Node): void {
 	state.currentReturnTarget = savedReturn;
 	state.currentExceptionTarget = savedException;
 	if (!hasFinally) {
-		state.currentFlow = finishFlowLabel(normalExitLabel);
+		state.currentFlow = finishFlowLabel(state, normalExitLabel);
 		return;
 	}
-	const finallyLabel = createBranchLabel();
+	const finallyLabel = createBranchLabel(state);
 	finallyLabel.antecedents = combineFlowLists(normalExitLabel.antecedents,
 		combineFlowLists(exceptionLabel.antecedents, returnLabel.antecedents));
 	state.currentFlow = finallyLabel.antecedents == null ? state.unreachableFlow : finallyLabel;
@@ -660,13 +638,13 @@ function bindTryStmt(state: BinderState, node: Node): void {
 		return;
 	}
 	if (state.currentReturnTarget != null && returnLabel.antecedents != null) {
-		addAntecedent(state.currentReturnTarget, createReduceLabel(finallyLabel, returnLabel.antecedents, state.currentFlow));
+		addAntecedent(state.currentReturnTarget, createReduceLabel(state, finallyLabel, returnLabel.antecedents, state.currentFlow));
 	}
 	if (state.currentExceptionTarget != null && exceptionLabel.antecedents != null) {
-		addAntecedent(state.currentExceptionTarget, createReduceLabel(finallyLabel, exceptionLabel.antecedents, state.currentFlow));
+		addAntecedent(state.currentExceptionTarget, createReduceLabel(state, finallyLabel, exceptionLabel.antecedents, state.currentFlow));
 	}
 	state.currentFlow = normalExitLabel.antecedents == null ? state.unreachableFlow
-		: createReduceLabel(finallyLabel, normalExitLabel.antecedents, state.currentFlow);
+		: createReduceLabel(state, finallyLabel, normalExitLabel.antecedents, state.currentFlow);
 }
 
 function bindVariableDecl(state: BinderState, node: Node): void {
@@ -756,17 +734,17 @@ function bindAssertStmt(state: BinderState, node: Node): void {
 		// the TrueCondition edge — subsequent statements narrow on e exactly
 		// like an `if (e) { ... }` body. The abort label gets the FalseCondition
 		// edge and is dropped unfinished: nothing flows from it.
-		const thenLabel = createBranchLabel();
-		const abortLabel = createBranchLabel();
+		const thenLabel = createBranchLabel(state);
+		const abortLabel = createBranchLabel(state);
 		bindCondition(state, d.assertExpr, thenLabel, abortLabel);
-		state.currentFlow = finishFlowLabel(thenLabel);
+		state.currentFlow = finishFlowLabel(state, thenLabel);
 		if (d.assertMessageExpr != null) {
 			// The message only evaluates when the condition FAILED — bind it
 			// under the false edge so references inside narrow on !e
 			// (`assert r.ok, "..." + (r.ok ? "" : r.error)` reads a narrowed
 			// r.error). Continuation flow is untouched.
 			const continueAt = state.currentFlow;
-			state.currentFlow = finishFlowLabel(abortLabel);
+			state.currentFlow = finishFlowLabel(state, abortLabel);
 			bindExpression(state, d.assertMessageExpr);
 			state.currentFlow = continueAt;
 		}
@@ -942,36 +920,36 @@ function bindBinaryExpr(state: BinderState, node: Node): void {
 // operand based on the left operand's truthiness.
 function bindLogicalExpr(state: BinderState, node: Node): void {
 	const d = node.data as BinaryExprData;
-	const postLabel = createBranchLabel();
-	const rightLabel = createBranchLabel();
+	const postLabel = createBranchLabel(state);
+	const rightLabel = createBranchLabel(state);
 	if (d.operator == "&&") {
 		bindCondition(state, d.left, rightLabel, postLabel);
 	} else {
 		// ||
 		bindCondition(state, d.left, postLabel, rightLabel);
 	}
-	state.currentFlow = finishFlowLabel(rightLabel);
+	state.currentFlow = finishFlowLabel(state, rightLabel);
 	if (d.right != null) bindExpression(state, d.right);
 	addAntecedent(postLabel, state.currentFlow);
-	state.currentFlow = finishFlowLabel(postLabel);
+	state.currentFlow = finishFlowLabel(state, postLabel);
 }
 
 // `a ||= b` and `a ??= b` run the write only when `a` is falsy (nullish), `a &&= b` only when it is
 // truthy: the write sits on one branch of the test of `a`, and the other branch skips it.
 function bindLogicalAssign(state: BinderState, node: Node): void {
 	const d = node.data as BinaryExprData;
-	const postLabel = createBranchLabel();
-	const writeLabel = createBranchLabel();
+	const postLabel = createBranchLabel(state);
+	const writeLabel = createBranchLabel(state);
 	if (d.operator == "&&=") {
 		bindCondition(state, d.left, writeLabel, postLabel);
 	} else {
 		bindCondition(state, d.left, postLabel, writeLabel);
 	}
-	state.currentFlow = finishFlowLabel(writeLabel);
+	state.currentFlow = finishFlowLabel(state, writeLabel);
 	bindExpression(state, d.right);
 	state.currentFlow = createFlowMutation(state, FlowFlag.Assignment, state.currentFlow, node);
 	addAntecedent(postLabel, state.currentFlow);
-	state.currentFlow = finishFlowLabel(postLabel);
+	state.currentFlow = finishFlowLabel(state, postLabel);
 }
 
 function bindCallExpr(state: BinderState, node: Node): void {
@@ -1030,29 +1008,29 @@ function bindArrayLiteral(state: BinderState, node: Node): void {
 
 function bindConditionalExpr(state: BinderState, node: Node): void {
 	const d = node.data as ConditionalExprData;
-	const trueLabel = createBranchLabel();
-	const falseLabel = createBranchLabel();
-	const postLabel = createBranchLabel();
+	const trueLabel = createBranchLabel(state);
+	const falseLabel = createBranchLabel(state);
+	const postLabel = createBranchLabel(state);
 	bindCondition(state, d.ternaryCondition, trueLabel, falseLabel);
-	state.currentFlow = finishFlowLabel(trueLabel);
+	state.currentFlow = finishFlowLabel(state, trueLabel);
 	if (d.ternaryConsequent != null) bindExpression(state, d.ternaryConsequent);
 	addAntecedent(postLabel, state.currentFlow);
-	state.currentFlow = finishFlowLabel(falseLabel);
+	state.currentFlow = finishFlowLabel(state, falseLabel);
 	if (d.ternaryAlternate != null) bindExpression(state, d.ternaryAlternate);
 	addAntecedent(postLabel, state.currentFlow);
-	state.currentFlow = finishFlowLabel(postLabel);
+	state.currentFlow = finishFlowLabel(state, postLabel);
 }
 
 function bindMatchExpr(state: BinderState, node: Node): void {
 	const d = node.data as MatchExprData;
 	bindExpression(state, d.matchDisc);
 	const preMatch = state.currentFlow;
-	const postLabel = createBranchLabel();
+	const postLabel = createBranchLabel(state);
 	let i = 0;
 	while (i < d.matchCases.length) {
 		const caseNode = d.matchCases[i];
 		const cd = caseNode.data as MatchCaseData;
-		state.currentFlow = matchArmFlow(preMatch, node, d.matchDisc, i);
+		state.currentFlow = matchArmFlow(state, preMatch, node, d.matchDisc, i);
 		let pi = 0;
 		while (pi < cd.casePatterns.length) {
 			bindExpression(state, cd.casePatterns[pi]);
@@ -1062,7 +1040,7 @@ function bindMatchExpr(state: BinderState, node: Node): void {
 		addAntecedent(postLabel, state.currentFlow);
 		i = i + 1;
 	}
-	state.currentFlow = finishFlowLabel(postLabel);
+	state.currentFlow = finishFlowLabel(state, postLabel);
 }
 
 // ===== Condition Binder =====
@@ -1082,16 +1060,16 @@ function bindCondition(state: BinderState, expr: Node, trueTarget: FlowNode, fal
 	if (expr.kind == NodeKind.BinaryExpr) {
 		const d = expr.data as BinaryExprData;
 		if (d.operator == "&&") {
-			const preRight = createBranchLabel();
+			const preRight = createBranchLabel(state);
 			bindCondition(state, d.left, preRight, falseTarget);
-			state.currentFlow = finishFlowLabel(preRight);
+			state.currentFlow = finishFlowLabel(state, preRight);
 			bindCondition(state, d.right, trueTarget, falseTarget);
 			return;
 		}
 		if (d.operator == "||") {
-			const preRight = createBranchLabel();
+			const preRight = createBranchLabel(state);
 			bindCondition(state, d.left, trueTarget, preRight);
-			state.currentFlow = finishFlowLabel(preRight);
+			state.currentFlow = finishFlowLabel(state, preRight);
 			bindCondition(state, d.right, trueTarget, falseTarget);
 			return;
 		}
@@ -1106,8 +1084,8 @@ function bindCondition(state: BinderState, expr: Node, trueTarget: FlowNode, fal
 	}
 	// Leaf condition: bind the expression, then split on True/False edges
 	bindExpression(state, expr);
-	addAntecedent(trueTarget, createFlowCondition(FlowFlag.TrueCondition, state.currentFlow, expr));
-	addAntecedent(falseTarget, createFlowCondition(FlowFlag.FalseCondition, state.currentFlow, expr));
+	addAntecedent(trueTarget, createFlowCondition(state, FlowFlag.TrueCondition, state.currentFlow, expr));
+	addAntecedent(falseTarget, createFlowCondition(state, FlowFlag.FalseCondition, state.currentFlow, expr));
 }
 
 // ===== Tests =====
