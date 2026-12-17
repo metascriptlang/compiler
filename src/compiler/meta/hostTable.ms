@@ -10,7 +10,7 @@ import { nodeKindName } from "../../ast/fieldspec";
 import { NodeKind, TypeKind, SymbolKind } from "../../ast/node";
 import { distinctNumericBase, enumMemberValue } from "../../checker/types";
 import { registerCompileTimeRead, registerCompileTimeEnv, registerCompileTimeProcess, registerCompileTimeCapture } from "../cache";
-import { CompileTimeInputs } from "../options";
+import { BuildCacheState } from "../options";
 import { System } from "../../utils/system";
 
 export { closeHostChildren, _resetBridgeStateForTests } from "../../raiser/hostTable";
@@ -134,12 +134,12 @@ export function loadCompileHosts(routines: HostRoutines): void {
 }
 
 // What compile-time code run on a table reads goes to the build that owns the table: into its project record's inputs when the build keeps one.
-export function compileTimeObserver(inputs: CompileTimeInputs | null): CompileTimeObserver {
+export function compileTimeObserver(state: BuildCacheState | null): CompileTimeObserver {
 	return {
-		read: (path: string): void => registerCompileTimeRead(inputs, path),
-		env: (name: string): void => registerCompileTimeEnv(inputs, name),
-		process: (): void => registerCompileTimeProcess(inputs),
-		capture: (key: string, run: () => string): string => registerCompileTimeCapture(inputs, key, run),
+		read: (path: string): void => registerCompileTimeRead(state, path),
+		env: (name: string): void => registerCompileTimeEnv(state, name),
+		process: (): void => registerCompileTimeProcess(state),
+		capture: (key: string, run: () => string): string => registerCompileTimeCapture(state, key, run),
 	};
 }
 

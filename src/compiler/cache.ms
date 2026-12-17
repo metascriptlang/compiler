@@ -20,7 +20,7 @@ import { resolveRuntimeDir, compilerExe } from "../utils/path";
 import { localCacheDir, globalCacheRoot, stampMemoRoot } from "../utils/cachePaths";
 import { collectStaleEntries, collectStaleFlatEntries, markUsed, nowSeconds, copyTmp, publishRows, checkedRowPayload } from "../utils/stampDirs";
 import { ensureDir, atomicWriteFile, atomicCopyFile, renameReplace, stopBuild } from "./io";
-import { CliOptions, CompileTimeInputs } from "./options";
+import { CliOptions, BuildCacheState } from "./options";
 import { stepStoreRoot, storedOutput, storeScratch, storePublish, collectStepStore } from "./build/store";
 import { getCompilerName, compilerInvocation, objectCompileKey, objectCompileArgsKey, objectCompileArgs, objectSearchDirs, buildPch, installedBundleClang, prefixMapsByToken } from "./cc";
 import { hashContent, hashBytesContent, collectFilesSorted } from "../utils/contentHash";
@@ -256,7 +256,7 @@ export function initCache(opts: CliOptions, trimRoots: string[] = []): void {
 	ensureDir(_cacheDir);
 	if (!ensureLocalSchema()) stopBuild(opts);
 	_forceRebuild = opts.forceRebuild;
-	opts.compileTimeInputs = new CompileTimeInputs();
+	opts.cacheState = new BuildCacheState();
 	_queryRecordDeps = [];
 	_queryRecordDepSet = new HashSet<string>();
 	_absentLinkInputs = new HashSet<string>();
@@ -465,40 +465,40 @@ function dependencyToken(raw: string, escaped: boolean): string {
 	return out + raw.byteSlice(from, raw.byteLength);
 }
 
-export function registerNativeDependencies(inputs: CompileTimeInputs, srcPath: string, compileCmd: string): void {
-	registerNativeProjectDep(inputs, srcPath);
-	for (const path of nativeDependencyPaths(srcPath, compileCmd)) registerNativeProjectDep(inputs, path);
+export function registerNativeDependencies(state: BuildCacheState, srcPath: string, compileCmd: string): void {
+	registerNativeProjectDep(state, srcPath);
+	for (const path of nativeDependencyPaths(srcPath, compileCmd)) registerNativeProjectDep(state, path);
 }
 
 /** A file a compile-time read found missing is an input by its absence: the record keeps `absent`, and the file appearing makes the next build stale. */
-export function registerCompileTimeRead(inputs: CompileTimeInputs | null, path: string): void {
-	if (inputs != null) {
-		if (exists(path)) inputs.presentReads.add(path);
-		else inputs.absentReads.add(path);
-		registerNativeProjectDep(inputs, path);
+export function registerCompileTimeRead(state: BuildCacheState | null, path: string): void {
+	if (state != null) {
+		if (exists(path)) state.presentReads.add(path);
+		else state.absentReads.add(path);
+		registerNativeProjectDep(state, path);
 	}
 	recordCompileTimeRead(path);
 }
 
-function readOnlyAbsent(inputs: CompileTimeInputs, path: string): boolean {
-	return inputs.absentReads.has(path) && !inputs.presentReads.has(path);
+function readOnlyAbsent(state: BuildCacheState, path: string): boolean {
+	return state.absentReads.has(path) && !state.presentReads.has(path);
 }
 
 /** A variable read at compile time is an input by its value: a later build with another value is not up to date. */
-export function registerCompileTimeEnv(inputs: CompileTimeInputs | null, name: string): void {
-	if (inputs != null) inputs.envReads.add(name);
+export function registerCompileTimeEnv(state: BuildCacheState | null, name: string): void {
+	if (state != null) state.envReads.add(name);
 	recordCompileTimeEnv(name);
 }
 
 /** A process run at compile time has inputs no record can name, so the build that ran it records nothing and the next build runs it again. */
-export function registerCompileTimeProcess(inputs: CompileTimeInputs | null): void {
-	if (inputs != null) inputs.processRan = true;
+export function registerCompileTimeProcess(state: BuildCacheState | null): void {
+	if (state != null) state.processRan = true;
 	recordCompileTimeProcess();
 }
 
 /** A process run the build can repeat: the project record still names no input of it, and a kept session compares what it prints. */
-export function registerCompileTimeCapture(inputs: CompileTimeInputs | null, key: string, run: () => string): string {
-	if (inputs != null) inputs.processRan = true;
+export function registerCompileTimeCapture(state: BuildCacheState | null, key: string, run: () => string): string {
+	if (state != null) state.processRan = true;
 	return runCompileTimeCapture(key, run);
 }
 
@@ -508,10 +508,10 @@ function envEntry(name: string): string {
 	return `${ENV_ENTRY}${name}=${hashContent(env.get(name))}`;
 }
 
-function registerNativeProjectDep(inputs: CompileTimeInputs, path: string): void {
-	if (inputs.nativeDepSet.has(path)) return;
-	inputs.nativeDepSet.add(path);
-	inputs.nativeDeps.push(path);
+function registerNativeProjectDep(state: BuildCacheState, path: string): void {
+	if (state.nativeDepSet.has(path)) return;
+	state.nativeDepSet.add(path);
+	state.nativeDeps.push(path);
 }
 
 // Local object path keyed by source path AND fingerprint: builds with
@@ -571,19 +571,19 @@ function readSourceIdentity(path: string): string {
 	return `${hashContent(src)}:${src.byteLength}`;
 }
 
-export function computeFingerprint(inputs: CompileTimeInputs, srcPath: string, compileCmd: string): string {
-	registerNativeProjectDep(inputs, srcPath);
+export function computeFingerprint(state: BuildCacheState, srcPath: string, compileCmd: string): string {
+	registerNativeProjectDep(state, srcPath);
 	let result = `${sourceIdentity(srcPath)}:${compileCmd}:${VERSION}:${platform}:${objectStamp()}`;
 	const deps = nativeDependencyPaths(srcPath, compileCmd);
 	if (deps.length == 0) return result + `:dependencies-unresolved:${srcPath}`;
 	for (const path of deps) {
-		registerNativeProjectDep(inputs, path);
+		registerNativeProjectDep(state, path);
 		result = result + `:${path}=${hashFile(path)}`;
 	}
 	return `${result}:${trackedQueryPresence(nativeDepFile(srcPath, compileCmd))}`;
 }
 
-export function publishNativeObject(inputs: CompileTimeInputs, srcPath: string, compileCmd: string, oFile: string, fp: string, startMark: number, search: HeaderSearch): Result<string, string> {
+export function publishNativeObject(state: BuildCacheState, srcPath: string, compileCmd: string, oFile: string, fp: string, startMark: number, search: HeaderSearch): Result<string, string> {
 	const dependencies = nativeDependencyPaths(srcPath, compileCmd);
 	const queries = recordQueries(nativeDepFile(srcPath, compileCmd), [srcPath], dependencies, search, [dirname(srcPath)], startMark);
 	let settled = dependencies.length > 0 && queries;
@@ -592,7 +592,7 @@ export function publishNativeObject(inputs: CompileTimeInputs, srcPath: string, 
 	for (const path of dependencies) {
 		if (changedSinceBuild(path, startMark)) settled = false;
 	}
-	const settledFp = settled ? computeFingerprint(inputs, srcPath, compileCmd) : fp;
+	const settledFp = settled ? computeFingerprint(state, srcPath, compileCmd) : fp;
 	const resolvedFp = presenceTrusted(settledFp) ? settledFp : `${settledFp}:${hashFile(oFile)}`;
 	if (resolvedFp == fp) {
 		writeCompileCache(oFile, fp);
@@ -1493,26 +1493,26 @@ function writeDependencyFile(path: string, deps: string[]): void {
 	atomicWriteFile(path, `${text}\n`);
 }
 
-export function restoreNativeObject(inputs: CompileTimeInputs, srcPath: string, compileCmd: string, key: string, search: HeaderSearch): string {
+export function restoreNativeObject(state: BuildCacheState, srcPath: string, compileCmd: string, key: string, search: HeaderSearch): string {
 	const hit = storeHit(key, search, [dirname(srcPath)]);
 	if (hit == null) return "";
 	const deps: string[] = [srcPath];
 	for (const dep of hit.deps) deps.push(dep);
 	writeDependencyFile(nativeDepFile(srcPath, compileCmd), deps);
 	writeQueryRecord(nativeDepFile(srcPath, compileCmd), hit.queries, true);
-	const fp = computeFingerprint(inputs, srcPath, compileCmd);
+	const fp = computeFingerprint(state, srcPath, compileCmd);
 	const oFile = stableOFileFp(srcPath, fp);
 	if (!copyIntoLocal(hit.object, oFile, hit.digest)) return "";
 	atomicWriteFile(`${oFile}.fp`, objectRecord(oFile, fp, hit.digest));
 	return oFile;
 }
 
-export function restoreModuleObject(inputs: CompileTimeInputs, modPath: string, baseFp: string, key: string, search: HeaderSearch): string {
+export function restoreModuleObject(state: BuildCacheState, modPath: string, baseFp: string, key: string, search: HeaderSearch): string {
 	const hit = storeHit(key, search, []);
 	if (hit == null) return "";
 	writeDependencyFile(moduleDepFile(modPath, baseFp), hit.deps);
 	writeQueryRecord(moduleDepFile(modPath, baseFp), hit.queries, true);
-	const fp = moduleObjectFp(inputs, modPath, baseFp);
+	const fp = moduleObjectFp(state, modPath, baseFp);
 	const oFile = stableOFileFp(modPath, fp);
 	if (!copyIntoLocal(hit.object, oFile, hit.digest)) return "";
 	atomicWriteFile(`${oFile}.cfp`, objectRecord(oFile, fp, hit.digest));
@@ -1874,9 +1874,9 @@ export function writeProjectDepFile(depFile: string, outputFile: string, ccOptio
 	writeDepFile(depFile, outputFile, inputs, ccOption, ccBinary, records);
 }
 
-export function writeBuildDepFile(compileTime: CompileTimeInputs, depFile: string, target: string, sources: string[], ccOption: number, ccBinary: string): void {
+export function writeBuildDepFile(state: BuildCacheState, depFile: string, target: string, sources: string[], ccOption: number, ccBinary: string): void {
 	const inputs: string[] = [];
-	for (const path of sources.concat(compileTime.nativeDeps)) {
+	for (const path of sources.concat(state.nativeDeps)) {
 		if (!inputs.includes(path)) inputs.push(path);
 	}
 	writeDepFile(depFile, target, inputs, ccOption, ccBinary);
@@ -1944,7 +1944,7 @@ function dropStaleRecord(record: string): void {
 // Write the project cache after a successful build.
 // Reference-aligned: writeJsonBuildInstructions.
 export function writeProjectCache(
-	compileTime: CompileTimeInputs,
+	state: BuildCacheState,
 	depPaths: string[],
 	outputFile: string,
 	ccOption: number,
@@ -1957,7 +1957,7 @@ export function writeProjectCache(
 	const command = buildCmdFingerprint(ccOption, ccBinary, mode, flags);
 	const inputs = objectListKey(depPaths);
 	const record = projectCacheFile(outputFile, command);
-	if (compileTime.processRan) return dropStaleRecord(record);
+	if (state.processRan) return dropStaleRecord(record);
 	const seen = new HashSet<string>();
 	let dependencies = "";
 	for (let i = 0; i < depPaths.length; i++) {
@@ -1969,9 +1969,9 @@ export function writeProjectCache(
 		seen.add(path);
 		dependencies = dependencies + `${PRE_DEP}${path}=${hash}\n`;
 	}
-	for (const path of compileTime.nativeDeps) {
+	for (const path of state.nativeDeps) {
 		if (seen.has(path)) continue;
-		const changed = readOnlyAbsent(compileTime, path) || _absentLinkInputs.has(path) ? exists(path) : changedSinceBuild(path, _buildStartMark);
+		const changed = readOnlyAbsent(state, path) || _absentLinkInputs.has(path) ? exists(path) : changedSinceBuild(path, _buildStartMark);
 		if (_buildStartMark > 0 && changed) return dropStaleRecord(record);
 		seen.add(path);
 		dependencies = dependencies + `${PRE_DEP}${path}=${hashFile(path)}\n`;
@@ -1981,7 +1981,7 @@ export function writeProjectCache(
 		if (!presenceTrusted(presence)) return dropStaleRecord(record);
 		dependencies = dependencies + `${PRE_DEP}${QUERY_ENTRY}${depFile}=${presence}\n`;
 	}
-	for (const name of compileTime.envReads) dependencies = dependencies + `${PRE_DEP}${envEntry(name)}\n`;
+	for (const name of state.envReads) dependencies = dependencies + `${PRE_DEP}${envEntry(name)}\n`;
 	let content = `${PRE_VERSION}${CACHE_VERSION}\n`;
 	content = content + `${PRE_OUTPUT}${join(cwd(), outputFile)}\n`;
 	content = content + `${PRE_CMDLINE}${command}\n`;
@@ -2053,10 +2053,10 @@ test "project records reject source changes between lookup and publication" {
 		const out = `${dir}/app`;
 		writeFile(dep, "original source");
 		writeFile(out, "output from original source");
-		writeProjectCache(new CompileTimeInputs(), [dep], out, 0, "", 0, "-O0");
+		writeProjectCache(new BuildCacheState(), [dep], out, 0, "", 0, "-O0");
 		assert !projectCacheChanged([dep], out, 0, "", 0, "-O0");
 		writeFile(dep, "changed source");
-		writeProjectCache(new CompileTimeInputs(), [dep], out, 0, "", 0, "-O0");
+		writeProjectCache(new BuildCacheState(), [dep], out, 0, "", 0, "-O0");
 		assert projectCacheChanged([dep], out, 0, "", 0, "-O0");
 	});
 }
@@ -2069,8 +2069,8 @@ test "project records retain independent outputs and configurations on a miss" {
 		writeFile(dep, "entry");
 		writeFile(outA, "debug-output");
 		writeFile(outB, "release-output");
-		writeProjectCache(new CompileTimeInputs(), [dep], outA, 0, "", 0, "-O0");
-		writeProjectCache(new CompileTimeInputs(), [dep], outB, 0, "", 1, "-O2");
+		writeProjectCache(new BuildCacheState(), [dep], outA, 0, "", 0, "-O0");
+		writeProjectCache(new BuildCacheState(), [dep], outB, 0, "", 1, "-O2");
 		assert !projectCacheChanged([dep], outA, 0, "", 0, "-O0");
 		assert !projectCacheChanged([dep], outB, 0, "", 1, "-O2");
 		assert projectCacheChanged([dep], outA, 0, "", 1, "-O2");
@@ -2089,13 +2089,13 @@ test "project records reject changed outputs, dependencies and corrupt metadata 
 		writeFile(depB, "entry-b");
 		writeFile(outA, "output-a");
 		writeFile(outB, "output-b");
-		writeProjectCache(new CompileTimeInputs(), [depA], outA, 0, "", 0, "-O0");
-		writeProjectCache(new CompileTimeInputs(), [depB], outB, 0, "", 0, "-O0");
+		writeProjectCache(new BuildCacheState(), [depA], outA, 0, "", 0, "-O0");
+		writeProjectCache(new BuildCacheState(), [depB], outB, 0, "", 0, "-O0");
 		writeFile(outA, "tampered");
 		assert projectCacheChanged([depA], outA, 0, "", 0, "-O0");
 		assert !projectCacheChanged([depB], outB, 0, "", 0, "-O0");
 		writeFile(outA, "output-a");
-		writeProjectCache(new CompileTimeInputs(), [depA], outA, 0, "", 0, "-O0");
+		writeProjectCache(new BuildCacheState(), [depA], outA, 0, "", 0, "-O0");
 		writeFile(depA, "changed-entry");
 		assert projectCacheChanged([depA], outA, 0, "", 0, "-O0");
 		assert !projectCacheChanged([depB], outB, 0, "", 0, "-O0");
@@ -2116,7 +2116,7 @@ test "a project record answers from its own dependency list" {
 		writeFile(entry, "entry");
 		writeFile(imported, "imported");
 		writeFile(out, "output");
-		writeProjectCache(new CompileTimeInputs(), [entry, imported], out, 0, "", 0, "-O0");
+		writeProjectCache(new BuildCacheState(), [entry, imported], out, 0, "", 0, "-O0");
 		assert projectRecordCurrent(out, 0, "", 0, "-O0");
 		assert !projectRecordCurrent(out, 0, "", 0, "-O0 -DOTHER");
 		writeFile(imported, "imported edited");
@@ -2161,29 +2161,29 @@ function moduleHeaderPaths(modPath: string, baseFp: string): string[] {
 	return result;
 }
 
-export function moduleObjectFp(inputs: CompileTimeInputs, modPath: string, baseFp: string): string {
+export function moduleObjectFp(state: BuildCacheState, modPath: string, baseFp: string): string {
 	if (!exists(moduleDepFile(modPath, baseFp))) return `${baseFp}:dependencies-unresolved`;
 	let result = baseFp;
 	for (const path of moduleHeaderPaths(modPath, baseFp)) {
-		registerNativeProjectDep(inputs, path);
+		registerNativeProjectDep(state, path);
 		result = `${result}:${path}=${hashFile(path)}`;
 	}
 	return `${result}:${trackedQueryPresence(moduleDepFile(modPath, baseFp))}`;
 }
 
-export function publishModuleObject(inputs: CompileTimeInputs, modPath: string, baseFp: string, cFile: string, oFile: string, fp: string, search: HeaderSearch): string {
-	const published = publishObjectVersion(inputs, modPath, baseFp, cFile, oFile, fp, search);
+export function publishModuleObject(state: BuildCacheState, modPath: string, baseFp: string, cFile: string, oFile: string, fp: string, search: HeaderSearch): string {
+	const published = publishObjectVersion(state, modPath, baseFp, cFile, oFile, fp, search);
 	settleModuleVersion(modPath, baseFp, [oFile, published]);
 	return published;
 }
 
-function publishObjectVersion(inputs: CompileTimeInputs, modPath: string, baseFp: string, cFile: string, oFile: string, fp: string, search: HeaderSearch): string {
+function publishObjectVersion(state: BuildCacheState, modPath: string, baseFp: string, cFile: string, oFile: string, fp: string, search: HeaderSearch): string {
 	const headers = moduleHeaderPaths(modPath, baseFp);
 	if (!recordQueries(moduleDepFile(modPath, baseFp), [cFile], headers, search, [], _buildStartMark)) return oFile;
 	for (const path of headers) {
 		if (changedSinceBuild(path, _buildStartMark)) return oFile;
 	}
-	const resolvedFp = moduleObjectFp(inputs, modPath, baseFp);
+	const resolvedFp = moduleObjectFp(state, modPath, baseFp);
 	if (resolvedFp == fp) {
 		writeCompileFingerprintFp(modPath, fp);
 		return oFile;
@@ -2474,13 +2474,13 @@ test "a library name stands for each file its linker tries in each directory giv
 	assert linkedFilesOf(["-lz", "-lm"], "linux").length == 0;
 }
 
-export function registerLinkedFiles(inputs: CompileTimeInputs, linkFlags: string, targetOs: string): string[] {
+export function registerLinkedFiles(state: BuildCacheState, linkFlags: string, targetOs: string): string[] {
 	const tokens = splitCcFlags(linkFlags);
 	if (!tokens.ok) return [];
 	const files = linkedFilesOf(tokens.value, targetOs);
 	for (const path of files) {
 		if (!exists(path)) _absentLinkInputs.add(path);
-		registerNativeProjectDep(inputs, path);
+		registerNativeProjectDep(state, path);
 	}
 	return files;
 }
@@ -2818,21 +2818,21 @@ test "a backdated dependency keeps the header manifest and the project record fr
 		const header = `${dir}/dep.h`;
 		const depFile = `${dir}/entry.d`;
 		const out = `${dir}/app`;
-		const inputs = new CompileTimeInputs();
+		const state = new BuildCacheState();
 		assert backdated(dep, "source");
 		assert backdated(header, "int a;\n");
 		assert writeFile(depFile, `native: ${header}\n`).ok;
 		assert writeFile(out, "output").ok;
 		_buildStartMark = nowSeconds() - 100;
 		assert storeManifest(depFile, `${dir}/entry.c`, { dirs: [], frameworks: [], complete: true }, []) == "";
-		writeProjectCache(inputs, [dep], out, 0, "", 0, "-O0");
+		writeProjectCache(state, [dep], out, 0, "", 0, "-O0");
 		assert projectCacheChanged([dep], out, 0, "", 0, "-O0");
 		_buildStartMark = 0;
-		writeProjectCache(inputs, [dep], out, 0, "", 0, "-O0");
+		writeProjectCache(state, [dep], out, 0, "", 0, "-O0");
 		assert !projectCacheChanged([dep], out, 0, "", 0, "-O0");
-		registerNativeProjectDep(inputs, header);
+		registerNativeProjectDep(state, header);
 		_buildStartMark = nowSeconds() - 100;
-		writeProjectCache(inputs, [dep], out, 0, "", 0, "-O0");
+		writeProjectCache(state, [dep], out, 0, "", 0, "-O0");
 		assert projectCacheChanged([dep], out, 0, "", 0, "-O0");
 	});
 }
@@ -2853,11 +2853,11 @@ test "a dependency written just before the build started keeps the project recor
 		assert writeFile(dep, "source").ok;
 		assert writeFile(out, "output").ok;
 		_buildStartMark = markAfter(dep);
-		writeProjectCache(new CompileTimeInputs(), [dep], out, 0, "", 0, "-O0");
+		writeProjectCache(new BuildCacheState(), [dep], out, 0, "", 0, "-O0");
 		assert !projectCacheChanged([dep], out, 0, "", 0, "-O0");
 		_projectInputKey = "";
 		assert writeFile(dep, "edited").ok;
-		writeProjectCache(new CompileTimeInputs(), [dep], out, 0, "", 0, "-O0");
+		writeProjectCache(new BuildCacheState(), [dep], out, 0, "", 0, "-O0");
 		assert projectCacheChanged([dep], out, 0, "", 0, "-O0");
 	});
 }
@@ -2981,11 +2981,11 @@ test "a native source rewritten to the same size at once moves its fingerprint" 
 	const base = env.get("TEMP") != "" ? env.get("TEMP") : "/tmp";
 	const path = `${base}/msc-native-stamp-${performance.now()}.c`;
 	writeFile(path, "int a;\n");
-	const inputs = new CompileTimeInputs();
-	const before = computeFingerprint(inputs, path, "cc");
-	assert computeFingerprint(inputs, path, "cc") == before;
+	const state = new BuildCacheState();
+	const before = computeFingerprint(state, path, "cc");
+	assert computeFingerprint(state, path, "cc") == before;
 	writeFile(path, "int b;\n");
-	assert computeFingerprint(inputs, path, "cc") != before;
+	assert computeFingerprint(state, path, "cc") != before;
 	remove(path);
 }
 

@@ -2,7 +2,7 @@
 import { writeFile, removeAll, ensureDir, remove } from "std/fs";
 import { cwd } from "std/process";
 import { emccSidecars, writeLinkCache, isLinkCached, writeProjectCache, projectRecordCurrent } from "../../compiler/cache";
-import { CompileTimeInputs } from "../../compiler/options";
+import { BuildCacheState } from "../../compiler/options";
 
 function put(path: string, text: string): void {
 	if (!writeFile(path, text).ok) throw new Error(`cannot write ${path}`);
@@ -29,7 +29,7 @@ function projectCurrent(dir: string): boolean {
 function recorded(dir: string): void {
 	const sidecars = emccSidecars(`${dir}/loop.js`);
 	writeLinkCache([], [], "-flags", `${dir}/loop.js`, 0, "cc", "", sidecars);
-	writeProjectCache(new CompileTimeInputs(), [`${dir}/dep.ms`], `${dir}/loop.js`, 0, "cc", 0, "-flags", sidecars);
+	writeProjectCache(new BuildCacheState(), [`${dir}/dep.ms`], `${dir}/loop.js`, 0, "cc", 0, "-flags", sidecars);
 }
 
 test "an emcc output with both files untouched is current" {
@@ -62,7 +62,7 @@ test "a js output recorded without sidecars stays current with no wasm beside it
 	const dir = fixture("JsOnly");
 	assert remove(`${dir}/loop.wasm`).ok;
 	writeLinkCache([], [], "-flags", `${dir}/loop.js`, 0, "cc");
-	writeProjectCache(new CompileTimeInputs(), [`${dir}/dep.ms`], `${dir}/loop.js`, 0, "cc", 0, "-flags");
+	writeProjectCache(new BuildCacheState(), [`${dir}/dep.ms`], `${dir}/loop.js`, 0, "cc", 0, "-flags");
 	assert linkCurrent(dir);
 	assert projectCurrent(dir);
 	assert linkCurrent(dir);
