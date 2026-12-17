@@ -11,6 +11,8 @@ export class CompileArena {
 	uses: CompileArena[] = [];  // a lowering generation's: the generations whose kept units its build lowered beside
 	nodes: Node[] = [];         // a lowering generation's: what its passes took out of a unit's tree that its symbols still name
 	reads: HashSet<CompileArena> = new HashSet<CompileArena>(); // a check generation's: the generations its objects point into
+	readLog: CompileArena[] = [];  // a running query's: the generations it read, until its seal hands them to its hold
+	readSerials: HashSet<int32> = new HashSet<int32>(); // the serials in `readLog`
 	modulePath: string = "";    // a check generation's: the module whose collect, bind or check it holds
 	of: CompileArena | null = null; // a query's hold: the generation it seals, beside what the query's tree and context read
 	serial: int32 = 0;
@@ -111,11 +113,15 @@ export function leaveGeneration(frame: GenerationFrame): void {
 
 // The running query reads objects `used` holds, so `used` lives as long as the query's result does. A module's query
 // reading its own earlier result takes over what it keeps by sharing it, so it holds none of its module's older generations.
+// The read is an append and a serial: a routine that looks another module up, the emitters' lookups among them, releases
+// nothing for it, so its callers' borrows stay cursors.
 export function readsGenerationOf(used: CompileArena | null): void {
 	const gen = currentGeneration();
 	if (gen == null || used == null || used === gen) return;
 	if (gen.modulePath != "" && used.modulePath == gen.modulePath) return;
-	gen.reads.add(used);
+	if (gen.readSerials.has(used.serial)) return;
+	gen.readSerials.add(used.serial);
+	gen.readLog.push(used);
 }
 
 // A query's result is sealed when its memo takes it: what the query read through its tree and context goes to a hold
@@ -126,7 +132,9 @@ export function sealGeneration(gen: CompileArena, held: CompileArena | null): Co
 	hold.modulePath = gen.modulePath;
 	hold.of = gen;
 	if (_audit) _auditHolds.set(hold.serial, { gen: hold });
-	for (const read of gen.reads) hold.reads.add(read);
+	for (const read of gen.readLog) hold.reads.add(read);
+	gen.readLog = [];
+	gen.readSerials = new HashSet<int32>();
 	hold.reads.add(gen);
 	resealGeneration(gen);
 	return hold;
