@@ -33,7 +33,7 @@ import { RoutineFlag, routineFlagSet } from "../../checker/symbol";
 import { walkExpandBlocksHooked } from "../walker";
 import { cloneIdent, makeCall, makeExprStmt, makeNumber, makeNull, makeObjectLiteral, runtimeRef } from "../util";
 import { awaitedType, createPromise, createPtr, voidType } from "../../checker/types";
-import { getSpawnInfo, awaitWrittenWhole, makeTempDecl, emitAwaitGroupWait, armGroupDeadline, throwIfTimedOut, readGroupSlot, VOID_PTR_TYPE } from "./awaitLower";
+import { getSpawnInfo, awaitWrittenWhole, makeTempDecl, emitAwaitGroupWait, armGroupDeadline, throwIfTimedOut, readGroupSlot, voidPtrType } from "./awaitLower";
 import { injectCancelSafePoints } from "./cancelSafePoints";
 import { lendFuture } from "./promiseLower";
 import { boxReturns, boxForType, disownResult, ownTaskResult, disownMovedCaptures, spawnThunk, mayHoldCycleRoot, callingThunk, needsBoxing } from "./spawnLower";
@@ -100,7 +100,7 @@ function expandSpawnGroup(slots: SpawnSlot[], joined: Type | null, loc: SourceLo
 	// 1. const $ag = msAwaitGroupInit(N);
 	const ag = makeTempDecl(ctx, "ag",
 		makeCall(runtimeRef("msAwaitGroupInit", loc), [makeNumber(n, loc)], loc),
-		VOID_PTR_TYPE, loc);
+		voidPtrType(), loc);
 	stmts.push(ag.decl);
 
 	// The last slot completes doneFut only if it is set when that slot finishes.

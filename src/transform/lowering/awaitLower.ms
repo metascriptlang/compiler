@@ -143,7 +143,9 @@ function moduleLevelHandles(program: Node): SymSet {
 }
 
 // Opaque pointer type → void* in C codegen. Used for AwaitGroup and result temps.
-export const VOID_PTR_TYPE: Type = createPtr(createPrimitive(TypeKind.Void));
+export function voidPtrType(): Type {
+	return createPtr(createPrimitive(TypeKind.Void));
+}
 
 // P9 DRY: extract the 5-line "temp sym → call → typed VarDecl" pattern that
 // repeats across fused, deferred, and timeout paths.
@@ -206,11 +208,11 @@ export function getSpawnInfo(node: Node): { closure: Node | null, timeout: Node 
 export function readGroupSlot(ctx: TransformContext, agIdent: Node, slot: int32, innerType: Type | null, loc: SourceLocation): { stmts: Node[], value: Node } {
 	const raw = (): Node => {
 		const c = makeCall(runtimeRef("msAwaitGroupResult", loc), [cloneIdent(agIdent, loc), makeNumber(slot, loc)], loc);
-		c.nodeType = VOID_PTR_TYPE;
+		c.nodeType = voidPtrType();
 		return c;
 	};
 	if (innerType == null || innerType.kind == TypeKind.Void) {
-		const t = makeTempDecl(ctx, "agr", raw(), VOID_PTR_TYPE, loc);
+		const t = makeTempDecl(ctx, "agr", raw(), voidPtrType(), loc);
 		return { stmts: [t.decl], value: t.ident };
 	}
 	const sym = freshOwnedSym(ctx, "agr", innerType);
@@ -220,7 +222,7 @@ export function readGroupSlot(ctx: TransformContext, agIdent: Node, slot: int32,
 	const value = makeUnboxCall(raw(), innerType, ctx.raiserBackend, loc);
 	value.nodeType = innerType;
 	const take = makeExprStmt(makeAssign(makeIdentResolved(sym, loc), value, loc), loc);
-	const present = makeBinary(raw(), "!=", makeDefaultValue(VOID_PTR_TYPE, loc), loc);
+	const present = makeBinary(raw(), "!=", makeDefaultValue(voidPtrType(), loc), loc);
 	return { stmts: [decl, makeIf(present, makeBlock([take], loc), null, loc)], value: makeIdentResolved(sym, loc) };
 }
 
@@ -301,7 +303,7 @@ function expandFusedAwait(closureArg: Node, loc: SourceLocation, ctx: TransformC
 	const stmts: Node[] = [];
 
 	// 1. const $as = msAwaitSlotCreate(1);
-	const as = makeTempDecl(ctx, "as", makeCall(runtimeRef("msAwaitSlotCreate", loc), [makeNumber(1, loc)], loc), VOID_PTR_TYPE, loc);
+	const as = makeTempDecl(ctx, "as", makeCall(runtimeRef("msAwaitSlotCreate", loc), [makeNumber(1, loc)], loc), voidPtrType(), loc);
 	stmts.push(as.decl);
 
 	// 2. msSpawnSlotSubmit($as, 0, closure);
@@ -316,7 +318,7 @@ function expandFusedAwait(closureArg: Node, loc: SourceLocation, ctx: TransformC
 	for (const d of dropTask(task != null ? task!.sym : null, loc)) stmts.push(d);
 
 	// 4. const $agr = msAwaitSlotResult($as);
-	const agr = makeTempDecl(ctx, "agr", makeCall(runtimeRef("msAwaitSlotResult", loc), [cloneIdent(as.ident, loc)], loc), VOID_PTR_TYPE, loc);
+	const agr = makeTempDecl(ctx, "agr", makeCall(runtimeRef("msAwaitSlotResult", loc), [cloneIdent(as.ident, loc)], loc), voidPtrType(), loc);
 	stmts.push(agr.decl);
 
 	// 5. msAwaitSlotRelease($as);
@@ -332,7 +334,7 @@ function expandFusedAwaitHeap(closureArg: Node, loc: SourceLocation, ctx: Transf
 	const stmts: Node[] = [];
 
 	// 1. const $ag = msAwaitGroupInit(1);
-	const ag = makeTempDecl(ctx, "ag", makeCall(runtimeRef("msAwaitGroupInit", loc), [makeNumber(1, loc)], loc), VOID_PTR_TYPE, loc);
+	const ag = makeTempDecl(ctx, "ag", makeCall(runtimeRef("msAwaitGroupInit", loc), [makeNumber(1, loc)], loc), voidPtrType(), loc);
 	stmts.push(ag.decl);
 
 	// 2. Inject cancel safe-points into the closure body
@@ -401,7 +403,7 @@ function expandDeferredAwait(handleExpr: Node, loc: SourceLocation, ctx: Transfo
 	}
 
 	// Fallback: void* path (structs, refs, strings) — caller must apply unboxing
-	const res = makeTempDecl(ctx, "aw", makeCall(runtimeRef("msWaitFor", loc), [cloneIdent(futIdent, loc)], loc), VOID_PTR_TYPE, loc);
+	const res = makeTempDecl(ctx, "aw", makeCall(runtimeRef("msWaitFor", loc), [cloneIdent(futIdent, loc)], loc), voidPtrType(), loc);
 	stmts.push(res.decl);
 	return { stmts, resultIdent: res.ident, typed: false };
 }
@@ -457,7 +459,7 @@ function expandSingleAwait(awaitArg: Node, loc: SourceLocation, ctx: TransformCo
 				stmts.push(makeExprStmt(makeAssign(makeIdentResolved(slotEntry.joined!, loc), makeBool(true, loc), loc), loc));
 			}
 			// const $agr = msAwaitSlotResult($slot);
-			const agr = makeTempDecl(ctx, "agr", makeCall(runtimeRef("msAwaitSlotResult", loc), [cloneIdent(slotEntry.slotIdent, loc)], loc), VOID_PTR_TYPE, loc);
+			const agr = makeTempDecl(ctx, "agr", makeCall(runtimeRef("msAwaitSlotResult", loc), [cloneIdent(slotEntry.slotIdent, loc)], loc), voidPtrType(), loc);
 			stmts.push(agr.decl);
 			// msAwaitSlotRelease($slot);
 			stmts.push(makeExprStmt(
@@ -527,7 +529,7 @@ function expandStmt(stmt: Node, ctx: TransformContext): Node[] {
 					const stmts: Node[] = [];
 					const loc = stmt.location;
 					// const $slot = msAwaitSlotCreate(1);
-					const slot = makeTempDecl(ctx, "sl", makeCall(runtimeRef("msAwaitSlotCreate", loc), [makeNumber(1, loc)], loc), VOID_PTR_TYPE, loc);
+					const slot = makeTempDecl(ctx, "sl", makeCall(runtimeRef("msAwaitSlotCreate", loc), [makeNumber(1, loc)], loc), voidPtrType(), loc);
 					stmts.push(slot.decl);
 					const flag = makeTempDecl(ctx, "joined", makeBool(false, loc), booleanType(), loc);
 					(flag.decl.data as VariableDeclData).declKind = DeclKind.Let;
@@ -721,7 +723,7 @@ function holdSpawns(n: Node | null, ctx: TransformContext): void {
 
 function heldList(list: Symbol, loc: SourceLocation): Node {
 	const held = makeIdentResolved(list, loc);
-	held.nodeType = VOID_PTR_TYPE;
+	held.nodeType = voidPtrType();
 	return held;
 }
 
@@ -815,7 +817,7 @@ function keepStmt(lends: Symbol, promise: Symbol, loc: SourceLocation): Node {
 function joinHeldInBlock(block: Node, ctx: TransformContext): void {
 	const d = block.data as BlockStmtData;
 	const loc = block.location;
-	const lends = freshTempSym(ctx, "lends", VOID_PTR_TYPE);
+	const lends = freshTempSym(ctx, "lends", voidPtrType());
 	const awaited = createSymSet();
 	const others = createSymSet();
 	if (d.statements.some((s: Node): boolean => boundSpawn(s) != null || boundLendingCall(s) != null)) scanJoins(block, false, awaited, others);
@@ -859,7 +861,7 @@ function joinHeldInBlock(block: Node, ctx: TransformContext): void {
 function heldListOpens(list: Symbol, ctx: TransformContext, loc: SourceLocation): Node[] {
 	const decl = makeVarDecl(list.name, makeCall(runtimeRef("msSpawnHeldCreate", loc), [], loc), DeclKind.Const, loc);
 	decl.resolvedSym = list;
-	decl.nodeType = VOID_PTR_TYPE;
+	decl.nodeType = voidPtrType();
 	const join = makeCall(runtimeRef("msSpawnHeldSettle", loc), [makeIdentResolved(list, loc)], loc);
 	const settle = makeExprStmt(_heldJs ? createNodeAt(NodeKind.AwaitExpr, { awaitArg: join }, loc) : join, loc);
 	const deferData: NodeData = { deferExpr: makeBlock([settle], loc) };
@@ -912,7 +914,7 @@ function joinHeldInRoutine(fn: Node, ctx: TransformContext): void {
 	const savedUsed = _heldUsed;
 	const loc = body.location;
 	const isAsync = routineFlagSet(routineFlags(fn)).has(RoutineFlag.Async);
-	const held = _heldJs && !suspendsOnJs(fn, body) ? null : freshTempSym(ctx, "held", VOID_PTR_TYPE);
+	const held = _heldJs && !suspendsOnJs(fn, body) ? null : freshTempSym(ctx, "held", voidPtrType());
 	_heldFrame = { held, awaitOnly: isAsync ? null : awaitOnlyHandles(fn) };
 	_heldUsed = false;
 	holdSpawns(body, ctx);
@@ -1021,7 +1023,7 @@ function scopeAwaitsJs(fn: Node, ctx: TransformContext): void {
 		block = makeBlock([makeReturn(body, body.location)], body.location);
 		(fn.data as ArrowFunctionData).arrowBody = block;
 	}
-	const scope = freshTempSym(ctx, "scope", VOID_PTR_TYPE);
+	const scope = freshTempSym(ctx, "scope", voidPtrType());
 	const scopeRef = (): Node => makeIdentResolved(scope, loc);
 	const back = (): Node => makeExprStmt(makeCall(runtimeRef("msScopeBack", loc), [scopeRef()], loc), loc);
 	const reenter = (b: Node): void => {
@@ -1059,7 +1061,7 @@ function scopeAwaitsJs(fn: Node, ctx: TransformContext): void {
 	mapChildren(block, wrap);
 	const decl = makeVarDecl(scope.name, makeCall(runtimeRef("msScopeCapture", loc), [], loc), DeclKind.Const, loc);
 	decl.resolvedSym = scope;
-	decl.nodeType = VOID_PTR_TYPE;
+	decl.nodeType = voidPtrType();
 	const end = makeBlock([makeExprStmt(makeCall(runtimeRef("msScopeEnd", loc), [scopeRef()], loc), loc)], loc);
 	const inner = makeTryFinally(makeBlock((block.data as BlockStmtData).statements, loc), end, loc);
 	(block.data as BlockStmtData).statements = [decl, inner];
