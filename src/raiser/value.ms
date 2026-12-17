@@ -1292,6 +1292,7 @@ export interface RaiserClassType {
 	destroyFn: int32;   // function index of the lifted destroy routine of the type, -1 when the VM destroys its cells by walking them
 	plain: boolean;   // every slot is a Word, Float or Bool, so a cell holds no reference to release
 	ownedCycle: boolean;   // under the collector only because this build checks owned cycles: a dead set holding one stops the program
+	dropRunsHook: boolean;   // the last release of a cell runs a user onDestroy, its own or one of a field it holds by value
 	tableIndex: int32;   // the entry of this type in the class types of the image that placed it, which a cell's header names; -1 until placed
 	placement: VmPlacement;   // where each field sits in a cell: its byte offset and the width it is read in, and the cell's size
 	parts: int32[];   // the byte offsets of the counted string handles of a cell, laid by setClassPlacement: what an element of a block array of this struct counts
@@ -1323,7 +1324,7 @@ export function createClassType(name: string, depth: int32, display: int64[], fi
 			zeroSlots.push(0);
 		}
 	}
-	return { name, depth, display, fields, fieldIds: fields.map((): int64 => 0), kinds, maybeValues: dynClasses(kinds.length), zeroSlots, zeroWordSlots, zeroRefSlots, dynCount, cyclic, uncounted, destroyFn: -1, plain, ownedCycle: false, tableIndex: -1, placement: packedPlacement(kinds), parts: [] };
+	return { name, depth, display, fields, fieldIds: fields.map((): int64 => 0), kinds, maybeValues: dynClasses(kinds.length), zeroSlots, zeroWordSlots, zeroRefSlots, dynCount, cyclic, uncounted, destroyFn: -1, plain, ownedCycle: false, dropRunsHook: false, tableIndex: -1, placement: packedPlacement(kinds), parts: [] };
 }
 
 // An image never removes an entry, so no cell outlives the entry its header names.
@@ -2221,9 +2222,9 @@ function copyObjectShell(srcObj: RaiserObjectHeap, dstArr: RaiserArrayHeap, dstO
 	if (map.objects.has(val.intVal)) return raiserObject(map.objects.get(val.intVal)!);
 	const t = isObjectCell(val.intVal) || handleIndex(val.intVal) < srcObj.objects.length ? heapObjectClass(srcObj, val.intVal) : RAISER_NO_CLASS;
 	if (map.sharesHeap && !copiesAsValue(t)) return val;
-	if (map.toHost && t.destroyFn >= 0) throw new Error(`a host value cannot keep ${layoutShown(t)}: its onDestroy hook runs only in its program, and the host's copy would be dropped without it; return a struct or plain object without a hook`);
+	if (map.toHost && t.dropRunsHook) throw new Error(`a host value cannot keep ${layoutShown(t)}: its onDestroy hook runs only in its program, and the host's copy would be dropped without it; return a struct or plain object without a hook`);
 	if (!map.sameImage && t.tableIndex >= 0) {
-		if (!copiesAsValue(t) || t.name == ARITY_ADAPTER_LAYOUT || t.destroyFn >= 0) throw new Error(`${layoutShown(t)} cannot be passed into another program: ${t.name == CLOSURE_LAYOUT || t.name == ARITY_ADAPTER_LAYOUT ? "its function" : t.destroyFn >= 0 && copiesAsValue(t) ? "its onDestroy hook" : "its class"} belongs to the program it came from; pass a struct or plain object`);
+		if (!copiesAsValue(t) || t.name == ARITY_ADAPTER_LAYOUT || t.dropRunsHook) throw new Error(`${layoutShown(t)} cannot be passed into another program: ${t.name == CLOSURE_LAYOUT || t.name == ARITY_ADAPTER_LAYOUT ? "its function" : t.dropRunsHook && copiesAsValue(t) ? "its onDestroy hook" : "its class"} belongs to the program it came from; pass a struct or plain object`);
 		const plain = heapAllocObject(dstObj);
 		dstObj.objects[handleIndex(plain)].rc = 0;
 		map.objects.set(val.intVal, plain);

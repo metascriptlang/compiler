@@ -27,7 +27,7 @@ import { declaringSymOf } from "../../checker/visibility";
 import { opName } from "../../raiser/disasm";
 import { raiserRefusal, stdModuleName, hostRoutineKey } from "../../module/tiers";
 import { demandNativeBridge, isNativeExtern } from "./nativeBridge";
-import { emitAggregateAssign, structShapeOperand, emitValueAssign, needsValueAssign, regClassOf, allocFor, joinClass, heldByLocation, layoutOf, slotKindsOf, slotPlacementOf, placedMaybeValues, slotPlaceOf, slotCyclicOf, slotUncountedOf, fieldInst, newArrayInst, blockElementStride, blockElementClassOperand, borrowHoldsReference, elemWidthOf, packedSlotShapeOf, placedUnionArm, addressedStructOf, addressedRefTo, addressedPtrTo, emitZeroFill, zeroArrayType, emitOmittedFieldZeros, emitTrapValue, nullIsZeroValue, emitZeroValue, isInlineSlot, inlineSlotOffset, emitCellAddress, emitAddressPlus, countedStructOf } from "./valueCopy";
+import { emitAggregateAssign, structShapeOperand, emitValueAssign, needsValueAssign, regClassOf, allocFor, joinClass, heldByLocation, layoutOf, slotKindsOf, slotPlacementOf, placedMaybeValues, slotPlaceOf, slotCyclicOf, slotUncountedOf, fieldInst, newArrayInst, blockElementStride, blockElementClassOperand, borrowHoldsReference, elemWidthOf, packedSlotShapeOf, placedUnionArm, addressedStructOf, addressedRefTo, addressedPtrTo, emitZeroFill, zeroArrayType, emitOmittedFieldZeros, emitTrapValue, nullIsZeroValue, emitZeroValue, isInlineSlot, inlineSlotOffset, emitCellAddress, emitAddressPlus, countedStructOf, dropRunsUserHook } from "./valueCopy";
 import { placedInstanceOf, placedInstances } from "../../checker/instantiate";
 import { nonNullMemberOfNullable } from "../../checker/compat";
 import { typedArrayElement, declaredFieldType, createPrimitive, brandBase, isPlainFunctionPointer, runtimeClassSym, hasGenericParams, classParentOf, widenNumberLiteralType, typeDisplayName, unwrapRefNullUnion, getElementType, unwrapRef, typeofTagOf, isMaybeType, isTagCarriedUnion, distinctBody, nullType, peelTransparentInstance, setRepr, int32Type, createPrimitive, skipModifier, peelToStructOrUnion, numberLiteralSet, isStringLike, literalBase, fieldTypeView, declaredFieldType, isAtomicRef, isDiscriminatedUnion, getDiscriminantName, jsMemberKind, unionMemberDisplay, isAwaitable, storesNothing, typeKey, offsetOfField, isBuiltinKeyType, isReadonlyView, awaitedType } from "../../checker/types";
@@ -4996,6 +4996,7 @@ export function classTypeOperand(s: RaiserCompState, className: string, classSym
 	if (destroyOp != null && !isMetaWireSym(classSym, s.funcMap.stdPath)) classType.destroyFn = resolveRoutine(s, destroyOp);
 	const traceOp = getOpByKey(unwrapRef(classSym.symbolType), AttachedOp.AttachedTrace);
 	classType.ownedCycle = traceOp != null && hasFlag(traceOp, SymbolFlag.OwnedCycle);
+	classType.dropRunsHook = destroyOp != null && !isMetaWireSym(classSym, s.funcMap.stdPath) && dropRunsUserHook(s.funcMap.instantiation, classSym.symbolType, []);
 	s.classTypes.push(classType);
 	return s.classTypes.length;
 }

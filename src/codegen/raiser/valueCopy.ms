@@ -431,6 +431,7 @@ export function structShapeOperand(s: RaiserCompState, t: Type | null, laid: Typ
 	const uncounted = slotUncountedOf(laid);
 	for (let i = 0; i < uncounted.length && i < classType.uncounted.length; i += 1) classType.uncounted[i] = uncounted[i];
 	if (destroyOp != null) classType.destroyFn = resolveRoutine(s, destroyOp);
+	classType.dropRunsHook = destroyOp != null && held != null && dropRunsUserHook(s.funcMap.instantiation, held, []);
 	s.classTypes.push(classType);
 	return s.classTypes.length;
 }
@@ -586,6 +587,24 @@ function isStructSlotUnion(t: Readonly<Type>): boolean {
 		else if (child.kind != TypeKind.Function) return false;
 	}
 	return structs > 0;
+}
+
+export function dropRunsUserHook(st: InstantiationState, type: Type | null, open: Type[]): boolean {
+	const t = skipModifier(type);
+	if (t == null || open.includes(t)) return false;
+	if (userHookOf(st, t, AttachedOp.AttachedDestructor) != null) return true;
+	open.push(t);
+	const own = t.kind == TypeKind.Ref && t.typeReturn != null ? skipModifier(t.typeReturn) : t;
+	if (own == null) return false;
+	if (own.kind == TypeKind.SizedArray) return dropRunsUserHook(st, own.typeReturn, open);
+	if (own != t && open.includes(own)) return false;
+	if (!isStructType(own) && own.kind != TypeKind.Tuple && !(own.kind == TypeKind.Union && isUnionCell(own))) return false;
+	open.push(own);
+	for (const child of own.typeChildren) {
+		const field = skipModifier(child);
+		if (field != null && (isStructType(field) || field.kind == TypeKind.Tuple || field.kind == TypeKind.SizedArray || field.kind == TypeKind.Union && isUnionCell(field)) && dropRunsUserHook(st, field, open)) return true;
+	}
+	return false;
 }
 
 export function isUnionCell(t: Type): boolean {

@@ -250,6 +250,7 @@ function relocatedClassType(ls: RaiserChunkLink, chunk: int32, t: RaiserClassTyp
 	for (let i = 0; i < t.uncounted.length && i < moved.uncounted.length; i += 1) moved.uncounted[i] = t.uncounted[i];
 	moved.destroyFn = t.destroyFn >= 0 ? ls.funcIndex.get(nodeName(resolveFunc(ls, chunk, t.destroyFn)))! : -1;
 	moved.ownedCycle = t.ownedCycle;
+	moved.dropRunsHook = t.dropRunsHook;
 	return moved;
 }
 
@@ -509,6 +510,7 @@ function putClassType(w: ChunkWriter, t: RaiserClassType): void {
 	putVar(w, t.placement.size as int64);
 	putVar(w, t.destroyFn as int64);
 	putBool(w, t.ownedCycle);
+	putBool(w, t.dropRunsHook);
 }
 
 function putFunction(w: ChunkWriter, fn: RaiserChunkFunction): void {
@@ -794,7 +796,8 @@ function getClassType(r: ChunkReader): RaiserClassType {
 	const size = getInt(r, 0, INT32_MAX, "a cell size");
 	const destroyFn = getInt(r, -1, INT32_MAX, "a destroy routine");
 	const ownedCycle = getBool(r);
-	return { name, depth, display, fields, fieldIds: [], kinds, maybeValues, zeroSlots: [], zeroWordSlots: 0, zeroRefSlots: 0, dynCount: 0, cyclic, uncounted, destroyFn, ownedCycle, tableIndex: -1, placement: { offsets, mems, maybePresent, extents, held, size }, parts: [] };
+	const dropRunsHook = getBool(r);
+	return { name, depth, display, fields, fieldIds: [], kinds, maybeValues, zeroSlots: [], zeroWordSlots: 0, zeroRefSlots: 0, dynCount: 0, cyclic, uncounted, destroyFn, ownedCycle, dropRunsHook, tableIndex: -1, placement: { offsets, mems, maybePresent, extents, held, size }, parts: [] };
 }
 
 function getShape(r: ChunkReader): RaiserSlotShape {
