@@ -4764,7 +4764,7 @@ function buildPreludeUnderDefines(stdPath: string, backendExt: string, dispatchR
 	let ctx: CheckerContext | null = null;
 	let packed = false;
 	try {
-		const loaded = tryLoadPreludePack(packKey, packStamp, dispatchRegistry);
+		const loaded = tryLoadPreludePack(packKey, packStamp, stdPath, dispatchRegistry);
 		packed = loaded != null;
 		ctx = loaded ?? checkPreludeSource(stdPath, backendExt, defines, dispatchRegistry);
 	} finally {
@@ -4778,7 +4778,7 @@ function buildPreludeUnderDefines(stdPath: string, backendExt: string, dispatchR
 	// check produced — including its silently-ignored baseCtx errors (e.g. the
 	// pre-existing `Map.set` unresolved-extension diagnostics); the key already
 	// covers every input file, so a broken-environment pack can't go stale.
-	if (!packed) writePreludePack(packKey, packStamp, ctx, tables);
+	if (!packed) writePreludePack(packKey, packStamp, stdPath, ctx, tables);
 	ctx.preludeDispatchRecords = tables.dispatch;
 	return { ctx, tables, owned: null };
 }

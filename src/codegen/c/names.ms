@@ -8,7 +8,7 @@ import { Symbol, SymbolKind, NodeKind, VariableDeclData, DeclKind, Type, TypeKin
 import { hasFlag, setFlag, SymbolFlag, makeSymbol } from "../../checker/symbol";
 import { noneType } from "../../checker/types";
 import { staticDataConstBinding } from "../../checker/constFold";
-import { isAbsolute, relative, join, normalize } from "std/fs/path";
+import { isAbsolute, relative, join, normalize, dirname } from "std/fs/path";
 
 
 // ===== C Keywords — identifiers that need escaping =====
@@ -184,6 +184,10 @@ let moduleNameRoots: ModuleNameRoots = { compiler: "", packages: "", project: ""
 
 export function setModuleNameRoots(roots: ModuleNameRoots): void {
 	moduleNameRoots = roots;
+}
+
+export function stdModuleNameRoots(stdPath: string): ModuleNameRoots {
+	return { compiler: stdPath != "" ? dirname(stdPath) : "", packages: "", project: "", uniqueNames: new HashMap<string, string>() };
 }
 
 function pathUnder(path: string, root: string): string {

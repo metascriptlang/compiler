@@ -151,9 +151,9 @@ function variantsAfterPack(src: string): string {
 		const marked = tables.duVariants.length;
 		const distinct = new HashSet<Type>(tables.duVariants).size;
 		const checked = duVariantRegistry().length - baseline;
-		writePreludePack("buildIsolation-du", "buildIsolation-du-stamp", fresh, tables);
+		writePreludePack("buildIsolation-du", "buildIsolation-du-stamp", "", fresh, tables);
 		resetBuildState();
-		const loaded = tryLoadPreludePack("buildIsolation-du", "buildIsolation-du-stamp");
+		const loaded = tryLoadPreludePack("buildIsolation-du", "buildIsolation-du-stamp", "");
 		const packed = duVariantRegistry().length - baseline;
 		const facts = `${errorCount(fresh)} errors, ${marked} marks of ${distinct} variants, ${checked} checked, ${packed} packed`;
 		shown = loaded == null ? "the pack did not load"

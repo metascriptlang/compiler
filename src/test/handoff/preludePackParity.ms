@@ -125,9 +125,9 @@ test "a pack read back holds the symbols, types, declaration trees and tables of
 	try {
 		assert packRoot() != "";
 		const fresh = checkPreludeFromSource(join(resolveRuntimeDir(), "std"), ".rms", createDefineTable());
-		writePreludePack(KEY, STAMP, fresh, emptyPreludeTables());
+		writePreludePack(KEY, STAMP, "", fresh, emptyPreludeTables());
 		const path = `${packRoot()}/${KEY}.pk`;
-		const loaded = tryLoadPreludePack(KEY, STAMP);
+		const loaded = tryLoadPreludePack(KEY, STAMP, "");
 		assert loaded != null, `the pack at ${path} did not load`;
 		assert fresh.table.current.symbols.size > 100;
 		const scopeDiff = firstMismatch(sameScopeText(fresh), sameScopeText(loaded));
@@ -151,7 +151,7 @@ test "a pack read back holds the symbols, types, declaration trees and tables of
 		}
 		assert swapped, "no binary-expression row to damage";
 		publishRows(path, lines.join("\n"));
-		const damaged = tryLoadPreludePack(KEY, STAMP);
+		const damaged = tryLoadPreludePack(KEY, STAMP, "");
 		assert damaged != null;
 		const damage = firstMismatch(sameScopeText(fresh), sameScopeText(damaged)) + firstMismatch(tableRows(fresh), tableRows(damaged));
 		assert damage != "", "a pack with two operands swapped matched the fresh check";
@@ -180,8 +180,8 @@ test "a std module loaded after the pack resolves its imports as it does after t
 	try {
 		const std = join(resolveRuntimeDir(), "std");
 		const fresh = checkPreludeFromSource(std, ".rms", createDefineTable());
-		writePreludePack(KEY, STAMP, fresh, emptyPreludeTables());
-		const loaded = tryLoadPreludePack(KEY, STAMP);
+		writePreludePack(KEY, STAMP, "", fresh, emptyPreludeTables());
+		const loaded = tryLoadPreludePack(KEY, STAMP, "");
 		assert loaded != null;
 		loadPreludeStdModule(fresh, "std/fs", std, ".rms");
 		loadPreludeStdModule(loaded, "std/fs", std, ".rms");
@@ -217,10 +217,10 @@ test "a prelude pack replays dispatch into independent compilation owners" {
 		assert fresh.errors.length == 0;
 		const count = dispatchEntryCount(source);
 		assert count >= 2;
-		writePreludePack(KEY + "-dispatch", STAMP, fresh, tables);
+		writePreludePack(KEY + "-dispatch", STAMP, "", fresh, tables);
 		const owners = [createDispatchRegistry(), createDispatchRegistry()];
 		for (const owner of owners) {
-			const loaded = tryLoadPreludePack(KEY + "-dispatch", STAMP, owner);
+			const loaded = tryLoadPreludePack(KEY + "-dispatch", STAMP, "", owner);
 			assert loaded != null;
 			assert loaded.dispatchRegistry == owner;
 			assert dispatchEntryCount(owner) == count;

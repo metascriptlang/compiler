@@ -2,7 +2,7 @@ import { Symbol, SymbolFlag, NodeFlag, SymbolKind, SymbolState, Type, TypeKind, 
 import { FieldSink, nodeFields } from "../ast/fieldspec";
 import { emptyType, wellKnownTypes, getSysType, createResult, isNominalKind, isPlainWrapper } from "./types";
 import { makeSymbolState, builtinKindName, builtinKindNamed, symbolKey, symbolKeyIn, hasSymbolKey } from "./symbol";
-import { buildModuleNameRoots, portableModulePath, resolvePortableModulePath } from "../codegen/c/names";
+import { ModuleNameRoots, buildModuleNameRoots, portableModulePath, resolvePortableModulePath } from "../codegen/c/names";
 import { ctorVariantIndex } from "./ctorRoutine";
 import { moduleItemPaths } from "./context";
 
@@ -1115,6 +1115,7 @@ export class RowWriter {
 	symClaims: HashMap<Symbol, string> | null = null;
 	typeClaims: HashMap<Type, string> | null = null;
 	mutableFormIsMemo: ((t: Type) => boolean) | null = null;
+	nameRoots: ModuleNameRoots = buildModuleNameRoots();
 	itemPaths: string[] = [];
 	itemSlot: HashMap<int32, int32> = new HashMap<int32, int32>();
 	programItemPaths: string[] = [];
@@ -1451,7 +1452,7 @@ export function emitObjectRows(this w: RowWriter, lines: string[]): void {
 		const nullList = symbolNullList(s);
 		if (nullList != "") throw nullListError(`symbol ${i} (${s.name})`, nullList);
 		const loc = s.location;
-		lines.push(`S\t${i}\t${s.symbolKind as int32}\t${s.state as int32}\t${s.symFlags as uint64}\t${s.overloadIdx}\t${s.mutatedParams}\t${s.sunkParams}\t${s.duVariantSlot}\t${loc !== null ? loc.line : 0}\t${loc !== null ? loc.column : 0}\t${loc !== null ? loc.endLine : 0}\t${loc !== null ? loc.endColumn : 0}\t${w.roots.has(s) ? 1 : 0}\t${escapeP(s.name)}\t${escapeP(portableModulePath(buildModuleNameRoots(), s.modulePath))}\t${escapeP(s.nativeName)}\t${escapeP(builtinKindName(s.builtinKind))}\t${escapeP(s.headerPath)}\t${escapeP(s.jsModulePath)}\t${w.idxType(s.symbolType)}\t${w.symIdxs(s.overloads)}\t${w.symIdxs(s.staticFields)}\t${w.lowered ? -1 : w.idxNode(s.declNode)}\t${w.lowered ? w.idxs([]) : w.idxs(strongOrNull(s.defaultParams))}\t${s.disamb}\t${escapeP(s.exportName)}\t${w.idxSym(s.staticOwner)}\t${w.typeIdxs(s.typeParams)}\t${w.idxSym(s.instantiatedFrom)}\t${w.idxSym(s.typeParamOwner)}\t${w.typeIdxs(s.instanceArgs)}\t${w.typeIdxs(s.instanceParams)}\t${strListText(s.fieldDecoratorNames)}\t${w.lowered ? w.nestedIdxs([]) : w.nestedIdxs(strongRows(s.fieldDecorators))}\t${strListText(s.metaKeys)}\t${w.lowered ? w.idxs([]) : w.idxs(strongOrNull(s.metaValues))}\t${strListText(s.nonisolatedFields)}\t${w.itemModuleCol(s)}\t${s.item}\t${w.idxSym(s.ctorRoutine)}\t${w.idxSym(s.ctorOwner)}\t${w.idxSym(s.borrowedFrom)}\t${w.typeIdxs(w.writtenSubclasses(s))}\t${escapeP(s.codegenDecl)}\t${escapeP(s.errorReason)}`);
+		lines.push(`S\t${i}\t${s.symbolKind as int32}\t${s.state as int32}\t${s.symFlags as uint64}\t${s.overloadIdx}\t${s.mutatedParams}\t${s.sunkParams}\t${s.duVariantSlot}\t${loc !== null ? loc.line : 0}\t${loc !== null ? loc.column : 0}\t${loc !== null ? loc.endLine : 0}\t${loc !== null ? loc.endColumn : 0}\t${w.roots.has(s) ? 1 : 0}\t${escapeP(s.name)}\t${escapeP(portableModulePath(w.nameRoots, s.modulePath))}\t${escapeP(s.nativeName)}\t${escapeP(builtinKindName(s.builtinKind))}\t${escapeP(s.headerPath)}\t${escapeP(s.jsModulePath)}\t${w.idxType(s.symbolType)}\t${w.symIdxs(s.overloads)}\t${w.symIdxs(s.staticFields)}\t${w.lowered ? -1 : w.idxNode(s.declNode)}\t${w.lowered ? w.idxs([]) : w.idxs(strongOrNull(s.defaultParams))}\t${s.disamb}\t${escapeP(s.exportName)}\t${w.idxSym(s.staticOwner)}\t${w.typeIdxs(s.typeParams)}\t${w.idxSym(s.instantiatedFrom)}\t${w.idxSym(s.typeParamOwner)}\t${w.typeIdxs(s.instanceArgs)}\t${w.typeIdxs(s.instanceParams)}\t${strListText(s.fieldDecoratorNames)}\t${w.lowered ? w.nestedIdxs([]) : w.nestedIdxs(strongRows(s.fieldDecorators))}\t${strListText(s.metaKeys)}\t${w.lowered ? w.idxs([]) : w.idxs(strongOrNull(s.metaValues))}\t${strListText(s.nonisolatedFields)}\t${w.itemModuleCol(s)}\t${s.item}\t${w.idxSym(s.ctorRoutine)}\t${w.idxSym(s.ctorOwner)}\t${w.idxSym(s.borrowedFrom)}\t${w.typeIdxs(w.writtenSubclasses(s))}\t${escapeP(s.codegenDecl)}\t${escapeP(s.errorReason)}`);
 	}
 }
 
@@ -1478,6 +1479,7 @@ function wellKnownIndex(known: HashMap<Type, int32>, t: Type): int32 {
 // ===== Object rows: reader =====
 
 export class RowReader {
+	nameRoots: ModuleNameRoots = buildModuleNameRoots();
 	deferNodes: boolean = false;
 	nodeRowAt: int32[] = [];
 	nodeDigest: string = "";
@@ -1698,7 +1700,7 @@ export function readObjectRow(this a: RowReader, tag: int32, rd: PackReader): bo
 		s.location = makeLocRange(l, c, el, ec);
 		const storedPath = rd.str();
 		const heldPath = a.modulePathOf.get(storedPath);
-		const modulePath = heldPath != null ? heldPath : resolvePortableModulePath(buildModuleNameRoots(), unescapeP(storedPath));
+		const modulePath = heldPath != null ? heldPath : resolvePortableModulePath(a.nameRoots, unescapeP(storedPath));
 		if (heldPath == null) a.modulePathOf.set(storedPath, modulePath);
 		s.modulePath = modulePath;
 		s.nativeName = unescapeP(rd.str());
