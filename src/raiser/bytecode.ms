@@ -481,8 +481,8 @@ export const OPERAND_TAGGED: int32 = 5;
 export const OPERAND_RAW: int32 = 6;
 export const OPERAND_BARE: int32 = 7;
 
-export function operandKind(op: RaiserOpcode, slot: int32): int32 {
-	return match (opRole(op, slot)) {
+function roleOperandKind(role: RaiserRole): int32 {
+	return match (role) {
 		RaiserRole.None => OPERAND_RAW,
 		RaiserRole.Int | RaiserRole.IntPair | RaiserRole.Route => RaiserRegClass.Word as int32,
 		RaiserRole.Float => RaiserRegClass.Float as int32,
@@ -492,6 +492,18 @@ export function operandKind(op: RaiserOpcode, slot: int32): int32 {
 		RaiserRole.Any => OPERAND_TAGGED,
 		_ => OPERAND_BARE,
 	};
+}
+
+function buildOperandKinds(): int32[] {
+	const kinds: int32[] = [];
+	for (const role of buildRoleTable()) kinds.push(roleOperandKind(role));
+	return kinds;
+}
+
+export const OPERAND_KINDS: readonly int32[] = buildOperandKinds();
+
+export function operandKind(op: RaiserOpcode, slot: int32): int32 {
+	return OPERAND_KINDS[(op as int32) * 3 + slot];
 }
 
 export interface RaiserSlotShape {

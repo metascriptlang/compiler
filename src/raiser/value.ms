@@ -7,7 +7,7 @@ import { RaiserRegClass, ElemWidth, regClassLetter, TYPED_SLOTS } from "./byteco
 import { VmMemory, createVmMemory, reserveSlots, st64, liveCellBlocks, refBlockOffset, ld64, ldByte, isHeapBlock, isConstMemory, cellRc, setCellRc, cellTypeIndex, disposeCell, newCell, setCellRootIdx, cellRootIdx, copyBytes, memLoad, memStore } from "./memory";
 import { MemKind, VmPlacement, NOT_MAYBE, noMaybeFields, noExtents } from "./layout";
 import { bigToString, bigIsZero } from "./bigint";
-import { EMPTY_TEXT, constMemory, allocConstText, allocHeapText, freeHeapText, textRc, setTextRc, textLoad, textByteLength, textLength, textEquals, textLess, textLessEq, textSlice, textSliceEquals, textCharCodeAt, textByteAt, textConcat, textAppend, allocHeapTextToFill, textDataAt } from "./vmString";
+import { EMPTY_TEXT, asciiText, constMemory, allocConstText, allocHeapText, freeHeapText, textRc, setTextRc, textLoad, textByteLength, textLength, textEquals, textLess, textLessEq, textSlice, textSliceEquals, textCharCodeAt, textByteAt, textConcat, textAppend, allocHeapTextToFill, textDataAt } from "./vmString";
 
 @include("runtime/core/hashBits.h");
 extern function msBitsFloat64(u: int64): float64;
@@ -219,6 +219,7 @@ export function holdsCount(kind: RaiserValueKind): boolean {
 
 const constIndex: Map<string, int64> = new Map<string, int64>();
 constIndex.set("", emptyTextHandle());
+for (let byte: int64 = 0; byte < 0x80; byte += 1) constIndex.set(String.fromCharCode(byte as int32), asciiCharString(byte).intVal);
 
 function constMemoryHandle(at: int64): int64 {
 	return at | (RaiserHeapKind.ConstString as int64);
@@ -240,16 +241,8 @@ function constHandle(text: string): int64 {
 	return handle;
 }
 
-function internAsciiChars(): int64[] {
-	const handles: int64[] = [];
-	for (let byte = 0; byte < 0x80; byte += 1) handles.push(constHandle(String.fromCharCode(byte)));
-	return handles;
-}
-
-const ASCII_CHAR_HANDLES: int64[] = internAsciiChars();
-
 export function asciiCharString(byte: int64): RaiserValue {
-	return { kind: RaiserValueKind.String, intVal: ASCII_CHAR_HANDLES[byte as int32], floatVal: 0.0 };
+	return { kind: RaiserValueKind.String, intVal: constMemoryHandle(asciiText(byte)), floatVal: 0.0 };
 }
 
 export function constNameIds(names: string[]): int64[] {
@@ -565,6 +558,14 @@ test "a text interned twice is one constant handle, so two different constant ha
 	assert circle != rect && bothInternedConstants(circle, rect);
 	const arr = createArrayHeap();
 	assert !bothInternedConstants(circle, heapAllocString(arr, "circle").intVal);
+}
+
+test "a one-character ASCII constant is the text asciiCharString hands out, and the empty constant is the empty text" {
+	for (let byte: int64 = 0; byte < 0x80; byte += 1) {
+		const text = String.fromCharCode(byte as int32);
+		assert raiserConstString(text).intVal == asciiCharString(byte).intVal && constStringText(asciiCharString(byte)) == text;
+	}
+	assert raiserConstString("").intVal == emptyTextHandle() && heapAllocString(createArrayHeap(), "").intVal == emptyTextHandle();
 }
 
 test "nil" {

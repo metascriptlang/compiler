@@ -47,7 +47,27 @@ export function allocConstText(text: string): int64 {
 	return at;
 }
 
-export const EMPTY_TEXT: int64 = allocConstText("");
+const ASCII_TEXT_STRIDE: int64 = 32;
+
+function allocAsciiTexts(): int64 {
+	if (STRING_VALUE_SIZE + payloadBytes(1) > ASCII_TEXT_STRIDE) throw new Error("internal: a one-character text does not fit its slot in the ASCII block");
+	const block = allocConst(constMemory, 129 * ASCII_TEXT_STRIDE, 8);
+	for (let byte: int64 = 0; byte < 0x80; byte += 1) {
+		const at = block + byte * ASCII_TEXT_STRIDE;
+		fillText(at, at + STRING_VALUE_SIZE, 1, String.fromCharCode(byte as int32), STRLIT_FLAG);
+	}
+	fillText(block + 128 * ASCII_TEXT_STRIDE, 0, 0, "", STRLIT_FLAG);
+	return block;
+}
+
+const ASCII_TEXTS: int64 = allocAsciiTexts();
+
+export const EMPTY_TEXT: int64 = ASCII_TEXTS + 128 * ASCII_TEXT_STRIDE;
+
+@inline
+export function asciiText(byte: int64): int64 {
+	return ASCII_TEXTS + byte * ASCII_TEXT_STRIDE;
+}
 
 export const TEXT_TYPE_INDEX: int64 = -1;
 
@@ -211,6 +231,14 @@ test "a heap string stores its bytes in VM memory and the string runtime reads i
 	const other = allocHeapText(mem, "aé€😁", 1);
 	assert !textEquals(s, other) && textLess(s, other) && textLessEq(s, s) && textEquals(s, allocHeapText(mem, "aé€😀", 1));
 	assert textLoad(EMPTY_TEXT) == "" && textLength(EMPTY_TEXT) == 0 && textLoad(allocConstText("kept")) == "kept";
+}
+
+test "each ASCII byte has its one-character text in the constant block, the empty text after them" {
+	for (let byte: int64 = 0; byte < 0x80; byte += 1) {
+		const at = asciiText(byte);
+		assert textByteLength(at) == 1 && textByteAt(at, 0) == byte && textLoad(at) == String.fromCharCode(byte as int32);
+	}
+	assert EMPTY_TEXT == asciiText(128) && textByteLength(EMPTY_TEXT) == 0;
 }
 
 test "an append stays in the payload while it fits, grows it by half and frees the old one, and a literal is copied first" {

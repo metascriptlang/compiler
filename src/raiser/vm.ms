@@ -6,8 +6,8 @@ import { writeStderr } from "std/io";
 
 import {
 	RaiserOpcode, RaiserInstruction, RaiserConvClass, RaiserRegClass, convClassBits, convClassSigned, convTarget, convSource, convOperand,
-	raiserABC, raiserABx, raiserAx, RaiserCombine, inRefFile, regClassLetter, operandKind, operandTagged, OPERAND_TAGGED, OPERAND_RAW,
-	packedOp, packedA, packedB, packedBx, packedBranch, immValue, immField, branchField, LAST_RAISER_OPCODE, FINALLY_LEAVE, slotArrayClass, slotArrayCyclic, slotArrayUncounted, slotArrayUnowned, slotArrayWidth, UNOWNED_LIVE, arrayClassSlot, ElemWidth, isShapedSite, RaiserCallShape, SHAPED_SCALAR_SITE, SHAPED_BLOCK_SITE, opHasSite, slotPlace, isSlotLoad, isSlotStore, packedSlotIndex, packedPlace, packedPlaceOffset, packedPlaceKind, packedPlaceIsPresent
+	raiserABC, raiserABx, raiserAx, RaiserCombine, inRefFile, regClassLetter, OPERAND_KINDS, operandTagged, OPERAND_TAGGED, OPERAND_RAW,
+	packedOp, packedA, packedB, packedBx, packedBranch, immValue, immField, branchField, FINALLY_LEAVE, slotArrayClass, slotArrayCyclic, slotArrayUncounted, slotArrayUnowned, slotArrayWidth, UNOWNED_LIVE, arrayClassSlot, ElemWidth, isShapedSite, RaiserCallShape, SHAPED_SCALAR_SITE, SHAPED_BLOCK_SITE, opHasSite, slotPlace, isSlotLoad, isSlotStore, packedSlotIndex, packedPlace, packedPlaceOffset, packedPlaceKind, packedPlaceIsPresent
 } from "./bytecode";
 import {
 	RaiserValue, RaiserValueKind, RaiserHeapKind, kindFitsClass, readDyn, heapAllocBox, heapBoxValue, heapBoxRc, heapBoxSetRc, heapBoxSetValue, makeHandle, handleIndex, handleHeapKind, handleTag, handleKind, handleValue, bothInternedConstants, rcDecUnlessLast, rcFreeLastPlainCell,
@@ -3276,17 +3276,6 @@ function execStrandLoop(vm: RaiserVM): void {
 function vmLoopLimitMessage(vm: RaiserVM): string {
 	return `interpretation requires too many iterations (limit ${vm.loopLimit}); if you are sure this is not a bug in your code, raise it with --max-vm-iterations=<n>`;
 }
-
-// What the retagging in the generic path needs per operand slot: OPERAND_* kinds from the opcode's roles.
-function buildOperandKinds(): int32[] {
-	const table: int32[] = [];
-	for (let op = 0; op <= (LAST_RAISER_OPCODE as int32); op += 1) {
-		for (let slot = 0; slot < 3; slot += 1) table.push(operandKind(op as RaiserOpcode, slot as int32));
-	}
-	return table;
-}
-
-const OPERAND_KINDS: readonly int32[] = buildOperandKinds();
 
 // The laid-out instruction keeps an open-class operand tagged, where the packed word keeps only its slot.
 function laidOutKind(kind: int32): int32 {
