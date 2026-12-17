@@ -35,9 +35,6 @@ export function taHashString(s: string): int64 { return djb2(s); }
 // ===== Exact AST rendering =====
 
 const MASK32: int64 = 0xFFFFFFFF as int64;
-const SMALL_TOKENS = 1024;
-const _stringTokens: string[] = [];
-const _intTokens: string[] = [];
 
 export class TaText {
 	parts: string[];
@@ -62,16 +59,24 @@ function mixText(h: TaText, s: string): void {
 	h.length += s.length;
 }
 
-function stringToken(n: int32): string {
-	if (n >= SMALL_TOKENS) return `s${n}:`;
-	if (_stringTokens.length == 0) for (let i = 0; i < SMALL_TOKENS; i += 1) _stringTokens.push(`s${i}:`);
-	return _stringTokens[n];
+function mixByte(h: TaText, b: int64): void {
+	h.hash = (h.hash * (33 as int64) + b) & MASK32;
+	h.length += 1;
 }
 
-function intToken(n: int64): string {
-	if (n < 0 || n >= SMALL_TOKENS) return `i${n};`;
-	if (_intTokens.length == 0) for (let i = 0; i < SMALL_TOKENS; i += 1) _intTokens.push(`i${i};`);
-	return _intTokens[n as int32];
+function mixDigits(h: TaText, n: int64): void {
+	if (n >= 10) mixDigits(h, n / 10);
+	mixByte(h, 48 + n % 10);
+}
+
+function mixToken(h: TaText, open: string, n: int64, close: string): void {
+	if (n < 0) {
+		mixText(h, `${open}${n}${close}`);
+		return;
+	}
+	mixText(h, open);
+	mixDigits(h, n);
+	mixText(h, close);
 }
 
 export function hNull(h: TaText): TaText {
@@ -83,7 +88,7 @@ export function hNull(h: TaText): TaText {
 export function hS(h: TaText, s: string): TaText {
 	if (s == null) return hNull(h);
 	if (h.stream) {
-		mixText(h, stringToken(s.length as int32));
+		mixToken(h, "s", s.length, ":");
 		mixText(h, s);
 		return h;
 	}
@@ -93,7 +98,7 @@ export function hS(h: TaText, s: string): TaText {
 }
 
 export function hI(h: TaText, n: int64): TaText {
-	if (h.stream) mixText(h, intToken(n));
+	if (h.stream) mixToken(h, "i", n, ";");
 	else h.parts.push(`i${n};`);
 	return h;
 }
@@ -632,7 +637,7 @@ test "single char" {
 }
 
 test "the streamed digest of a node is the digest of its text" {
-	for (const source of ["const a = [1, 2];", "function f(x: int32, s: string): string { const e = -4096 + 7; return `${s}é\u00e9ü` + x; }", "class C { n: int64 = 1234567890123; m(): float64 { return 1.5e3; } }"]) {
+	for (const source of ["const a = [1, 2];", "function f(x: int32, s: string): string { const e = -4096 + 7; return `${s}é\u00e9ü` + x; }", "class C { n: int64 = 1234567890123; m(): float64 { return 1.5e3; } }", `const long = "${"x".repeat(1500)}"; const big = 4294967295;`]) {
 		const r = parseSource(source, createDefineTable());
 		assert r.ok, source;
 		const text = nodeText(r.value);
