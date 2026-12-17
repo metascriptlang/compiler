@@ -71,7 +71,7 @@ function objectFieldNames(data: RaiserObjectData): string {
 }
 
 // A cursor field borrows its referent: the class marks it uncounted and the destroy never releases it, so it is no holder.
-function cellFieldBorrows(types: readonly RaiserClassType[], handle: int64, f: int32): boolean {
+function cellFieldBorrows(types: Readonly<RaiserClassType[]>, handle: int64, f: int32): boolean {
 	const t = objectCellClass(types, handle);
 	return t.kinds[f] == RaiserRegClass.Ref && t.uncounted[f];
 }
@@ -89,7 +89,7 @@ function cellFieldRef(arr: RaiserArrayHeap, handle: int64, f: int32): RaiserValu
 	return box != 0 ? { kind: RaiserValueKind.Box, intVal: box, floatVal: 0.0 } : raiserNil();
 }
 
-function inlineStrings(types: readonly RaiserClassType[], handle: int64, f: int32): RaiserValue[] {
+function inlineStrings(types: Readonly<RaiserClassType[]>, handle: int64, f: int32): RaiserValue[] {
 	const strings: RaiserValue[] = [];
 	for (const part of inlineHeld(objectCellClass(types, handle), f)) strings.push(handleValue(ld64(seqCellOf(handle) + (part as int64))));
 	return strings;

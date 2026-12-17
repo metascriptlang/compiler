@@ -764,7 +764,7 @@ function storeRefSlotOfObject(vm: RaiserVM, objects: RaiserObjectData[], slots: 
 
 // A build that checks: whether the cell holds a slot `idx` of register class `cls`. A slot that does under another
 // name or placement is a fault of the compiler, which a build that trusts the opcode reads wrong, so it stops.
-function cellSlotAgrees(types: readonly RaiserClassType[], handle: int64, idx: int32, place: int32, cls: int32, name: string): boolean {
+function cellSlotAgrees(types: Readonly<RaiserClassType[]>, handle: int64, idx: int32, place: int32, cls: int32, name: string): boolean {
 	const t = objectCellClass(types, handle);
 	if (idx >= t.kinds.length || cls == CLS_DYN) return false;
 	const extent = t.placement.extents[idx];

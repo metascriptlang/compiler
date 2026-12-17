@@ -10,7 +10,7 @@ export function objectCellNew(mem: VmMemory, t: Readonly<RaiserClassType>, rc: i
 	return heapNewObjectCell(mem, t, rc);
 }
 
-export function objectCellType(types: readonly RaiserClassType[], cell: int64): Readonly<RaiserClassType> {
+export function objectCellType(types: Readonly<RaiserClassType[]>, cell: int64): Readonly<RaiserClassType> {
 	return classTypeAt(types, cellTypeIndex(cell));
 }
 
@@ -24,7 +24,7 @@ export function objectCellSetSlot(t: Readonly<RaiserClassType>, cell: int64, i: 
 	cellSlotStore(t, cell, i, v);
 }
 
-export function objectCellSlotCount(types: readonly RaiserClassType[], cell: int64): number {
+export function objectCellSlotCount(types: Readonly<RaiserClassType[]>, cell: int64): number {
 	return objectCellType(types, cell).fields.length;
 }
 

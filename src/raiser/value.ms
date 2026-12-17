@@ -669,7 +669,7 @@ export interface RaiserArrayHeap {
 	unowned: HashMap<int64, int32>;  // per object: the Unowned<T> edges that point at it; an object with none has no entry
 	husks: HashMap<int64, boolean>;  // destroyed objects kept until the last Unowned<T> edge to them goes
 	dying: HashMap<int64, boolean>;  // objects whose last strong reference went and whose cell is not freed yet
-	types: readonly RaiserClassType[];   // the image's class types, which a cell's header indexes
+	types: Readonly<RaiserClassType[]>;   // the image's class types, which a cell's header indexes
 }
 
 // The counts of the VM's future table, which every heap of that VM shares, so a future held in a register, a
@@ -744,7 +744,7 @@ export const ORC_DEFAULT_THRESHOLD = 128;
 
 export const OWNED_BY_RECEIVER_RC: int32 = 1;
 
-export function createArrayHeap(types: readonly RaiserClassType[] = NO_CLASS_TYPES): RaiserArrayHeap {
+export function createArrayHeap(types: Readonly<RaiserClassType[]> = NO_CLASS_TYPES): RaiserArrayHeap {
 	const orcRoots: int64[] = [];
 	return { mem: createVmMemory(), stringBytes: new HashMap<int64, int64>(), seqViews: new HashMap<int64, int64[]>(), orcRoots, orcThreshold: ORC_DEFAULT_THRESHOLD, futures: null, unowned: new HashMap<int64, int32>(), husks: new HashMap<int64, boolean>(), dying: new HashMap<int64, boolean>(), types };
 }
@@ -780,7 +780,7 @@ export function heapAllocBlockArray(heap: RaiserArrayHeap, stride: int64, partsT
 }
 
 // The byte offsets of the counted string handles inside each element of a block array: empty for an element of scalars.
-export function blockParts(types: readonly RaiserClassType[], c: int64): Readonly<int32[]> {
+export function blockParts(types: Readonly<RaiserClassType[]>, c: int64): Readonly<int32[]> {
 	const type = seqBlockType(c);
 	return type == 0 ? NO_PARTS : classTypeAt(types, (type - 1) as int32).parts;
 }
@@ -816,7 +816,7 @@ export function blockReleaseParts(arrHeap: RaiserArrayHeap, objHeap: RaiserObjec
 }
 
 // The string handles the elements of a block array hold, for a walk that counts them.
-export function blockHeldStrings(types: readonly RaiserClassType[], c: int64): RaiserValue[] {
+export function blockHeldStrings(types: Readonly<RaiserClassType[]>, c: int64): RaiserValue[] {
 	const out: RaiserValue[] = [];
 	const parts = blockParts(types, c);
 	if (parts.length == 0) return out;
@@ -1440,7 +1440,7 @@ export function cellSlotStore(t: Readonly<RaiserClassType>, cell: int64, i: numb
 	else memStore(at, p.mems[i], v);
 }
 
-export function classTypeAt(types: readonly RaiserClassType[], index: int64): Readonly<RaiserClassType> {
+export function classTypeAt(types: Readonly<RaiserClassType[]>, index: int64): Readonly<RaiserClassType> {
 	if (index < 0 || index >= types.length) {
 		if (types == NO_CLASS_TYPES) throw new Error(`internal: a cell names class type ${index} on a heap that holds no image's class types`);
 		throw new Error(`internal: type index ${index} is not in the ${types.length} class types of the heap's image`);
@@ -1448,7 +1448,7 @@ export function classTypeAt(types: readonly RaiserClassType[], index: int64): Re
 	return types[index as number];
 }
 
-export const NO_CLASS_TYPES: readonly RaiserClassType[] = [];
+export const NO_CLASS_TYPES: Readonly<RaiserClassType[]> = [];
 
 export const ARITY_ADAPTER_LAYOUT: string = "$arityAdapter";
 
@@ -1476,10 +1476,10 @@ export function raiserIsInstance(classType: Readonly<RaiserClassType>, key: Rais
 export interface RaiserObjectHeap {
 	objects: RaiserObjectData[];
 	freeList: int64[];
-	types: readonly RaiserClassType[];
+	types: Readonly<RaiserClassType[]>;
 }
 
-export function createStructHeap(types: readonly RaiserClassType[] = NO_CLASS_TYPES): RaiserObjectHeap {
+export function createStructHeap(types: Readonly<RaiserClassType[]> = NO_CLASS_TYPES): RaiserObjectHeap {
 	const objects: RaiserObjectData[] = [];
 	const freeList: int64[] = [];
 	return { objects, freeList, types };
@@ -1577,7 +1577,7 @@ export function objectCellHandle(cell: int64): int64 {
 	return cell | (RaiserHeapKind.Seq as int64);
 }
 
-export function objectCellClass(types: readonly RaiserClassType[], handle: int64): Readonly<RaiserClassType> {
+export function objectCellClass(types: Readonly<RaiserClassType[]>, handle: int64): Readonly<RaiserClassType> {
 	return classTypeAt(types, cellTypeIndex(seqCellOf(handle)));
 }
 
@@ -1617,7 +1617,7 @@ function maybeValueFits(cls: RaiserRegClass, val: RaiserValue): boolean {
 }
 
 // The word in laid slot `index` of an object cell as stored: a Dyn slot reads as its box handle, 0 when it holds none.
-export function objectCellRawSlot(types: readonly RaiserClassType[], handle: int64, index: number): int64 {
+export function objectCellRawSlot(types: Readonly<RaiserClassType[]>, handle: int64, index: number): int64 {
 	return cellSlotLoad(objectCellClass(types, handle), seqCellOf(handle), index);
 }
 

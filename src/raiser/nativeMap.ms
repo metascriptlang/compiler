@@ -48,7 +48,7 @@ function slotSet(cell: int64, type: Readonly<RaiserClassType>, i: number, v: int
 }
 
 // The entries of a table are the elements of its block array, laid as the struct type the array names says.
-function entryTypeOf(types: readonly RaiserClassType[], entries: int64): Readonly<RaiserClassType> {
+function entryTypeOf(types: Readonly<RaiserClassType[]>, entries: int64): Readonly<RaiserClassType> {
 	const type = seqBlockType(entries);
 	if (type == 0) throw new Error("internal: the entry array of a Map or Set is not a block array of its entry struct");
 	return classTypeAt(types, type - 1);
@@ -70,7 +70,7 @@ function indexWord(at: int64, h: int32): int32 {
 	return ((at + ((h as int64) << 2)) as Ptr<int32>)[0];
 }
 
-function entryIndexOf(types: readonly RaiserClassType[], map: int64, mapType: Readonly<RaiserClassType>, hc: int64, bits: int64, isFloat: boolean): int32 {
+function entryIndexOf(types: Readonly<RaiserClassType[]>, map: int64, mapType: Readonly<RaiserClassType>, hc: int64, bits: int64, isFloat: boolean): int32 {
 	const indices = seqCellOf(slotWord(map, mapType, INDICES_SLOT));
 	const mask: int32 = (seqLen(indices) as int32) - 1;
 	if (mask < 0) return -1;
