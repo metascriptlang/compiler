@@ -161,11 +161,15 @@ export function namedLibDirProblem(): string {
 // Walks up from the running executable, then falls back to cwd().
 export function resolveRuntimeDir(): string {
 	if (_hostRuntimeDir != "") return _hostRuntimeDir;
+	return runtimeDirFor(compilerExe, cwd());
+}
+
+export function runtimeDirFor(exe: string, workingDir: string): string {
 	const named = env.get(LIB_DIR_ENV);
 	if (named != "") return canonicalRootDir(named);
-	const fromExe = runtimeDirFrom(compilerExe);
+	const fromExe = runtimeDirFrom(exe);
 	if (fromExe != "") return fromExe;
-	return rootFromWorkingDir(cwd());
+	return rootFromWorkingDir(workingDir);
 }
 
 export function rootFromWorkingDir(dir: string): string {
