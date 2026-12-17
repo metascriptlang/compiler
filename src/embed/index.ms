@@ -25,7 +25,7 @@ import { RaiserVM, HostCall, RaiserInPlaceHostFn, registerInPlaceHostFn, addInPl
 import { liveCellBlocks } from "../raiser/memory";
 import { canonicalRootDir, resolveRuntimeDir } from "../utils/path";
 import { System, machineSystem } from "../utils/system";
-import { writeFile, ensureDir, removeAll, exists } from "std/fs";
+import { writeFile, ensureDir, removeAll, exists, readDir, isDir, copyFile } from "std/fs";
 import { tmpDir } from "std/os";
 import { writeStderr } from "std/io";
 import { cwd, platform } from "std/process";
@@ -718,6 +718,34 @@ test "createInterpreter refuses a root without std" {
 	const created = createInterpreter(dir);
 	assert !created.ok;
 	if (!created.ok) assert created.error.includes("no MetaScript std");
+	removeAll(dir);
+}
+
+function copyTree(from: string, to: string): void {
+	ensureDir(to);
+	for (const name of readDir(from)) {
+		if (isDir(`${from}/${name}`)) copyTree(`${from}/${name}`, `${to}/${name}`);
+		else copyFile(`${from}/${name}`, `${to}/${name}`);
+	}
+}
+
+test "two interpreters with different runtime roots in one process each compile against their own std, for their own OS and for another" {
+	const dir = scratchDir();
+	const otherRoot = `${dir}/root`;
+	copyTree(`${resolveRuntimeDir()}/std`, `${otherRoot}/std`);
+	ensureDir(`${otherRoot}/std/rootMark`);
+	writeFile(`${otherRoot}/std/rootMark/index.ms`, `export function rootMark(): string { return "other root"; }\n`);
+	writeFile(`${dir}/main.ms`, `import { rootMark } from "std/rootMark";\nconsole.log(rootMark());\n`);
+	const own = testInterpreter();
+	const otherMade = createInterpreter(otherRoot);
+	if (!otherMade.ok) throw new Error(otherMade.error);
+	const other = otherMade.value;
+	assert outputOf(other, `${dir}/main.ms`) == "other root\n";
+	const ownOut = outputOf(own, `${dir}/main.ms`);
+	assert ownOut.startsWith("error:") && ownOut.includes("std/rootMark"), ownOut;
+	const forIos = saveProgram(other, `${dir}/main.ms`, "ios");
+	assert forIos.ok, forIos.ok ? "" : forIos.error[0].message;
+	assert !saveProgram(own, `${dir}/main.ms`, "ios").ok;
 	removeAll(dir);
 }
 
