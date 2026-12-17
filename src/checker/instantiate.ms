@@ -220,8 +220,10 @@ function instanceGenerations(t: Type): int32[] {
 }
 
 // A kept db's check generation, once freed, takes with it the hook table entries that name its Types: such a Type outlives
-// it only through the table, with dead Unowned edges to its arguments.
-function forgetFreedInstances(st: InstantiationState): void {
+// it only through the table, with dead Unowned edges to its arguments. A lookup skips such an entry and never drops it,
+// because a lookup that writes the tables would make each of its readers, the emitters' hook lookups among them, a
+// routine that can release a Type; the Trans-Am hub drops them when a query begins and when the db settles.
+export function forgetFreedInstances(st: InstantiationState): void {
 	const deaths = generationDeaths();
 	if (st.hooksForgottenAt == deaths) return;
 	st.hooksForgottenAt = deaths;
@@ -251,7 +253,6 @@ function forgetFreedInstances(st: InstantiationState): void {
 }
 
 export function forgetInstanceHooks(st: InstantiationState, owner: Symbol): void {
-	forgetFreedInstances(st);
 	st.hookScannedInstances.delete(owner);
 	st.hookInstanceTypes.delete(owner);
 	st.hookInstanceGenerations.delete(owner);
@@ -274,7 +275,6 @@ export function hookScansFrom(st: InstantiationState, mark: int32): HookScan[] {
 }
 
 export function replayHookScans(st: InstantiationState, scans: HookScan[]): void {
-	forgetFreedInstances(st);
 	for (const scan of scans) {
 		noteInstanceType(st, scan.owner, scan.type);
 		if (scannedInstance(st, scan.owner, scan.type) == null) addScanned(st, scan.owner, { type: scan.type, host: "", hooked: false, generations: scan.generations });
@@ -291,10 +291,9 @@ export function hookMayMark(st: InstantiationState, t: Type): boolean {
 	const owner = base != null ? base.sym : null;
 	if (owner == null) return false;
 	for (const op of unwrapRef(owner.symbolType).attachedOps) if (op != null) return true;
-	forgetFreedInstances(st);
 	const hooks = st.hooks.get(owner);
 	if (hooks != null) {
-		for (const hook of hooks) if (sameInstanceArgs(hook.concreteTypes, t.typeChildren)) return true;
+		for (const hook of hooks) if (generationsLive(hook.generations) && sameInstanceArgs(hook.concreteTypes, t.typeChildren)) return true;
 	}
 	const decl = owner.declNode;
 	if (decl == null || decl.kind != NodeKind.ClassDecl) return false;
@@ -318,9 +317,9 @@ export class InstanceHookRows {
 
 export function instanceHookRows(st: InstantiationState): InstanceHookRows {
 	const rows = new InstanceHookRows();
-	forgetFreedInstances(st);
 	for (const [owner, hooks] of st.hooks) {
 		for (const hook of hooks) {
+			if (!generationsLive(hook.generations)) continue;
 			rows.owners.push(owner);
 			rows.concreteTypes.push(hook.concreteTypes);
 			rows.ops.push(hook.op);
@@ -329,11 +328,14 @@ export function instanceHookRows(st: InstantiationState): InstanceHookRows {
 	}
 	for (const [owner, scanned] of st.hookScannedInstances) {
 		rows.scannedOwners.push(owner);
-		rows.scanned.push(scanned.map((s: ScannedInstance): Type => s.type));
+		rows.scanned.push(scanned.filter((s: ScannedInstance): boolean => generationsLive(s.generations)).map((s: ScannedInstance): Type => s.type));
 	}
 	for (const [owner, types] of st.hookInstanceTypes) {
+		const gens = st.hookInstanceGenerations.get(owner) ?? [];
+		const live: Type[] = [];
+		for (let i = 0; i < types.length; i += 1) if (i >= gens.length || generationsLive(gens[i])) live.push(types[i]);
 		rows.typedOwners.push(owner);
-		rows.typed.push(types.slice(0));
+		rows.typed.push(live);
 	}
 	return rows;
 }
@@ -364,7 +366,6 @@ export function restartInstanceHooks(st: InstantiationState, base: InstanceHookR
 }
 
 export function standsOnItsHooks(st: InstantiationState, ctx: CheckerContext): boolean {
-	forgetFreedInstances(st);
 	for (const held of ctx.hookedInstances) {
 		const scanned = scannedInstance(st, held.owner, held.type);
 		const elsewhere = scanned != null && scanned.host != ctx.modulePath;
@@ -374,7 +375,6 @@ export function standsOnItsHooks(st: InstantiationState, ctx: CheckerContext): b
 }
 
 export function replayModuleHooks(st: InstantiationState, ctx: CheckerContext): void {
-	forgetFreedInstances(st);
 	for (const held of ctx.hookedInstances) {
 		noteInstanceType(st, held.owner, held.type);
 		if (held.hosted && scannedInstance(st, held.owner, held.type) == null) addScanned(st, held.owner, { type: held.type, host: ctx.modulePath, hooked: true, generations: instanceGenerations(held.type) });
@@ -407,11 +407,10 @@ export function sameCheckedInstance(a: Symbol, b: Symbol): boolean {
 }
 
 function instanceHook(st: InstantiationState, owner: Symbol, types: readonly Unowned<Type>[], op: AttachedOp): Symbol | null {
-	forgetFreedInstances(st);
 	const hooks = st.hooks.get(owner);
 	if (hooks == null) return null;
 	for (const hook of hooks) {
-		if (hook.op == op && sameInstanceArgs(hook.concreteTypes, types)) return hook.sym;
+		if (hook.op == op && generationsLive(hook.generations) && sameInstanceArgs(hook.concreteTypes, types)) return hook.sym;
 	}
 	return null;
 }
@@ -422,17 +421,15 @@ export function instanceHookKey(modulePath: string, name: string): string {
 
 export function checkedInstanceHooks(st: InstantiationState): HashMap<string, Symbol> {
 	const byKey = new HashMap<string, Symbol>();
-	forgetFreedInstances(st);
 	for (const hooks of st.hooks.values()) {
-		for (const hook of hooks) byKey.set(instanceHookKey(hook.sym.modulePath, hook.sym.name), hook.sym);
+		for (const hook of hooks) if (generationsLive(hook.generations)) byKey.set(instanceHookKey(hook.sym.modulePath, hook.sym.name), hook.sym);
 	}
 	return byKey;
 }
 
 export function declaresInstanceHooks(st: InstantiationState, owner: Symbol): boolean {
-	forgetFreedInstances(st);
 	const hooks = st.hooks.get(owner);
-	return hooks != null && hooks.length > 0;
+	return hooks != null && hooks.some((h: InstanceHook): boolean => generationsLive(h.generations));
 }
 
 function recordInstanceHook(ctx: CheckerContext, owner: Symbol, concreteTypes: readonly Unowned<Type>[], op: AttachedOp, sym: Symbol): void {
@@ -446,7 +443,6 @@ function recordInstanceHook(ctx: CheckerContext, owner: Symbol, concreteTypes: r
 }
 
 function setInstanceHook(st: InstantiationState, owner: Symbol, made: InstanceHook): void {
-	forgetFreedInstances(st);
 	const hooks = st.hooks.get(owner);
 	if (hooks == null) {
 		st.hooks.set(owner, [made]);
@@ -555,17 +551,20 @@ export function bindGenericTypeHook(ctx: CheckerContext, hookSym: Symbol, receiv
 		return;
 	}
 	setAttachedOp(slot, op, hookSym);
-	forgetFreedInstances(st);
 	const seen = st.hookScannedInstances.get(genericSym);
 	if (seen == null) return;
 	for (const scanned of seen) {
-		if (instanceHook(st, genericSym, scanned.type.typeChildren, op) != null) continue;
+		if (!generationsLive(scanned.generations) || instanceHook(st, genericSym, scanned.type.typeChildren, op) != null) continue;
 		instantiateBoundHook(genericSym, scanned.type, op, hookSym, ctx, at);
 		scanned.host = mintingCtx(ctx).modulePath;
 		scanned.hooked = true;
 		noteHookedInstance(ctx, genericSym, scanned.type, true);
 	}
-	for (const instType of st.hookInstanceTypes.get(genericSym)!) markInstanceHookType(st, instType, genericSym);
+	const instTypes = st.hookInstanceTypes.get(genericSym)!;
+	const instGens = st.hookInstanceGenerations.get(genericSym) ?? [];
+	for (let i = 0; i < instTypes.length; i += 1) {
+		if (i >= instGens.length || generationsLive(instGens[i])) markInstanceHookType(st, instTypes[i], genericSym);
+	}
 }
 
 function instanceMarked(t: Type): boolean {
@@ -573,11 +572,10 @@ function instanceMarked(t: Type): boolean {
 }
 
 function markInstanceHookType(st: InstantiationState, t: Type, owner: Symbol): void {
-	forgetFreedInstances(st);
 	const hooks = st.hooks.get(owner);
 	if (hooks == null) return;
 	for (const hook of hooks) {
-		if (!sameInstanceArgs(hook.concreteTypes, t.typeChildren)) continue;
+		if (!generationsLive(hook.generations) || !sameInstanceArgs(hook.concreteTypes, t.typeChildren)) continue;
 		if (!instanceMarked(t)) st.hookChanges += 1;
 		t.typeFlags = t.typeFlags.incl(TypeFlag.HasAsgn);
 		if (t.typeReturn != null) t.typeReturn.typeFlags = t.typeReturn.typeFlags.incl(TypeFlag.HasAsgn);
@@ -586,7 +584,6 @@ function markInstanceHookType(st: InstantiationState, t: Type, owner: Symbol): v
 }
 
 function noteInstanceType(st: InstantiationState, owner: Symbol, t: Type): void {
-	forgetFreedInstances(st);
 	const types = st.hookInstanceTypes.get(owner);
 	const gens = st.hookInstanceGenerations.get(owner);
 	if (types != null) types.push(t);
@@ -596,10 +593,9 @@ function noteInstanceType(st: InstantiationState, owner: Symbol, t: Type): void 
 }
 
 function scannedInstance(st: InstantiationState, owner: Symbol, t: Type): ScannedInstance | null {
-	forgetFreedInstances(st);
 	const scanned = st.hookScannedInstances.get(owner);
 	if (scanned == null) return null;
-	for (const seen of scanned) if (sameInstanceArgs(seen.type.typeChildren, t.typeChildren)) return seen;
+	for (const seen of scanned) if (generationsLive(seen.generations) && sameInstanceArgs(seen.type.typeChildren, t.typeChildren)) return seen;
 	return null;
 }
 

@@ -61,7 +61,7 @@ import {
 import { parseSource } from "../../parser/statements/validation";
 import { preludeContextFor, bindModuleForCheck, finishModuleCheck, BoundModule, sharedPreludeOwns, buildGlobalImportsLayer, bindModulePassesFrom, openModuleScope } from "../../checker/checkPass";
 import { resetCapturedAssignments, capturedAssignmentCount } from "../../checker/flow";
-import { registerModuleProgram, registerModuleCtx, lookupModuleProgram, lookupModuleCtx, registeredModuleCtx, withoutInstanceHooks, preludeViewHolders } from "../../checker/instantiate";
+import { registerModuleProgram, registerModuleCtx, lookupModuleProgram, lookupModuleCtx, registeredModuleCtx, withoutInstanceHooks, preludeViewHolders, forgetFreedInstances } from "../../checker/instantiate";
 import { ModuleBinder } from "../../checker/instantiationState";
 import { callDecoratorDefers } from "../../checker/checkerCallbacks";
 import { transformProgram } from "../../transform/index";
@@ -310,7 +310,9 @@ function sealQuery(db: TransAmDb, ctx: CheckerContext, filePath: string): Compil
 // A kept db's collect, bind and check hold what they make in a generation the memo that keeps their result owns, so a
 // replaced result frees its Symbols and Types; a reader of another module's objects holds that module's generation.
 function openQueryGeneration(db: TransAmDb, modulePath: string): CompileArena | null {
-	return db.generations ? openGeneration(modulePath) : null;
+	if (!db.generations) return null;
+	forgetFreedInstances(db.dispatchRegistry.instantiation);
+	return openGeneration(modulePath);
 }
 
 function enterQueryGeneration(gen: CompileArena | null): GenerationFrame | null {
@@ -2429,7 +2431,9 @@ export function dbCompileToJS(db: TransAmDb, source: string): Node | null {
 
 // The work an edit leaves for when its answer is out: the module reseals its checks asked for.
 export function dbSettle(db: TransAmDb): void {
-	if (db.generations) settleGenerations();
+	if (!db.generations) return;
+	settleGenerations();
+	forgetFreedInstances(db.dispatchRegistry.instantiation);
 }
 
 export function dbStats(db: TransAmDb): string {
