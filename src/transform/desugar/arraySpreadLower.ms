@@ -24,7 +24,7 @@ import { lowerExtNode } from "../lowering/extensionMethodLower";
 import { walkExpandBlocks, walkOnceEvaluated, OnceEvalState } from "../walker";
 import {
 	makeVarDecl, makeIdentResolved, makeCall, makeMember, makeExprStmt, makeBlock,
-	makeWhile, makeBinary, makeNumber, makeArrayAccess, makeHiddenAddr, makeHiddenDeref, syntheticToken, runtimeRef, counterType, makeCounterStep,
+	makeWhile, makeBinary, makeNumber, makeArrayAccess, makeHiddenAddr, makeHiddenDeref, syntheticToken, compilerProcRef, counterType, makeCounterStep,
 } from "../util";
 
 export function isLowerableSpreadLiteral(node: Node): boolean {
@@ -117,10 +117,10 @@ function plainRunAfter(elements: Node[], index: number): number {
 	return count;
 }
 
-export function accumulatorCall(name: string, accSym: Symbol, accT: Type | null, arg: Node, loc: SourceLocation): Node {
+export function accumulatorCall(name: string, accSym: Symbol, accT: Type | null, arg: Node, loc: SourceLocation, ctx: TransformContext): Node {
 	const acc = typedRef(accSym, accT, loc);
 	const target = isRefArray(accT) ? acc : makeHiddenAddr(acc, loc);
-	return makeExprStmt(makeCall(runtimeRef(name, loc), [target, arg], loc), loc);
+	return makeExprStmt(makeCall(compilerProcRef(ctx, name, loc), [target, arg], loc), loc);
 }
 
 export function beginSpreadLiteral(lit: Node, ctx: TransformContext, out: Node[]): Symbol {
@@ -177,9 +177,9 @@ export function expandSpreadElement(lit: Node, at: number, accSym: Symbol, ctx: 
 		const extra = plainRunAfter(d.elements, at);
 		const room = extra == 0 ? length : makeBinary(length, "+", makeNumber(extra, loc), loc);
 		room.nodeType = int32Type();
-		out.push(accumulatorCall("msGenericArrayReserveMore", accSym, litT, room, loc));
+		out.push(accumulatorCall("msGenericArrayReserveMore", accSym, litT, room, loc, ctx));
 		if (srcElem != null && accElem != null && isPrimitiveKind(srcElem.kind) && srcElem.kind == accElem.kind) {
-			out.push(accumulatorCall("msGenericArrayAppendBlock", accSym, litT, viewRef(srcSym, srcT, loc), loc));
+			out.push(accumulatorCall("msGenericArrayAppendBlock", accSym, litT, viewRef(srcSym, srcT, loc), loc, ctx));
 			return;
 		}
 	}

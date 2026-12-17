@@ -167,7 +167,7 @@ function lowerForRaiser(program: Node, ctx: TransformContext, placed: boolean, n
 	result = injectRaiserRangeChecks(result, ctx);
 	result = lowerUnionConversions(result, ctx);
 	result = lowerStringIndexReads(result, ctx);
-	result = fuseSliceCompares(result);
+	result = fuseSliceCompares(result, ctx);
 	if (placed) result = lowerCallHoist(result, ctx);
 	result = lowerClosureEqualities(result, ctx);
 	result = lowerBigIntOps(result, ctx);

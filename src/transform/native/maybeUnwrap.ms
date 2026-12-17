@@ -27,7 +27,7 @@ import { raiserPackedEligible } from "../../analyzer/classify";
 import { nullAccessHead, unwrapRefusesNull } from "../maybeCarrier";
 import { TransformContext, transformInstantiation } from "../context";
 import { walkNode, walkExpandBlocks, walkWithinStatement } from "../walker";
-import { makeBinary, makeNull, makeCall, makeMember, makeIdentResolved, makeString, runtimeRef } from "../util";
+import { makeBinary, makeNull, makeCall, makeMember, makeIdentResolved, makeString, compilerProcRef } from "../util";
 import { bindOnce, blockifyArrowsReading } from "../coercion/nullishCoalesce";
 import { cloneIfPure } from "../place";
 
@@ -79,7 +79,7 @@ function bindHeldCall(node: Node, ctx: TransformContext, temps: Node[]): Node {
 		(held.data as MemberExprData).object = bound;
 		thisArg = makeIdentResolved((bound.data as BinaryExprData).left.resolvedSym!, loc);
 	}
-	const read = makeCall(runtimeRef("msMaybeGet", loc), [held, makeString(nullAccessHead(carrier), loc), makeString("null", loc)], loc);
+	const read = makeCall(compilerProcRef(ctx, "msMaybeGet", loc), [held, makeString(nullAccessHead(carrier), loc), makeString("null", loc)], loc);
 	read.nodeType = isMaybeType(carrier) ? carrier.typeReturn : assertion.nodeType;
 	call.callee = makeMember(read, "call", loc);
 	call.arguments = [thisArg].concat(call.arguments);
@@ -106,7 +106,7 @@ function unwrapMaybeNode(node: Node, ctx: TransformContext): Node {
 	const carrier = nullRefusingCarrier(node, ctx);
 	if (carrier != null) {
 		const d = node.data as TypeAssertionData;
-		const call = makeCall(runtimeRef("msMaybeGet", loc), [d.asExpr, makeString(nullAccessHead(carrier), loc), makeString("null", loc)], loc);
+		const call = makeCall(compilerProcRef(ctx, "msMaybeGet", loc), [d.asExpr, makeString(nullAccessHead(carrier), loc), makeString("null", loc)], loc);
 		call.nodeType = isMaybeType(carrier) ? carrier.typeReturn : node.nodeType;
 		d.asExpr = call;
 		return node;
@@ -126,7 +126,7 @@ function unwrapMaybeNode(node: Node, ctx: TransformContext): Node {
 			if (d.property == "value") {
 				if (node.flags.has(NodeFlag.ConvCheck)) {
 					const carrier = peelTransparentInstance(d.object.nodeType);
-					const call = makeCall(runtimeRef("msMaybeGet", loc), [d.object, makeString(nullAccessHead(carrier), loc), makeString("null", loc)], loc);
+					const call = makeCall(compilerProcRef(ctx, "msMaybeGet", loc), [d.object, makeString(nullAccessHead(carrier), loc), makeString("null", loc)], loc);
 					call.nodeType = node.nodeType;
 					return call;
 				}

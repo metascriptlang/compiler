@@ -16,7 +16,7 @@ import { sameType } from "../../checker/compat";
 import { TransformContext } from "../context";
 import { walkNode } from "../walker";
 import { forEachChild } from "../../ast/visitor";
-import { makeMember, makeNull, makeCall, makeString, runtimeRef } from "../util";
+import { makeMember, makeNull, makeCall, makeString, compilerProcRef } from "../util";
 import { wrapMaybeValue, unwrapRefusesNull, nullAccessHead } from "../maybeCarrier";
 import { isNullExpr } from "../../ast/shape";
 
@@ -55,14 +55,14 @@ function maybeSlotType(n: Node): Type | null {
 // ===== Main Entry Point =====
 
 // Keep this after the analyzer: it must see a plain `.value` read to own it.
-export function checkMaybeReads(program: Node): void {
-	checkMaybeRead(program);
+export function checkMaybeReads(program: Node, ctx: TransformContext): void {
+	checkMaybeRead(program, ctx);
 }
 
-function checkMaybeRead(n: Node): void {
+function checkMaybeRead(n: Node, ctx: TransformContext): void {
 	const located = n.kind == NodeKind.MemberExpr && (n.data as MemberExprData).object != null
 		&& isLocation(withoutIdentityCasts((n.data as MemberExprData).object));
-	forEachChild(n, checkMaybeRead);
+	forEachChild(n, (c: Node): void => checkMaybeRead(c, ctx));
 	if (n.kind != NodeKind.MemberExpr || !n.flags.has(NodeFlag.ConvCheck)) return;
 	const d = n.data as MemberExprData;
 	const carrier = d.object != null ? d.object.nodeType : null;
@@ -70,7 +70,7 @@ function checkMaybeRead(n: Node): void {
 	const loc = n.location;
 	d.object = withoutIdentityCasts(d.object);
 	const check = located ? "msMaybeAccess" : "msMaybeAccessVal";
-	const call = makeCall(runtimeRef(check, loc), [d.object, makeString(nullAccessHead(carrier), loc), makeString("null", loc)], loc);
+	const call = makeCall(compilerProcRef(ctx, check, loc), [d.object, makeString(nullAccessHead(carrier), loc), makeString("null", loc)], loc);
 	call.nodeType = carrier;
 	d.object = call;
 	n.flags = n.flags.excl(NodeFlag.ConvCheck);

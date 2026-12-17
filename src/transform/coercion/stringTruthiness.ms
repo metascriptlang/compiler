@@ -7,7 +7,7 @@ import { isStructType, isMaybeType, unwrapMaybeType, unwrapRefNullUnion, peelTra
 import { addError } from "../../checker/context";
 import { TransformContext } from "../context";
 import { walkNode, walkExpandBlocks, walkWithinStatement, walkOutsideInstanceFieldInits, isInstanceFieldInit } from "../walker";
-import { makeBinary, makeMember, makeNumber, makeBool, makeNull, makeUnary, makeCall, makeConditional, runtimeRef, makeIdentResolved } from "../util";
+import { makeBinary, makeMember, makeNumber, makeBool, makeNull, makeUnary, makeCall, makeConditional, compilerProcRef, makeIdentResolved } from "../util";
 import { bindOnce, blockifyArrowsReading } from "./nullishCoalesce";
 import { cloneIfPure } from "../place";
 import { isFloatKind } from "../numKinds";
@@ -166,10 +166,10 @@ function wrapTruthiness(cond: Node, ctx: TransformContext, temps: Node[] | null)
 		return makeUnary("!", makeUnary("!", cond, cond.location), cond.location);
 	}
 	if (isNullableBigInt(ct)) {
-		return booleanCall("msBigIntIsTruthy", cond);
+		return booleanCall("msBigIntIsTruthy", cond, ctx);
 	}
 	if (ct != null && isNumeric(ct)) {
-		return ctx.jsBackend || !isFloatingNumber(ct) ? cond : booleanCall("msNumberIsTruthy", cond);
+		return ctx.jsBackend || !isFloatingNumber(ct) ? cond : booleanCall("msNumberIsTruthy", cond, ctx);
 	}
 	// Non-nullable value types → always true (Reference: rejects objects in boolean context)
 	if (ct != null && isStructType(ct)) return makeBool(true, cond.location);
@@ -192,8 +192,8 @@ function wrapTruthiness(cond: Node, ctx: TransformContext, temps: Node[] | null)
 	return cond;
 }
 
-function booleanCall(name: string, arg: Node): Node {
-	const call = makeCall(runtimeRef(name, arg.location), [arg], arg.location);
+function booleanCall(name: string, arg: Node, ctx: TransformContext): Node {
+	const call = makeCall(compilerProcRef(ctx, name, arg.location), [arg], arg.location);
 	call.nodeType = booleanType();
 	return call;
 }
@@ -207,11 +207,11 @@ function maybeTruthiness(cond: Node, carrier: Type, ctx: TransformContext, temps
 	const loc = cond.location;
 	const payload = unwrapMaybeType(carrier);
 	if (!testsPayloadValue(payload)) return presence(cond);
-	if (cloneIfPure(cond) != null) return makeBinary(presence(cond), "&&", payloadTest(cloneNodeKeepSem(cond), payload), loc);
+	if (cloneIfPure(cond) != null) return makeBinary(presence(cond), "&&", payloadTest(cloneNodeKeepSem(cond), payload, ctx), loc);
 	if (temps != null) {
 		const bound = bindOnce(cond, ctx, temps, loc);
 		const held = makeIdentResolved((bound.data as BinaryExprData).left.resolvedSym!, loc);
-		const test = makeConditional(makeBinary(bound, "!==", makeNull(loc), loc), payloadTest(held, payload), makeBool(false, loc), loc);
+		const test = makeConditional(makeBinary(bound, "!==", makeNull(loc), loc), payloadTest(held, payload, ctx), makeBool(false, loc), loc);
 		test.nodeType = booleanType();
 		return test;
 	}
@@ -227,11 +227,11 @@ function presence(carrier: Node): Node {
 	return present;
 }
 
-function payloadTest(carrier: Node, payload: Type): Node {
+function payloadTest(carrier: Node, payload: Type, ctx: TransformContext): Node {
 	const value = makeMember(carrier, "value", carrier.location);
 	value.nodeType = isStringLike(payload) ? stringType() : payload;
 	return isStringLike(payload) ? nonEmpty(value)
-		: isFloatingNumber(payload) ? booleanCall("msNumberIsTruthy", value)
+		: isFloatingNumber(payload) ? booleanCall("msNumberIsTruthy", value, ctx)
 		: value;
 }
 

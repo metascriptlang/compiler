@@ -2,13 +2,13 @@ import { Node, NodeKind, NodeFlag, ProgramData, ExportDeclData, DecoratedDeclDat
 import { exportedFunctionOf } from "../../checker/decoratorHelpers";
 import { isNrvoReturnType, hasGenericParams, createPtr, createStruct, spelled, voidType } from "../../checker/types";
 import { hasFlag, SymbolFlag, RoutineFlag, routineFlagSet } from "../../checker/symbol";
-import { isGenericFn } from "../../checker/context";
+import { CheckerContext, isGenericFn } from "../../checker/context";
 import { mangledFunctionName, mangledGlobalName, isModuleGlobalVar, referenceName, mangleModuleName, buildModuleNameRoots, overloadAt, staticFieldCName, paramCName } from "../../codegen/c/names";
 import { opCName, callOverloadWinner, hasNoRuntimeRepr, isOpenArrayParam, openArrayDataName, openArrayLenName } from "../../codegen/c/types";
 import { hcrSignatureKey, hcrVariableKey } from "../../compiler/hcrAbi";
 import { walkNode } from "../walker";
 import { forEachChild } from "../../ast/visitor";
-import { syntheticToken, makeHiddenDeref, makeTypedIdent, makeMember, makeCall, runtimeRef } from "../util";
+import { syntheticToken, makeHiddenDeref, makeTypedIdent, makeMember, makeCall, makeTypedIdentResolved, compilerProc } from "../util";
 import { AliveSet, CEmissionFacts } from "../../codegen/c/context";
 import { functionDeclIsAlive } from "../../checker/reachability";
 import { hcrStorageDecl, hcrThreadSlot, makeEmitStmt } from "./hcrLift";
@@ -338,6 +338,7 @@ export function lowerHcrIndirection(
 	aliveSet: Readonly<AliveSet>,
 	facts: Readonly<CEmissionFacts>,
 	storageTable: HcrStorageTable,
+	cc: CheckerContext,
 ): Node {
 	if (program == null || program.kind != NodeKind.Program) return program;
 	const pd = program.data as ProgramData;
@@ -491,9 +492,9 @@ export function lowerHcrIndirection(
 			if (storage == null) throw new Error(`internal: missing HCR storage type for '${targetId}::${symbol}'`);
 			let cast: Node;
 			if (hasFlag(sym, SymbolFlag.ThreadLocal)) {
-				cast = hcrThreadSlot(pointer, storage.value, storage.pointer, storageTable.voidPointer, n.location);
+				cast = hcrThreadSlot(pointer, storage.value, storage.pointer, storageTable.voidPointer, n.location, cc);
 			} else {
-				const raw = makeCall(runtimeRef("msHcrVariableStorage", n.location), [makeTypedIdent(pointer, storageTable.voidPointer, n.location)], n.location);
+				const raw = makeCall(makeTypedIdentResolved(compilerProc(cc, "msHcrVariableStorage"), null, n.location), [makeTypedIdent(pointer, storageTable.voidPointer, n.location)], n.location);
 				raw.nodeType = storageTable.voidPointer;
 				cast = createNode(NodeKind.TypeAssertion, { asExpr: raw, asType: storage.value.typeName }, syntheticToken(n.location));
 				cast.nodeType = storage.pointer;

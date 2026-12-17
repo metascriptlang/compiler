@@ -18,7 +18,7 @@
 import { Node, NodeKind, DeclKind, ProgramData, TestDeclData, BlockStmtData, AssertStmtData, BinaryExprData, UnaryExprData, CallExprData, MemberExprData, IdentifierData, NumberLiteralData, StringLiteralData, BooleanLiteralData, SourceLocation, makeLoc, Type, TypeKind, Symbol, SymbolKind, BuiltinKind } from "../ast/node";
 import { isIntegerType, createSpan, createPrimitive, skipModifier, withoutReadonlyView } from "../checker/types";
 import { TransformContext, newLoweredSym } from "./context";
-import { makeIdentResolved, makeTypedIdentResolved, runtimeRef, makeString, makeNumber, makeBlock, makeVarDecl, makeExprStmt, makeIf, makeUnary, syntheticToken, callBuiltinKind } from "./util";
+import { makeIdentResolved, makeTypedIdentResolved, compilerProcRef, makeString, makeNumber, makeBlock, makeVarDecl, makeExprStmt, makeIf, makeUnary, syntheticToken, callBuiltinKind } from "./util";
 import { createNode } from "../ast/node";
 import { cloneNodeKeepSem } from "../monomorphize/clone";
 import { calleeFormals } from "./lowering/jsVarParamLower";
@@ -117,7 +117,7 @@ function instrumentAssert(assertNode: Node, ctx: TransformContext): Node {
 	const failStmts: Node[] = [];
 
 	// Call __paBegin(source)
-	failStmts.push(makeCallStmt("__paBegin", [makeString(source, loc)], loc));
+	failStmts.push(makeCallStmt("__paBegin", [makeString(source, loc)], loc, ctx));
 
 	// For each capture, call the type-appropriate capture function
 	for (let i = 0; i < captures.length; i += 1) {
@@ -128,11 +128,11 @@ function instrumentAssert(assertNode: Node, ctx: TransformContext): Node {
 			makeNumber(cap.column, loc),
 			makeString(cap.label, loc),
 			ref,
-		], loc));
+		], loc, ctx));
 	}
 
 	// Call __paEnd()
-	failStmts.push(makeCallStmt("__paEnd", [], loc));
+	failStmts.push(makeCallStmt("__paEnd", [], loc, ctx));
 
 	// Keep the original assert for the actual test failure (reached only for
 	// message-less asserts, so no message to carry).
@@ -333,8 +333,8 @@ function exprLabel(node: Node): string {
 	return "?";
 }
 
-function makeCallStmt(fnName: string, args: Node[], loc: SourceLocation): Node {
-	const callee = runtimeRef(fnName, loc);
+function makeCallStmt(fnName: string, args: Node[], loc: SourceLocation, ctx: TransformContext): Node {
+	const callee = compilerProcRef(ctx, fnName, loc);
 	const callNode = createNode(NodeKind.CallExpr, {
 		callee, arguments: args, isDirectCall: true, resolvedOverloadIdx: -1,
 	}, syntheticToken(loc));

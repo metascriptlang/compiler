@@ -20,7 +20,7 @@ import { TransformContext } from "../context";
 import { isAcyclicRefElement } from "../cycles";
 import { makeCtx } from "../testUtil";
 import { walkNode, walkNodeChecked } from "../walker";
-import { makeCall, makeNumber, makeMember, syntheticToken, runtimeRef, generatedRef, makeTypedIdentResolved, makeArrayAccess, makeHiddenSubConv, isRuntimeProcCall, indexCannotLeave } from "../util";
+import { makeCall, makeNumber, makeMember, syntheticToken, compilerProcRef, generatedProcRef, makeTypedIdentResolved, makeArrayAccess, makeHiddenSubConv, isRuntimeProcCall, indexCannotLeave } from "../util";
 import { checkVariantReads } from "./unionProjectLower";
 import { makeSymbol } from "../../checker/symbol";
 import { checkMaybeReads } from "./nullableLower";
@@ -49,7 +49,7 @@ export function lowerNativeAccess(program: Node, ctx: TransformContext): Node {
 	// Without this, ArrayLiterals infer TypeKind.Array and get heap-allocated by rewriteArrayLiteral.
 	walkNode(program, propagateSizedArrayType);
 	checkVariantReads(program, ctx, false);
-	checkMaybeReads(program);
+	checkMaybeReads(program, ctx);
 	versionReductions(program, ctx);
 	walkNodeChecked(program, ctx, (n: Node): Node => { return rewriteAccess(n, ctx); });
 	return program;
@@ -83,22 +83,22 @@ function propagateSizedArrayType(node: Node): Node {
 // ===== Rewriter =====
 
 function rewriteAccess(node: Node, ctx: TransformContext): Node {
-	if (node.kind == NodeKind.ArrayAccess) return rewriteArrayAccess(node, ctx.boundChecks);
-	if (!ctx.boundChecks && isRuntimeProcCall(node, "msSliceLen")) return uncheckedSliceLen(node);
+	if (node.kind == NodeKind.ArrayAccess) return rewriteArrayAccess(node, ctx.boundChecks, ctx);
+	if (!ctx.boundChecks && isRuntimeProcCall(node, "msSliceLen")) return uncheckedSliceLen(node, ctx);
 	if (!ctx.rangeChecks && node.kind == NodeKind.HiddenSubConv && node.variantSlot > 0) node.flags = node.flags.incl(NodeFlag.NoFieldCheck);
-	if (node.kind == NodeKind.MemberExpr) return rewriteMemberExpr(node);
-	if (node.kind == NodeKind.ArrayLiteral) return rewriteArrayLiteral(node);
-	if (node.kind == NodeKind.ObjectLiteral) return rewriteAtomicLiteral(node);
-	if (node.kind == NodeKind.NewExpr) return rewriteNewExpr(node);
-	if (node.kind == NodeKind.CallExpr) return rewriteExternArrayReturn(rewriteArrayEvictCall(node, ctx));
+	if (node.kind == NodeKind.MemberExpr) return rewriteMemberExpr(node, ctx);
+	if (node.kind == NodeKind.ArrayLiteral) return rewriteArrayLiteral(node, ctx);
+	if (node.kind == NodeKind.ObjectLiteral) return rewriteAtomicLiteral(node, ctx);
+	if (node.kind == NodeKind.NewExpr) return rewriteNewExpr(node, ctx);
+	if (node.kind == NodeKind.CallExpr) return rewriteExternArrayReturn(rewriteArrayEvictCall(node, ctx), ctx);
 	return node;
 }
 
-function rewriteAtomicLiteral(node: Node): Node {
+function rewriteAtomicLiteral(node: Node, ctx: TransformContext): Node {
 	const refType = node.nodeType;
 	if (!isAtomicRef(refType) || isLockedRef(refType) || refType.typeReturn == null) return node;
 	node.nodeType = refType.typeReturn;
-	const box = makeCall(runtimeRef("msBoxArc", node.location), [node], node.location);
+	const box = makeCall(compilerProcRef(ctx, "msBoxArc", node.location), [node], node.location);
 	box.nodeType = refType;
 	return box;
 }
@@ -106,7 +106,7 @@ function rewriteAtomicLiteral(node: Node): Node {
 // An extern (FFI) function whose return is typed Ref<Array> returns the array BY VALUE at
 // the C ABI (msXxxArray); box that value into a refcounted cell so the pointer-typed
 // destination matches — same shape as a fresh array literal / new Array().
-function rewriteExternArrayReturn(node: Node): Node {
+function rewriteExternArrayReturn(node: Node, ctx: TransformContext): Node {
 	const refType = brandPeeled(node.nodeType);
 	if (refType == null || refType.kind != TypeKind.Ref || refType.typeReturn == null
 			|| refType.typeReturn.kind != TypeKind.Array) return node;
@@ -120,7 +120,7 @@ function rewriteExternArrayReturn(node: Node): Node {
 	if (!declaresArrayReturn(sym)) return node;
 	const declared = node.nodeType;
 	node.nodeType = refType.typeReturn;
-	const box = makeCall(runtimeRef("msBoxRefArray", node.location), [node], node.location);
+	const box = makeCall(compilerProcRef(ctx, "msBoxRefArray", node.location), [node], node.location);
 	box.nodeType = declared;
 	return box;
 }
@@ -138,7 +138,7 @@ function declaresArrayReturn(sym: Symbol): boolean {
 
 // new Array(N) / new Array<T>() typed as Ref<Array<T>>: the inner NewExpr builds a
 // value array (codegen calloc); box it into a refcounted cell, same as an array literal.
-function rewriteNewExpr(node: Node): Node {
+function rewriteNewExpr(node: Node, ctx: TransformContext): Node {
 	const refType = node.nodeType;
 	// new Locked(value): the argument is the cell's PAYLOAD, not the pointee —
 	// the pointee is the generated `{ lockNext, lockServing, lockHolder, value }` cell. Checked
@@ -147,7 +147,7 @@ function rewriteNewExpr(node: Node): Node {
 	if (isLockedRef(refType)) {
 		const ld = node.data as NewExprData;
 		if (ld.newArguments.length == 1) {
-			const cell = makeCall(runtimeRef("msBoxLocked", node.location), [ld.newArguments[0]], node.location);
+			const cell = makeCall(compilerProcRef(ctx, "msBoxLocked", node.location), [ld.newArguments[0]], node.location);
 			cell.nodeType = refType;
 			return cell;
 		}
@@ -157,7 +157,7 @@ function rewriteNewExpr(node: Node): Node {
 	if (isAtomicRef(refType)) {
 		const d = node.data as NewExprData;
 		if (d.newArguments.length == 1) {
-			const box = makeCall(runtimeRef("msBoxArc", node.location), [d.newArguments[0]], node.location);
+			const box = makeCall(compilerProcRef(ctx, "msBoxArc", node.location), [d.newArguments[0]], node.location);
 			box.nodeType = refType;
 			return box;
 		}
@@ -165,7 +165,7 @@ function rewriteNewExpr(node: Node): Node {
 	if (refType != null && refType.kind == TypeKind.Ref && refType.typeReturn != null
 			&& refType.typeReturn.kind == TypeKind.Array) {
 		node.nodeType = refType.typeReturn;
-		const box = makeCall(runtimeRef("msBoxRefArray", node.location), [node], node.location);
+		const box = makeCall(compilerProcRef(ctx, "msBoxRefArray", node.location), [node], node.location);
 		box.nodeType = refType;
 		return box;
 	}
@@ -176,16 +176,16 @@ function indexProvenByFacts(node: Node): boolean {
 	return node.flags.has(NodeFlag.InBounds) && node.flags.has(NodeFlag.NoOverflowCheck);
 }
 
-function uncheckedSliceLen(node: Node): Node {
+function uncheckedSliceLen(node: Node, ctx: TransformContext): Node {
 	const d = node.data as CallExprData;
-	const result = makeCall(runtimeRef("msSliceLenUnchecked", node.location), d.arguments, node.location);
+	const result = makeCall(compilerProcRef(ctx, "msSliceLenUnchecked", node.location), d.arguments, node.location);
 	result.nodeType = node.nodeType;
 	return result;
 }
 
 // ===== Array/String Index Access =====
 
-function rewriteArrayAccess(node: Node, boundChecks: boolean): Node {
+function rewriteArrayAccess(node: Node, boundChecks: boolean, ctx: TransformContext): Node {
 	const d = node.data as ArrayAccessData;
 	d.array = unwrapRefArrayRecv(d.array);
 	const peeled = d.array.nodeType != null ? peelTransparentInstance(d.array.nodeType) : null;
@@ -197,7 +197,7 @@ function rewriteArrayAccess(node: Node, boundChecks: boolean): Node {
 	if (arrType.kind == TypeKind.Array) {
 		const elemType = arrType.typeReturn;
 		const macroName = getArrayMacroName(elemType, boundChecks);
-		const result = makeCall(generatedRef(macroName, loc), [d.array, d.index], loc);
+		const result = makeCall(generatedProcRef(ctx, macroName, loc), [d.array, d.index], loc);
 		result.nodeType = node.nodeType;
 		return result;
 	}
@@ -205,19 +205,19 @@ function rewriteArrayAccess(node: Node, boundChecks: boolean): Node {
 	if (arrType.kind == TypeKind.SizedArray) {
 		const size = arrType.typeValue;
 		const checked = boundChecks && !node.flags.has(NodeFlag.InBounds) && !indexCannotLeave(d.index, size);
-		const result = makeCall(generatedRef(checked ? "msSizedArrayAccess" : "msSizedArrayAccessUnchecked", loc), [d.array, d.index, makeNumber(size, loc)], loc);
+		const result = makeCall(generatedProcRef(ctx, checked ? "msSizedArrayAccess" : "msSizedArrayAccessUnchecked", loc), [d.array, d.index, makeNumber(size, loc)], loc);
 		result.nodeType = node.nodeType;
 		return result;
 	}
 
 	if (arrType.kind == TypeKind.Span) {
-		const result = makeCall(generatedRef(boundChecks && !indexProvenByFacts(node) ? "msSpanAccess" : "msSpanAccessUnchecked", loc), [d.array, d.index], loc);
+		const result = makeCall(generatedProcRef(ctx, boundChecks && !indexProvenByFacts(node) ? "msSpanAccess" : "msSpanAccessUnchecked", loc), [d.array, d.index], loc);
 		result.nodeType = node.nodeType;
 		return result;
 	}
 
 	if (arrType.kind == TypeKind.String) {
-		const result = makeCall(generatedRef("msStringCharAccess", loc), [d.array, d.index], loc);
+		const result = makeCall(generatedProcRef(ctx, "msStringCharAccess", loc), [d.array, d.index], loc);
 		result.nodeType = node.nodeType;
 		return result;
 	}
@@ -305,7 +305,7 @@ function rewriteArrayEvictCall(node: Node, ctx: TransformContext): Node {
 	if (helper == "") return node;
 	const args = d.arguments.slice();
 	if (sym.nativeName.startsWith("&")) args[0] = receiverAddress(args[0]);
-	const call = makeCall(runtimeRef(helper, node.location), args, node.location);
+	const call = makeCall(compilerProcRef(ctx, helper, node.location), args, node.location);
 	call.nodeType = node.nodeType;
 	return call;
 }
@@ -320,7 +320,7 @@ function receiverAddress(arg: Node): Node {
 
 // ===== Property Remapping =====
 
-function rewriteMemberExpr(node: Node): Node {
+function rewriteMemberExpr(node: Node, ctx: TransformContext): Node {
 	const d = node.data as MemberExprData;
 	d.object = unwrapRefArrayRecv(d.object);
 	const objType = brandPeeled(d.object.nodeType);
@@ -332,13 +332,13 @@ function rewriteMemberExpr(node: Node): Node {
 	if (d.property == "length") {
 		if (objType.kind == TypeKind.CString) {
 			const loc = node.location;
-			const result = makeCall(runtimeRef("strlen", loc), [d.object], loc);
+			const result = makeCall(compilerProcRef(ctx, "strlen", loc), [d.object], loc);
 			result.nodeType = node.nodeType;
 			return result;
 		}
 		if (objType.kind == TypeKind.String) {
 			const loc = node.location;
-			const result = makeCall(runtimeRef("msStringLength", loc), [d.object], loc);
+			const result = makeCall(compilerProcRef(ctx, "msStringLength", loc), [d.object], loc);
 			result.nodeType = node.nodeType;
 			return result;
 		}
@@ -365,7 +365,7 @@ function rewriteMemberExpr(node: Node): Node {
 	if (d.property == "unicodeLength") {
 		if (objType.kind == TypeKind.String) {
 			const loc = node.location;
-			const result = makeCall(runtimeRef("msStringUnicodeLength", loc), [d.object], loc);
+			const result = makeCall(compilerProcRef(ctx, "msStringUnicodeLength", loc), [d.object], loc);
 			result.nodeType = node.nodeType;
 			return result;
 		}
@@ -390,7 +390,7 @@ function rewriteMemberExpr(node: Node): Node {
 //                               — avoids variadic 16-byte struct ABI bug on aarch64-windows-gnu)
 // Other types (number[], object[], ref[]) stay as ArrayLiteral; codegen sizes their payload once.
 
-function rewriteArrayLiteral(node: Node): Node {
+function rewriteArrayLiteral(node: Node, ctx: TransformContext): Node {
 	const d = node.data as ArrayLiteralData;
 
 	// reference array Ref<Array<T>>: lower the inner value array, then box it onto the
@@ -399,8 +399,8 @@ function rewriteArrayLiteral(node: Node): Node {
 	if (refType != null && refType.kind == TypeKind.Ref && refType.typeReturn != null
 			&& refType.typeReturn.kind == TypeKind.Array) {
 		node.nodeType = refType.typeReturn;
-		const inner = rewriteArrayLiteral(node);
-		const box = makeCall(runtimeRef("msBoxRefArray", node.location), [inner], node.location);
+		const inner = rewriteArrayLiteral(node, ctx);
+		const box = makeCall(compilerProcRef(ctx, "msBoxRefArray", node.location), [inner], node.location);
 		box.nodeType = refType;
 		return box;
 	}
@@ -420,7 +420,7 @@ function rewriteArrayLiteral(node: Node): Node {
 		for (let i = 0; i < d.elements.length; i += 1) {
 			args.push(d.elements[i]);
 		}
-		const call = makeCall(runtimeRef("msStringArrayFromArr", loc), args, loc);
+		const call = makeCall(compilerProcRef(ctx, "msStringArrayFromArr", loc), args, loc);
 		call.nodeType = node.nodeType;
 		return call;
 	}
@@ -481,7 +481,7 @@ function loweredSliceLen(boundChecks: boolean): Node {
 	const loc = makeLoc(1, 1);
 	const ctx = makeCtx();
 	ctx.boundChecks = boundChecks;
-	const call = makeCall(runtimeRef("msSliceLen", loc), [makeNumber(1, loc), makeNumber(3, loc), makeNumber(4, loc)], loc);
+	const call = makeCall(compilerProcRef(ctx, "msSliceLen", loc), [makeNumber(1, loc), makeNumber(3, loc), makeNumber(4, loc)], loc);
 	return rewriteAccess(call, ctx);
 }
 

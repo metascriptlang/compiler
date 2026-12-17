@@ -310,7 +310,7 @@ function hoistSpreadLiteralInOrder(lit: Node, hoisted: Node[], ctx: TransformCon
 	if (!ctx.raiserBackend && !isLowerableSpreadLiteral(lit)) {
 		const room = makeNumber(d.elements.length, lit.location);
 		room.nodeType = int32Type();
-		hoisted.push(accumulatorCall("msGenericArrayReserveMore", accSym, lit.nodeType, room, lit.location));
+		hoisted.push(accumulatorCall("msGenericArrayReserveMore", accSym, lit.nodeType, room, lit.location, ctx));
 	}
 	for (let at = 0; at < d.elements.length; at += 1) {
 		const e = d.elements[at];

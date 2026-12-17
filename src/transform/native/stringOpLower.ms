@@ -24,7 +24,7 @@ import { Node, NodeKind, SourceLocation, Symbol, BinaryExprData, ArrayAccessData
 import { isNumeric, isStringLike, isIntegerType, peelTransparentInstance, stringType, booleanType } from "../../checker/types";
 import { TransformContext, reportTransformError } from "../context";
 import { walkNode, isFuncBoundary, hasEffect } from "../walker";
-import { makeCall, makeNumber, makeHiddenAddr, makeUnary, runtimeRef, isRuntimeProcCall } from "../util";
+import { makeCall, makeNumber, makeHiddenAddr, makeUnary, compilerProcRef, isRuntimeProcCall } from "../util";
 import { clonePlace } from "../place";
 import { anyDescendant, Visit } from "../../ast/visitor";
 import { isAssignOp } from "../../ast/operators";
@@ -41,11 +41,11 @@ export function lowerStringOps(program: Node, ctx: TransformContext): Node {
 	return program;
 }
 
-export function fuseSliceCompares(program: Node): Node {
-	return walkNode(program, fuseSliceCompare);
+export function fuseSliceCompares(program: Node, ctx: TransformContext): Node {
+	return walkNode(program, (n: Node): Node => fuseSliceCompare(n, ctx));
 }
 
-function fuseSliceCompare(node: Node): Node {
+function fuseSliceCompare(node: Node, ctx: TransformContext): Node {
 	if (node.kind != NodeKind.BinaryExpr) return node;
 	const d = node.data as BinaryExprData;
 	const negated = d.operator == "!=" || d.operator == "!==";
@@ -53,7 +53,7 @@ function fuseSliceCompare(node: Node): Node {
 	const parts = stringSliceParts(d.left);
 	if (parts == null || !isStringTyped(d.right) || hasEffect(d.right)) return node;
 	const loc = node.location;
-	const fused = makeCall(runtimeRef("msStringSliceEquals", loc), [parts![0], parts![1], parts![2], d.right], loc);
+	const fused = makeCall(compilerProcRef(ctx, "msStringSliceEquals", loc), [parts![0], parts![1], parts![2], d.right], loc);
 	fused.nodeType = booleanType();
 	return negated ? makeUnary("!", fused, loc) : fused;
 }
@@ -86,12 +86,12 @@ function rewriteStringOp(node: Node, w: WriteEffects, readFirst: Node[], ctx: Tr
 			const addrOf = makeHiddenAddr(d.left, loc);
 			const code = asAsciiCharCode(rd.right);
 			if (code >= 0) {
-				const result = makeCall(runtimeRef("msStringAppendChar", loc), [addrOf, makeNumber(code, loc)], loc);
+				const result = makeCall(compilerProcRef(ctx, "msStringAppendChar", loc), [addrOf, makeNumber(code, loc)], loc);
 				result.nodeType = node.nodeType;
 				return result;
 			}
-			const right = coercePartToString(rd.right, loc);
-			const result = makeCall(runtimeRef("msStringAppend", loc), [addrOf, right], loc);
+			const right = coercePartToString(rd.right, loc, ctx);
+			const result = makeCall(compilerProcRef(ctx, "msStringAppend", loc), [addrOf, right], loc);
 			result.nodeType = node.nodeType;
 			return result;
 		}
@@ -111,11 +111,11 @@ function rewriteStringOp(node: Node, w: WriteEffects, readFirst: Node[], ctx: Tr
 				const addrOf = makeHiddenAddr(d.left, loc);
 				const code = asAsciiCharCode(cd.arguments[1]);
 				if (code >= 0) {
-					const result = makeCall(runtimeRef("msStringAppendChar", loc), [addrOf, makeNumber(code, loc)], loc);
+					const result = makeCall(compilerProcRef(ctx, "msStringAppendChar", loc), [addrOf, makeNumber(code, loc)], loc);
 					result.nodeType = node.nodeType;
 					return result;
 				}
-				const result = makeCall(runtimeRef("msStringAppend", loc),
+				const result = makeCall(compilerProcRef(ctx, "msStringAppend", loc),
 						[addrOf, cd.arguments[1]], loc);
 				result.nodeType = node.nodeType;
 				return result;
@@ -133,7 +133,7 @@ function rewriteStringOp(node: Node, w: WriteEffects, readFirst: Node[], ctx: Tr
 					newArgs.push(cd.arguments[i]);
 					i += 1;
 				}
-				const result = makeCall(runtimeRef("msStringAppendArr", loc), newArgs, loc);
+				const result = makeCall(compilerProcRef(ctx, "msStringAppendArr", loc), newArgs, loc);
 				result.nodeType = node.nodeType;
 				return result;
 			}
@@ -153,9 +153,9 @@ function rewriteStringOp(node: Node, w: WriteEffects, readFirst: Node[], ctx: Tr
 	// Note: 3+ chains already handled by stringConcatFlatten (runs earlier)
 	// Coerce non-string operands (number/boolean) to string
 	if (d.operator == "+") {
-		const left = coercePartToString(d.left, loc);
-		const right = coercePartToString(d.right, loc);
-		const result = makeCall(runtimeRef("msStringConcat", loc), [left, right], loc);
+		const left = coercePartToString(d.left, loc, ctx);
+		const right = coercePartToString(d.right, loc, ctx);
+		const result = makeCall(compilerProcRef(ctx, "msStringConcat", loc), [left, right], loc);
 		result.nodeType = node.nodeType;
 		return result;
 	}
@@ -166,25 +166,25 @@ function rewriteStringOp(node: Node, w: WriteEffects, readFirst: Node[], ctx: Tr
 	// and codegen emits a normal call (no special-casing).
 	if (d.operator == "+=" && isStringTyped(d.left)) {
 		if (rightSideWritesTarget(w, d.left, d.right)) {
-			d.right = coercePartToString(d.right, loc);
+			d.right = coercePartToString(d.right, loc, ctx);
 			readFirst.push(node);
 			return node;
 		}
 		const addrOf = makeHiddenAddr(d.left, loc);
 		const code = asAsciiCharCode(d.right);
 		if (code >= 0) {
-			const result = makeCall(runtimeRef("msStringAppendChar", loc), [addrOf, makeNumber(code, loc)], loc);
+			const result = makeCall(compilerProcRef(ctx, "msStringAppendChar", loc), [addrOf, makeNumber(code, loc)], loc);
 			result.nodeType = node.nodeType;
 			return result;
 		}
 		if (isFromCodePointCall(d.right)) {
 			const cp = (d.right.data as CallExprData).arguments[0];
-			const result = makeCall(runtimeRef("msStringAppendCodePoint", loc), [addrOf, cp], loc);
+			const result = makeCall(compilerProcRef(ctx, "msStringAppendCodePoint", loc), [addrOf, cp], loc);
 			result.nodeType = node.nodeType;
 			return result;
 		}
-		const right = coercePartToString(d.right, loc);
-		const result = makeCall(runtimeRef("msStringAppend", loc), [addrOf, right], loc);
+		const right = coercePartToString(d.right, loc, ctx);
+		const result = makeCall(compilerProcRef(ctx, "msStringAppend", loc), [addrOf, right], loc);
 		result.nodeType = node.nodeType;
 		return result;
 	}
@@ -243,7 +243,7 @@ function concatReadingTargetFirst(node: Node, ctx: TransformContext): void {
 		reportTransformError(ctx, "a string `+=` used as a value, whose target calls a routine, has a right side that can write the target; write the `+=` as its own statement", loc);
 		return;
 	}
-	const concat = makeCall(runtimeRef("msStringConcat", loc), [clonePlace(d.left, loc), d.right], loc);
+	const concat = makeCall(compilerProcRef(ctx, "msStringConcat", loc), [clonePlace(d.left, loc), d.right], loc);
 	concat.nodeType = d.left.nodeType;
 	d.operator = "=";
 	d.right = concat;
@@ -252,30 +252,30 @@ function concatReadingTargetFirst(node: Node, ctx: TransformContext): void {
 // ===== Helpers =====
 
 // Coerce non-string operands in string concat context
-function coercePartToString(node: Node, loc: SourceLocation): Node {
+function coercePartToString(node: Node, loc: SourceLocation, ctx: TransformContext): Node {
 	if (node.kind == NodeKind.StringLiteral) return node;
 	if (node.nodeType != null && node.nodeType.kind == TypeKind.String) return node;
 	if (node.nodeType != null) {
-		if (isCharTyped(node)) return charToString(node, loc);
+		if (isCharTyped(node)) return charToString(node, loc, ctx);
 		if (isIntegerType(node.nodeType)) {
 			const fn = node.nodeType.kind == TypeKind.Uint64 ? "msUint64ToString" : "msIntToString";
-			return makeCall(runtimeRef(fn, loc), [node], loc);
+			return makeCall(compilerProcRef(ctx, fn, loc), [node], loc);
 		}
 		if (isNumeric(node.nodeType)) {
-			return makeCall(runtimeRef("msNumberToString", loc), [node], loc);
+			return makeCall(compilerProcRef(ctx, "msNumberToString", loc), [node], loc);
 		}
 		if (node.nodeType.kind == TypeKind.Boolean) {
-			return makeCall(runtimeRef("msBoolToString", loc), [node], loc);
+			return makeCall(compilerProcRef(ctx, "msBoolToString", loc), [node], loc);
 		}
 	}
 	if (node.kind == NodeKind.NumberLiteral) {
-		return makeCall(runtimeRef("msNumberToString", loc), [node], loc);
+		return makeCall(compilerProcRef(ctx, "msNumberToString", loc), [node], loc);
 	}
 	return node;
 }
 
-export function charToString(node: Node, loc: SourceLocation): Node {
-	const call = makeCall(runtimeRef("msCharToString", loc), [node], loc);
+export function charToString(node: Node, loc: SourceLocation, ctx: TransformContext): Node {
+	const call = makeCall(compilerProcRef(ctx, "msCharToString", loc), [node], loc);
 	call.nodeType = stringType();
 	return call;
 }
@@ -284,12 +284,12 @@ export function isCharTyped(node: Node): boolean {
 	return node.nodeType != null && peelTransparentInstance(node.nodeType).kind == TypeKind.Char;
 }
 
-export function stringifyCharOperand(node: Node): Node {
+export function stringifyCharOperand(node: Node, ctx: TransformContext): Node {
 	if (node.kind != NodeKind.BinaryExpr) return node;
 	const d = node.data as BinaryExprData;
 	if (d.operator != "+" && d.operator != "+=") return node;
-	if (isCharTyped(d.right) && isStringTyped(d.left)) d.right = charToString(d.right, d.right.location);
-	else if (d.operator == "+" && isCharTyped(d.left) && isStringTyped(d.right)) d.left = charToString(d.left, d.left.location);
+	if (isCharTyped(d.right) && isStringTyped(d.left)) d.right = charToString(d.right, d.right.location, ctx);
+	else if (d.operator == "+" && isCharTyped(d.left) && isStringTyped(d.right)) d.left = charToString(d.left, d.left.location, ctx);
 	return node;
 }
 

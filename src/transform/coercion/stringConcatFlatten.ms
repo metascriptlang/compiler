@@ -2,11 +2,11 @@ import { Node, NodeKind, SourceLocation, TypeKind, BinaryExprData, CallExprData,
 import { stringType, isStringLike, literalBase } from "../../checker/types";
 import { TransformContext } from "../context";
 import { walkNode } from "../walker";
-import { makeCall, makeNumber, makeMember, runtimeRef, isRuntimeProcCall } from "../util";
+import { makeCall, makeNumber, makeMember, compilerProcRef, isRuntimeProcCall } from "../util";
 import { firstExprKindAfter, stmtCountAfter, parseInput, getStmts, makeCtx } from "../testUtil";
 
 export function lowerStringConcatFlatten(program: Node, ctx: TransformContext): Node {
-	walkNode(program, flattenConcat);
+	walkNode(program, (n: Node): Node => flattenConcat(n, ctx));
 	return program;
 }
 
@@ -80,7 +80,7 @@ function collectConcatPartsDeep(node: Node): Node[] {
 	return result;
 }
 
-function flattenConcat(node: Node): Node {
+function flattenConcat(node: Node, ctx: TransformContext): Node {
 	if (node.kind != NodeKind.BinaryExpr) return node;
 	const d = node.data as BinaryExprData;
 	if (d.operator != "+") return node;
@@ -97,27 +97,27 @@ function flattenConcat(node: Node): Node {
 		if (kept.length == 1) {
 			return coerceToString(kept[0], loc);
 		}
-		return concatParts(kept, loc);
+		return concatParts(kept, loc, ctx);
 	}
 
 	if (parts.length == 2) {
 		if (!parts.some(needsCoercion)) return node;
 		const args: Node[] = [coerceToString(parts[0], loc), coerceToString(parts[1], loc)];
-		const call2 = makeCall(runtimeRef("msStringConcat", loc), args, loc);
+		const call2 = makeCall(compilerProcRef(ctx, "msStringConcat", loc), args, loc);
 		call2.nodeType = stringType();
 		return call2;
 	}
 
-	return concatParts(parts, loc);
+	return concatParts(parts, loc, ctx);
 }
 
 function isEmptyLiteral(node: Node): boolean {
 	return node.kind == NodeKind.StringLiteral && (node.data as StringLiteralData).value == "";
 }
 
-function concatParts(parts: Node[], loc: SourceLocation): Node {
+function concatParts(parts: Node[], loc: SourceLocation, ctx: TransformContext): Node {
 	if (parts.length == 2) {
-		const call2 = makeCall(runtimeRef("msStringConcat", loc), [coerceToString(parts[0], loc), coerceToString(parts[1], loc)], loc);
+		const call2 = makeCall(compilerProcRef(ctx, "msStringConcat", loc), [coerceToString(parts[0], loc), coerceToString(parts[1], loc)], loc);
 		call2.nodeType = stringType();
 		return call2;
 	}
@@ -125,7 +125,7 @@ function concatParts(parts: Node[], loc: SourceLocation): Node {
 	for (const p of parts) {
 		allArgs.push(coerceToString(p, loc));
 	}
-	const callN = makeCall(runtimeRef("msStringConcatArr", loc), allArgs, loc);
+	const callN = makeCall(compilerProcRef(ctx, "msStringConcatArr", loc), allArgs, loc);
 	callN.nodeType = stringType();
 	return callN;
 }

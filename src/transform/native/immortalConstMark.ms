@@ -10,7 +10,7 @@ import { immortalConstShape, judgedImmutableModuleConst } from "../../checker/ef
 import { isBakeableAggregateConst } from "../../checker/reachability";
 import { valueReachOp } from "../../codegen/c/types";
 import { TransformContext } from "../context";
-import { runtimeRef, makeCall, makeExprStmt, makeIdentResolved, makeTypedIdentResolved, makeHiddenAddr } from "../util";
+import { compilerProcRef, makeCall, makeExprStmt, makeIdentResolved, makeTypedIdentResolved, makeHiddenAddr } from "../util";
 
 export function markImmortalConsts(program: Node, ctx: TransformContext): Node {
 	if (ctx.raiserBackend) return program;
@@ -23,7 +23,7 @@ export function markImmortalConsts(program: Node, ctx: TransformContext): Node {
 		const sym = decl.resolvedSym;
 		if (sym == null || !judgedImmutable(sym) || isBakeableAggregateConst(decl)) continue;
 		if ((decl.data as VariableDeclData).initializer == null) continue;
-		for (const mark of immortalizeCalls(sym, decl.location)) out.push(makeExprStmt(mark, decl.location));
+		for (const mark of immortalizeCalls(sym, decl.location, ctx)) out.push(makeExprStmt(mark, decl.location));
 	}
 	pd.programStmts = out;
 	return program;
@@ -40,12 +40,12 @@ function judgedImmutable(sym: Symbol): boolean {
 	return judgedImmutableModuleConst(sym) && immortalConstShape(sym.symbolType);
 }
 
-function immortalizeCalls(sym: Symbol, loc: SourceLocation): Node[] {
+function immortalizeCalls(sym: Symbol, loc: SourceLocation, ctx: TransformContext): Node[] {
 	const t = sym.symbolType as Type;
-	if (isSendableFunction(t)) return [makeCall(runtimeRef("msImmortalizeClosure", loc), [makeIdentResolved(sym, loc)], loc)];
-	if (t.kind != TypeKind.Struct) return [makeCall(runtimeRef("msImmortalize", loc), [makeIdentResolved(sym, loc)], loc)];
+	if (isSendableFunction(t)) return [makeCall(compilerProcRef(ctx, "msImmortalizeClosure", loc), [makeIdentResolved(sym, loc)], loc)];
+	if (t.kind != TypeKind.Struct) return [makeCall(compilerProcRef(ctx, "msImmortalize", loc), [makeIdentResolved(sym, loc)], loc)];
 	const reach = valueReachOp(t);
 	if (reach == null) throw new Error(`internal: the struct const '${sym.name}' the checker shares across threads has no reach op to mark it immortal`);
-	const walk = makeCall(makeTypedIdentResolved(reach, null, loc), [makeHiddenAddr(makeIdentResolved(sym, loc), loc), makeCall(runtimeRef("msImmortalBegin", loc), [], loc)], loc);
-	return [walk, makeCall(runtimeRef("msImmortalEnd", loc), [], loc)];
+	const walk = makeCall(makeTypedIdentResolved(reach, null, loc), [makeHiddenAddr(makeIdentResolved(sym, loc), loc), makeCall(compilerProcRef(ctx, "msImmortalBegin", loc), [], loc)], loc);
+	return [walk, makeCall(compilerProcRef(ctx, "msImmortalEnd", loc), [], loc)];
 }

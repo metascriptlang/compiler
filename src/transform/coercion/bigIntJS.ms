@@ -21,7 +21,7 @@ import { TokenKind, createToken } from "../../lexer/token";
 import { TransformContext } from "../context";
 import { addError } from "../../checker/context";
 import { walkNode } from "../walker";
-import { makeBinary, makeCall, makeMember, makeNumber, jsGlobalRef, runtimeRef } from "../util";
+import { makeBinary, makeCall, makeMember, makeNumber, jsGlobalProcRef, compilerProcRef } from "../util";
 import { createPrimitive, isIntegerType, peelToRepr, literalUnionBase } from "../../checker/types";
 import { int64ToDecimal, uint64ToDecimal } from "../../utils/string";
 import { cloneIfPure } from "../place";
@@ -69,21 +69,21 @@ function materializeBigInt(node: Node, ctx: TransformContext): Node {
 		const convK = reprKind(d.convType);
 		const convSrcK = reprKind(srcT);
 		if (!is64Kind(convK) && !is64Kind(convSrcK)) return node;
-		return bigConvert(d.convExpr, convSrcK, convK, node.location);
+		return bigConvert(d.convExpr, convSrcK, convK, node.location, ctx);
 	}
 	if (node.kind == NodeKind.TypeAssertion) {
 		const d = node.data as TypeAssertionData;
-		const bigCast = bigintCast(node, d, ctx.rangeChecks);
+		const bigCast = bigintCast(node, d, ctx.rangeChecks, ctx);
 		if (bigCast != null) return bigCast;
 		const dstK = reprKind(node.nodeType);
 		if (dstK == TypeKind.Unknown || d.asExpr == null) return node;
 		const srcK = reprKind(d.asExpr.nodeType);
 		if (srcK == TypeKind.Unknown || readsUnionMember(d)) return node;
 		if (!is64Kind(dstK) && !is64Kind(srcK)) return node;
-		return bigConvert(d.asExpr, srcK, dstK, node.location);
+		return bigConvert(d.asExpr, srcK, dstK, node.location, ctx);
 	}
 	if (node.kind == NodeKind.BinaryExpr) return binaryAsBigInt(node, ctx);
-	if (node.kind == NodeKind.UnaryExpr) return unaryAsBigInt(node);
+	if (node.kind == NodeKind.UnaryExpr) return unaryAsBigInt(node, ctx);
 	if (node.kind == NodeKind.UpdateExpr) return updateAsBigInt(node, ctx);
 	return node;
 }
@@ -118,7 +118,7 @@ export function readsUnionMember(d: TypeAssertionData): boolean {
 	return t != null && t.kind == TypeKind.Union && literalUnionBase(t) == null;
 }
 
-function bigintCast(node: Node, d: TypeAssertionData, rangeChecks: boolean): Node | null {
+function bigintCast(node: Node, d: TypeAssertionData, rangeChecks: boolean, ctx: TransformContext): Node | null {
 	if (d.asExpr == null) return null;
 	const srcT = d.asExpr.nodeType;
 	const dstBig = reprKind(node.nodeType) == TypeKind.BigInt;
@@ -128,45 +128,45 @@ function bigintCast(node: Node, d: TypeAssertionData, rangeChecks: boolean): Nod
 	if (dstBig) {
 		if (srcBig || srcT == null) return d.asExpr;
 		if (is64Kind(srcT.kind)) return d.asExpr;
-		if (isFloatKind(reprKind(srcT))) return typedCall("msBigIntFromNumber", [d.asExpr], TypeKind.Int64, loc);
-		return bigIntOf(d.asExpr, loc);
+		if (isFloatKind(reprKind(srcT))) return typedCall("msBigIntFromNumber", [d.asExpr], TypeKind.Int64, loc, ctx);
+		return bigIntOf(d.asExpr, loc, ctx);
 	}
 	const dstK = reprKind(node.nodeType);
-	if (dstK == TypeKind.Int64) return typedCall("msBigIntToSigned", [d.asExpr, makeNumber(64, loc)], dstK, loc);
-	if (dstK == TypeKind.Uint64) return asN(true, 64, d.asExpr, loc);
+	if (dstK == TypeKind.Int64) return typedCall("msBigIntToSigned", [d.asExpr, makeNumber(64, loc)], dstK, loc, ctx);
+	if (dstK == TypeKind.Uint64) return asN(true, 64, d.asExpr, loc, ctx);
 	const dstRepr = peelToRepr(node.nodeType);
 	if (rangeChecks && dstRepr != null && dstRepr.kind == TypeKind.Char) {
-		return numberOf(makeRangeCheckFor("msCheckRangeU8", d.asExpr, dstRepr, loc), loc);
+		return numberOf(makeRangeCheckFor("msCheckRangeU8", d.asExpr, dstRepr, loc, ctx), loc, ctx);
 	}
 	const bits = bitsOfKind(dstK);
-	if (bits > 0) return numberOf(asN(!isSignedKind(dstK), bits, d.asExpr, loc), loc);
-	if (dstK == TypeKind.Float32) return typedCall("msBigIntToFloat32", [d.asExpr], dstK, loc);
-	return numberOf(d.asExpr, loc);
+	if (bits > 0) return numberOf(asN(!isSignedKind(dstK), bits, d.asExpr, loc, ctx), loc, ctx);
+	if (dstK == TypeKind.Float32) return typedCall("msBigIntToFloat32", [d.asExpr], dstK, loc, ctx);
+	return numberOf(d.asExpr, loc, ctx);
 }
 
-function typedCall(fnName: string, args: Node[], kind: TypeKind, loc: SourceLocation): Node {
-	const call = makeCall(runtimeRef(fnName, loc), args, loc);
+function typedCall(fnName: string, args: Node[], kind: TypeKind, loc: SourceLocation, ctx: TransformContext): Node {
+	const call = makeCall(compilerProcRef(ctx, fnName, loc), args, loc);
 	call.nodeType = createPrimitive(kind);
 	return call;
 }
 
-function bigConvert(inner: Node, srcK: TypeKind, dstK: TypeKind, loc: SourceLocation): Node {
+function bigConvert(inner: Node, srcK: TypeKind, dstK: TypeKind, loc: SourceLocation, ctx: TransformContext): Node {
 	if (srcK == dstK) return inner;
 	if (dstK == TypeKind.Int64) {
 		let r = inner;
-		if (srcK == TypeKind.Uint64) { r = asN(false, 64, inner, loc); }
-		else if (isFloatKind(srcK)) { r = bigIntOf(mathTrunc(inner, loc), loc); }
-		else if (isNarrowIntKind(srcK)) { r = bigIntOf(inner, loc); }
+		if (srcK == TypeKind.Uint64) { r = asN(false, 64, inner, loc, ctx); }
+		else if (isFloatKind(srcK)) { r = bigIntOf(mathTrunc(inner, loc, ctx), loc, ctx); }
+		else if (isNarrowIntKind(srcK)) { r = bigIntOf(inner, loc, ctx); }
 		else { return inner; }
 		r.nodeType = createPrimitive(dstK);
 		return r;
 	}
 	if (dstK == TypeKind.Uint64) {
 		let r = inner;
-		if (srcK == TypeKind.Int64) { r = asN(true, 64, inner, loc); }
-		else if (isFloatKind(srcK)) { r = asN(true, 64, bigIntOf(mathTrunc(inner, loc), loc), loc); }
-		else if (isSignedKind(srcK)) { r = asN(true, 64, bigIntOf(inner, loc), loc); }
-		else if (isNarrowIntKind(srcK)) { r = bigIntOf(inner, loc); }
+		if (srcK == TypeKind.Int64) { r = asN(true, 64, inner, loc, ctx); }
+		else if (isFloatKind(srcK)) { r = asN(true, 64, bigIntOf(mathTrunc(inner, loc, ctx), loc, ctx), loc, ctx); }
+		else if (isSignedKind(srcK)) { r = asN(true, 64, bigIntOf(inner, loc, ctx), loc, ctx); }
+		else if (isNarrowIntKind(srcK)) { r = bigIntOf(inner, loc, ctx); }
 		else { return inner; }
 		r.nodeType = createPrimitive(dstK);
 		return r;
@@ -176,11 +176,11 @@ function bigConvert(inner: Node, srcK: TypeKind, dstK: TypeKind, loc: SourceLoca
 	const bits = bitsOfKind(dstK);
 	let r = inner;
 	if (bits > 0) {
-		r = numberOf(asN(!isSignedKind(dstK), bits, inner, loc), loc);
+		r = numberOf(asN(!isSignedKind(dstK), bits, inner, loc, ctx), loc, ctx);
 	} else if (dstK == TypeKind.Float32) {
-		r = makeCall(runtimeRef(srcK == TypeKind.Uint64 ? "msUint64ToFloat32" : "msInt64ToFloat32", loc), [inner], loc);
+		r = makeCall(compilerProcRef(ctx, srcK == TypeKind.Uint64 ? "msUint64ToFloat32" : "msInt64ToFloat32", loc), [inner], loc);
 	} else if (isFloatKind(dstK)) {
-		r = numberOf(inner, loc);
+		r = numberOf(inner, loc, ctx);
 	} else {
 		return inner;
 	}
@@ -196,29 +196,29 @@ function binaryAsBigInt(node: Node, ctx: TransformContext): Node {
 	const rightT = d.right != null ? d.right.nodeType : null;
 	if (isEagerAssignOp(d.operator)) return assignAsBigInt(node, ctx);
 	if (isComparisonOp(d.operator)) {
-		if (is64Type(leftT) && isNarrowIntType(rightT)) { d.right = bigIntOf(d.right, node.location); return node; }
-		if (is64Type(rightT) && isNarrowIntType(leftT)) { d.left = bigIntOf(d.left, node.location); return node; }
+		if (is64Type(leftT) && isNarrowIntType(rightT)) { d.right = bigIntOf(d.right, node.location, ctx); return node; }
+		if (is64Type(rightT) && isNarrowIntType(leftT)) { d.left = bigIntOf(d.left, node.location, ctx); return node; }
 		// int64 against a float compares as double on C; Number() mirrors that.
-		if (is64Type(leftT) && isFloatLikeType(rightT)) { d.left = numberOf(d.left, node.location); return node; }
-		if (is64Type(rightT) && isFloatLikeType(leftT)) { d.right = numberOf(d.right, node.location); return node; }
+		if (is64Type(leftT) && isFloatLikeType(rightT)) { d.left = numberOf(d.left, node.location, ctx); return node; }
+		if (is64Type(rightT) && isFloatLikeType(leftT)) { d.right = numberOf(d.right, node.location, ctx); return node; }
 		return node;
 	}
 	if (isShiftOp(d.operator)) {
 		const leftRepr = peelToRepr(leftT);
 		if (leftRepr == null || !is64Kind(leftRepr.kind)) return node;
-		return shiftAsBigInt(node, leftRepr);
+		return shiftAsBigInt(node, leftRepr, ctx);
 	}
 	// Float-typed result with a 64-bit operand: C promotes the integer to double.
 	if (isFloatLikeType(node.nodeType)) {
-		if (is64Type(leftT)) d.left = numberOf(d.left, node.location);
-		if (is64Type(rightT)) d.right = numberOf(d.right, node.location);
+		if (is64Type(leftT)) d.left = numberOf(d.left, node.location, ctx);
+		if (is64Type(rightT)) d.right = numberOf(d.right, node.location, ctx);
 		return node;
 	}
 	if (!is64Type(node.nodeType)) return node;
-	if (is64Type(leftT) && isNarrowIntType(rightT)) d.right = bigIntOf(d.right, node.location);
-	if (is64Type(rightT) && isNarrowIntType(leftT)) d.left = bigIntOf(d.left, node.location);
+	if (is64Type(leftT) && isNarrowIntType(rightT)) d.right = bigIntOf(d.right, node.location, ctx);
+	if (is64Type(rightT) && isNarrowIntType(leftT)) d.left = bigIntOf(d.left, node.location, ctx);
 	if (reprKind(node.nodeType) == TypeKind.Uint64 && wrapsOnUint64(d.operator)) {
-		return asTyped(asN(true, 64, node, node.location), TypeKind.Uint64);
+		return asTyped(asN(true, 64, node, node.location, ctx), TypeKind.Uint64);
 	}
 	return node;
 }
@@ -233,15 +233,15 @@ function wrapsOnUint64(op: string): boolean {
 	};
 }
 
-function shiftAsBigInt(node: Node, leftT: Type): Node {
+function shiftAsBigInt(node: Node, leftT: Type, ctx: TransformContext): Node {
 	const d = node.data as BinaryExprData;
 	const loc = node.location;
 	const unsigned = leftT.kind == TypeKind.Uint64;
-	const count = maskedCount(d.right, loc);
+	const count = maskedCount(d.right, loc, ctx);
 	if (d.operator == "<<") {
 		const shifted = makeBinary(d.left, "<<", count, loc);
 		shifted.nodeType = leftT;
-		return asTyped(asN(unsigned, 64, shifted, loc), leftT.kind);
+		return asTyped(asN(unsigned, 64, shifted, loc, ctx), leftT.kind);
 	}
 	if (d.operator == ">>") {
 		d.right = count;
@@ -255,7 +255,7 @@ function shiftAsBigInt(node: Node, leftT: Type): Node {
 			node.nodeType = leftT;
 			return node;
 		}
-		const unsignedView = asN(true, 64, d.left, loc);
+		const unsignedView = asN(true, 64, d.left, loc, ctx);
 		const shifted = makeBinary(unsignedView, ">>", count, loc);
 		shifted.nodeType = createPrimitive(TypeKind.Uint64);
 		return shifted;
@@ -263,8 +263,8 @@ function shiftAsBigInt(node: Node, leftT: Type): Node {
 	return node;
 }
 
-function maskedCount(right: Node, loc: SourceLocation): Node {
-	const asBig = is64Type(right.nodeType) ? right : bigIntOf(right, loc);
+function maskedCount(right: Node, loc: SourceLocation, ctx: TransformContext): Node {
+	const asBig = is64Type(right.nodeType) ? right : bigIntOf(right, loc, ctx);
 	const masked = makeBinary(asBig, "&", bigLit("63n", TypeKind.Int64, loc), loc);
 	masked.nodeType = createPrimitive(TypeKind.Int64);
 	return masked;
@@ -284,10 +284,10 @@ function assignAsBigInt(node: Node, ctx: TransformContext): Node {
 			}
 			return node;
 		}
-		const shifted = shiftAsBigInt(makeBinary(readBack, base, d.right, node.location), peelToRepr(leftT)!);
+		const shifted = shiftAsBigInt(makeBinary(readBack, base, d.right, node.location), peelToRepr(leftT)!, ctx);
 		return makeBinary(d.left, "=", shifted, node.location);
 	}
-	if (isNarrowIntType(rightT)) d.right = bigIntOf(d.right, node.location);
+	if (isNarrowIntType(rightT)) d.right = bigIntOf(d.right, node.location, ctx);
 	if (needsUint64CompoundWrap(d)) return compoundAtUint64(node, d, ctx);
 	return node;
 }
@@ -309,7 +309,7 @@ function compoundAtUint64(node: Node, d: BinaryExprData, ctx: TransformContext):
 	}
 	const loc = node.location;
 	const widened = makeBinary(readBack, d.operator.slice(0, 1), d.right, loc);
-	return makeBinary(d.left, "=", asTyped(asN(true, 64, widened, loc), TypeKind.Uint64), loc);
+	return makeBinary(d.left, "=", asTyped(asN(true, 64, widened, loc, ctx), TypeKind.Uint64), loc);
 }
 
 // A postfix step reads back the value before the step: the wrapped new value
@@ -327,40 +327,40 @@ function updateAsBigInt(node: Node, ctx: TransformContext): Node {
 	const loc = node.location;
 	const step = d.updateOp == "++" ? "+" : "-";
 	const next = makeBinary(readBack, step, bigLit("1n", TypeKind.Uint64, loc), loc);
-	const stored = makeBinary(d.updateArg, "=", asTyped(asN(true, 64, next, loc), TypeKind.Uint64), loc);
+	const stored = makeBinary(d.updateArg, "=", asTyped(asN(true, 64, next, loc, ctx), TypeKind.Uint64), loc);
 	if (d.isPrefix) return stored;
 	const back = makeBinary(stored, d.updateOp == "++" ? "-" : "+", bigLit("1n", TypeKind.Uint64, loc), loc);
-	return asTyped(asN(true, 64, back, loc), TypeKind.Uint64);
+	return asTyped(asN(true, 64, back, loc, ctx), TypeKind.Uint64);
 }
 
-function unaryAsBigInt(node: Node): Node {
+function unaryAsBigInt(node: Node, ctx: TransformContext): Node {
 	if (reprKind(node.nodeType) != TypeKind.Uint64) return node;
 	const d = node.data as UnaryExprData;
 	if (d.unaryOp != "-" && d.unaryOp != "~") return node;
-	return asTyped(asN(true, 64, node, node.location), TypeKind.Uint64);
+	return asTyped(asN(true, 64, node, node.location, ctx), TypeKind.Uint64);
 }
 
 // ===== Emission helpers =====
 
-function bigIntOf(inner: Node, loc: SourceLocation): Node {
-	const call = makeCall(jsGlobalRef("BigInt", loc), [inner], loc);
+function bigIntOf(inner: Node, loc: SourceLocation, ctx: TransformContext): Node {
+	const call = makeCall(jsGlobalProcRef(ctx, "BigInt", loc), [inner], loc);
 	call.nodeType = createPrimitive(TypeKind.Int64);
 	return call;
 }
 
-function numberOf(inner: Node, loc: SourceLocation): Node {
-	const call = makeCall(jsGlobalRef("Number", loc), [inner], loc);
+function numberOf(inner: Node, loc: SourceLocation, ctx: TransformContext): Node {
+	const call = makeCall(jsGlobalProcRef(ctx, "Number", loc), [inner], loc);
 	call.nodeType = createPrimitive(TypeKind.Float64);
 	return call;
 }
 
-function mathTrunc(inner: Node, loc: SourceLocation): Node {
-	return makeCall(makeMember(jsGlobalRef("Math", loc), "trunc", loc), [inner], loc);
+function mathTrunc(inner: Node, loc: SourceLocation, ctx: TransformContext): Node {
+	return makeCall(makeMember(jsGlobalProcRef(ctx, "Math", loc), "trunc", loc), [inner], loc);
 }
 
-function asN(unsigned: boolean, bits: int32, inner: Node, loc: SourceLocation): Node {
+function asN(unsigned: boolean, bits: int32, inner: Node, loc: SourceLocation, ctx: TransformContext): Node {
 	const fn = unsigned ? "asUintN" : "asIntN";
-	return makeCall(makeMember(jsGlobalRef("BigInt", loc), fn, loc), [makeNumber(bits, loc), inner], loc);
+	return makeCall(makeMember(jsGlobalProcRef(ctx, "BigInt", loc), fn, loc), [makeNumber(bits, loc), inner], loc);
 }
 
 function asTyped(node: Node, kind: TypeKind): Node {

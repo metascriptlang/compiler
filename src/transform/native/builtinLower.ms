@@ -20,7 +20,7 @@ import { walkNode } from "../walker";
 import {
 	makeTypedIdentResolved, makeCall, makeString, makeNumber, makeMember,
 	makeObjectLiteral, makeBool, makeHiddenStdConv, enumToStringSym,
-	makeHiddenAddr, runtimeRef, runtimeProcSym, takeValueShareFns, makeBinary, makeReturn, makeIf, makeBlock, makeFnDecl,
+	makeHiddenAddr, compilerProcRef, compilerProc, takeValueShareFns, makeBinary, makeReturn, makeIf, makeBlock, makeFnDecl,
 } from "../util";
 import { rewriteEcho, evaluatedPlaceholder, takePlaceholderFns, nullableText } from "./debugLower";
 import { charToString, stringifyCharOperand } from "./stringOpLower";
@@ -45,7 +45,7 @@ export function lowerBuiltins(program: Node, ctx: TransformContext): Node {
 		}
 		// arr.length = n → msXxxArraySetLen(&arr, n)
 		if (node.kind == NodeKind.BinaryExpr) {
-			return lowerLengthAssign(stringifyCharOperand(node), ctx);
+			return lowerLengthAssign(stringifyCharOperand(node, ctx), ctx);
 		}
 		// E[v] → E_toString(v) (enum reverse index)
 		if (node.kind == NodeKind.ArrayAccess) {
@@ -89,7 +89,7 @@ export function lowerArrayLengthAssign(program: Node, ctx: TransformContext): No
 		if (md.property != "length" || md.object.nodeType == null) return node;
 		const arrType = peelTransparentInstance(md.object.nodeType);
 		if (arrType.kind != TypeKind.Array) return node;
-		const resize = runtimeProcSym("&msGenericArraySetLen");
+		const resize = compilerProc(ctx.checkerCtx, "&msGenericArraySetLen");
 		const method = makeMember(md.object, "setLength", node.location);
 		method.resolvedSym = resize;
 		method.flags = method.flags.incl(NodeFlag.BoundSym);
@@ -163,12 +163,12 @@ function lowerCallExpr(node: Node, ctx: TransformContext): Node {
 			}
 			// Fallback: NumberLiteral/BooleanLiteral may not have nodeType stamped by checker
 			if (me2.object.kind == NodeKind.NumberLiteral) {
-				const call = makeCall(runtimeRef("msNumberToString", loc), [me2.object], loc);
+				const call = makeCall(compilerProcRef(ctx, "msNumberToString", loc), [me2.object], loc);
 				call.nodeType = stringType();
 				return call;
 			}
 			if (me2.object.kind == NodeKind.BooleanLiteral) {
-				const call = makeCall(runtimeRef("msBoolToString", loc), [me2.object], loc);
+				const call = makeCall(compilerProcRef(ctx, "msBoolToString", loc), [me2.object], loc);
 				call.nodeType = stringType();
 				return call;
 			}
@@ -215,20 +215,20 @@ function lowerToString(callNode: Node, obj: Node, objType: Type, loc: SourceLoca
 		if (ctx.jsBackend) return callNode;
 		const cdb = callNode.data as CallExprData;
 		const radixArg = cdb.arguments.length > 0 ? cdb.arguments[0] : makeNumber(10, loc);
-		const bcall = makeCall(runtimeRef("msBigIntToString", loc), [obj, radixArg], loc);
+		const bcall = makeCall(compilerProcRef(ctx, "msBigIntToString", loc), [obj, radixArg], loc);
 		bcall.nodeType = stringType();
 		return bcall;
 	}
 	if (isNullableBigInt(objType)) {
 		const cdn = callNode.data as CallExprData;
 		const radixArg = cdn.arguments.length > 0 ? cdn.arguments[0] : makeNumber(10, loc);
-		const ncall = makeCall(runtimeRef("msBigIntToStringOrNull", loc), [obj, radixArg], loc);
+		const ncall = makeCall(compilerProcRef(ctx, "msBigIntToStringOrNull", loc), [obj, radixArg], loc);
 		ncall.nodeType = stringType();
 		return ncall;
 	}
 	const tk = objType.kind;
 	if (tk == TypeKind.Never) return obj;
-	if (tk == TypeKind.Char && (callNode.data as CallExprData).arguments.length == 0) return charToString(obj, loc);
+	if (tk == TypeKind.Char && (callNode.data as CallExprData).arguments.length == 0) return charToString(obj, loc, ctx);
 	// Number/int/float → msNumberToStringRadix(value, radix) — radix defaults to 10.
 	// 64-bit integers take the int64-parameter variant: a double argument would
 	// truncate the value before the digits are ever produced.
@@ -239,20 +239,20 @@ function lowerToString(callNode: Node, obj: Node, objType: Type, loc: SourceLoca
 		const decimal = !ctx.jsBackend && (cd2.arguments.length == 0 || (radixArg.kind == NodeKind.NumberLiteral && (radixArg.data as NumberLiteralData).value == 10));
 		if (decimal && objType.kind != TypeKind.Char) {
 			const decimalFn = objType.kind == TypeKind.Uint64 ? "msUint64ToString" : isIntegerType(objType) ? "msIntToString" : "msNumberToString";
-			const decimalCall = makeCall(runtimeRef(decimalFn, loc), [obj], loc);
+			const decimalCall = makeCall(compilerProcRef(ctx, decimalFn, loc), [obj], loc);
 			decimalCall.nodeType = stringType();
 			return decimalCall;
 		}
 		let fn = checked ? "msNumberToStringRadixChecked" : "msNumberToStringRadix";
 		if (objType.kind == TypeKind.Uint64) { fn = checked ? "msUint64ToStringRadixChecked" : "msUint64ToStringRadix"; }
 		else if (isIntegerType(objType) && objType.kind != TypeKind.Char) { fn = checked ? "msIntToStringRadixChecked" : "msIntToStringRadix"; }
-		const call = makeCall(runtimeRef(fn, loc), [obj, radixArg], loc);
+		const call = makeCall(compilerProcRef(ctx, fn, loc), [obj, radixArg], loc);
 		call.nodeType = stringType();
 		return call;
 	}
 	// Boolean → msBoolToString
 	if (tk == TypeKind.Boolean) {
-		const call = makeCall(runtimeRef("msBoolToString", loc), [obj], loc);
+		const call = makeCall(compilerProcRef(ctx, "msBoolToString", loc), [obj], loc);
 		call.nodeType = stringType();
 		return call;
 	}
@@ -525,7 +525,7 @@ export function lowerLengthAssign(node: Node, ctx: TransformContext): Node {
 
 	// setLength takes &arr (mutates in place)
 	const addrOf = makeHiddenAddr(md.object, loc);
-	const result = makeCall(runtimeRef(fn, loc), [addrOf, d.right], loc);
+	const result = makeCall(compilerProcRef(ctx, fn, loc), [addrOf, d.right], loc);
 	result.nodeType = node.nodeType;
 	return result;
 }

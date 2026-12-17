@@ -32,7 +32,7 @@ import { TransformContext } from "../context";
 import { peelToRepr, createPrimitive } from "../../checker/types";
 import { addError } from "../../checker/context";
 import { walkNode, walkNodeChecked } from "../walker";
-import { makeBinary, makeCall, runtimeRef, makeMember, makeNumber, jsGlobalRef, markBoundedCounterStep } from "../util";
+import { makeBinary, makeCall, compilerProcRef, makeMember, makeNumber, jsGlobalProcRef, markBoundedCounterStep } from "../util";
 import { truncateTo, isIntConvKind } from "./intConvJS";
 import { cloneIfPure } from "../place";
 import { is64Kind, isSignedKind, bitsOfKind, isNarrowIntKind, isFloatKind } from "../numKinds";
@@ -64,12 +64,12 @@ function materializeIntOp(node: Node, ctx: TransformContext): Node {
 	const base = compoundBaseOf(d.operator);
 	if (base != "") return compoundAsInteger(node, d, base, ctx);
 	if (d.operator == "/" || d.operator == "%" || d.operator == "**") return divideAsInteger(node, d, ctx);
-	if (isShiftOp(d.operator) && subIntKind(d.left.nodeType) != TypeKind.Unknown) return shiftAtLeftWidth(node, d);
+	if (isShiftOp(d.operator) && subIntKind(d.left.nodeType) != TypeKind.Unknown) return shiftAtLeftWidth(node, d, ctx);
 	const signed = signedType(node.nodeType);
 	if (signed != null && wrapsAtWidth(d.operator) && !node.flags.has(NodeFlag.NoOverflowCheck)) return overflowChecked(node, signed, node.location, ctx);
 	const narrow = subIntKind(node.nodeType);
-	if (narrow != TypeKind.Unknown && wrapsAtWidth(d.operator)) return wrapTo(node, narrow, node.location);
-	return binaryAsUnsigned(node);
+	if (narrow != TypeKind.Unknown && wrapsAtWidth(d.operator)) return wrapTo(node, narrow, node.location, ctx);
+	return binaryAsUnsigned(node, ctx);
 }
 
 function bitOfBoolean(node: Node): Node {
@@ -97,8 +97,8 @@ function divideAsInteger(node: Node, d: BinaryExprData, ctx: TransformContext): 
 	// BigInt division already truncates; Math.trunc on a BigInt throws.
 	if (is64Kind(t.kind)) return node;
 	const narrow = subIntKind(t);
-	if (narrow != TypeKind.Unknown) return wrapTo(node, narrow, node.location);
-	return truncateTo(node, t.kind, node.location);
+	if (narrow != TypeKind.Unknown) return wrapTo(node, narrow, node.location, ctx);
+	return truncateTo(node, t.kind, node.location, ctx);
 }
 
 // The same helpers as C (runtime/core/checkedArith.h), declared for JS in
@@ -117,10 +117,10 @@ function checkedIntOp(op: string, left: Node, right: Node, t: Type, resultType: 
 		_ => "U64",
 	};
 	const wrapPow = op == "**" && !ctx.jsOverflowChecks && (hk == TypeKind.Int32 || hk == TypeKind.Int64);
-	const call = makeCall(runtimeRef((wrapPow ? "msPowWrap" : prefix) + suffix, loc), [left, right], loc);
+	const call = makeCall(compilerProcRef(ctx, (wrapPow ? "msPowWrap" : prefix) + suffix, loc), [left, right], loc);
 	call.nodeType = createPrimitive(hk);
 	const narrow = subIntKind(t);
-	if (narrow != TypeKind.Unknown) return isSignedKind(narrow) ? overflowChecked(call, t, loc, ctx) : wrapTo(call, narrow, loc);
+	if (narrow != TypeKind.Unknown) return isSignedKind(narrow) ? overflowChecked(call, t, loc, ctx) : wrapTo(call, narrow, loc, ctx);
 	if (resultType != null) call.nodeType = resultType;
 	return call;
 }
@@ -128,7 +128,7 @@ function checkedIntOp(op: string, left: Node, right: Node, t: Type, resultType: 
 // A double product of two int32 operands may round, but never back into range,
 // so the test needs no Math.imul.
 function overflowChecked(inner: Node, t: Type, loc: SourceLocation, ctx: TransformContext): Node {
-	if (!ctx.jsOverflowChecks) return wrapSigned(inner, t, loc);
+	if (!ctx.jsOverflowChecks) return wrapSigned(inner, t, loc, ctx);
 	const suffix = match (t.kind) {
 		TypeKind.Int8 => "I8",
 		TypeKind.Int16 => "I16",
@@ -136,25 +136,25 @@ function overflowChecked(inner: Node, t: Type, loc: SourceLocation, ctx: Transfo
 		TypeKind.Char => "Char",
 		_ => "I64",
 	};
-	const call = makeCall(runtimeRef("msOverflow" + suffix, loc), [inner], loc);
+	const call = makeCall(compilerProcRef(ctx, "msOverflow" + suffix, loc), [inner], loc);
 	call.nodeType = t;
 	return call;
 }
 
-function wrapSigned(inner: Node, t: Type, loc: SourceLocation): Node {
+function wrapSigned(inner: Node, t: Type, loc: SourceLocation, ctx: TransformContext): Node {
 	if (t.kind == TypeKind.Int64) {
-		const call = makeCall(makeMember(jsGlobalRef("BigInt", loc), "asIntN", loc), [makeNumber(64, loc), inner], loc);
+		const call = makeCall(makeMember(jsGlobalProcRef(ctx, "BigInt", loc), "asIntN", loc), [makeNumber(64, loc), inner], loc);
 		call.nodeType = t;
 		return call;
 	}
 	if (t.kind == TypeKind.Int32 && inner.kind == NodeKind.BinaryExpr && (inner.data as BinaryExprData).operator == "*") {
 		const d = inner.data as BinaryExprData;
-		const product = exactMul(d.left, d.right, loc);
+		const product = exactMul(d.left, d.right, loc, ctx);
 		product.nodeType = t;
 		return product;
 	}
 	const narrow = subIntKind(t);
-	return narrow != TypeKind.Unknown ? wrapTo(inner, narrow, loc) : truncateTo(inner, t.kind, loc);
+	return narrow != TypeKind.Unknown ? wrapTo(inner, narrow, loc, ctx) : truncateTo(inner, t.kind, loc, ctx);
 }
 
 function signedType(t: Type | null): Type | null {
@@ -200,8 +200,8 @@ function wrapsAtWidth(op: string): boolean {
 	return op == "+" || op == "-" || op == "*";
 }
 
-function wrapTo(inner: Node, kind: TypeKind, loc: SourceLocation): Node {
-	if (kind == TypeKind.Uint8 || kind == TypeKind.Uint16) return truncateTo(inner, kind, loc);
+function wrapTo(inner: Node, kind: TypeKind, loc: SourceLocation, ctx: TransformContext): Node {
+	if (kind == TypeKind.Uint8 || kind == TypeKind.Uint16) return truncateTo(inner, kind, loc, ctx);
 	const up = 32 - bitsOfKind(kind);
 	const result = makeBinary(makeBinary(inner, "<<", makeNumber(up, loc), loc), ">>", makeNumber(up, loc), loc);
 	result.nodeType = createPrimitive(kind);
@@ -210,13 +210,13 @@ function wrapTo(inner: Node, kind: TypeKind, loc: SourceLocation): Node {
 
 // The count is masked to the left operand's width and the result wraps there,
 // before it widens to the node's type, as C computes it.
-function shiftAtLeftWidth(node: Node, d: BinaryExprData): Node {
+function shiftAtLeftWidth(node: Node, d: BinaryExprData, ctx: TransformContext): Node {
 	const kind = subIntKind(d.left.nodeType);
 	const bits = bitsOfKind(kind);
 	const loc = node.location;
 	const count = makeBinary(d.right, "&", makeNumber(bits - 1, loc), loc);
 	const unsigned = kind == TypeKind.Uint8 || kind == TypeKind.Uint16;
-	if (d.operator == "<<") return wrapTo(makeBinary(d.left, "<<", count, loc), kind, loc);
+	if (d.operator == "<<") return wrapTo(makeBinary(d.left, "<<", count, loc), kind, loc, ctx);
 	if (d.operator == ">>") return makeBinary(d.left, unsigned ? ">>>" : ">>", count, loc);
 	if (unsigned) return makeBinary(d.left, ">>>", count, loc);
 	const asUnsigned = makeBinary(d.left, "&", makeNumber(bits == 8 ? 255 : 65535, loc), loc);
@@ -225,7 +225,7 @@ function shiftAtLeftWidth(node: Node, d: BinaryExprData): Node {
 	return shifted;
 }
 
-function binaryAsUnsigned(node: Node): Node {
+function binaryAsUnsigned(node: Node, ctx: TransformContext): Node {
 	const d = node.data as BinaryExprData;
 	const t = peelToRepr(node.nodeType);
 	if (t == null || t.kind != TypeKind.Uint32) return node;
@@ -235,11 +235,11 @@ function binaryAsUnsigned(node: Node): Node {
 		d.right = peelTrim(d.right);
 		return node;
 	}
-	if (d.operator == "*") return truncateTo(exactMul(peelTrim(d.left), peelTrim(d.right), node.location), t.kind, node.location);
+	if (d.operator == "*") return truncateTo(exactMul(peelTrim(d.left), peelTrim(d.right), node.location, ctx), t.kind, node.location, ctx);
 	if (!wrapsOnUint32(d.operator)) return node;
 	d.left = peelTrim(d.left);
 	d.right = peelTrim(d.right);
-	return truncateTo(node, t.kind, node.location);
+	return truncateTo(node, t.kind, node.location, ctx);
 }
 
 /**
@@ -280,10 +280,10 @@ function unaryAsUnsigned(node: Node, ctx: TransformContext): Node {
 	if (d.unaryOp != "-" && d.unaryOp != "~") return node;
 	if (d.unaryOp == "-" && isSignedKind(t.kind)) return isLiteral(d.operand) ? node : overflowChecked(node, t, node.location, ctx);
 	const narrow = subIntKind(t);
-	if (narrow != TypeKind.Unknown) return wrapTo(node, narrow, node.location);
+	if (narrow != TypeKind.Unknown) return wrapTo(node, narrow, node.location, ctx);
 	if (t.kind != TypeKind.Uint32) return node;
 	if (d.unaryOp == "~") d.operand = peelTrim(d.operand);
-	return truncateTo(node, t.kind, node.location);
+	return truncateTo(node, t.kind, node.location, ctx);
 }
 
 // A step at a wrapping width is stored as `x = wrap(x ± 1)`, which reads its
@@ -312,20 +312,20 @@ function updateAtWidth(node: Node, ctx: TransformContext): Node {
 	const step = d.updateOp == "++" ? "+" : "-";
 	if (isSignedKind(t.kind) || t.kind == TypeKind.Char) {
 		const sum = makeBinary(readBack, step, stepOne(t, loc), loc);
-		const checked = makeBinary(d.updateArg, "=", node.flags.has(NodeFlag.NoOverflowCheck) ? wrapSigned(sum, t, loc) : overflowChecked(sum, t, loc, ctx), loc);
+		const checked = makeBinary(d.updateArg, "=", node.flags.has(NodeFlag.NoOverflowCheck) ? wrapSigned(sum, t, loc, ctx) : overflowChecked(sum, t, loc, ctx), loc);
 		if (d.isPrefix) return checked;
 		const before = makeBinary(checked, d.updateOp == "++" ? "-" : "+", stepOne(t, loc), loc);
 		before.nodeType = t;
-		return ctx.jsOverflowChecks ? before : wrapSigned(before, t, loc);
+		return ctx.jsOverflowChecks ? before : wrapSigned(before, t, loc, ctx);
 	}
-	const stored = makeBinary(d.updateArg, "=", atWidth(makeBinary(readBack, step, makeNumber(1, loc), loc), t, loc), loc);
+	const stored = makeBinary(d.updateArg, "=", atWidth(makeBinary(readBack, step, makeNumber(1, loc), loc), t, loc, ctx), loc);
 	if (d.isPrefix) return stored;
-	return atWidth(makeBinary(stored, d.updateOp == "++" ? "-" : "+", makeNumber(1, loc), loc), t, loc);
+	return atWidth(makeBinary(stored, d.updateOp == "++" ? "-" : "+", makeNumber(1, loc), loc), t, loc, ctx);
 }
 
-function atWidth(inner: Node, t: Type, loc: SourceLocation): Node {
+function atWidth(inner: Node, t: Type, loc: SourceLocation, ctx: TransformContext): Node {
 	const narrow = subIntKind(t);
-	return narrow != TypeKind.Unknown ? wrapTo(inner, narrow, loc) : truncateTo(inner, t.kind, loc);
+	return narrow != TypeKind.Unknown ? wrapTo(inner, narrow, loc, ctx) : truncateTo(inner, t.kind, loc, ctx);
 }
 
 // `%` is absent on purpose: a remainder is bounded by its operands, so it never
@@ -341,8 +341,8 @@ function wrapsOnUint32(op: string): boolean {
 // A double multiply of two uint32 operands can reach 2^64, and the low bits are
 // already gone by the time any mask sees the result. Math.imul is an exact
 // 32-bit multiply; it answers signed, so the width mask still follows.
-function exactMul(left: Node, right: Node, loc: SourceLocation): Node {
-	return makeCall(makeMember(jsGlobalRef("Math", loc), "imul", loc), [left, right], loc);
+function exactMul(left: Node, right: Node, loc: SourceLocation, ctx: TransformContext): Node {
+	return makeCall(makeMember(jsGlobalProcRef(ctx, "Math", loc), "imul", loc), [left, right], loc);
 }
 
 function compoundBaseOf(op: string): string {
@@ -397,18 +397,18 @@ function compoundAsInteger(node: Node, d: BinaryExprData, base: string, ctx: Tra
 	if (checked) return makeBinary(d.left, "=", checkedIntOp(base, readBack, d.right, t, d.left.nodeType, node.location, ctx), node.location);
 	if (wrapsAtWidth(base) && isSignedKind(t.kind)) {
 		const sum = makeBinary(readBack, base, d.right, node.location);
-		return makeBinary(d.left, "=", node.flags.has(NodeFlag.NoOverflowCheck) ? wrapSigned(sum, t, node.location) : overflowChecked(sum, t, node.location, ctx), node.location);
+		return makeBinary(d.left, "=", node.flags.has(NodeFlag.NoOverflowCheck) ? wrapSigned(sum, t, node.location, ctx) : overflowChecked(sum, t, node.location, ctx), node.location);
 	}
 	if (isShiftOp(base) || base == "&" || base == "|" || base == "^") {
 		const bin = makeBinary(readBack, base, d.right, node.location);
-		const stored = isShiftOp(base) && narrow != TypeKind.Unknown ? shiftAtLeftWidth(bin, bin.data as BinaryExprData) : binaryAsUnsigned(bin);
+		const stored = isShiftOp(base) && narrow != TypeKind.Unknown ? shiftAtLeftWidth(bin, bin.data as BinaryExprData, ctx) : binaryAsUnsigned(bin, ctx);
 		return makeBinary(d.left, "=", stored, node.location);
 	}
 	// makeBinary carries the left operand's type onto the result, which is what
 	// keeps this synthesized node visible to the width table above.
 	const widened = base == "*" && unsigned
-		? exactMul(readBack, d.right, node.location)
+		? exactMul(readBack, d.right, node.location, ctx)
 		: makeBinary(readBack, base, d.right, node.location);
-	const stored = narrow != TypeKind.Unknown ? wrapTo(widened, narrow, node.location) : truncateTo(widened, t.kind, node.location);
+	const stored = narrow != TypeKind.Unknown ? wrapTo(widened, narrow, node.location, ctx) : truncateTo(widened, t.kind, node.location, ctx);
 	return makeBinary(d.left, "=", stored, node.location);
 }

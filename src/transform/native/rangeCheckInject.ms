@@ -12,9 +12,9 @@ import { TransformContext, freshTempSym } from "../context";
 import { walkNode, walkNodeChecked } from "../walker";
 import { forEachChild } from "../../ast/visitor";
 import { isRoutineNode } from "../../ast/shape";
-import { makeCall, makeNumber, runtimeRef, makeVarDecl, makeIdentResolved } from "../util";
+import { makeCall, makeNumber, compilerProcRef, makeVarDecl, makeIdentResolved } from "../util";
 import { isFloatKind } from "../numKinds";
-import { firstExprKindAfter, stmtCountAfter, parseInput, getStmts, checkedCtx, castOf } from "../testUtil";
+import { firstExprKindAfter, stmtCountAfter, parseInput, getStmts, checkedCtx, castOf, makeCtx } from "../testUtil";
 import { checkProgram } from "../../checker/checkPass";
 
 // ===== Helpers =====
@@ -141,7 +141,7 @@ export function injectRaiserRangeChecks(program: Node, ctx: TransformContext): N
 		if (conv != null) {
 			const d = conv.data as HiddenStdConvData;
 			if (d.convExpr != null && d.convType != null && isFloatSource(d.convExpr.nodeType)) {
-				const call = makeCall(runtimeRef("msCheckIndexI64", conv.location), [d.convExpr], conv.location);
+				const call = makeCall(compilerProcRef(ctx, "msCheckIndexI64", conv.location), [d.convExpr], conv.location);
 				call.nodeType = d.convType;
 				d.convExpr = call;
 			}
@@ -273,19 +273,20 @@ export function makeRangeCheckFor(
 	expr: Node,
 	dest: Type,
 	loc: SourceLocation,
+	ctx: TransformContext,
 ): Node {
-	if (isInt64Check(fnName)) return makeCall(runtimeRef(fnName, loc), [expr], loc);
+	if (isInt64Check(fnName)) return makeCall(compilerProcRef(ctx, fnName, loc), [expr], loc);
 	if (dest.kind == TypeKind.Enum) {
 		const bounds = enumOrdinalBounds(dest);
-		return makeRangeCheck(expr, fnName, bounds[0], bounds[1], loc);
+		return makeRangeCheck(expr, fnName, bounds[0], bounds[1], loc, ctx);
 	}
 	const lo = getRangeMinForKind(dest.kind);
-	return makeRangeCheck(expr, fnName, lo, getRangeMaxForKind(dest.kind), loc);
+	return makeRangeCheck(expr, fnName, lo, getRangeMaxForKind(dest.kind), loc, ctx);
 }
 
-function uncheckedTwin(twin: Symbol, dest: Type, node: Node, index: boolean): Node {
+function uncheckedTwin(twin: Symbol, dest: Type, node: Node, index: boolean, ctx: TransformContext): Node {
 	if (dest.kind == TypeKind.Int64 && !index) {
-		const exact = makeCall(runtimeRef("msExactI64Unchecked", node.location), [makeIdentResolved(twin, node.location)], node.location);
+		const exact = makeCall(compilerProcRef(ctx, "msExactI64Unchecked", node.location), [makeIdentResolved(twin, node.location)], node.location);
 		exact.nodeType = dest;
 		return exact;
 	}
@@ -305,14 +306,14 @@ function checkedConv(
 ): Node {
 	const fnName = rangeCheckHelper(src, dest, ctx.rangeChecks, index);
 	const twin = expr != null && expr.kind == NodeKind.Identifier && expr.resolvedSym != null && twins.has(expr.resolvedSym) ? twins.get(expr.resolvedSym)! : null;
-	if (fnName == "") return twin != null && !ctx.rangeChecks && isFloatSource(src) ? uncheckedTwin(twin, dest, node, index) : node;
+	if (fnName == "") return twin != null && !ctx.rangeChecks && isFloatSource(src) ? uncheckedTwin(twin, dest, node, index, ctx) : node;
 	if (twin != null && (fnName == "msCheckRangeI64" || fnName == "msCheckIndexI64")) {
-		const exact = makeCall(runtimeRef("msExactI64", node.location), [makeIdentResolved(twin, node.location)], node.location);
+		const exact = makeCall(compilerProcRef(ctx, "msExactI64", node.location), [makeIdentResolved(twin, node.location)], node.location);
 		exact.nodeType = dest;
 		return exact;
 	}
-	if (twin != null && dest.kind != TypeKind.Enum && exactCheckName(fnName) != "") return makeRangeCheckFor(exactCheckName(fnName), makeIdentResolved(twin, node.location), dest, node.location);
-	const call = makeRangeCheckFor(sourceKindedCheck(ctx, fnName, src), expr, dest, node.location);
+	if (twin != null && dest.kind != TypeKind.Enum && exactCheckName(fnName) != "") return makeRangeCheckFor(exactCheckName(fnName), makeIdentResolved(twin, node.location), dest, node.location, ctx);
+	const call = makeRangeCheckFor(sourceKindedCheck(ctx, fnName, src), expr, dest, node.location, ctx);
 	if (isInt64Check(fnName)) call.nodeType = dest;
 	return call;
 }
@@ -321,7 +322,7 @@ function checkedEnumSource(ctx: TransformContext, expr: Node, dest: Type, untype
 	const fnName = rangeCheckHelper(expr.nodeType, dest, ctx.rangeChecks);
 	if (fnName == "") return expr;
 	const fromU64 = untypedBridge && isUint64Source(expr.nodeType);
-	const call = makeRangeCheckFor(fromU64 ? "msCheckRangeI32FromU64" : sourceKindedCheck(ctx, fnName, expr.nodeType), expr, dest, expr.location);
+	const call = makeRangeCheckFor(fromU64 ? "msCheckRangeI32FromU64" : sourceKindedCheck(ctx, fnName, expr.nodeType), expr, dest, expr.location, ctx);
 	call.nodeType = createPrimitive(TypeKind.Int32);
 	return call;
 }
@@ -362,12 +363,12 @@ function rangeCheckVisitor(node: Node, ctx: TransformContext, twins: HashMap<Sym
 	return node;
 }
 // Helper: build a range check call (exported for C codegen use)
-export function makeRangeCheck(expr: Node, fnName: string, minVal: number, maxVal: number, loc: SourceLocation): Node {
+export function makeRangeCheck(expr: Node, fnName: string, minVal: number, maxVal: number, loc: SourceLocation, ctx: TransformContext): Node {
 	const args: Node[] = [];
 	args.push(expr);
 	args.push(makeNumber(minVal, loc));
 	args.push(makeNumber(maxVal, loc));
-	return makeCall(runtimeRef(fnName, loc), args, loc);
+	return makeCall(compilerProcRef(ctx, fnName, loc), args, loc);
 }
 
 // ===== Test Helpers =====
@@ -484,7 +485,7 @@ test "a range check toward a kind with no bounds is an internal error" {
 	const loc = { line: 1, column: 1 } as SourceLocation;
 	let refused = "";
 	try {
-		makeRangeCheckFor("msCheckRangeI32", makeNumber(1, loc), createPrimitive(TypeKind.Float64), loc);
+		makeRangeCheckFor("msCheckRangeI32", makeNumber(1, loc), createPrimitive(TypeKind.Float64), loc, makeCtx());
 	} catch (e) {
 		refused = e.message;
 	}

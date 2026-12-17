@@ -4128,7 +4128,7 @@ function bindHcrUnits(opts: CliOptions, graph: ModuleGraph, modules: HcrIndirect
 				flowTally("hcr.bind.reused", 1);
 			} else {
 				const source = unit.program;
-				unit.program = lowerHcrIndirection(cloneNodeKeepSem(source), module, modules, owners, aliveSet, facts, storage);
+				unit.program = lowerHcrIndirection(cloneNodeKeepSem(source), module, modules, owners, aliveSet, facts, storage, unit.ctx);
 				if (session.keep) session.bindMemos.set(unit.modPath, { program: source, key, lowered: unit.program, imports: module.imports.slice(), boundNames: module.boundNames.slice() });
 				flowTally("hcr.bind.lowered", 1);
 			}

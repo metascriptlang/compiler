@@ -4,7 +4,7 @@
 import { Node, NodeKind, HiddenStdConvData, CallExprData, TypeKind } from "../../ast/node";
 import { TransformContext } from "../context";
 import { walkNode } from "../walker";
-import { makeCall, runtimeRef, isRuntimeProcSym } from "../util";
+import { makeCall, compilerProcRef, isRuntimeProcSym } from "../util";
 
 function peelInverse(call: Node, inverseFn: string): Node {
 	if (call.kind != NodeKind.CallExpr) return call;
@@ -49,7 +49,7 @@ export function lowerCStringConv(program: Node, ctx: TransformContext): Node {
 		const inner = peelInverse(d.convExpr, inverseFn);
 		if (inner != d.convExpr) return inner;
 
-		const result = makeCall(runtimeRef(fn, loc), [d.convExpr], loc);
+		const result = makeCall(compilerProcRef(ctx, fn, loc), [d.convExpr], loc);
 		result.nodeType = d.convType;
 		return result;
 	});

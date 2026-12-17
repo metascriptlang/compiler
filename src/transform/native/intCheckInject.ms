@@ -19,39 +19,39 @@ import { peelToRepr, createPrimitive, typeDisplayName } from "../../checker/type
 import { wrapInConv, isBitwiseBinaryOp, isBitwiseCompoundOp } from "../../checker/fit";
 import { TransformContext } from "../context";
 import { walkNode, walkNodeChecked } from "../walker";
-import { makeCall, runtimeRef, makeNumber, isRuntimeProcCall } from "../util";
+import { makeCall, compilerProcRef, makeNumber, isRuntimeProcCall } from "../util";
 import { is64Kind, isSignedKind, isFloatKind } from "../numKinds";
 
 export function lowerNumberBitwiseOperands(program: Node, ctx: TransformContext): Node {
-	walkNode(program, (n: Node): Node => toInt32Visitor(n));
+	walkNode(program, (n: Node): Node => toInt32Visitor(n, ctx));
 	return program;
 }
 
-function toInt32Visitor(node: Node): Node {
+function toInt32Visitor(node: Node, ctx: TransformContext): Node {
 	if (node.kind == NodeKind.BinaryExpr) {
 		const d = node.data as BinaryExprData;
 		if (isBitwiseCompoundOp(d.operator)) {
-			d.right = toInt32Operand(d.right);
+			d.right = toInt32Operand(d.right, ctx);
 			return node;
 		}
 		if (!isBitwiseBinaryOp(d.operator)) return node;
-		d.left = toInt32Operand(d.left);
-		d.right = toInt32Operand(d.right);
+		d.left = toInt32Operand(d.left, ctx);
+		d.right = toInt32Operand(d.right, ctx);
 	} else if (node.kind == NodeKind.UnaryExpr) {
 		const d = node.data as UnaryExprData;
-		if (d.unaryOp == "~") d.operand = toInt32Operand(d.operand);
+		if (d.unaryOp == "~") d.operand = toInt32Operand(d.operand, ctx);
 	}
 	return node;
 }
 
-function toInt32Operand(operand: Node): Node {
+function toInt32Operand(operand: Node, ctx: TransformContext): Node {
 	if (operand == null || operand.kind != NodeKind.HiddenStdConv) return operand;
 	const d = operand.data as HiddenStdConvData;
 	const dest = peelToRepr(d.convType);
 	if (dest == null || dest.kind != TypeKind.Int32 || d.convExpr == null) return operand;
 	const src = peelToRepr(d.convExpr.nodeType);
 	if (src == null || !isFloatKind(src.kind)) return operand;
-	const call = makeCall(runtimeRef("msToInt32", operand.location), [d.convExpr], operand.location);
+	const call = makeCall(compilerProcRef(ctx, "msToInt32", operand.location), [d.convExpr], operand.location);
 	call.nodeType = d.convType;
 	return call;
 }
@@ -66,15 +66,15 @@ export function injectIntChecks(program: Node, ctx: TransformContext): Node {
 }
 
 function intCheckVisitor(node: Node, ctx: TransformContext): Node {
-	if (node.kind == NodeKind.UnaryExpr) return ctx.rangeChecks ? checkedNegate(node) : node;
-	if (node.kind == NodeKind.UpdateExpr) return ctx.rangeChecks && !node.flags.has(NodeFlag.NoOverflowCheck) ? checkedStep(node) : node;
+	if (node.kind == NodeKind.UnaryExpr) return ctx.rangeChecks ? checkedNegate(node, ctx) : node;
+	if (node.kind == NodeKind.UpdateExpr) return ctx.rangeChecks && !node.flags.has(NodeFlag.NoOverflowCheck) ? checkedStep(node, ctx) : node;
 	if (node.kind != NodeKind.BinaryExpr) return node;
 	const d = node.data as BinaryExprData;
 	if (d.operator == "**") return lowerPow(node, d, ctx);
 	if (d.operator == "**=") return lowerPowAssign(node, d, ctx);
 	const floatAssign = floatAssignHelper(d);
 	if (floatAssign != "") {
-		const call = makeCall(runtimeRef(floatAssign, node.location), [d.left, d.right], node.location);
+		const call = makeCall(compilerProcRef(ctx, floatAssign, node.location), [d.left, d.right], node.location);
 		call.nodeType = d.left.nodeType;
 		return marked(call, false, true);
 	}
@@ -82,14 +82,14 @@ function intCheckVisitor(node: Node, ctx: TransformContext): Node {
 	if (d.operator == "/" || d.operator == "%") {
 		const t = integerRepr(node.nodeType);
 		if (t == null || cannotRaise(d.right, t)) return node;
-		if (d.operator == "/" && isSubIntSigned(t.kind)) return checkedCall(ownWidthName("msDiv", t), [d.left, d.right], node, false);
-		return atOwnWidth(marked(makeCall(runtimeRef(helperName(d.operator == "/" ? "msDiv" : "msMod", t), node.location), [d.left, d.right], node.location), true, false), t, node);
+		if (d.operator == "/" && isSubIntSigned(t.kind)) return checkedCall(ownWidthName("msDiv", t), [d.left, d.right], node, false, ctx);
+		return atOwnWidth(marked(makeCall(compilerProcRef(ctx, helperName(d.operator == "/" ? "msDiv" : "msMod", t), node.location), [d.left, d.right], node.location), true, false), t, node);
 	}
 	if (d.operator == "/=" || d.operator == "%=") {
 		const t = integerRepr(d.left.nodeType);
 		if (t == null || cannotRaise(d.right, t)) return node;
 		const name = d.operator == "/=" && isSubIntSigned(t.kind) ? ownWidthName("msDivAssign", t) : helperName(d.operator == "/=" ? "msDivAssign" : "msModAssign", t);
-		const call = makeCall(runtimeRef(name, node.location), [d.left, d.right], node.location);
+		const call = makeCall(compilerProcRef(ctx, name, node.location), [d.left, d.right], node.location);
 		call.nodeType = d.left.nodeType;
 		return marked(call, true, true);
 	}
@@ -97,11 +97,11 @@ function intCheckVisitor(node: Node, ctx: TransformContext): Node {
 	if (arith != "") {
 		const t = signedRepr(node.nodeType);
 		if (t == null || isPointerRepr(d.left.nodeType) || isPointerRepr(d.right.nodeType)) return node;
-		return checkedCall(ownWidthName(arith, t), [d.left, d.right], node, false);
+		return checkedCall(ownWidthName(arith, t), [d.left, d.right], node, false, ctx);
 	}
 	const assign = overflowAssign(d.operator);
 	if (assign != "" && !node.flags.has(NodeFlag.NoOverflowCheck) && (signedRepr(d.left.nodeType) != null || isChar(d.left.nodeType))) {
-		const call = makeCall(runtimeRef(assign, node.location), [d.left, d.right], node.location);
+		const call = makeCall(compilerProcRef(ctx, assign, node.location), [d.left, d.right], node.location);
 		call.nodeType = d.left.nodeType;
 		return marked(call, true, true);
 	}
@@ -126,30 +126,30 @@ function overflowAssign(op: string): string {
 	};
 }
 
-function checkedNegate(node: Node): Node {
+function checkedNegate(node: Node, ctx: TransformContext): Node {
 	const d = node.data as UnaryExprData;
 	if (d.unaryOp != "-" || isLiteral(d.operand)) return node;
 	const t = signedRepr(node.nodeType);
 	if (t == null) return node;
-	return checkedCall(ownWidthName("msNeg", t), [d.operand], node, false);
+	return checkedCall(ownWidthName("msNeg", t), [d.operand], node, false, ctx);
 }
 
-function checkedStep(node: Node): Node {
+function checkedStep(node: Node, ctx: TransformContext): Node {
 	const d = node.data as UpdateExprData;
 	if (signedRepr(d.updateArg.nodeType) == null && !isChar(d.updateArg.nodeType)) return node;
 	const increment = d.updateOp == "++";
-	if (!d.isPrefix) return checkedCall(increment ? "msPostInc" : "msPostDec", [d.updateArg], node, true);
-	return checkedCall(increment ? "msAddAssign" : "msSubAssign", [d.updateArg, makeNumber(1, node.location)], node, true);
+	if (!d.isPrefix) return checkedCall(increment ? "msPostInc" : "msPostDec", [d.updateArg], node, true, ctx);
+	return checkedCall(increment ? "msAddAssign" : "msSubAssign", [d.updateArg, makeNumber(1, node.location)], node, true, ctx);
 }
 
-function typedCall(name: string, args: Node[], node: Node): Node {
-	const call = makeCall(runtimeRef(name, node.location), args, node.location);
+function typedCall(name: string, args: Node[], node: Node, ctx: TransformContext): Node {
+	const call = makeCall(compilerProcRef(ctx, name, node.location), args, node.location);
 	call.nodeType = node.nodeType;
 	return call;
 }
 
-function checkedCall(name: string, args: Node[], node: Node, writes: boolean): Node {
-	return marked(typedCall(name, args, node), true, writes);
+function checkedCall(name: string, args: Node[], node: Node, writes: boolean, ctx: TransformContext): Node {
+	return marked(typedCall(name, args, node, ctx), true, writes);
 }
 
 function marked(call: Node, check: boolean, writes: boolean): Node {
@@ -183,11 +183,11 @@ function lowerPow(node: Node, d: BinaryExprData, ctx: TransformContext): Node {
 	const t = integerRepr(node.nodeType);
 	if (t != null) {
 		const prefix = ctx.rangeChecks ? "msPow" : "msPowWrap";
-		if (ctx.rangeChecks && isSubIntSigned(t.kind)) return typedCall(ownWidthName(prefix, t), [d.left, d.right], node);
-		return atOwnWidth(makeCall(runtimeRef(helperName(prefix, t), node.location), [d.left, d.right], node.location), t, node);
+		if (ctx.rangeChecks && isSubIntSigned(t.kind)) return typedCall(ownWidthName(prefix, t), [d.left, d.right], node, ctx);
+		return atOwnWidth(makeCall(compilerProcRef(ctx, helperName(prefix, t), node.location), [d.left, d.right], node.location), t, node);
 	}
 	if (!isFloatRepr(node.nodeType)) return node;
-	const call = makeCall(runtimeRef("msPowF64", node.location), [d.left, d.right], node.location);
+	const call = makeCall(compilerProcRef(ctx, "msPowF64", node.location), [d.left, d.right], node.location);
 	call.nodeType = node.nodeType;
 	return call;
 }
@@ -197,7 +197,7 @@ function lowerPowAssign(node: Node, d: BinaryExprData, ctx: TransformContext): N
 	if (t == null && !isFloatRepr(d.left.nodeType)) return node;
 	const prefix = ctx.rangeChecks ? "msPowAssign" : "msPowWrapAssign";
 	const helper = t != null ? exactWidthName(prefix, t) : "msPowAssignF64";
-	const call = makeCall(runtimeRef(helper, node.location), [d.left, d.right], node.location);
+	const call = makeCall(compilerProcRef(ctx, helper, node.location), [d.left, d.right], node.location);
 	call.nodeType = d.left.nodeType;
 	return marked(call, false, true);
 }

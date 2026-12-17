@@ -27,7 +27,7 @@ import { nullAccessHead } from "../maybeCarrier";
 import { TransformContext } from "../context";
 import { walkNode } from "../walker";
 import { isFloatKind } from "../numKinds";
-import { makeAssign, makeBinary, makeCall, makeNumber, makeString, makeUnary, runtimeRef, callBuiltinKind } from "../util";
+import { makeAssign, makeBinary, makeCall, makeNumber, makeString, makeUnary, compilerProcRef, callBuiltinKind } from "../util";
 import { parseInput, checkedCtx } from "../testUtil";
 import { CallExprData, IdentifierData, VariableDeclData } from "../../ast/node";
 import { checkProgram } from "../../checker/checkPass";
@@ -51,30 +51,30 @@ function isStringNode(n: Node): boolean {
 }
 
 // console.log prints a bigint with its `n` suffix; a string concatenation drops it.
-export function bigIntEchoText(n: Node): Node {
-	if (isBigNode(n)) return bigCall("msBigIntToDebugString", [n], n.location, stringType());
-	if (isNullableBigNode(n)) return bigCall("msBigIntDebugText", [n], n.location, stringType());
+export function bigIntEchoText(n: Node, ctx: TransformContext): Node {
+	if (isBigNode(n)) return bigCall("msBigIntToDebugString", [n], n.location, stringType(), ctx);
+	if (isNullableBigNode(n)) return bigCall("msBigIntDebugText", [n], n.location, stringType(), ctx);
 	return n;
 }
 
-function bigAsText(n: Node): Node {
+function bigAsText(n: Node, ctx: TransformContext): Node {
 	const fn = isBigNode(n) ? "msBigIntToString" : isNullableBigNode(n) ? "msBigIntToStringOrNull" : "";
 	if (fn == "") return n;
-	return bigCall(fn, [n, makeNumber(10, n.location)], n.location, stringType());
+	return bigCall(fn, [n, makeNumber(10, n.location)], n.location, stringType(), ctx);
 }
 
-function bigTruthiness(cond: Node): Node {
+function bigTruthiness(cond: Node, ctx: TransformContext): Node {
 	if (cond.kind == NodeKind.BinaryExpr) {
 		const d = cond.data as BinaryExprData;
 		if (d.operator == "&&" || d.operator == "||") {
-			d.left = bigTruthiness(d.left);
-			d.right = bigTruthiness(d.right);
+			d.left = bigTruthiness(d.left, ctx);
+			d.right = bigTruthiness(d.right, ctx);
 		}
 		return cond;
 	}
-	if (isNullableBigNode(cond)) return bigCall("msBigIntIsTruthy", [cond], cond.location, booleanType());
+	if (isNullableBigNode(cond)) return bigCall("msBigIntIsTruthy", [cond], cond.location, booleanType(), ctx);
 	if (!isBigNode(cond)) return cond;
-	const zero = bigCall("msBigIntIsZero", [cond], cond.location, booleanType());
+	const zero = bigCall("msBigIntIsZero", [cond], cond.location, booleanType(), ctx);
 	const truthy = makeUnary("!", zero, cond.location);
 	truthy.nodeType = booleanType();
 	return truthy;
@@ -96,7 +96,7 @@ function nullableBigOperator(node: Node, d: BinaryExprData, ctx: TransformContex
 		return node;
 	}
 	if (isNullOperand(d.left) || isNullOperand(d.right)) return node;
-	const eq = bigCall("msBigIntEqualsNullable", [d.left, d.right], loc, booleanType());
+	const eq = bigCall("msBigIntEqualsNullable", [d.left, d.right], loc, booleanType(), ctx);
 	if (cmp == "===") return eq;
 	const ne = makeUnary("!", eq, loc);
 	ne.nodeType = booleanType();
@@ -112,14 +112,14 @@ function bigType(): Type {
 	return createPrimitive(TypeKind.BigInt);
 }
 
-function bigCall(fnName: string, args: Node[], loc: SourceLocation, t: Type | null): Node {
-	const call = makeCall(runtimeRef(fnName, loc), args, loc);
+function bigCall(fnName: string, args: Node[], loc: SourceLocation, t: Type | null, ctx: TransformContext): Node {
+	const call = makeCall(compilerProcRef(ctx, fnName, loc), args, loc);
 	call.nodeType = t;
 	return call;
 }
 
-function fromLit(text: string, loc: SourceLocation): Node {
-	return bigCall("msBigIntFromLit", [makeString(text, loc)], loc, bigType());
+function fromLit(text: string, loc: SourceLocation, ctx: TransformContext): Node {
+	return bigCall("msBigIntFromLit", [makeString(text, loc)], loc, bigType(), ctx);
 }
 
 // Widen a non-bigint operand for a mixed comparison, or a source value for
@@ -129,11 +129,11 @@ function toBig(n: Node, ctx: TransformContext): Node {
 	const t = n.nodeType;
 	if (isBigType(t)) return n;
 	if (t != null && (t.kind == TypeKind.String || t.kind == TypeKind.StringLiteral)) {
-		return bigCall("msBigIntFromLit", [n], loc, bigType());
+		return bigCall("msBigIntFromLit", [n], loc, bigType(), ctx);
 	}
-	if (t != null && t.kind == TypeKind.Uint64) return bigCall("msBigIntFromUint64", [n], loc, bigType());
-	if (t != null && t.kind == TypeKind.Int64) return bigCall("msBigIntFromInt64", [n], loc, bigType());
-	if (t != null && isNumeric(t)) return bigCall("msBigIntFromFloat64", [n], loc, bigType());
+	if (t != null && t.kind == TypeKind.Uint64) return bigCall("msBigIntFromUint64", [n], loc, bigType(), ctx);
+	if (t != null && t.kind == TypeKind.Int64) return bigCall("msBigIntFromInt64", [n], loc, bigType(), ctx);
+	if (t != null && isNumeric(t)) return bigCall("msBigIntFromFloat64", [n], loc, bigType(), ctx);
 	addError(ctx.checkerCtx, "cannot convert " + typeDisplayName(t) + " to bigint", loc.line, loc.column);
 	return n;
 }
@@ -145,20 +145,20 @@ function fromBig(node: Node, ctx: TransformContext): Node {
 	const dst = node.nodeType;
 	const loc = node.location;
 	if (dst != null && dst.kind == TypeKind.Float32) {
-		d.asExpr = bigCall("msBigIntToFloat32", [d.asExpr], loc, dst);
+		d.asExpr = bigCall("msBigIntToFloat32", [d.asExpr], loc, dst, ctx);
 		return node;
 	}
 	if (dst != null && (dst.kind == TypeKind.Float64 || dst.kind == TypeKind.Number)) {
-		d.asExpr = bigCall("msBigIntToFloat64", [d.asExpr], loc, dst);
+		d.asExpr = bigCall("msBigIntToFloat64", [d.asExpr], loc, dst, ctx);
 		return node;
 	}
 	const bits = signedBits(dst);
 	if (bits > 0) {
-		d.asExpr = bigCall("msBigIntToSigned", [d.asExpr, makeNumber(bits, loc)], loc, createPrimitive(TypeKind.Int64));
+		d.asExpr = bigCall("msBigIntToSigned", [d.asExpr, makeNumber(bits, loc)], loc, createPrimitive(TypeKind.Int64), ctx);
 		return node;
 	}
 	if (dst != null && isNumeric(dst)) {
-		d.asExpr = bigCall("msBigIntToInt64", [d.asExpr], loc, createPrimitive(TypeKind.Int64));
+		d.asExpr = bigCall("msBigIntToInt64", [d.asExpr], loc, createPrimitive(TypeKind.Int64), ctx);
 		return node;
 	}
 	addError(ctx.checkerCtx, "cannot convert bigint to " + typeDisplayName(dst), loc.line, loc.column);
@@ -209,13 +209,13 @@ function resultWhenUnordered(cmp: string): int32 {
 	return cmp == ">" || cmp == ">=" ? -1 : 1;
 }
 
-function compareWithFraction(d: BinaryExprData, cmp: string, loc: SourceLocation): Node | null {
+function compareWithFraction(d: BinaryExprData, cmp: string, loc: SourceLocation, ctx: TransformContext): Node | null {
 	const unordered = makeNumber(resultWhenUnordered(cmp), loc);
 	let call: Node | null = null;
 	if (isBigNode(d.left) && isFractionalSource(d.right.nodeType)) {
-		call = bigCall("msBigIntCompareFloat64", [d.left, d.right, unordered], loc, int32Type());
+		call = bigCall("msBigIntCompareFloat64", [d.left, d.right, unordered], loc, int32Type(), ctx);
 	} else if (isFractionalSource(d.left.nodeType) && isBigNode(d.right)) {
-		call = bigCall("msFloat64CompareBigInt", [d.left, d.right, unordered], loc, int32Type());
+		call = bigCall("msFloat64CompareBigInt", [d.left, d.right, unordered], loc, int32Type(), ctx);
 	}
 	if (call == null) return null;
 	const result = makeBinary(call, cmp, makeNumber(0, loc), loc);
@@ -236,59 +236,59 @@ function isRereadableTarget(n: Node): boolean {
 function rewriteBigIntOp(node: Node, ctx: TransformContext): Node {
 	if (node.kind == NodeKind.BigIntLiteral) {
 		const d = node.data as BigIntLiteralData;
-		return fromLit(d.bigintValue, node.location);
+		return fromLit(d.bigintValue, node.location, ctx);
 	}
 
 	if (node.kind == NodeKind.CallExpr) {
 		const kind = callBuiltinKind(node);
 		const cd = node.data as CallExprData;
 		if (kind == BuiltinKind.Echo) {
-			for (let i = 0; i < cd.arguments.length; i += 1) cd.arguments[i] = bigIntEchoText(cd.arguments[i]);
+			for (let i = 0; i < cd.arguments.length; i += 1) cd.arguments[i] = bigIntEchoText(cd.arguments[i], ctx);
 		} else if (kind == BuiltinKind.ToString && cd.arguments.length == 1 && (isBigNode(cd.arguments[0]) || isNullableBigNode(cd.arguments[0]))) {
-			return bigAsText(cd.arguments[0]);
+			return bigAsText(cd.arguments[0], ctx);
 		}
 		return node;
 	}
 
 	if (node.kind == NodeKind.IfStmt) {
 		const d = node.data as IfStmtData;
-		d.condition = bigTruthiness(d.condition);
+		d.condition = bigTruthiness(d.condition, ctx);
 		return node;
 	}
 	if (node.kind == NodeKind.WhileStmt) {
 		const d = node.data as WhileStmtData;
-		d.whileCondition = bigTruthiness(d.whileCondition);
+		d.whileCondition = bigTruthiness(d.whileCondition, ctx);
 		return node;
 	}
 	if (node.kind == NodeKind.DoWhileStmt) {
 		const d = node.data as DoWhileStmtData;
-		d.doCondition = bigTruthiness(d.doCondition);
+		d.doCondition = bigTruthiness(d.doCondition, ctx);
 		return node;
 	}
 	if (node.kind == NodeKind.ForStmt) {
 		const d = node.data as ForStmtData;
-		if (d.forCondition != null) d.forCondition = bigTruthiness(d.forCondition);
+		if (d.forCondition != null) d.forCondition = bigTruthiness(d.forCondition, ctx);
 		return node;
 	}
 	if (node.kind == NodeKind.ConditionalExpr) {
 		const d = node.data as ConditionalExprData;
-		d.ternaryCondition = bigTruthiness(d.ternaryCondition);
+		d.ternaryCondition = bigTruthiness(d.ternaryCondition, ctx);
 		return node;
 	}
 
 	if (node.kind == NodeKind.UnaryExpr) {
 		const d = node.data as UnaryExprData;
 		if (d.unaryOp == "!" && isNullableBigNode(d.operand)) {
-			const truthy = bigCall("msBigIntIsTruthy", [d.operand], node.location, booleanType());
+			const truthy = bigCall("msBigIntIsTruthy", [d.operand], node.location, booleanType(), ctx);
 			const not = makeUnary("!", truthy, node.location);
 			not.nodeType = booleanType();
 			return not;
 		}
 		if (!isBigNode(d.operand)) return node;
-		if (d.unaryOp == "-") return bigCall("msBigIntNeg", [d.operand], node.location, bigType());
-		if (d.unaryOp == "~") return bigCall("msBigIntNot", [d.operand], node.location, bigType());
+		if (d.unaryOp == "-") return bigCall("msBigIntNeg", [d.operand], node.location, bigType(), ctx);
+		if (d.unaryOp == "~") return bigCall("msBigIntNot", [d.operand], node.location, bigType(), ctx);
 		if (d.unaryOp == "!") {
-			const zero = bigCall("msBigIntIsZero", [d.operand], node.location, booleanType());
+			const zero = bigCall("msBigIntIsZero", [d.operand], node.location, booleanType(), ctx);
 			return zero;
 		}
 		return node;
@@ -302,9 +302,9 @@ function rewriteBigIntOp(node: Node, ctx: TransformContext): Node {
 		const carrier = td.asExpr.nodeType;
 		if (dstBig && carrier != null && isNullableBigInt(carrier)) {
 			const head = makeString(nullAccessHead(carrier), node.location);
-			return bigCall("msBigIntNonNull", [td.asExpr, head, makeString("null", node.location)], node.location, bigType());
+			return bigCall("msBigIntNonNull", [td.asExpr, head, makeString("null", node.location)], node.location, bigType(), ctx);
 		}
-		if (dstBig && isFractionalSource(td.asExpr.nodeType)) return bigCall("msBigIntFromNumber", [td.asExpr], node.location, bigType());
+		if (dstBig && isFractionalSource(td.asExpr.nodeType)) return bigCall("msBigIntFromNumber", [td.asExpr], node.location, bigType(), ctx);
 		if (dstBig && !srcBig) return toBig(td.asExpr, ctx);
 		if (srcBig && !dstBig) return fromBig(node, ctx);
 		return node;
@@ -321,8 +321,8 @@ function rewriteBigIntOp(node: Node, ctx: TransformContext): Node {
 					return node;
 				}
 				const fnName = ud.updateOp == "++" ? "msBigIntAdd" : "msBigIntSub";
-				const step = fromLit("1n", inner.location);
-				const call = bigCall(fnName, [ud.updateArg, step], inner.location, bigType());
+				const step = fromLit("1n", inner.location, ctx);
+				const call = bigCall(fnName, [ud.updateArg, step], inner.location, bigType(), ctx);
 				sd.expr = makeAssign(ud.updateArg, call, inner.location);
 				return node;
 			}
@@ -333,8 +333,8 @@ function rewriteBigIntOp(node: Node, ctx: TransformContext): Node {
 	if (node.kind != NodeKind.BinaryExpr) return node;
 	const d = node.data as BinaryExprData;
 	if (d.operator == "+" && (isStringNode(d.left) || isStringNode(d.right))) {
-		d.left = bigAsText(d.left);
-		d.right = bigAsText(d.right);
+		d.left = bigAsText(d.left, ctx);
+		d.right = bigAsText(d.right, ctx);
 		return node;
 	}
 	const nullableOperand = isNullableBigNode(d.left) || isNullableBigNode(d.right);
@@ -345,9 +345,9 @@ function rewriteBigIntOp(node: Node, ctx: TransformContext): Node {
 	const loc = node.location;
 	const cmp = comparisonOp(d.operator);
 	if (cmp != "") {
-		const withFraction = compareWithFraction(d, cmp, loc);
+		const withFraction = compareWithFraction(d, cmp, loc, ctx);
 		if (withFraction != null) return withFraction;
-		const cmpCall = bigCall("msBigIntCmp", [toBig(d.left, ctx), toBig(d.right, ctx)], loc, int32Type());
+		const cmpCall = bigCall("msBigIntCmp", [toBig(d.left, ctx), toBig(d.right, ctx)], loc, int32Type(), ctx);
 		const result = makeBinary(cmpCall, cmp, makeNumber(0, loc), loc);
 		result.nodeType = booleanType();
 		return result;
@@ -362,11 +362,11 @@ function rewriteBigIntOp(node: Node, ctx: TransformContext): Node {
 			addError(ctx.checkerCtx, "compound assignment on bigint needs a plain variable or field target; write `a = a " + d.operator.slice(0, d.operator.byteLength - 1) + " b` instead", loc.line, loc.column);
 			return node;
 		}
-		const call = bigCall(fnName, [d.left, d.right], loc, bigType());
+		const call = bigCall(fnName, [d.left, d.right], loc, bigType(), ctx);
 		return makeAssign(d.left, call, loc);
 	}
 
-	return bigCall(fnName, [d.left, d.right], loc, bigType());
+	return bigCall(fnName, [d.left, d.right], loc, bigType(), ctx);
 }
 
 function reportUnloweredUpdate(node: Node, ctx: TransformContext): Node {

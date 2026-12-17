@@ -4,7 +4,7 @@
 import { Node, NodeKind, SourceLocation, CallExprData, SpreadExprData, ProgramData, DeclKind, Type, TypeKind, Symbol, SymbolKind, BuiltinKind } from "../../ast/node";
 import { getBuiltinKind, isNumeric, isIntegerType, stringType, booleanType, int32Type, typeDisplayName, unwrapRef, isMaybeType, unwrapMaybeType, peelTransparentInstance, literalBase, isStringLike, isNullableBigInt, createFunction, unwrapRefNullUnion } from "../../checker/types";
 import { TransformContext, mintSym, freshTempSym, newLoweredSym, reportTransformError } from "../context";
-import { makeIdentResolved, makeTypedIdentResolved, compilerFuncSym, makeCall, makeString, makeBool, makeBinary, makeMember, makeConditional, enumToStringSym, runtimeRef, makeFnDecl, makeBlock, makeReturn, makeNull, makeVarDecl, makeAssign, makeExprStmt, makeWhile, makeNumber, makeArrayAccess, counterType, makeCounterStep } from "../util";
+import { makeIdentResolved, makeTypedIdentResolved, declaredCompilerProc, makeCall, makeString, makeBool, makeBinary, makeMember, makeConditional, enumToStringSym, compilerProcRef, makeFnDecl, makeBlock, makeReturn, makeNull, makeVarDecl, makeAssign, makeExprStmt, makeWhile, makeNumber, makeArrayAccess, counterType, makeCounterStep } from "../util";
 import { viewRef, bareArrayType } from "../desugar/arraySpreadLower";
 import { bigIntEchoText } from "./bigIntOpLower";
 import { walkNode } from "../walker";
@@ -16,38 +16,38 @@ function echoCoerceArg(arg: Node, loc: SourceLocation, ctx: TransformContext): N
 	if (arg.nodeType == null) return arg;
 	const t = literalBase(peelTransparentInstance(arg.nodeType));
 	if (isStringLike(t) || arg.kind == NodeKind.StringLiteral) return arg;
-	if (t.kind == TypeKind.Char) return charToString(arg, loc);
+	if (t.kind == TypeKind.Char) return charToString(arg, loc, ctx);
 	if (isIntegerType(t)) {
 		const fn = t.kind == TypeKind.Uint64 ? "msUint64ToString" : "msIntToString";
-		const call = makeCall(runtimeRef(fn, loc), [arg], loc);
+		const call = makeCall(compilerProcRef(ctx, fn, loc), [arg], loc);
 		call.nodeType = stringType();
 		return call;
 	}
 	if (isNumeric(t)) {
-		const call = makeCall(runtimeRef("msNumberToString", loc), [arg], loc);
+		const call = makeCall(compilerProcRef(ctx, "msNumberToString", loc), [arg], loc);
 		call.nodeType = stringType();
 		return call;
 	}
 	// console.log(255n) prints the "n" suffix; interpolation and concat drop it.
 	if (t.kind == TypeKind.BigInt && !ctx.jsBackend) {
-		const call = makeCall(runtimeRef("msBigIntToDebugString", loc), [arg], loc);
+		const call = makeCall(compilerProcRef(ctx, "msBigIntToDebugString", loc), [arg], loc);
 		call.nodeType = stringType();
 		return call;
 	}
 	if (t.kind == TypeKind.BigInt || isNullableBigInt(t)) {
-		const call = makeCall(runtimeRef("msBigIntDebugText", loc), [arg], loc);
+		const call = makeCall(compilerProcRef(ctx, "msBigIntDebugText", loc), [arg], loc);
 		call.nodeType = stringType();
 		return call;
 	}
 	if (t.kind == TypeKind.Boolean) {
-		const call = makeCall(runtimeRef("msBoolToString", loc), [arg], loc);
+		const call = makeCall(compilerProcRef(ctx, "msBoolToString", loc), [arg], loc);
 		call.nodeType = stringType();
 		return call;
 	}
 	if (isMaybeType(t)) return nullableText(arg, t, (value: Node): Node => echoCoerceArg(value, loc, ctx), loc, ctx);
 	const inner = unwrapRef(t);
 	if (inner.kind == TypeKind.Union && inner.typeName != "" && isJsonValueData(inner)) {
-		return buildJsonValueDebug(arg, loc);
+		return buildJsonValueDebug(arg, loc, ctx);
 	}
 	if (t.kind == TypeKind.Enum && t.typeName != "") {
 		const call = makeCall(makeTypedIdentResolved(enumToStringSym(ctx, t), null, loc), [arg], loc);
@@ -55,7 +55,7 @@ function echoCoerceArg(arg: Node, loc: SourceLocation, ctx: TransformContext): N
 		return call;
 	}
 	if (t.kind == TypeKind.Enum) {
-		const call = makeCall(runtimeRef("msIntToString", loc), [arg], loc);
+		const call = makeCall(compilerProcRef(ctx, "msIntToString", loc), [arg], loc);
 		call.nodeType = stringType();
 		return call;
 	}
@@ -201,7 +201,7 @@ export function lowerEchoSpreadsRaiser(program: Node, ctx: TransformContext): No
 		if (node.kind != NodeKind.CallExpr || echoSym(node) == null) return node;
 		const cd = node.data as CallExprData;
 		if (!hasSpread(cd.arguments)) return node;
-		cd.arguments = [spreadLineText(cd.arguments, node.location, ctx, bigIntEchoText)];
+		cd.arguments = [spreadLineText(cd.arguments, node.location, ctx, (value: Node): Node => bigIntEchoText(value, ctx))];
 		return node;
 	});
 	const routines = takePlaceholderFns(ctx);
@@ -253,18 +253,18 @@ function isJsonValueData(t: Type): boolean {
 	return getBuiltinKind(t) == BuiltinKind.JsonValueData;
 }
 
-function resolveDbgIdent(name: string, loc: SourceLocation): Node {
-	const sym = compilerFuncSym(name);
+function resolveDbgIdent(name: string, loc: SourceLocation, ctx: TransformContext): Node {
+	const sym = declaredCompilerProc(ctx.checkerCtx, name);
 	if (sym == null) {
 		throw new Error(`internal: debug lowering asked for compiler routine '${name}' that the prelude does not declare (@compilerFunc)`);
 	}
 	return makeIdentResolved(sym, loc);
 }
 
-function buildJsonValueDebug(arg: Node, loc: SourceLocation): Node {
+function buildJsonValueDebug(arg: Node, loc: SourceLocation, ctx: TransformContext): Node {
 	const prefix = makeString("\x1b[35mJson \x1b[0m", loc);
 	prefix.nodeType = stringType();
-	const strCall = makeCall(resolveDbgIdent("stringify", loc), [arg, makeBool(true, loc)], loc);
+	const strCall = makeCall(resolveDbgIdent("stringify", loc, ctx), [arg, makeBool(true, loc)], loc);
 	strCall.nodeType = stringType();
 	let result = makeBinary(prefix, "+", strCall, loc);
 	result.nodeType = stringType();
@@ -283,13 +283,13 @@ export function rewriteEcho(node: Node, ctx: TransformContext): Node {
 	const echo = echoSym(node);
 	const sink = echo != null && echo.nativeName != "" ? echo.nativeName : "msPrintln";
 	if (cd.arguments.length == 0) {
-		return makeCall(runtimeRef(sink, loc), [makeString("", loc)], loc);
+		return makeCall(compilerProcRef(ctx, sink, loc), [makeString("", loc)], loc);
 	}
-	if (hasSpread(cd.arguments)) return makeCall(runtimeRef(sink, loc), [spreadLineText(cd.arguments, loc, ctx, (value: Node): Node => echoCoerceArg(value, loc, ctx))], loc);
+	if (hasSpread(cd.arguments)) return makeCall(compilerProcRef(ctx, sink, loc), [spreadLineText(cd.arguments, loc, ctx, (value: Node): Node => echoCoerceArg(value, loc, ctx))], loc);
 	const coerced: Node[] = [];
 	for (const arg of cd.arguments) coerced.push(echoCoerceArg(arg, loc, ctx));
 	if (coerced.length == 1) {
-		return makeCall(runtimeRef(sink, loc), [coerced[0]], loc);
+		return makeCall(compilerProcRef(ctx, sink, loc), [coerced[0]], loc);
 	}
 	let result = coerced[0];
 	for (let i = 1; i < coerced.length; i += 1) {
@@ -300,5 +300,5 @@ export function rewriteEcho(node: Node, ctx: TransformContext): Node {
 		result = makeBinary(result, "+", coerced[i], loc);
 		result.nodeType = stringType();
 	}
-	return makeCall(runtimeRef(sink, loc), [result], loc);
+	return makeCall(compilerProcRef(ctx, sink, loc), [result], loc);
 }

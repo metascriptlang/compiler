@@ -6,7 +6,7 @@ import { TransformContext } from "../context";
 import { peelToRepr, createPrimitive } from "../../checker/types";
 import { addError } from "../../checker/context";
 import { walkNode } from "../walker";
-import { makeBinary, makeCall, makeMember, makeArrayAccess, makeNumber, jsGlobalRef } from "../util";
+import { makeBinary, makeCall, makeMember, makeArrayAccess, makeNumber, jsGlobalProcRef } from "../util";
 import { cloneIfPure } from "../place";
 
 export function lowerFloat32JS(program: Node, ctx: TransformContext): Node {
@@ -18,7 +18,7 @@ export function lowerFloat32JS(program: Node, ctx: TransformContext): Node {
 function materializeFloat32(node: Node, ctx: TransformContext, postfixReads: HashSet<Node>): Node {
 	return match (node.kind) {
 		NodeKind.NumberLiteral => roundedLiteral(node),
-		NodeKind.TypeAssertion => convertToFloat32(node),
+		NodeKind.TypeAssertion => convertToFloat32(node, ctx),
 		NodeKind.BinaryExpr => float32Binary(node, ctx),
 		NodeKind.UpdateExpr => float32Update(node, ctx, postfixReads),
 		NodeKind.ExprStmt => dropUnusedOldValue(node, postfixReads),
@@ -32,8 +32,8 @@ function isFloat32(t: Type | null): boolean {
 	return r != null && r.kind == TypeKind.Float32;
 }
 
-function fround(inner: Node): Node {
-	const call = makeCall(makeMember(jsGlobalRef("Math", inner.location), "fround", inner.location), [inner], inner.location);
+function fround(inner: Node, ctx: TransformContext): Node {
+	const call = makeCall(makeMember(jsGlobalProcRef(ctx, "Math", inner.location), "fround", inner.location), [inner], inner.location);
 	call.nodeType = createPrimitive(TypeKind.Float32);
 	return call;
 }
@@ -49,13 +49,13 @@ function roundedLiteral(node: Node): Node {
 	return lit;
 }
 
-function convertToFloat32(node: Node): Node {
+function convertToFloat32(node: Node, ctx: TransformContext): Node {
 	if (!isFloat32(node.nodeType)) return node;
 	const d = node.data as TypeAssertionData;
 	const src = peelToRepr(d.asExpr != null ? d.asExpr.nodeType : null);
 	if (src == null) return node;
 	return match (src.kind) {
-		TypeKind.Float64 | TypeKind.Number | TypeKind.Int32 | TypeKind.Uint32 => fround(d.asExpr),
+		TypeKind.Float64 | TypeKind.Number | TypeKind.Int32 | TypeKind.Uint32 => fround(d.asExpr, ctx),
 		_ => node,
 	};
 }
@@ -90,10 +90,10 @@ function float32Binary(node: Node, ctx: TransformContext): Node {
 		}
 		const result = makeBinary(readBack, base, d.right, node.location);
 		result.nodeType = d.left.nodeType;
-		return makeBinary(d.left, "=", fround(result), node.location);
+		return makeBinary(d.left, "=", fround(result, ctx), node.location);
 	}
 	if (!isFloat32Arithmetic(d.operator) || !isFloat32(node.nodeType)) return node;
-	return fround(node);
+	return fround(node, ctx);
 }
 
 function float32Update(node: Node, ctx: TransformContext, postfixReads: HashSet<Node>): Node {
@@ -110,7 +110,7 @@ function float32Update(node: Node, ctx: TransformContext, postfixReads: HashSet<
 	const loc = node.location;
 	const step = makeBinary(readBack, d.updateOp == "++" ? "+" : "-", makeNumber(1, loc), loc);
 	step.nodeType = d.updateArg.nodeType;
-	const stored = makeBinary(d.updateArg, "=", fround(step), loc);
+	const stored = makeBinary(d.updateArg, "=", fround(step, ctx), loc);
 	if (d.isPrefix) return stored;
 	const pair = createNodeAt(NodeKind.ArrayLiteral, { elements: [oldValue as Node, stored] }, loc);
 	const read = makeArrayAccess(pair, makeNumber(0, loc), loc);

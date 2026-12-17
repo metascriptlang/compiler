@@ -8,7 +8,7 @@
 import { Node, NodeKind, NodeFlag, TypeAssertionData, HiddenStdConvData, BinaryExprData, CallExprData, SourceLocation, Type, TypeKind, VariableDeclData } from "../../ast/node";
 import { TransformContext } from "../context";
 import { walkNode } from "../walker";
-import { makeBinary, makeCall, makeMember, makeNumber, jsGlobalRef, isRuntimeProcCall } from "../util";
+import { makeBinary, makeCall, makeMember, makeNumber, jsGlobalProcRef, isRuntimeProcCall } from "../util";
 import { createPrimitive, isWideningInt64Conv, peelToRepr, distinctNumericBase } from "../../checker/types";
 import { readsUnionMember } from "./bigIntJS";
 import { is64Kind, isFloatKind, isNarrowIntKind } from "../numKinds";
@@ -17,7 +17,7 @@ import { parseInput, makeJsCtx, firstExprKindAfter, castOf } from "../testUtil";
 import { checkProgramJs } from "../../checker/checkPass";
 
 export function lowerIntConvJS(program: Node, ctx: TransformContext): Node {
-	walkNode(program, materializeIntConv);
+	walkNode(program, (n: Node): Node => materializeIntConv(n, ctx));
 	return program;
 }
 
@@ -50,28 +50,28 @@ function checkConvRange(node: Node, ctx: TransformContext): Node {
 function checkedSource(expr: Node, dest: Type, ctx: TransformContext, index: boolean = false): Node {
 	const fnName = rangeCheckHelper(expr.nodeType, dest, ctx.rangeChecks, index);
 	if (fnName == "") return expr;
-	const call = makeRangeCheckFor(fnName, expr, dest, expr.location);
+	const call = makeRangeCheckFor(fnName, expr, dest, expr.location, ctx);
 	call.nodeType = expr.nodeType;
 	return call;
 }
 
-function materializeIntConv(node: Node): Node {
+function materializeIntConv(node: Node, ctx: TransformContext): Node {
 	if (node.kind == NodeKind.TypeAssertion) {
 		const d = node.data as TypeAssertionData;
 		if (node.nodeType == null || d.asType == "!") return node;
 		const kind = (distinctNumericBase(node.nodeType) ?? node.nodeType).kind;
-		if (node.flags.has(NodeFlag.ConvCheck)) return isIntConvKind(kind) && !readsUnionMember(d) ? truncateTo(node, kind, node.location) : node;
-		if (kind == TypeKind.Char) return d.asExpr != null && isByteSource(d.asExpr.nodeType) ? truncateTo(d.asExpr, kind, node.location) : node;
+		if (node.flags.has(NodeFlag.ConvCheck)) return isIntConvKind(kind) && !readsUnionMember(d) ? truncateTo(node, kind, node.location, ctx) : node;
+		if (kind == TypeKind.Char) return d.asExpr != null && isByteSource(d.asExpr.nodeType) ? truncateTo(d.asExpr, kind, node.location, ctx) : node;
 		if (!isIntConvKind(kind)) {
 			if (isFloatKind(kind) && d.asExpr != null) {
 				const srcT = d.asExpr.nodeType;
 				if (srcT != null && is64Kind(srcT.kind)) {
-					return numberOf64(d.asExpr, kind == TypeKind.Float32 ? TypeKind.Float32 : TypeKind.Float64, node.location);
+					return numberOf64(d.asExpr, kind == TypeKind.Float32 ? TypeKind.Float32 : TypeKind.Float64, node.location, ctx);
 				}
 			}
 			return node;
 		}
-		return truncateTo(d.asExpr, kind, node.location);
+		return truncateTo(d.asExpr, kind, node.location, ctx);
 	}
 	if (node.kind == NodeKind.HiddenStdConv) {
 		const d = node.data as HiddenStdConvData;
@@ -81,22 +81,22 @@ function materializeIntConv(node: Node): Node {
 			// through Number() or the BigInt leaks into arithmetic as-is.
 			const srcT = d.convExpr != null ? d.convExpr.nodeType : null;
 			if (srcT != null && is64Kind(srcT.kind)) {
-				return numberOf64(d.convExpr, d.convType.kind, node.location);
+				return numberOf64(d.convExpr, d.convType.kind, node.location, ctx);
 			}
 		}
-		if (d.convType.kind == TypeKind.Char) return isByteSource(d.convExpr != null ? d.convExpr.nodeType : null) ? truncateTo(d.convExpr, TypeKind.Char, node.location) : node;
+		if (d.convType.kind == TypeKind.Char) return isByteSource(d.convExpr != null ? d.convExpr.nodeType : null) ? truncateTo(d.convExpr, TypeKind.Char, node.location, ctx) : node;
 		if (!isIntConvKind(d.convType.kind)) return node;
 		// A widening conv marks the 64-bit boundary for BigInt mode; in Number
 		// mode the value is already integral, so the node just drops at codegen.
 		const srcT = d.convExpr != null ? d.convExpr.nodeType : null;
 		if (srcT != null && isWideningInt64Conv(srcT, d.convType)) return node;
-		return truncateTo(d.convExpr, d.convType.kind, node.location);
+		return truncateTo(d.convExpr, d.convType.kind, node.location, ctx);
 	}
 	return node;
 }
 
-function numberOf64(inner: Node, kind: TypeKind, loc: SourceLocation): Node {
-	const result = makeCall(jsGlobalRef("Number", loc), [inner], loc);
+function numberOf64(inner: Node, kind: TypeKind, loc: SourceLocation, ctx: TransformContext): Node {
+	const result = makeCall(jsGlobalProcRef(ctx, "Number", loc), [inner], loc);
 	result.nodeType = createPrimitive(kind);
 	return result;
 }
@@ -106,13 +106,13 @@ function numberOf64(inner: Node, kind: TypeKind, loc: SourceLocation): Node {
 // and takes the call. `Math` stays symbol-less on purpose: binding it would
 // reach the prelude's own `class Math` and the JS naming oracle would mangle
 // it, so this pass has to run after resolveRuntimeIdents.
-export function truncateTo(inner: Node, kind: TypeKind, loc: SourceLocation): Node {
+export function truncateTo(inner: Node, kind: TypeKind, loc: SourceLocation, ctx: TransformContext): Node {
 	const result = match (kind) {
 		TypeKind.Int8 | TypeKind.Int16 | TypeKind.Int32 => makeBinary(inner, "|", makeNumber(0, loc), loc),
 		TypeKind.Uint8 | TypeKind.Char => makeBinary(inner, "&", makeNumber(255, loc), loc),
 		TypeKind.Uint16 => makeBinary(inner, "&", makeNumber(65535, loc), loc),
 		TypeKind.Uint32 => makeBinary(inner, ">>>", makeNumber(0, loc), loc),
-		TypeKind.Int64 | TypeKind.Uint64 => makeCall(makeMember(jsGlobalRef("Math", loc), "trunc", loc), [inner], loc),
+		TypeKind.Int64 | TypeKind.Uint64 => makeCall(makeMember(jsGlobalProcRef(ctx, "Math", loc), "trunc", loc), [inner], loc),
 		_ => inner,
 	};
 	result.nodeType = createPrimitive(kind);

@@ -7,7 +7,7 @@ import { TransformContext } from "../context";
 import { brandErasedType, eraseBrandTypes } from "../coercion/brandErase";
 import { checkedFnBodyStmts } from "../testUtil";
 import { walkNode, uncheckedRoutine } from "../walker";
-import { makeBinary, makeBool, makeCall, makeConditional, makeTypedIdentResolved, makeMember, makeNumber, makeString, runtimeRef, generatedRef, enumToStringSym } from "../util";
+import { makeBinary, makeBool, makeCall, makeConditional, makeTypedIdentResolved, makeMember, makeNumber, makeString, compilerProcRef, generatedProcRef, enumToStringSym } from "../util";
 
 export function projectNarrowedUnions(program: Node, ctx: TransformContext): Node {
 	walkNode(program, projectNode);
@@ -150,7 +150,7 @@ export function checkVariantReads(program: Node, ctx: TransformContext, jsBacken
 function guardVariantReads(node: Node, ctx: TransformContext, jsBackend: boolean): void {
 	if (node == null || (!jsBackend && uncheckedRoutine(node))) return;
 	if (!jsBackend && node.kind == NodeKind.HiddenSubConv && node.flags.has(NodeFlag.ObjectSlot)) {
-		guardObjectSlot(node);
+		guardObjectSlot(node, ctx);
 		forEachChild(node, (c: Node): void => guardVariantReads(c, ctx, jsBackend));
 		return;
 	}
@@ -189,12 +189,12 @@ function guardProjection(p: Node, field: string, ctx: TransformContext, jsBacken
 	const u = d.convExpr;
 	const labels = memberLabels(ut).join("|");
 	const check = isLocation(u) ? "msVariantAccess" : "msVariantAccessVal";
-	const access = makeCall(generatedRef(check, loc), [u, makeNumber(p.variantSlot - 1, loc), makeString(accessHead(field, p, ut), loc), makeString(labels, loc)], loc);
+	const access = makeCall(generatedProcRef(ctx, check, loc), [u, makeNumber(p.variantSlot - 1, loc), makeString(accessHead(field, p, ut), loc), makeString(labels, loc)], loc);
 	access.nodeType = ut;
 	d.convExpr = access;
 }
 
-function guardObjectSlot(p: Node): void {
+function guardObjectSlot(p: Node, ctx: TransformContext): void {
 	const d = p.data as HiddenStdConvData;
 	const source = d.convExpr.nodeType;
 	const carried = source != null && isMaybeType(source);
@@ -213,7 +213,7 @@ function guardObjectSlot(p: Node): void {
 	const loc = p.location;
 	const u = d.convExpr;
 	const check = carried ? "msMaybeVariantObject" : isLocation(u) ? "msVariantObject" : "msVariantObjectVal";
-	const access = makeCall(generatedRef(check, loc), [u, makeNumber(mask, loc), makeString(accessHead("", p, ut), loc), makeString(memberLabels(ut).join("|"), loc)], loc);
+	const access = makeCall(generatedProcRef(ctx, check, loc), [u, makeNumber(mask, loc), makeString(accessHead("", p, ut), loc), makeString(memberLabels(ut).join("|"), loc)], loc);
 	access.nodeType = source;
 	d.convExpr = access;
 	if (carried) p.flags = p.flags.incl(NodeFlag.NoFieldCheck);
@@ -244,7 +244,7 @@ function guardProjectionJS(p: Node, field: string, ctx: TransformContext, ut: Ty
 	if (en == null) return;
 	const actual = makeCall(makeTypedIdentResolved(enumToStringSym(ctx, en), null, loc), [makeMember(cloneNodeKeepSem(u), disc, loc)], loc);
 	actual.nodeType = stringType();
-	const fail = makeCall(runtimeRef("msFieldError", loc), [makeString(accessHead(field, p, ut) + disc + " = ", loc), actual], loc);
+	const fail = makeCall(compilerProcRef(ctx, "msFieldError", loc), [makeString(accessHead(field, p, ut) + disc + " = ", loc), actual], loc);
 	const guarded = makeConditional(same, u, fail, loc);
 	guarded.nodeType = ut;
 	d.convExpr = guarded;

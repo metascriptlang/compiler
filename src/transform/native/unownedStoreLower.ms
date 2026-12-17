@@ -12,35 +12,35 @@
 import { Node, NodeKind, Type, BinaryExprData, ObjectLiteralData, ArrayLiteralData, CallExprData, MemberExprData, ArrayAccessData, HiddenDerefData } from "../../ast/node";
 import { TransformContext } from "../context";
 import { mapChildren } from "../walker";
-import { makeCall, makeHiddenAddr, runtimeRef, isRuntimeProcCall } from "../util";
+import { makeCall, makeHiddenAddr, compilerProcRef, isRuntimeProcCall } from "../util";
 import { unownedSlotOf, isUnownedSlot, isReadonlyUnownedSlot, unownedElementOf, withoutUnowned, getProperty, voidType } from "../../checker/types";
 import { hasFlag, SymbolFlag } from "../../checker/symbol";
 
-function visit(node: Node): Node {
+function visit(node: Node, ctx: TransformContext): Node {
 	if (node == null) return node;
 	if (node.kind == NodeKind.FunctionDecl && node.resolvedSym != null && hasFlag(node.resolvedSym, SymbolFlag.GeneratedOp)) return node;
-	if (node.kind == NodeKind.BinaryExpr && isUnownedStore(node.data as BinaryExprData)) return assign(node);
+	if (node.kind == NodeKind.BinaryExpr && isUnownedStore(node.data as BinaryExprData)) return assign(node, ctx);
 	if (node.kind == NodeKind.HiddenAddr) {
-		mapChildren((node.data as HiddenDerefData).expr, visit);
+		mapChildren((node.data as HiddenDerefData).expr, (n: Node): Node => visit(n, ctx));
 		return node;
 	}
-	mapChildren(node, visit);
-	if (node.kind == NodeKind.ObjectLiteral) return takeLiteralFields(node);
-	if (node.kind == NodeKind.ArrayLiteral) return takeLiteralElements(node);
-	if (node.kind == NodeKind.CallExpr) return countElementCall(node);
+	mapChildren(node, (n: Node): Node => visit(n, ctx));
+	if (node.kind == NodeKind.ObjectLiteral) return takeLiteralFields(node, ctx);
+	if (node.kind == NodeKind.ArrayLiteral) return takeLiteralElements(node, ctx);
+	if (node.kind == NodeKind.CallExpr) return countElementCall(node, ctx);
 	const slot = readSlotType(node);
-	return slot != null ? load(node, slot) : node;
+	return slot != null ? load(node, slot, ctx) : node;
 }
 
 function isUnownedStore(d: BinaryExprData): boolean {
 	return d.operator == "=" && d.left != null && unownedSlotOf(d.left);
 }
 
-function assign(node: Node): Node {
+function assign(node: Node, ctx: TransformContext): Node {
 	const d = node.data as BinaryExprData;
-	mapChildren(d.left, visit);
-	const value = edgeOf(visit(d.right));
-	const call = makeCall(runtimeRef(isReadonlyUnownedSlot(slotType(d.left)) ? "msUnownedAssignRo" : "msUnownedAssign", node.location), [makeHiddenAddr(d.left, node.location), value], node.location);
+	mapChildren(d.left, (n: Node): Node => visit(n, ctx));
+	const value = edgeOf(visit(d.right, ctx));
+	const call = makeCall(compilerProcRef(ctx, isReadonlyUnownedSlot(slotType(d.left)) ? "msUnownedAssignRo" : "msUnownedAssign", node.location), [makeHiddenAddr(d.left, node.location), value], node.location);
 	call.nodeType = voidType();
 	return call;
 }
@@ -55,8 +55,8 @@ function readSlotType(node: Node): Type | null {
 	return null;
 }
 
-function load(read: Node, slot: Type): Node {
-	const call = makeCall(runtimeRef(isReadonlyUnownedSlot(slot) ? "msUnownedPeekRo" : "msUnownedPeek", read.location), [read], read.location);
+function load(read: Node, slot: Type, ctx: TransformContext): Node {
+	const call = makeCall(compilerProcRef(ctx, isReadonlyUnownedSlot(slot) ? "msUnownedPeekRo" : "msUnownedPeek", read.location), [read], read.location);
 	call.nodeType = read.nodeType != null && isUnownedSlot(read.nodeType) ? withoutUnowned(read.nodeType) : read.nodeType;
 	return call;
 }
@@ -66,31 +66,31 @@ function edgeOf(value: Node): Node {
 	return (value.data as CallExprData).arguments[0];
 }
 
-function take(value: Node, slot: Type | null): Node {
+function take(value: Node, slot: Type | null, ctx: TransformContext): Node {
 	const edge = edgeOf(value);
-	const call = makeCall(runtimeRef(isReadonlyUnownedSlot(slot) ? "msUnownedTakeRo" : "msUnownedTake", edge.location), [edge], edge.location);
+	const call = makeCall(compilerProcRef(ctx, isReadonlyUnownedSlot(slot) ? "msUnownedTakeRo" : "msUnownedTake", edge.location), [edge], edge.location);
 	call.nodeType = value.nodeType;
 	return call;
 }
 
-function takeLiteralFields(node: Node): Node {
+function takeLiteralFields(node: Node, ctx: TransformContext): Node {
 	const d = node.data as ObjectLiteralData;
 	for (let i = 0; i < d.properties.length && i < d.keys.length; i += 1) {
 		const value = d.properties[i];
 		const slot = getProperty(node.nodeType, d.keys[i]);
 		if (value.kind == NodeKind.ComputedProperty || !isUnownedSlot(slot)) continue;
-		d.properties[i] = take(value, slot);
+		d.properties[i] = take(value, slot, ctx);
 	}
 	return node;
 }
 
-function takeLiteralElements(node: Node): Node {
+function takeLiteralElements(node: Node, ctx: TransformContext): Node {
 	const elem = unownedElementOf(node.nodeType);
 	if (elem == null) return node;
 	const d = node.data as ArrayLiteralData;
 	for (let i = 0; i < d.elements.length; i += 1) {
 		if (d.elements[i].kind == NodeKind.SpreadExpr) throw new Error(`internal: a spread into an Unowned element array reached lowerUnownedStores unlowered`);
-		d.elements[i] = take(d.elements[i], elem);
+		d.elements[i] = take(d.elements[i], elem, ctx);
 	}
 	return node;
 }
@@ -101,7 +101,7 @@ function receiverOf(node: Node): Node | null {
 	return recv != null && recv.kind == NodeKind.HiddenAddr ? (recv.data as HiddenDerefData).expr : recv;
 }
 
-function countElementCall(node: Node): Node {
+function countElementCall(node: Node, ctx: TransformContext): Node {
 	const sym = node.resolvedSym != null ? node.resolvedSym : (node.data as CallExprData).callee.resolvedSym;
 	if (sym == null) return node;
 	const native = sym.nativeName.startsWith("&") ? sym.nativeName.slice(1) : sym.nativeName;
@@ -110,16 +110,16 @@ function countElementCall(node: Node): Node {
 	const elem = recv != null ? unownedElementOf(recv.nodeType) : null;
 	if (elem == null) return node;
 	if (native == "msGenericArrayPop") {
-		const give = makeCall(runtimeRef(isReadonlyUnownedSlot(elem) ? "msUnownedGiveRo" : "msUnownedGive", node.location), [node], node.location);
+		const give = makeCall(compilerProcRef(ctx, isReadonlyUnownedSlot(elem) ? "msUnownedGiveRo" : "msUnownedGive", node.location), [node], node.location);
 		give.nodeType = node.nodeType;
 		return give;
 	}
 	const args = (node.data as CallExprData).arguments;
-	args[args.length - 1] = take(args[args.length - 1], elem);
+	args[args.length - 1] = take(args[args.length - 1], elem, ctx);
 	return node;
 }
 
 export function lowerUnownedStores(program: Node, ctx: TransformContext): Node {
-	mapChildren(program, visit);
+	mapChildren(program, (n: Node): Node => visit(n, ctx));
 	return program;
 }

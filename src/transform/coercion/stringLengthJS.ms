@@ -9,7 +9,7 @@
 import { Node, NodeKind, MemberExprData, ArrayAccessData, BinaryExprData, HiddenStdConvData, TypeKind } from "../../ast/node";
 import { TransformContext } from "../context";
 import { walkNode } from "../walker";
-import { makeCall, makeMember, runtimeRef } from "../util";
+import { makeCall, makeMember, compilerProcRef } from "../util";
 import { unwrapRef, peelTransparentInstance, peelToRepr, createPrimitive } from "../../checker/types";
 import { isFloatKind } from "../numKinds";
 
@@ -19,12 +19,12 @@ export function lowerStringLengthJS(program: Node, ctx: TransformContext): Node 
 }
 
 function rewriteStringTsTier(node: Node, ctx: TransformContext): Node {
-	if (node.kind == NodeKind.MemberExpr) return rewriteLength(node);
+	if (node.kind == NodeKind.MemberExpr) return rewriteLength(node, ctx);
 	if (node.kind == NodeKind.ArrayAccess) return rewriteIndex(node, ctx);
 	return node;
 }
 
-function rewriteLength(node: Node): Node {
+function rewriteLength(node: Node, ctx: TransformContext): Node {
 	const d = node.data as MemberExprData;
 	if (d.property != "length" && d.property != "byteLength" && d.property != "unicodeLength") return node;
 	const objType = d.object.nodeType;
@@ -35,7 +35,7 @@ function rewriteLength(node: Node): Node {
 	}
 	if (objType == null || objType.kind != TypeKind.String) return node;
 	const callee = d.property == "length" ? "msStringLength" : d.property;
-	const result = makeCall(runtimeRef(callee, node.location), [d.object], node.location);
+	const result = makeCall(compilerProcRef(ctx, callee, node.location), [d.object], node.location);
 	result.nodeType = node.nodeType;
 	return result;
 }
@@ -48,7 +48,7 @@ function rewriteIndex(node: Node, ctx: TransformContext): Node {
 		const bd = d.index.data as BinaryExprData;
 		if (bd.operator == ".." || bd.operator == "...") return node;
 	}
-	const result = makeCall(runtimeRef("charAt", node.location), [d.array, charIndex(d.index, ctx)], node.location);
+	const result = makeCall(compilerProcRef(ctx, "charAt", node.location), [d.array, charIndex(d.index, ctx)], node.location);
 	result.nodeType = node.nodeType;
 	return result;
 }
@@ -59,7 +59,7 @@ function charIndex(index: Node, ctx: TransformContext): Node {
 	const src = d.convExpr != null ? peelToRepr(d.convExpr.nodeType) : null;
 	if (src == null || !isFloatKind(src.kind)) return index;
 	if (ctx.rangeChecks) {
-		const whole = makeCall(runtimeRef("msCheckIndexI64", index.location), [d.convExpr], index.location);
+		const whole = makeCall(compilerProcRef(ctx, "msCheckIndexI64", index.location), [d.convExpr], index.location);
 		whole.nodeType = d.convExpr.nodeType;
 		d.convExpr = whole;
 	}

@@ -11,10 +11,11 @@ import { hcrVariableKey } from "../../compiler/hcrAbi";
 import { mangledGlobalName, buildModuleNameRoots, staticFieldCName } from "../../codegen/c/names";
 import { cStringLiteral } from "../../codegen/c/literals";
 import { TransformContext, reportTransformError, stampLoweredSym, keepOutOfTree } from "../context";
+import { CheckerContext } from "../../checker/context";
 import { walkNode } from "../walker";
 import {
 	makeIdentResolved, makeTypedIdent, makeHiddenDeref, makeMember, makeBinary, makeUnary, makeExprStmt,
-	makeVarDecl, makeIf, makeBlock, makeCall, runtimeRef, syntheticToken,
+	makeVarDecl, makeIf, makeBlock, makeCall, makeTypedIdentResolved, compilerProc, syntheticToken,
 } from "../util";
 
 interface HcrGlobal {
@@ -151,7 +152,7 @@ export function liftHcrState(program: Node, ctx: TransformContext, moduleId: str
 		loc,
 	));
 	const voidPointer = createPtr(voidType());
-	for (const stmt of kept) result.push(rewriteGlobalRefs(stmt, bySymbol, voidPointer));
+	for (const stmt of kept) result.push(rewriteGlobalRefs(stmt, bySymbol, voidPointer, ctx));
 	pd.programStmts = result;
 	return program;
 }
@@ -377,13 +378,13 @@ function makeHcrVariableDecl(sym: Symbol, loc: SourceLocation): Node {
 	return decl;
 }
 
-function rewriteGlobalRefs(node: Node, globals: HashMap<Symbol, HcrGlobal>, voidPointer: Type): Node {
+function rewriteGlobalRefs(node: Node, globals: HashMap<Symbol, HcrGlobal>, voidPointer: Type, ctx: TransformContext): Node {
 	return walkNode(node, (n: Node): Node => {
 		if ((n.kind != NodeKind.Identifier && n.kind != NodeKind.MemberExpr) || n.resolvedSym == null) return n;
 		const g = globals.get(n.resolvedSym);
 		if (g == null) return n;
 		const storage = g.threadCell != ""
-			? hcrThreadSlot(g.threadCell, g.storageType, g.pointer.symbolType!, voidPointer, n.location)
+			? hcrThreadSlot(g.threadCell, g.storageType, g.pointer.symbolType!, voidPointer, n.location, ctx.checkerCtx)
 			: makeIdentResolved(g.pointer, n.location);
 		const value = makeMember(makeHiddenDeref(storage, n.location), "value", n.location);
 		value.nodeType = n.nodeType != null ? n.nodeType : g.declType;
@@ -391,10 +392,10 @@ function rewriteGlobalRefs(node: Node, globals: HashMap<Symbol, HcrGlobal>, void
 	});
 }
 
-export function hcrThreadSlot(cell: string, storage: Type, storagePointer: Type, voidPointer: Type, loc: SourceLocation): Node {
+export function hcrThreadSlot(cell: string, storage: Type, storagePointer: Type, voidPointer: Type, loc: SourceLocation, cc: CheckerContext): Node {
 	const size = createNode(NodeKind.SizeofExpr, { sizeofType: storage.typeName, sizeofResolved: storage }, syntheticToken(loc));
 	size.nodeType = int32Type();
-	const raw = makeCall(runtimeRef("msHcrThreadVariable", loc), [makeTypedIdent(cell, voidPointer, loc), size], loc);
+	const raw = makeCall(makeTypedIdentResolved(compilerProc(cc, "msHcrThreadVariable"), null, loc), [makeTypedIdent(cell, voidPointer, loc), size], loc);
 	raw.nodeType = voidPointer;
 	const cast = createNode(NodeKind.TypeAssertion, { asExpr: raw, asType: storage.typeName }, syntheticToken(loc));
 	cast.nodeType = storagePointer;

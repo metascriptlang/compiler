@@ -19,7 +19,7 @@ import { Node, NodeKind, Symbol, SymbolFlag, Type, TypeKind, DeclKind, SourceLoc
 import { peelToRepr, peelTransparentInstance, getSysType, booleanType, createSpan } from "../../checker/types";
 import { arraySpanLiteral } from "../lowering/spanLower";
 import { TransformContext, freshTempSym } from "../context";
-import { makeCall, runtimeRef, generatedRef, makeIdentResolved, cloneIdent, makeVarDecl, makeBlock, makeWhile, makeIf, makeBinary, makeUnary, makeAssign, makeExprStmt, makeHiddenDeref, makeHiddenStdConv, makeConditional, isRuntimeProcCall } from "../util";
+import { makeCall, compilerProcRef, generatedProcRef, makeIdentResolved, cloneIdent, makeVarDecl, makeBlock, makeWhile, makeIf, makeBinary, makeUnary, makeAssign, makeExprStmt, makeHiddenDeref, makeHiddenStdConv, makeConditional, isRuntimeProcCall } from "../util";
 import { makeIntNumber, makeBool } from "../../checker/literalNodes";
 import { clonePlace } from "../place";
 import { isSignedKind, bitsOfKind } from "../numKinds";
@@ -328,7 +328,7 @@ function sticky(n: Node, f: Fast): Node {
 		if (safe) return unchecked(n, args, loc);
 		if (name == "msStickyMulI32" && f.products != null && !isConstant(args[0]) && !isConstant(args[1])) return magnitudeProduct(n, args, f);
 		args.push(makeIdentResolved(f.bad, loc));
-		const call = makeCall(runtimeRef(name, loc), args, loc);
+		const call = makeCall(compilerProcRef(f.ctx, name, loc), args, loc);
 		call.nodeType = n.nodeType;
 		return call;
 	}
@@ -341,11 +341,11 @@ function sticky(n: Node, f: Fast): Node {
 			const view = span ? null : blockSpanOf(array, n.nodeType, f);
 			const source = view != null ? makeIdentResolved(view, loc) : array;
 			f.guarded.push(source);
-			const read = makeCall(generatedRef(span || view != null ? "msSpanAccessUnchecked" : "msArrayAccessUnchecked", loc), [clonePlace(source, loc), makeIdentResolved(counter, loc)], loc);
+			const read = makeCall(generatedProcRef(f.ctx, span || view != null ? "msSpanAccessUnchecked" : "msArrayAccessUnchecked", loc), [clonePlace(source, loc), makeIdentResolved(counter, loc)], loc);
 			read.nodeType = n.nodeType;
 			return read;
 		}
-		const call = makeCall(runtimeRef(span ? "msStickySpanAt" : "msStickyAt", loc), [array, sticky(d.index, f), makeIdentResolved(f.bad, loc)], loc);
+		const call = makeCall(compilerProcRef(f.ctx, span ? "msStickySpanAt" : "msStickyAt", loc), [array, sticky(d.index, f), makeIdentResolved(f.bad, loc)], loc);
 		call.nodeType = n.nodeType;
 		return call;
 	}
@@ -361,7 +361,7 @@ function magnitudeProduct(n: Node, args: Node[], f: Fast): Node {
 	const mb = freshTempSym(f.ctx, "mb", u32);
 	f.products!.push(ma);
 	f.products!.push(mb);
-	const call = makeCall(runtimeRef("msStickyMulMagI32", f.loc), [args[0], args[1], makeIdentResolved(ma, f.loc), makeIdentResolved(mb, f.loc)], f.loc);
+	const call = makeCall(compilerProcRef(f.ctx, "msStickyMulMagI32", f.loc), [args[0], args[1], makeIdentResolved(ma, f.loc), makeIdentResolved(mb, f.loc)], f.loc);
 	call.nodeType = n.nodeType;
 	return call;
 }
@@ -619,7 +619,7 @@ function sumLoop(s: SumLoop, loop: Node, ctx: TransformContext): Node {
 		const less = typed(makeBinary(bound, "<", next, loc), booleanType());
 		bound = typed(makeConditional(less, cloneNodeKeepSem(bound), cloneNodeKeepSem(next), loc), i64);
 	}
-	const endCall = typed(makeCall(runtimeRef("msBlockEndOf", loc), [wide(cloneIdent(s.index, loc), loc), bound, int64(REDUCE_BLOCK, loc)], loc), i64);
+	const endCall = typed(makeCall(compilerProcRef(ctx, "msBlockEndOf", loc), [wide(cloneIdent(s.index, loc), loc), bound, int64(REDUCE_BLOCK, loc)], loc), i64);
 	const end = declareLocal(head, ctx, "end", i64, endCall, DeclKind.Const, loc);
 	const bad = declareLocal(head, ctx, "bad", stickyWordType(), zero(stickyWordType(), loc), DeclKind.Let, loc);
 	const j = declareLocal(head, ctx, "j", indexType, cloneIdent(s.index, loc), DeclKind.Let, loc);
@@ -644,7 +644,7 @@ function sumLoop(s: SumLoop, loop: Node, ctx: TransformContext): Node {
 	if (narrowTerm) {
 		const accBounds = signedRange(s.acc.nodeType!);
 		const span = typed(makeBinary(cloneNodeKeepSem(bound), "-", wide(cloneIdent(s.index, loc), loc), loc), i64);
-		const sizeCall = typed(makeCall(runtimeRef("msBlockSizeOf", loc), [cloneIdent(s.acc, loc), span, int64(termRange!.lo, loc), int64(termRange!.hi, loc), makeBool(s.sub, loc), int64(accBounds.lo, loc), int64(accBounds.hi, loc), int64(REDUCE_BLOCK, loc)], loc), i64);
+		const sizeCall = typed(makeCall(compilerProcRef(ctx, "msBlockSizeOf", loc), [cloneIdent(s.acc, loc), span, int64(termRange!.lo, loc), int64(termRange!.hi, loc), makeBool(s.sub, loc), int64(accBounds.lo, loc), int64(accBounds.hi, loc), int64(REDUCE_BLOCK, loc)], loc), i64);
 		const size = declareLocal(pre, ctx, "size", i64, sizeCall, DeclKind.Const, loc);
 		(endCall.data as CallExprData).arguments[2] = makeIdentResolved(size, loc);
 	}
@@ -667,14 +667,14 @@ function sumLoop(s: SumLoop, loop: Node, ctx: TransformContext): Node {
 	const magType = wrappingSumType(termType);
 	const magnitude = narrowTerm ? null : declareLocal(head, ctx, "mag", magType, zero(magType, loc), DeclKind.Let, loc);
 	const varying = wrapped != null && wrapped.fixed != null ? (wrapped.fixedFirst ? wrapped.b! : wrapped.a) : null;
-	const bits = varying != null ? magnitudeBits(varying, wrapped!.varyingNonNegative, loc) : magnitudeBits(termSym, nonNegative, loc);
+	const bits = varying != null ? magnitudeBits(varying, wrapped!.varyingNonNegative, loc, ctx) : magnitudeBits(termSym, nonNegative, loc, ctx);
 	if (magnitude != null) fast.push(assignTo(magnitude, typed(makeBinary(makeIdentResolved(magnitude, loc), "|", convert(bits, magType, loc), loc), magType), loc));
 	const one = makeIntNumber(1, loc);
 	one.nodeType = indexType;
 	fast.push(makeExprStmt(makeAssign(makeIdentResolved(j, loc), typed(makeBinary(makeIdentResolved(j, loc), "+", one, loc), indexType), loc), loc));
 	declareBlockSpans(head, f, loc);
 	for (const a of f.guarded) {
-		const within = typed(makeCall(runtimeRef(isSpan(a.nodeType) ? "msBlockWithinSpan" : "msBlockWithin", loc), [a, wide(cloneIdent(s.index, loc), loc), makeIdentResolved(end, loc)], loc), booleanType());
+		const within = typed(makeCall(compilerProcRef(ctx, isSpan(a.nodeType) ? "msBlockWithinSpan" : "msBlockWithin", loc), [a, wide(cloneIdent(s.index, loc), loc), makeIdentResolved(end, loc)], loc), booleanType());
 		head.push(markBad(bad, typed(makeUnaryNot(within, loc), booleanType()), loc));
 	}
 	for (const r of f.counterChecks) {
@@ -695,10 +695,10 @@ function sumLoop(s: SumLoop, loop: Node, ctx: TransformContext): Node {
 	}
 	head.push(makeIf(typed(makeUnaryNot(makeIdentResolved(bad, loc), loc), booleanType()), makeBlock([fastLoop], loc), null, loc));
 	for (let k = 0; k + 1 < f.products!.length; k += 2) {
-		const fits = typed(makeCall(runtimeRef("msBlockProductFits", loc), [makeIdentResolved(f.products![k], loc), makeIdentResolved(f.products![k + 1], loc)], loc), booleanType());
+		const fits = typed(makeCall(compilerProcRef(ctx, "msBlockProductFits", loc), [makeIdentResolved(f.products![k], loc), makeIdentResolved(f.products![k + 1], loc)], loc), booleanType());
 		head.push(markBad(bad, typed(makeUnaryNot(fits, loc), booleanType()), loc));
 	}
-	const hi = magnitude == null ? null : declareLocal(head, ctx, "hi", i64, typed(makeCall(runtimeRef("msBlockMagnitude", loc), [makeIdentResolved(magnitude, loc)], loc), i64), DeclKind.Const, loc);
+	const hi = magnitude == null ? null : declareLocal(head, ctx, "hi", i64, typed(makeCall(compilerProcRef(ctx, "msBlockMagnitude", loc), [makeIdentResolved(magnitude, loc)], loc), i64), DeclKind.Const, loc);
 	let low = blockLow(hi, nonNegative, termRange, loc);
 	let high = blockHigh(hi, termRange, loc);
 	if (varying != null) {
@@ -722,11 +722,11 @@ function sumLoop(s: SumLoop, loop: Node, ctx: TransformContext): Node {
 	const accType = s.acc.nodeType!;
 	const accRange = signedRange(accType);
 	const count = typed(makeBinary(makeIdentResolved(end, loc), "-", wide(cloneIdent(s.index, loc), loc), loc), i64);
-	const fitsCall = typed(makeCall(runtimeRef("msBlockRangeFits", loc), [cloneIdent(s.acc, loc), count, low, high, makeBool(s.sub, loc), int64(accRange.lo, loc), int64(accRange.hi, loc)], loc), booleanType());
+	const fitsCall = typed(makeCall(compilerProcRef(ctx, "msBlockRangeFits", loc), [cloneIdent(s.acc, loc), count, low, high, makeBool(s.sub, loc), int64(accRange.lo, loc), int64(accRange.hi, loc)], loc), booleanType());
 	const clean = typed(makeUnaryNot(makeIdentResolved(bad, loc), loc), booleanType());
 	const fits = typed(makeBinary(clean, "&&", fitsCall, loc), booleanType());
 	const total = narrowTerm
-		? typed(makeCall(runtimeRef("msBlockSumOf", loc), [cloneIdent(s.acc, loc), makeIdentResolved(sum, loc), makeBool(s.sub, loc)], loc), i64)
+		? typed(makeCall(compilerProcRef(ctx, "msBlockSumOf", loc), [cloneIdent(s.acc, loc), makeIdentResolved(sum, loc), makeBool(s.sub, loc)], loc), i64)
 		: typed(makeBinary(makeHiddenStdConv(cloneIdent(s.acc, loc), sumType, loc), s.sub ? "-" : "+", makeIdentResolved(sum, loc), loc), sumType);
 	const take = makeBlock([
 		makeExprStmt(makeAssign(cloneIdent(s.acc, loc), makeHiddenStdConv(total, accType, loc), loc), loc),
@@ -913,7 +913,7 @@ function storeLoop(s: StoreLoop, loop: Node, ctx: TransformContext): Node {
 	const i64 = getSysType(TypeKind.Int64);
 	const indexType = s.index.nodeType!;
 	const head: Node[] = [];
-	const end = declareLocal(head, ctx, "end", i64, blockEnd(s.index, s.bounds, loc), DeclKind.Const, loc);
+	const end = declareLocal(head, ctx, "end", i64, blockEnd(s.index, s.bounds, loc, ctx), DeclKind.Const, loc);
 	const bad = declareLocal(head, ctx, "bad", stickyWordType(), zero(stickyWordType(), loc), DeclKind.Let, loc);
 	const j = declareLocal(head, ctx, "j", indexType, cloneIdent(s.index, loc), DeclKind.Let, loc);
 	const renames = new HashMap<Symbol, Symbol>();
@@ -939,12 +939,12 @@ function storeLoop(s: StoreLoop, loop: Node, ctx: TransformContext): Node {
 			const kept: Node[] = [];
 			for (const store of block.stores) {
 				const target = storedView(store, block.cursor)!;
-				const slot = makeCall(generatedRef("msSpanAccessUnchecked", loc), [makeIdentResolved(target, loc), makeIdentResolved(copy, loc)], loc);
+				const slot = makeCall(generatedProcRef(ctx, "msSpanAccessUnchecked", loc), [makeIdentResolved(target, loc), makeIdentResolved(copy, loc)], loc);
 				slot.nodeType = ((store.data as ExprStmtData).expr.data as BinaryExprData).left.nodeType;
 				kept.push(makeExprStmt(makeAssign(slot, sticky(cloneFresh(storedValue(store), renames, ctx, true), f), loc), loc));
 				if (!stored.includes(target)) {
 					stored.push(target);
-					const fits = typed(makeCall(runtimeRef("msBlockRoomSpan", loc), [makeIdentResolved(target, loc), wide(cloneIdent(block.cursor, loc), loc), cloneNodeKeepSem(room)], loc), booleanType());
+					const fits = typed(makeCall(compilerProcRef(ctx, "msBlockRoomSpan", loc), [makeIdentResolved(target, loc), wide(cloneIdent(block.cursor, loc), loc), cloneNodeKeepSem(room)], loc), booleanType());
 					head.push(markBad(bad, typed(makeUnaryNot(fits, loc), booleanType()), loc));
 				}
 			}
@@ -959,7 +959,7 @@ function storeLoop(s: StoreLoop, loop: Node, ctx: TransformContext): Node {
 		if (view != null) {
 			const d = (st.data as ExprStmtData).expr.data as BinaryExprData;
 			const value = sticky(cloneFresh(d.right, renames, ctx, true), f);
-			const slot = makeCall(generatedRef("msSpanAccessUnchecked", loc), [makeIdentResolved(view, loc), makeIdentResolved(j, loc)], loc);
+			const slot = makeCall(generatedProcRef(ctx, "msSpanAccessUnchecked", loc), [makeIdentResolved(view, loc), makeIdentResolved(j, loc)], loc);
 			slot.nodeType = d.left.nodeType;
 			fast.push(makeExprStmt(makeAssign(slot, value, loc), loc));
 			f.guarded.push(makeIdentResolved(view, loc));
@@ -980,7 +980,7 @@ function storeLoop(s: StoreLoop, loop: Node, ctx: TransformContext): Node {
 	fast.push(makeExprStmt(makeAssign(makeIdentResolved(j, loc), typed(makeBinary(makeIdentResolved(j, loc), "+", one, loc), indexType), loc), loc));
 	declareBlockSpans(head, f, loc);
 	for (const a of f.guarded) {
-		const within = typed(makeCall(runtimeRef(isSpan(a.nodeType) ? "msBlockWithinSpan" : "msBlockWithin", loc), [a, wide(cloneIdent(s.index, loc), loc), makeIdentResolved(end, loc)], loc), booleanType());
+		const within = typed(makeCall(compilerProcRef(ctx, isSpan(a.nodeType) ? "msBlockWithinSpan" : "msBlockWithin", loc), [a, wide(cloneIdent(s.index, loc), loc), makeIdentResolved(end, loc)], loc), booleanType());
 		head.push(markBad(bad, typed(makeUnaryNot(within, loc), booleanType()), loc));
 	}
 	for (const r of f.counterChecks) {
@@ -991,7 +991,7 @@ function storeLoop(s: StoreLoop, loop: Node, ctx: TransformContext): Node {
 	for (const target of stored) {
 		for (const v of s.views) {
 			if (v == target) continue;
-			const same = typed(makeCall(runtimeRef("msBlockSameData", loc), [makeIdentResolved(target, loc), makeIdentResolved(v, loc)], loc), booleanType());
+			const same = typed(makeCall(compilerProcRef(ctx, "msBlockSameData", loc), [makeIdentResolved(target, loc), makeIdentResolved(v, loc)], loc), booleanType());
 			head.push(markBad(bad, same, loc));
 		}
 	}
@@ -1015,7 +1015,7 @@ function cursorBlockOf(s: StoreLoop, st: Node): CursorBlock | null {
 	return null;
 }
 
-function blockEnd(index: Node, bounds: Node[], loc: SourceLocation): Node {
+function blockEnd(index: Node, bounds: Node[], loc: SourceLocation, ctx: TransformContext): Node {
 	const i64 = getSysType(TypeKind.Int64);
 	let bound = wide(cloneNodeKeepSem(bounds[0]), loc);
 	for (let k = 1; k < bounds.length; k++) {
@@ -1023,7 +1023,7 @@ function blockEnd(index: Node, bounds: Node[], loc: SourceLocation): Node {
 		const less = typed(makeBinary(bound, "<", next, loc), booleanType());
 		bound = typed(makeConditional(less, cloneNodeKeepSem(bound), cloneNodeKeepSem(next), loc), i64);
 	}
-	return typed(makeCall(runtimeRef("msBlockEndOf", loc), [wide(cloneIdent(index, loc), loc), bound, int64(REDUCE_BLOCK, loc)], loc), i64);
+	return typed(makeCall(compilerProcRef(ctx, "msBlockEndOf", loc), [wide(cloneIdent(index, loc), loc), bound, int64(REDUCE_BLOCK, loc)], loc), i64);
 }
 
 // The block's magnitude bound always holds -1 and 0, so only a check that lets both through can be tested on it.
@@ -1097,13 +1097,13 @@ function wrappingSumType(t: Type): Type {
 	return getSysType(r != null && bitsOfKind(r.kind) == 64 ? TypeKind.Uint64 : TypeKind.Uint32);
 }
 
-function magnitudeBits(term: Symbol, nonNegative: boolean, loc: SourceLocation): Node {
+function magnitudeBits(term: Symbol, nonNegative: boolean, loc: SourceLocation, ctx: TransformContext): Node {
 	const t = term.symbolType!;
 	const k = peelToRepr(t)!.kind;
 	if (nonNegative || !isSignedKind(k)) return makeIdentResolved(term, loc);
 	const u = wrappingSumType(t);
 	const name = bitsOfKind(k) == 64 ? "msTermMagnitudeU64" : "msTermMagnitudeU32";
-	return typed(makeCall(runtimeRef(name, loc), [makeIdentResolved(term, loc)], loc), u);
+	return typed(makeCall(compilerProcRef(ctx, name, loc), [makeIdentResolved(term, loc)], loc), u);
 }
 
 function blockLow(hi: Symbol | null, nonNegative: boolean, r: Range | null, loc: SourceLocation): Node {

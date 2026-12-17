@@ -361,7 +361,7 @@ function transformProgramBody(head: TransformHead, asyncModuleBody: boolean): No
 	}
 	result = lowerUnionConversions(result, ctx);
 	flowLap("pass.lowerUnionConversions");
-	if (!jsBackend) { result = fuseSliceCompares(result); flowLap("pass.fuseSliceCompares"); }
+	if (!jsBackend) { result = fuseSliceCompares(result, ctx); flowLap("pass.fuseSliceCompares"); }
 	if (!jsBackend) { result = lowerCallHoist(result, ctx); flowLap("pass.lowerCallHoist"); }
 	result = lowerBuiltins(result, ctx);
 	flowLap("pass.lowerBuiltins");

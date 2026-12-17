@@ -11,7 +11,7 @@ import { dispatchEntryFor, dispatchOverridesFor, DispMethodEntry, isGenericFn, s
 import { mangledFunctionName, buildModuleNameRoots } from "../../codegen/c/names";
 import { TransformContext, mintSym, newLoweredSym, freshTemp } from "../context";
 import { walkNode } from "../walker";
-import { runtimeRef, makeNull, makeTypedObjectLiteral, makeHiddenAddr, makeHiddenDeref, makeTypedIdentResolved, makeMember, makeCall, makeReturn, makeExprStmt, makeBlock, makeFnDecl, makeInterfaceDeclFromTypes, makeIf, makeBinary, makeIdent, makeString, syntheticToken } from "../util";
+import { compilerProcRef, makeNull, makeTypedObjectLiteral, makeHiddenAddr, makeHiddenDeref, makeTypedIdentResolved, makeMember, makeCall, makeReturn, makeExprStmt, makeBlock, makeFnDecl, makeInterfaceDeclFromTypes, makeIf, makeBinary, makeIdent, makeString, syntheticToken } from "../util";
 import { wrapMaybeValue } from "../maybeCarrier";
 import { staticCallee } from "../lowering/extensionMethodLower";
 
@@ -80,19 +80,19 @@ function lowerMethodValue(node: Node, d: HiddenStdConvData, ctx: TransformContex
 		const fn = ctx.jsBackend ? staticCallee(member.object, sym, loc) : makeTypedIdentResolved(sym, sym.symbolType, loc);
 		return closurePair(fn, d.convType, loc);
 	}
-	if (ctx.jsBackend) return jsMethodValue(node, member, sym, d.convType, loc);
+	if (ctx.jsBackend) return jsMethodValue(node, member, sym, d.convType, loc, ctx);
 	let receiver = member.object;
 	while (receiver.kind == NodeKind.HiddenDeref) receiver = (receiver.data as HiddenDerefData).expr;
 	if (node.flags.has(NodeFlag.DirectMethod)) return methodPair(sym, receiver, d.convType, ctx, decls, methods, loc);
 	return selectedMethodPair(sym, receiver, d.convType, ctx, decls, methods, loc);
 }
 
-function jsMethodValue(node: Node, member: MemberExprData, sym: Symbol, t: Type, loc: SourceLocation): Node {
+function jsMethodValue(node: Node, member: MemberExprData, sym: Symbol, t: Type, loc: SourceLocation, ctx: TransformContext): Node {
 	const call = sym.instantiatedFrom != null
-		? makeCall(runtimeRef("msInstanceMethodValue", loc), [member.object, makeTypedIdentResolved(sym, sym.symbolType, loc)], loc)
+		? makeCall(compilerProcRef(ctx, "msInstanceMethodValue", loc), [member.object, makeTypedIdentResolved(sym, sym.symbolType, loc)], loc)
 		: node.flags.has(NodeFlag.DirectMethod)
-			? makeCall(runtimeRef("msSuperMethodValue", loc), [member.object, makeMember(makeIdent("super", loc), member.property, loc)], loc)
-			: makeCall(runtimeRef("msMethodValue", loc), [member.object, makeString(member.property, loc)], loc);
+			? makeCall(compilerProcRef(ctx, "msSuperMethodValue", loc), [member.object, makeMember(makeIdent("super", loc), member.property, loc)], loc)
+			: makeCall(compilerProcRef(ctx, "msMethodValue", loc), [member.object, makeString(member.property, loc)], loc);
 	call.nodeType = t;
 	return call;
 }
@@ -239,14 +239,14 @@ function lowerRebound(node: Node, ctx: TransformContext, decls: Node[], methods:
 	if (method.methodIsStatic) {
 		const lead = d.arguments.slice(bound ? 0 : 1);
 		if (!bound) throw new Error("internal: a rebound call of static method '" + sym!.name + "' was not folded into a plain call");
-		if (ctx.jsBackend) return jsBind(staticCallee(member.object, sym!, loc), makeNull(loc), lead, valueType, loc);
+		if (ctx.jsBackend) return jsBind(staticCallee(member.object, sym!, loc), makeNull(loc), lead, valueType, loc, ctx);
 		return boundClosure(closurePair(makeTypedIdentResolved(sym!, sym!.symbolType, loc), valueSlot, loc), valueSlot, valueType, lead, ctx, decls, loc);
 	}
 	const thisArg = d.arguments[0];
 	const rest = d.arguments.slice(1);
 	if (sym!.instantiatedFrom != null && ctx.jsBackend) {
 		const fn = makeTypedIdentResolved(sym!, sym!.symbolType, loc);
-		if (bound) return jsBind(fn, makeNull(loc), d.arguments, valueType, loc);
+		if (bound) return jsBind(fn, makeNull(loc), d.arguments, valueType, loc, ctx);
 		const call = makeCall(fn, d.arguments, loc);
 		call.nodeType = valueType;
 		return call;
@@ -254,10 +254,10 @@ function lowerRebound(node: Node, ctx: TransformContext, decls: Node[], methods:
 	if (ctx.jsBackend) {
 		subject.resolvedSym = sym;
 		subject.nodeType = sym!.symbolType;
-		if (bound) return jsBind(subject, thisArg, rest, valueType, loc);
+		if (bound) return jsBind(subject, thisArg, rest, valueType, loc, ctx);
 		const list = createNode(NodeKind.ArrayLiteral, { elements: rest } as ArrayLiteralData, syntheticToken(loc));
 		list.nodeType = createArray(unknownType());
-		const call = makeCall(runtimeRef("msFnApply", loc), [subject, thisArg, list], loc);
+		const call = makeCall(compilerProcRef(ctx, "msFnApply", loc), [subject, thisArg, list], loc);
 		call.nodeType = valueType;
 		return call;
 	}
@@ -281,7 +281,7 @@ function lowerRebound(node: Node, ctx: TransformContext, decls: Node[], methods:
 // `f.bind(x, …)` on a function value is a new function value of the remaining parameters; `x` is ignored
 // as in JS, because a function value has no `this`.
 function lowerFunctionBind(subject: Node, lead: Node[], valueType: Type, ctx: TransformContext, decls: Node[], loc: SourceLocation): Node {
-	if (ctx.jsBackend) return jsBind(subject, makeNull(loc), lead, valueType, loc);
+	if (ctx.jsBackend) return jsBind(subject, makeNull(loc), lead, valueType, loc, ctx);
 	const own = subject.nodeType!;
 	const adapteeType = closureStorageType(own);
 	const adaptee = own.callConv == CallingConvention.CcClosure ? subject : closurePair(subject, adapteeType, loc);
@@ -295,15 +295,15 @@ function methodPicked(sym: Symbol, overrides: DispMethodEntry[], receiver: Node,
 	return call;
 }
 
-function jsBind(fn: Node, thisArg: Node, lead: Node[], t: Type, loc: SourceLocation): Node {
+function jsBind(fn: Node, thisArg: Node, lead: Node[], t: Type, loc: SourceLocation, ctx: TransformContext): Node {
 	if (lead.length == 0) {
-		const call = makeCall(runtimeRef("msFnBind", loc), [fn, thisArg], loc);
+		const call = makeCall(compilerProcRef(ctx, "msFnBind", loc), [fn, thisArg], loc);
 		call.nodeType = t;
 		return call;
 	}
 	const list = createNode(NodeKind.ArrayLiteral, { elements: lead } as ArrayLiteralData, syntheticToken(loc));
 	list.nodeType = createArray(unknownType());
-	const call = makeCall(runtimeRef("msFnBindArgs", loc), [fn, thisArg, list], loc);
+	const call = makeCall(compilerProcRef(ctx, "msFnBindArgs", loc), [fn, thisArg, list], loc);
 	call.nodeType = t;
 	return call;
 }
@@ -459,7 +459,7 @@ function jsArityAdapter(d: HiddenStdConvData, paramSyms: Symbol[], ctx: Transfor
 	const call = d.convExpr.data as CallExprData;
 	const slotReturn = d.convType.typeReturn != null ? d.convType.typeReturn : voidType();
 	const thunkSym = adapterThunk(ctx, freshTemp(ctx, "arity"), thunkParams, makeTypedIdentResolved(sourceParam, source.nodeType, loc), call.arguments, d.convExpr.nodeType!, slotReturn, adapterDecls, loc);
-	const adapted = makeCall(runtimeRef("msClosureAdapt", loc), [source, makeTypedIdentResolved(thunkSym, thunkSym.symbolType, loc)], loc);
+	const adapted = makeCall(compilerProcRef(ctx, "msClosureAdapt", loc), [source, makeTypedIdentResolved(thunkSym, thunkSym.symbolType, loc)], loc);
 	adapted.nodeType = d.convType;
 	return adapted;
 }

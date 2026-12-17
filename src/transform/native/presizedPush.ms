@@ -12,7 +12,7 @@ import { peelTransparentInstance, isPlainDataType, booleanType } from "../../che
 import { declaresUserHook } from "../../checker/instantiate";
 import { cloneNodeKeepSem } from "../../monomorphize/clone";
 import { TransformContext, freshTemp, newLoweredSym, transformInstantiation } from "../context";
-import { makeVarDecl, makeIdentResolved, makeBinary, makeAssign, makeArrayAccess, makeMember, makeExprStmt, makeIf, makeWhile, makeBlock, makeHiddenDeref, makeNumber, isRuntimeProcCall, makeCall, makeHiddenAddr, runtimeRef } from "../util";
+import { makeVarDecl, makeIdentResolved, makeBinary, makeAssign, makeArrayAccess, makeMember, makeExprStmt, makeIf, makeWhile, makeBlock, makeHiddenDeref, makeNumber, isRuntimeProcCall, makeCall, makeHiddenAddr, compilerProcRef } from "../util";
 import { cloneFresh } from "../lowering/iterInline";
 import { lowerLengthAssign } from "./builtinLower";
 import { checkedScalarTarget } from "./intCheckInject";
@@ -413,7 +413,7 @@ function presize(b: Build, ctx: TransformContext): void {
 	before.push(makeWhile(fastCond, body, loc));
 	before.push(makeIf(short, makeBlock([setLength(b, cloneNodeKeepSem(written), ctx, loc)], loc), null, loc));
 	for (let k: int32 = 0; k < before.length; k++) b.list.splice(b.at + k, 0, before[k]);
-	b.list.splice(b.at + before.length + 1, 0, fitCapacity(b, loc));
+	b.list.splice(b.at + before.length + 1, 0, fitCapacity(b, loc, ctx));
 }
 
 // `{ if (i < B) { step body } i += 1 }` becomes `{ step body; i += 1 }` and gives back the test.
@@ -432,8 +432,8 @@ function isEmptyBranch(n: Node | null): boolean {
 	return n == null || (n.kind == NodeKind.BlockStmt && (n.data as BlockStmtData).statements.length == 0);
 }
 
-function fitCapacity(b: Build, loc: SourceLocation): Node {
-	const call = makeCall(runtimeRef("msGenericArrayFitCap", loc), [makeHiddenAddr(arrayRead(b, loc), loc)], loc);
+function fitCapacity(b: Build, loc: SourceLocation, ctx: TransformContext): Node {
+	const call = makeCall(compilerProcRef(ctx, "msGenericArrayFitCap", loc), [makeHiddenAddr(arrayRead(b, loc), loc)], loc);
 	call.nodeType = b.bound.nodeType;
 	return makeExprStmt(call, loc);
 }
@@ -455,7 +455,7 @@ function counterRead(b: Build, at: Node): Node {
 
 function growForOverwrite(b: Build, len: Node, ctx: TransformContext, loc: SourceLocation): Node {
 	if (!isPlainDataType(arrayType(b.out.symbolType)!.typeReturn, (owner: Type): boolean => declaresUserHook(transformInstantiation(ctx), owner))) return setLength(b, len, ctx, loc);
-	const call = makeCall(runtimeRef("msGenericArraySetLenUninit", loc), [makeHiddenAddr(arrayRead(b, loc), loc), len], loc);
+	const call = makeCall(compilerProcRef(ctx, "msGenericArraySetLenUninit", loc), [makeHiddenAddr(arrayRead(b, loc), loc), len], loc);
 	call.nodeType = len.nodeType;
 	return makeExprStmt(call, loc);
 }
