@@ -1,27 +1,19 @@
 import { env } from "std/process";
+import { Atomic } from "std/atomic";
 
-let enabled = true;
-let initialized = false;
+// One answer for the process: its terminal, its NO_COLOR and its --colors are shared by every compile it runs.
+let colored = Atomic.create<boolean>(env.get("NO_COLOR") == "");
 
 export function colorEnabled(): boolean {
-	return isEnabled();
-}
-
-function isEnabled(): boolean {
-	if (!initialized) {
-		initialized = true;
-		if (env.get("NO_COLOR").length > 0) enabled = false;
-	}
-	return enabled;
+	return colored.load();
 }
 
 export function setColorEnabled(on: boolean): void {
-	enabled = on;
-	initialized = true;
+	colored.store(on);
 }
 
 function wrap(code: string, text: string): string {
-	if (!isEnabled()) return text;
+	if (!colorEnabled()) return text;
 	return `\x1b[${code}m${text}\x1b[0m`;
 }
 
