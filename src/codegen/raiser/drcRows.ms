@@ -24,45 +24,37 @@ export const ROW_UNOWNED_TAKE: int32 = 21;
 export const ROW_UNOWNED_GIVE: int32 = 22;
 export const ROW_UNOWNED_PEEK: int32 = 23;
 
-const rows = new HashMap<string, int32>();
-
-function define(row: int32, names: string[]): void {
-	for (const name of names) rows.set(name, row);
+function rowOfName(name: string): int32 {
+	return match (name) {
+		"msIncref" | "msIncrefCyclic" | "msIncrefRo" | "msIncrefCyclicRo" | "msAtomicIncref" | "msStringIncref" | "msBigIntIncref" | "msClosureCopy" | "msClosureCopyRo" => ROW_INCREF,
+		"msDecref" | "msDecrefRo" | "msDecrefFuture" | "msAtomicDecref" | "msStringDecref" | "msClosureDestroy" | "msClosureDestroyRo" | "msStructCellDestroy"
+			| "msArrayDestroy" | "msArrayStringDestroy" | "msArrayUint8Destroy" | "msArrayRefDestroy" | "msArrayAcyclicRefDestroy" | "msArrayRoRefDestroy" | "msArrayUnownedRefDestroy" | "msArrayUnownedRoRefDestroy" | "msArrayAtomicRefDestroy"
+			| "msArrayClosureDestroy" | "msArrayClosureRoDestroy" | "msClosureArrayDestroy" | "msRoClosureArrayDestroy" | "msNumberArrayDestroy" | "msStringArrayDestroy" | "msRefArrayDestroy" | "msAcyclicRefArrayDestroy" | "msRoRefArrayDestroy" | "msUnownedRefArrayDestroy" | "msUnownedRoRefArrayDestroy" | "msAtomicRefArrayDestroy" => ROW_DECREF,
+		"msDecrefCyclic" | "msDecrefCyclicRo" => ROW_DECREF_CYCLIC,
+		"msPtrWasMoved" | "msPlainWasMoved" | "msClosureWasMoved" | "msStringWasMoved" | "msStructCellWasMoved" | "msArrayWasMoved" | "msArrayNumberWasMoved" | "msArrayUint8WasMoved"
+			| "msArrayStringWasMoved" | "msArrayRefWasMoved" | "msArrayClosureWasMoved" => ROW_CLEAR,
+		"msStructCellSink" | "msArrayClosureSink" | "msArrayClosureRoSink" | "msClosureSink" | "msClosureSinkRo" | "msStringSink" | "msBigIntSink" | "msArrayNumberSink" | "msArrayUint8Sink" | "msArrayStringSink" | "msArrayRefSink" | "msArrayAcyclicRefSink" | "msArrayRoRefSink" | "msArrayUnownedRefSink" | "msArrayUnownedRoRefSink" => ROW_SINK,
+		"msStringCopy" | "msBigIntCopy" => ROW_SHARE,
+		"msHeldCount" => ROW_HELD,
+		"msDestroyLeftNoRef" => ROW_KEPT,
+		"msArrayCopy" | "msArrayUint8Copy" | "msArrayStringCopy" | "msArrayRefCopy" | "msArrayBigIntCopy" | "msArrayAcyclicRefCopy" | "msArrayRoRefCopy" | "msArrayUnownedRefCopy" | "msArrayUnownedRoRefCopy" | "msArrayAtomicRefCopy"
+			| "msArrayClosureCopy" | "msArrayClosureRoCopy" | "msStructCellCopy" => ROW_COPY_VALUE,
+		"msStringConcat" => ROW_STR_CONCAT,
+		"msNumberToString" | "msIntToString" | "msUint64ToString" | "msBoolToString" | "msCharToString" => ROW_STR_TEXT,
+		"msOrcTraceRef" | "msOrcTraceRefRo" | "msClosureTrace" => ROW_TRACE,
+		"msArraySetLen" => ROW_SET_LEN,
+		"msUnownedIncref" | "msUnownedIncrefRo" => ROW_UNOWNED_INC,
+		"msUnownedDecref" | "msUnownedDecrefRo" => ROW_UNOWNED_DEC,
+		"msUnownedAssign" | "msUnownedAssignRo" => ROW_UNOWNED_ASSIGN,
+		"msUnownedTake" | "msUnownedTakeRo" => ROW_UNOWNED_TAKE,
+		"msUnownedGive" | "msUnownedGiveRo" => ROW_UNOWNED_GIVE,
+		"msUnownedPeek" | "msUnownedPeekRo" => ROW_UNOWNED_PEEK,
+		"msStringAppend" => ROW_STR_APPEND,
+		"msStringAppendChar" => ROW_STR_APPEND_CHAR,
+		"msStringAppendCodePoint" => ROW_STR_APPEND_CODEPOINT,
+		_ => 0,
+	};
 }
-
-define(ROW_INCREF, ["msIncref", "msIncrefCyclic", "msIncrefRo", "msIncrefCyclicRo", "msAtomicIncref", "msStringIncref", "msBigIntIncref", "msClosureCopy", "msClosureCopyRo"]);
-define(ROW_DECREF, [
-	"msDecref", "msDecrefRo", "msDecrefFuture", "msAtomicDecref", "msStringDecref", "msClosureDestroy", "msClosureDestroyRo", "msStructCellDestroy",
-	"msArrayDestroy", "msArrayStringDestroy", "msArrayUint8Destroy", "msArrayRefDestroy", "msArrayAcyclicRefDestroy", "msArrayRoRefDestroy", "msArrayUnownedRefDestroy", "msArrayUnownedRoRefDestroy", "msArrayAtomicRefDestroy",
-	"msArrayClosureDestroy", "msArrayClosureRoDestroy", "msClosureArrayDestroy", "msRoClosureArrayDestroy", "msNumberArrayDestroy", "msStringArrayDestroy", "msRefArrayDestroy", "msAcyclicRefArrayDestroy", "msRoRefArrayDestroy", "msUnownedRefArrayDestroy", "msUnownedRoRefArrayDestroy", "msAtomicRefArrayDestroy",
-]);
-define(ROW_DECREF_CYCLIC, ["msDecrefCyclic", "msDecrefCyclicRo"]);
-define(ROW_CLEAR, [
-	"msPtrWasMoved", "msPlainWasMoved", "msClosureWasMoved", "msStringWasMoved", "msStructCellWasMoved", "msArrayWasMoved", "msArrayNumberWasMoved", "msArrayUint8WasMoved",
-	"msArrayStringWasMoved", "msArrayRefWasMoved", "msArrayClosureWasMoved",
-]);
-define(ROW_SINK, ["msStructCellSink", "msArrayClosureSink", "msArrayClosureRoSink", "msClosureSink", "msClosureSinkRo", "msStringSink", "msBigIntSink", "msArrayNumberSink", "msArrayUint8Sink", "msArrayStringSink", "msArrayRefSink", "msArrayAcyclicRefSink", "msArrayRoRefSink", "msArrayUnownedRefSink", "msArrayUnownedRoRefSink"]);
-define(ROW_SHARE, ["msStringCopy", "msBigIntCopy"]);
-define(ROW_HELD, ["msHeldCount"]);
-define(ROW_KEPT, ["msDestroyLeftNoRef"]);
-define(ROW_COPY_VALUE, [
-	"msArrayCopy", "msArrayUint8Copy", "msArrayStringCopy", "msArrayRefCopy", "msArrayBigIntCopy", "msArrayAcyclicRefCopy", "msArrayRoRefCopy", "msArrayUnownedRefCopy", "msArrayUnownedRoRefCopy", "msArrayAtomicRefCopy",
-	"msArrayClosureCopy", "msArrayClosureRoCopy", "msStructCellCopy",
-]);
-
-define(ROW_STR_CONCAT, ["msStringConcat"]);
-define(ROW_STR_TEXT, ["msNumberToString", "msIntToString", "msUint64ToString", "msBoolToString", "msCharToString"]);
-define(ROW_TRACE, ["msOrcTraceRef", "msOrcTraceRefRo", "msClosureTrace"]);
-define(ROW_SET_LEN, ["msArraySetLen"]);
-define(ROW_UNOWNED_INC, ["msUnownedIncref", "msUnownedIncrefRo"]);
-define(ROW_UNOWNED_DEC, ["msUnownedDecref", "msUnownedDecrefRo"]);
-define(ROW_UNOWNED_ASSIGN, ["msUnownedAssign", "msUnownedAssignRo"]);
-define(ROW_UNOWNED_TAKE, ["msUnownedTake", "msUnownedTakeRo"]);
-define(ROW_UNOWNED_GIVE, ["msUnownedGive", "msUnownedGiveRo"]);
-define(ROW_UNOWNED_PEEK, ["msUnownedPeek", "msUnownedPeekRo"]);
-define(ROW_STR_APPEND, ["msStringAppend"]);
-define(ROW_STR_APPEND_CHAR, ["msStringAppendChar"]);
-define(ROW_STR_APPEND_CODEPOINT, ["msStringAppendCodePoint"]);
 
 export function ownershipName(sym: Symbol | null): string {
 	if (sym == null || !hasFlag(sym, SymbolFlag.CompilerProc)) return "";
@@ -70,8 +62,7 @@ export function ownershipName(sym: Symbol | null): string {
 }
 
 export function ownershipRow(sym: Symbol | null): int32 {
-	const name = ownershipName(sym);
-	return name != "" && rows.has(name) ? rows.get(name)! : 0;
+	return rowOfName(ownershipName(sym));
 }
 
 export function refuseOwnershipCall(call: Node): void {

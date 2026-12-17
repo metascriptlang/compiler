@@ -902,8 +902,13 @@ export function layoutOperand(s: RaiserCompState, fields: string[], kinds: Raise
 export const RAISER_KIND_CLOSURE: int32 = 64;
 export const RAISER_KIND_PLAIN_OBJECT: int32 = 65;
 
-export const CLOSURE_PAIR: string[] = ["fn", "env"];
-export const CLOSURE_PAIR_KINDS: RaiserRegClass[] = [RaiserRegClass.Word, RaiserRegClass.Ref];
+export function closurePairFields(): string[] {
+	return ["fn", "env"];
+}
+
+export function closurePairKinds(): RaiserRegClass[] {
+	return [RaiserRegClass.Word, RaiserRegClass.Ref];
+}
 
 export function slotInst(op: RaiserOpcode, a: number, b: number, c: number, slot: number, place: number = 0): RaiserInstruction {
 	const inst = raiserABC(op, a, b, c);
@@ -917,7 +922,7 @@ export function slotInst(op: RaiserOpcode, a: number, b: number, c: number, slot
 
 export function emitClosurePair(s: RaiserCompState, funcIdx: int32, envReg: int32): int32 {
 	const pairReg = allocRef(s);
-	emitInst(s, raiserABC(RaiserOpcode.NewObject, pairReg, layoutOperand(s, CLOSURE_PAIR, CLOSURE_PAIR_KINDS, CLOSURE_LAYOUT), 0));
+	emitInst(s, raiserABC(RaiserOpcode.NewObject, pairReg, layoutOperand(s, closurePairFields(), closurePairKinds(), CLOSURE_LAYOUT), 0));
 	const fnReg = allocWord(s);
 	emitLoadRoutine(s, fnReg, legacyRoutineIndex(s, funcIdx));
 	const fnConst = addConst(s, raiserConstString("fn"));

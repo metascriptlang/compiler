@@ -15,7 +15,7 @@ import { RaiserValue, RaiserValueKind, createClassType, setClassPlacement, CLOSU
 import { isMetaWireSym } from "../../compiler/meta/nodeSym";
 import { createNameSet } from "../../transform/context";
 import { canFormAcycle } from "../../transform/cycles";
-import { RaiserCompState, emitInst, allocReg, allocWord, allocBool, allocRef, allocDyn, classOfReg, addConst, emitLoadConst, classOfConstant, emitBranchIfFalsy, emitJumpPlaceholder, patchJumpTo, codeLen, queueRaiserCompileError, emitTrap, emitTrapNil, resolveRoutine, slotInst, CLOSURE_PAIR, CLOSURE_PAIR_KINDS, classSymOfType, compilingChunk } from "./context";
+import { RaiserCompState, emitInst, allocReg, allocWord, allocBool, allocRef, allocDyn, classOfReg, addConst, emitLoadConst, classOfConstant, emitBranchIfFalsy, emitJumpPlaceholder, patchJumpTo, codeLen, queueRaiserCompileError, emitTrap, emitTrapNil, resolveRoutine, slotInst, closurePairFields, closurePairKinds, classSymOfType, compilingChunk } from "./context";
 import { sameType, nonNullMemberOfNullable } from "../../checker/compat";
 import { sizeOfType, alignOfType } from "../../checker/types";
 
@@ -805,7 +805,7 @@ function isClosureValue(t: Type | null): boolean {
 // type fixes each field's slot.
 export function layoutOf(t: Type | null): string[] {
 	if (isMetaWireSym(classSymOfType(skipModifier(t)))) return [];
-	if (isClosureValue(t)) return CLOSURE_PAIR;
+	if (isClosureValue(t)) return closurePairFields();
 	const shape = peelToStructOrUnion(t);
 	return shape != null && shape.kind == TypeKind.Struct && !isMaybeType(shape) ? shape.typeNames : [];
 }
@@ -843,7 +843,7 @@ export function slotCyclicOf(t: Type | null): boolean[] {
 // The register class each slot of layoutOf(t) holds.
 export function slotKindsOf(s: RaiserCompState, t: Type | null): RaiserRegClass[] {
 	if (isMetaWireSym(classSymOfType(skipModifier(t)))) return [];
-	if (isClosureValue(t)) return CLOSURE_PAIR_KINDS;
+	if (isClosureValue(t)) return closurePairKinds();
 	const shape = peelToStructOrUnion(t);
 	return shape != null && shape.kind == TypeKind.Struct && !isMaybeType(shape) ? slotClassesOf(s, shape) : [];
 }

@@ -473,7 +473,9 @@ function emitCompoundArith(s: RaiserCompState, op: string, dest: int32, lhs: int
 	emitAtWidth(s, dest, target.nodeType);
 }
 
-const FLOAT_PAIR_CALL: RaiserRegClass[] = [RaiserRegClass.Float, RaiserRegClass.Float, RaiserRegClass.Float];
+function allocFloatPairCall(s: RaiserCompState): int32 {
+	return allocBlock(s, [RaiserRegClass.Float, RaiserRegClass.Float, RaiserRegClass.Float]);
+}
 
 // The host arithmetic functions take and return floats; an integer operand is converted first.
 function floatOperand(s: RaiserCompState, reg: int32): int32 {
@@ -492,10 +494,8 @@ function intPowBridge(t: Type | null): string {
 	};
 }
 
-const WORD_PAIR_CALL: RaiserRegClass[] = [RaiserRegClass.Word, RaiserRegClass.Word, RaiserRegClass.Word];
-
 function emitIntPow(s: RaiserCompState, lhs: int32, rhs: int32, t: Type | null): int32 {
-	const out = allocBlock(s, WORD_PAIR_CALL);
+	const out = allocBlock(s, [RaiserRegClass.Word, RaiserRegClass.Word, RaiserRegClass.Word]);
 	emitInst(s, raiserABC(RaiserOpcode.Move, out + 1, lhs, 0));
 	emitInst(s, raiserABC(RaiserOpcode.Move, out + 2, rhs, 0));
 	emitInst(s, raiserABC(RaiserOpcode.CallHost, out, addConst(s, raiserConstString(intPowBridge(t))), 2));
@@ -504,7 +504,7 @@ function emitIntPow(s: RaiserCompState, lhs: int32, rhs: int32, t: Type | null):
 }
 
 function emitHostPair(s: RaiserCompState, name: string, lhs: int32, rhs: int32): int32 {
-	const out = allocBlock(s, FLOAT_PAIR_CALL);
+	const out = allocFloatPairCall(s);
 	const a1 = out + 1;
 	const a2 = out + 2;
 	emitInst(s, raiserABC(RaiserOpcode.Move, a1, floatOperand(s, lhs), 0));
@@ -2692,7 +2692,7 @@ function compileBinaryExpr(s: RaiserCompState, node: Node): int32 {
 	const intPow = !bitwise && op == "**" && intPowBridge(node.nodeType) != "";
 	if (intPow) return emitIntPow(s, lReg, rReg, node.nodeType);
 	const hostCall = !bitwise && (op == "**" || (op == "%" && useFloat));
-	const dest = hostCall ? allocBlock(s, FLOAT_PAIR_CALL) : useFloat && isArithmeticOp(op) ? allocFloat(s) : allocWord(s);
+	const dest = hostCall ? allocFloatPairCall(s) : useFloat && isArithmeticOp(op) ? allocFloat(s) : allocWord(s);
 
 	// Bitwise operators
 	if (bitwise) {
