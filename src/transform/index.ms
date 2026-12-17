@@ -200,7 +200,7 @@ export function transformProgramHead(program: Node, checkerCtx: CheckerContext, 
 	ctx.liftTables = liftTables;
 	ctx.reloadableModules = reloadableModules;
 	ctx.importClosure = importClosure;
-	bindCompilerFuncs(checkerCtx.compilerFuncs, checkerCtx.table.identCache);
+	bindCompilerFuncs(checkerCtx);
 	flowMark();
 	if (jsBackend) elideJsReexportBindings(program, checkerCtx);
 	let result = dropCtorSignatures(program, ctx);
@@ -267,7 +267,7 @@ function transformProgramBody(head: TransformHead, asyncModuleBody: boolean): No
 	const liftTables = ctx.liftTables;
 	if (generatedFnCount() != 0) throw new Error(`internal: ${checkerCtx.modulePath} starts its transform tail while another module's generated routines wait to be placed`);
 	for (const decl of head.generatedFns) addGeneratedFn(decl);
-	bindCompilerFuncs(checkerCtx.compilerFuncs, checkerCtx.table.identCache);
+	bindCompilerFuncs(checkerCtx);
 	flowMark();
 	let result = head.program;
 	if (runs(result, ctx, fact(ModuleFact.Generator), "pass.lowerYieldDelegate")) result = lowerYieldDelegate(result, ctx);
@@ -404,7 +404,7 @@ export function transformProgramEnd(program: Node, ctx: TransformContext): Node 
 export function transformProgramMiddle(program: Node, ctx: TransformContext): Node {
 	const checkerCtx = ctx.checkerCtx;
 	const jsBackend = ctx.jsBackend;
-	bindCompilerFuncs(checkerCtx.compilerFuncs, checkerCtx.table.identCache);
+	bindCompilerFuncs(checkerCtx);
 	flowMark();
 	let result = spanLower(program, ctx, false);
 	flowLap("pass.spanLower");
@@ -442,7 +442,7 @@ export function transformProgramMiddle(program: Node, ctx: TransformContext): No
 export function transformProgramFinish(program: Node, ctx: TransformContext): Node {
 	const checkerCtx = ctx.checkerCtx;
 	const jsBackend = ctx.jsBackend;
-	bindCompilerFuncs(checkerCtx.compilerFuncs, checkerCtx.table.identCache);
+	bindCompilerFuncs(checkerCtx);
 	flowMark();
 	let result = program;
 	// The 64-bit pass runs first so the width passes below never see the nodes

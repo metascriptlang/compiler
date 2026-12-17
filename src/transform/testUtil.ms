@@ -6,7 +6,7 @@ import { TransformContext, createTransformContextWithChecker } from "./context";
 import { lex } from "../lexer/lexer";
 import { parseProgram } from "../parser/statements/core";
 import { createState } from "../parser/cursor";
-import { CheckerContext, createContext } from "../checker/context";
+import { CheckerContext, createContextWithCache } from "../checker/context";
 import { standalonePreludeCtx, checkProgram } from "../checker/checkPass";
 import { bindCompilerFuncs } from "./util";
 import "../compiler/meta/comptime";
@@ -19,7 +19,7 @@ export function parseInput(input: string): Result<Node, string> {
 }
 
 function bindStdFuncs(checkerCtx: CheckerContext): void {
-	bindCompilerFuncs(checkerCtx.compilerFuncs, checkerCtx.table.identCache);
+	bindCompilerFuncs(checkerCtx);
 }
 
 export function bindCStd(): void {
@@ -31,14 +31,21 @@ export function checkedCtx(checkerCtx: CheckerContext): TransformContext {
 	return createTransformContextWithChecker(checkerCtx);
 }
 
+// An unchecked module's context under the backend's std: its compiler procs and ident cache, as a module context shares them.
+function stdModuleCtx(backendExt: string): TransformContext {
+	const std = standalonePreludeCtx(backendExt);
+	const cc = createContextWithCache(std.table.identCache);
+	cc.compilerFuncs = std.compilerFuncs;
+	bindStdFuncs(cc);
+	return createTransformContextWithChecker(cc);
+}
+
 export function makeCtx(): TransformContext {
-	bindCStd();
-	return createTransformContextWithChecker(createContext());
+	return stdModuleCtx(".cms");
 }
 
 export function makeJsCtx(): TransformContext {
-	bindStdFuncs(standalonePreludeCtx(".jms"));
-	const ctx = createTransformContextWithChecker(createContext());
+	const ctx = stdModuleCtx(".jms");
 	ctx.jsBackend = true;
 	return ctx;
 }

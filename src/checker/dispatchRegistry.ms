@@ -29,6 +29,12 @@ export class ModuleFlagTable {
 	order: Symbol[] = [];
 }
 
+// The runtime routines a lowering names that no module declares, one symbol per name; sealed while C modules are emitted in parallel.
+export class GeneratedProcs {
+	syms: HashMap<string, Symbol> = new HashMap<string, Symbol>();
+	sealed: boolean = false;
+}
+
 export type DispatchReadSink = (classSym: Symbol, methodName: string) => void;
 
 export class DispatchRegistry {
@@ -59,6 +65,7 @@ export class DispatchRegistry {
 	jsProgramActors: boolean | null;  // whether any module of this JS build declares an actor, decided before any is lowered
 	takenOver: HashMap<Symbol, Node>;  // the declaration that replaced a dropped one, for its symbol: a C build's lowering fills it
 	ownedCycles: boolean;  // the build counts owned edges as plain ones when it classifies cycles (a debug or test build)
+	generatedProcs: GeneratedProcs;
 }
 
 export function createDispatchRegistry(): DispatchRegistry {
@@ -90,6 +97,7 @@ export function createDispatchRegistry(): DispatchRegistry {
 		jsProgramActors: null,
 		takenOver: new HashMap<Symbol, Node>(),
 		ownedCycles: true,
+		generatedProcs: new GeneratedProcs(),
 	};
 }
 
@@ -120,5 +128,6 @@ export function copyDispatchRegistry(source: DispatchRegistry): DispatchRegistry
 	for (const seed of source.seeded) copy.seeded.add(seed);
 	for (const path of source.boundModules) copy.boundModules.add(path);
 	for (const path of source.unloadedModules) copy.unloadedModules.add(path);
+	copy.generatedProcs = source.generatedProcs;
 	return copy;
 }

@@ -8,7 +8,7 @@ import { Node, NodeKind, CallExprData, BuiltinKind } from "../ast/node";
 import { walkNode } from "./walker";
 import { pickWhenRaiser } from "./lowering/whenRaiserPick";
 import { WriteSummaries } from "../analyzer/writeEffects";
-import { CheckerContext, stdPathOf } from "../checker/context";
+import { CheckerContext, createContext, stdPathOf } from "../checker/context";
 import { createTransformContextWithChecker, TransformContext, ModuleFact, transformInstantiation } from "./context";
 import { lowerStaticInit } from "./lowering/staticLower";
 import { lowerEnumNames, lowerArrayLengthAssign } from "./native/builtinLower";
@@ -75,7 +75,7 @@ import { flowAddMs } from "../compiler/flows";
 import { collectFacts } from "./moduleFacts";
 
 export function transformForRaiser(program: Node, checkerCtx: CheckerContext, placed: boolean = false, namesEnums: boolean = true, liftTables: WriteSummaries | null = null, rangeChecks: boolean = true, inlining: CallInlining = new CallInlining([], null)): Node {
-	const outer = enterCompilerFuncs(checkerCtx.compilerFuncs, checkerCtx.table.identCache);
+	const outer = enterCompilerFuncs(checkerCtx);
 	try {
 		const ctx = createTransformContextWithChecker(checkerCtx);
 		ctx.raiserBackend = true;
@@ -198,10 +198,10 @@ test "the raiser lowering names runtime procs from its own std, not from the las
 	const parsed = parseInput("enum Color { Red, Green, Blue }\nfunction raw(): int32 { return 9; }\nconst c = raw() as Color;");
 	assert parsed.ok;
 	const checkerCtx = checkProgram(parsed.value);
-	const foreign = new HashMap<string, Symbol>();
+	const foreign = createContext();
 	const jsHelper = makeSymbol("msCheckRangeI32", SymbolKind.Function, null, false);
-	foreign.set("msCheckRangeI32", jsHelper);
-	const saved = enterCompilerFuncs(foreign, checkerCtx.table.identCache);
+	foreign.compilerFuncs.set("msCheckRangeI32", jsHelper);
+	const saved = enterCompilerFuncs(foreign);
 	const lowered = transformForRaiser(parsed.value, checkerCtx);
 	const restored = compilerFuncSym("msCheckRangeI32");
 	leaveCompilerFuncs(saved);

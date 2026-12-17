@@ -320,6 +320,7 @@ export const DISPATCH_REGISTRY_FIELD_ROLES: { [K in keyof DispatchRegistry]-?: F
 	takenOver: derivedAs("fresh, as a reading registry makes it: a compile's lowering takes declarations over, never a graph check"),
 	jsProgramActors: derivedAs("null, as a reading registry makes it: only a JS build declares it, after the checks"),
 	ownedCycles: derivedAs("the build's mode, stamped by every graph check before the unit loads"),
+	generatedProcs: derivedAs("fresh, as a reading registry makes it: a compile's lowering mints generated routines, never a graph check"),
 };
 
 export const DISP_METHOD_ENTRY_FIELD_ROLES: { [K in keyof DispMethodEntry]-?: FieldRole } = {

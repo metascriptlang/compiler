@@ -94,7 +94,7 @@ export function unwrapToClassDecl(node: Node): Node | null {
 //   Phase 2: Compile each function body + top-level code
 
 export function analyzeForRaiser(program: Node, ctx: CheckerContext, tables: WriteSummaries): Node {
-	const outer = enterCompilerFuncs(ctx.compilerFuncs, ctx.table.identCache);
+	const outer = enterCompilerFuncs(ctx);
 	try {
 		ctx.gcMode = GcMode.Drc;
 		return lowerLentFirst(lowerStaticFieldReads(analyzeProgram(program, ctx, tables, true)), ctx);

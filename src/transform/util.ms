@@ -3,8 +3,8 @@
 
 import { Node, NodeKind, NodeFlag, ForStmtData, ArrayAccessData, DeclKind, SourceLocation, createNode, makeLoc, Symbol, AttachedOp, BlockStmtData, VariableDeclData, IdentifierData, BinaryExprData, UpdateExprData, UnaryExprData, NumberLiteralData, IfStmtData, WhileStmtData, ArrayLiteralData, Type, TypeKind, SymbolKind, CallExprData, MemberExprData, ExprStmtData, TypeAssertionData, HiddenStdConvData, noFieldDecorators, BuiltinKind, isEmptyBlock } from "../ast/node";
 import { makeSymbol, setFlag, hasFlag, SymbolFlag } from "../checker/symbol";
-import { stdSymbol, mintingCtx } from "../checker/context";
-import { DispatchRegistry } from "../checker/dispatchRegistry";
+import { CheckerContext, createContext, stdSymbol, mintingCtx } from "../checker/context";
+import { DispatchRegistry, GeneratedProcs } from "../checker/dispatchRegistry";
 import { canFormAcycle } from "./cycles";
 import { isAtomicRef, literalBase, isOrdinalEnum, createFunction, createStruct, createArray, createPtr, numberType, int32Type, charType, stringType, booleanType, voidType, nullType, noneType, getSysType, isResult, getResultOkType, getResultErrType, setRepr, spelled, isAffineAwaitable, createClosureType, createVar, unwrapRefNullUnion, literalUnionBase, distinctBody, isNumeric, peelTransparentInstance, peelToRepr } from "../checker/types";
 import { TransformContext, mintSym, mintingChecker } from "./context";
@@ -13,7 +13,7 @@ import { forEachChild } from "../ast/visitor";
 import { isFloatKind } from "./numKinds";
 import { peelStdConv, isRoutineNode } from "../ast/shape";
 import { isAssignOp } from "../ast/operators";
-import { IdentCache, getIdentId, createIdentCache } from "../checker/idents";
+import { IdentCache, getIdentId } from "../checker/idents";
 import { syntheticToken, makeNumber, makeIntNumber, makeString, makeBool } from "../checker/literalNodes";
 export { syntheticToken, makeNumber, makeIntNumber, makeString, makeBool } from "../checker/literalNodes";
 
@@ -450,38 +450,48 @@ export function makeIdentResolved(sym: Symbol, loc: SourceLocation): Node {
 	return n;
 }
 
-let _runtimeSyms: HashMap<string, Symbol> = new HashMap<string, Symbol>();
+let _runtimeSyms: GeneratedProcs = new GeneratedProcs();
 let _compilerFuncs: HashMap<string, Symbol> = new HashMap<string, Symbol>();
 let _runtimeIdentCache: IdentCache | null = null;
-let _runtimeProcsSealed = false;
 
 export function sealRuntimeProcs(sealed: boolean): void {
-	_runtimeProcsSealed = sealed;
+	_runtimeSyms.sealed = sealed;
 }
 
-export function bindCompilerFuncs(declared: HashMap<string, Symbol>, identCache: IdentCache): void {
-	_compilerFuncs = declared;
-	if (_runtimeIdentCache == identCache) return;
-	_runtimeIdentCache = identCache;
-	_runtimeSyms = new HashMap<string, Symbol>();
+export function bindCompilerFuncs(cc: CheckerContext): void {
+	_compilerFuncs = cc.compilerFuncs;
+	_runtimeIdentCache = cc.table.identCache;
+	_runtimeSyms = generatedProcsOf(cc);
 }
 
-export function runtimeProcSym(procName: string): Symbol {
-	const declared = _compilerFuncs.get(procName);
-	if (declared != null) return declared;
+function generatedProcsOf(cc: CheckerContext): GeneratedProcs {
+	return mintingCtx(cc).dispatchRegistry.generatedProcs;
+}
+
+function declaredProc(declared: HashMap<string, Symbol>, procName: string): Symbol {
+	const sym = declared.get(procName);
+	if (sym != null) return sym;
 	throw new Error(`internal: system module needs '${procName}'`);
 }
 
-export function generatedProcSym(procName: string): Symbol {
-	const existing = _runtimeSyms.get(procName);
+function mintGeneratedProc(table: GeneratedProcs, identCache: IdentCache | null, procName: string): Symbol {
+	const existing = table.syms.get(procName);
 	if (existing != null) return existing;
-	if (_runtimeProcsSealed) throw new Error(`internal: generated proc '${procName}' first requested while C modules are emitted in parallel`);
+	if (table.sealed) throw new Error(`internal: generated proc '${procName}' first requested while C modules are emitted in parallel`);
 	const sym = makeSymbol(procName, SymbolKind.Function, null, false);
 	setFlag(sym, SymbolFlag.ImportC);
 	setFlag(sym, SymbolFlag.CompilerProc);
-	if (_runtimeIdentCache != null) sym.nameId = getIdentId(_runtimeIdentCache, procName);
-	_runtimeSyms.set(procName, sym);
+	if (identCache != null) sym.nameId = getIdentId(identCache, procName);
+	table.syms.set(procName, sym);
 	return sym;
+}
+
+export function runtimeProcSym(procName: string): Symbol {
+	return declaredProc(_compilerFuncs, procName);
+}
+
+export function generatedProcSym(procName: string): Symbol {
+	return mintGeneratedProc(_runtimeSyms, _runtimeIdentCache, procName);
 }
 
 export function generatedRef(procName: string, loc: SourceLocation): Node {
@@ -496,11 +506,38 @@ export function jsGlobalRef(globalName: string, loc: SourceLocation): Node {
 	return makeTypedIdentResolved(sym, null, loc);
 }
 
-export type CompilerFuncScope = { funcs: HashMap<string, Symbol>, syms: HashMap<string, Symbol>, cache: IdentCache | null };
+// The routine the compile's system module declares under `procName`, read through the module's checker context.
+export function compilerProc(cc: CheckerContext, procName: string): Symbol {
+	return declaredProc(cc.compilerFuncs, procName);
+}
 
-export function enterCompilerFuncs(declared: HashMap<string, Symbol>, identCache: IdentCache): CompilerFuncScope {
+export function declaredCompilerProc(cc: CheckerContext, procName: string): Symbol | null {
+	return cc.compilerFuncs.get(procName);
+}
+
+export function generatedProc(cc: CheckerContext, procName: string): Symbol {
+	return mintGeneratedProc(generatedProcsOf(cc), cc.table.identCache, procName);
+}
+
+export function compilerProcRef(ctx: TransformContext, procName: string, loc: SourceLocation): Node {
+	return makeTypedIdentResolved(compilerProc(mintingChecker(ctx, procName), procName), null, loc);
+}
+
+export function generatedProcRef(ctx: TransformContext, procName: string, loc: SourceLocation): Node {
+	return makeTypedIdentResolved(generatedProc(mintingChecker(ctx, procName), procName), null, loc);
+}
+
+export function jsGlobalProcRef(ctx: TransformContext, globalName: string, loc: SourceLocation): Node {
+	const sym = generatedProc(mintingChecker(ctx, globalName), `globalThis.${globalName}`);
+	sym.nativeName = sym.name;
+	return makeTypedIdentResolved(sym, null, loc);
+}
+
+export type CompilerFuncScope = { funcs: HashMap<string, Symbol>, syms: GeneratedProcs, cache: IdentCache | null };
+
+export function enterCompilerFuncs(cc: CheckerContext): CompilerFuncScope {
 	const saved: CompilerFuncScope = { funcs: _compilerFuncs, syms: _runtimeSyms, cache: _runtimeIdentCache };
-	bindCompilerFuncs(declared, identCache);
+	bindCompilerFuncs(cc);
 	return saved;
 }
 
@@ -1670,53 +1707,44 @@ export function extractBodyStmts(body: Node): Node[] {
 }
 
 test "a runtime proc is the declared symbol and an undeclared name is refused" {
-	const savedFuncs = _compilerFuncs;
-	const savedSyms = _runtimeSyms;
-	const savedCache = _runtimeIdentCache;
-	const declared = new HashMap<string, Symbol>();
+	const cc = createContext();
 	const probe = makeSymbol("msProbeAccess", SymbolKind.Function, null, false);
 	setFlag(probe, SymbolFlag.CompilerProc);
-	declared.set("msProbeAccess", probe);
-	bindCompilerFuncs(declared, createIdentCache());
+	cc.compilerFuncs.set("msProbeAccess", probe);
 	const other = makeSymbol("msOther", SymbolKind.Function, null, false);
 	const sameName = makeSymbol("msProbeAccess", SymbolKind.Function, null, false);
 	setFlag(sameName, SymbolFlag.ImportC);
-	assert runtimeProcSym("msProbeAccess") == probe;
+	assert compilerProc(cc, "msProbeAccess") == probe;
 	assert isRuntimeProcSym(probe, "msProbeAccess");
 	assert !isRuntimeProcSym(other, "msProbeAccess");
 	assert !isRuntimeProcSym(sameName, "msProbeAccess");
 	let refused = "";
 	try {
-		runtimeProcSym("msSealNew");
+		compilerProc(cc, "msSealNew");
 	} catch (e) {
 		refused = e.message;
 	}
 	assert refused == "internal: system module needs 'msSealNew'";
-	assert _runtimeSyms.size == 0;
-	_compilerFuncs = savedFuncs;
-	_runtimeSyms = savedSyms;
-	_runtimeIdentCache = savedCache;
+	assert cc.dispatchRegistry.generatedProcs.syms.size == 0;
 }
 
-test "a generated proc is minted once per name and a sealed table refuses a new one" {
-	const savedFuncs = _compilerFuncs;
-	const savedSyms = _runtimeSyms;
-	const savedCache = _runtimeIdentCache;
-	bindCompilerFuncs(new HashMap<string, Symbol>(), createIdentCache());
-	const known = generatedProcSym("msGenKnown");
+test "a generated proc is minted once per compile and name, and a sealed table refuses a new one" {
+	const cc = createContext();
+	const outer = enterCompilerFuncs(cc);
+	const known = generatedProc(cc, "msGenKnown");
 	assert isRuntimeProcSym(known, "msGenKnown");
+	assert generatedProcSym("msGenKnown") == known, "the bound module slot and the compile's table hold different symbols";
+	assert generatedProc(createContext(), "msGenKnown") != known;
 	sealRuntimeProcs(true);
-	const again = generatedProcSym("msGenKnown");
+	const again = generatedProc(cc, "msGenKnown");
 	let refused = "";
 	try {
-		generatedProcSym("msGenNew");
+		generatedProc(cc, "msGenNew");
 	} catch (e) {
 		refused = e.message;
 	}
 	sealRuntimeProcs(false);
+	leaveCompilerFuncs(outer);
 	assert again == known;
 	assert refused.contains("msGenNew");
-	_compilerFuncs = savedFuncs;
-	_runtimeSyms = savedSyms;
-	_runtimeIdentCache = savedCache;
 }
