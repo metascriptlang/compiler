@@ -52,7 +52,8 @@ import { attachAsyncGeneratorDriver } from "./fit";
 import { widenArrayBrand, releaseOwnedRead, convertStoredUnionRead, storedTypeOfNullRead, fitNode, fitViewLocal, wrapInConv, joinBranchTypes, fitJoinedBranch, settleYields, valueOfInPlace, ReadNeed, refuseFunctionTruthiness, checkSwitchCase, kindArmHandled, offersProtocol, widenNumberLiteral, projectNarrowedRead, comparedUnion, widenToSlotUnion, readInStoredLayout, refuseUninstantiatedGenericValue, refuseGenericRoutineBinding, isGeneratorRoutine } from "./fit";
 import { checkActorMethodModuleState, checkActorNonisolatedField, checkActorStoredClosures, checkActorReplies, checkActorStaticField, checkWasmFunctions, dropsJsSideCode, isJsSideCode } from "./sendable";
 import { DispatchRegistry, createDispatchRegistry, copyDispatchRegistry } from "./dispatchRegistry";
-import { replayDispatchRecords } from "./context";
+import { replayDispatchRecords, mintingCtx } from "./context";
+import { CheckWalk } from "./checkWalk";
 import type { HostRoutines } from "../raiser/hostRegistry";
 import { preludePackKey, preludePackStamp, tryLoadPreludePack, writePreludePack, PreludeTables, replayPreludeTables } from "./preludePack";
 import { boundModuleCtx, callApplyDecorators, callApplyModulePasses, callDecoratorDefers, callExpandMacroInvocation, callApplyDecoratedStmt } from "./checkerCallbacks";
@@ -865,9 +866,10 @@ function signatureTypeOf(fn: Node, ctx: CheckerContext): Type | null {
 
 function checkVariableDecl(ctx: CheckerContext, node: Node): void {
 	const d = node.data as VariableDeclData;
-	const hoistedOnDemand = _bindingsCheckedOnDemand.get(node);
+	const walk = walkOf(ctx);
+	const hoistedOnDemand = walk.bindingsCheckedOnDemand.get(node);
 	if (hoistedOnDemand != null) {
-		_bindingsCheckedOnDemand.delete(node);
+		walk.bindingsCheckedOnDemand.delete(node);
 		for (const h of hoistedOnDemand) ctx.pendingHoisted.push(h);
 		varDecl(ctx.initTracker, d.declName);
 		markInitialized(ctx.initTracker, d.declName);
@@ -938,16 +940,16 @@ function checkVariableDecl(ctx: CheckerContext, node: Node): void {
 		}
 	}
 	const forward = lookupLocal(ctx.table, d.declName);
-	const forwardLocal = forward != null && forward.declNode == node && _forwardLocals.has(forward) ? forward : null;
+	const forwardLocal = forward != null && forward.declNode == node && walk.forwardLocals.has(forward) ? forward : null;
 	const binding = forward != null && forward.declNode == node && hasFlag(forward, SymbolFlag.Global) ? forward : null;
 	if (binding != null) binding.state = SymbolState.Checking;
 	const typing = forwardLocal != null ? forwardLocal
 		: binding != null && d.declType == "" && !typedBySignature ? binding : null;
-	if (typing != null) _routinesInFlight.push(typing);
+	if (typing != null) walk.routinesInFlight.push(typing);
 	checkExpr(ctx, d.initializer, declType);
-	if (typing != null) _routinesInFlight.pop();
+	if (typing != null) walk.routinesInFlight.pop();
 	if (heldClosures.length > 0) exitOwnInitializer();
-	if (forwardLocal != null) _forwardLocals.delete(forwardLocal);
+	if (forwardLocal != null) walk.forwardLocals.delete(forwardLocal);
 	if (ctx.targetOs == "solana" && d.declKind == DeclKind.Const && d.initializer != null
 			&& (ctx.table.current.scopeKind == ScopeKind.Module || ctx.table.current.scopeKind == ScopeKind.Global)) {
 		foldUserOperatorConstant(ctx, d.initializer, declType);
@@ -1252,12 +1254,12 @@ function checkFunctionDeclBody(ctx: CheckerContext, node: Node, sym: Symbol): vo
 	}
 
 	const outer = beginReturnInference(ctx, fnType);
-	_routinesInFlight.push(sym);
+	walkOf(ctx).routinesInFlight.push(sym);
 	node.paramSyms = checkFunctionBody(ctx, sym, d.params, d.fnBody, node.paramLocations!, d.fnDefaults);
-	_routinesInFlight.pop();
+	walkOf(ctx).routinesInFlight.pop();
 	settleReturnInference(ctx, sym, d.fnName, d.fnFlags, d.nameLocation, outer);
 	attachAsyncGeneratorDriver(ctx, d.fnBody, sym.symbolType.typeReturn, d.fnFlags, d.nameLocation);
-	settleDiscardedCalls(sym);
+	settleDiscardedCalls(ctx, sym);
 	settleSelfReads(ctx, sym);
 
 	if (d.fnReturnType == "" && isLifecycleHookName(d.fnName) && getExtReceiverType(d.fnFlags) != "") {
@@ -1340,23 +1342,11 @@ function settleReturnInference(ctx: CheckerContext, sym: Symbol, name: string, f
 	ctx.inferredReturnTries = outer.tries;
 }
 
-let _routinesInFlight: Symbol[] = [];
-let _methodsCheckedOnDemand: HashSet<Node> = new HashSet<Node>();
-let _bindingsCheckedOnDemand: HashMap<Node, Node[]> = new HashMap<Node, Node[]>();
-let _discardedInFlightCalls: DiscardedCall[] = [];
 
-interface DiscardedCall {
-	call: Node;
-	sym: Symbol;
+
+function walkOf(ctx: CheckerContext): CheckWalk {
+	return mintingCtx(ctx).dispatchRegistry.walk;
 }
-
-interface SelfRead {
-	read: Node;
-	sym: Symbol;
-	seen: Type;
-}
-
-let _selfReads: SelfRead[] = [];
 
 function readOwnReturn(ctx: CheckerContext, sym: Symbol, read: Node): void {
 	const name = routineDisplayName(ctx, sym);
@@ -1367,22 +1357,24 @@ function readOwnReturn(ctx: CheckerContext, sym: Symbol, read: Node): void {
 	}
 	const joined = closureStorageType(ctx.inferredReturn);
 	const seen = hasFlag(sym, SymbolFlag.Async) && !isAwaitable(joined) ? createPromise(joined) : joined;
-	_selfReads.push({ read, sym, seen });
+	walkOf(ctx).selfReads.push({ read, sym, seen });
 }
 
-export function selfReadType(callee: Node): Type | null {
-	for (let i = _selfReads.length - 1; i >= 0; i -= 1) {
-		if (_selfReads[i].read == callee) return _selfReads[i].seen;
+export function selfReadType(ctx: CheckerContext, callee: Node): Type | null {
+	const selfReads = walkOf(ctx).selfReads;
+	for (let i = selfReads.length - 1; i >= 0; i -= 1) {
+		if (selfReads[i].read == callee) return selfReads[i].seen;
 	}
 	return null;
 }
 
 function settleSelfReads(ctx: CheckerContext, sym: Symbol): void {
 	const final = sym.symbolType.typeReturn;
+	const selfReads = walkOf(ctx).selfReads;
 	let kept = 0;
-	for (const r of _selfReads) {
+	for (const r of selfReads) {
 		if (r.sym != sym) {
-			_selfReads[kept] = r;
+			selfReads[kept] = r;
 			kept += 1;
 			continue;
 		}
@@ -1392,7 +1384,7 @@ function settleSelfReads(ctx: CheckerContext, sym: Symbol): void {
 				r.read.location.line, r.read.location.column);
 		}
 	}
-	_selfReads.shrink(kept);
+	selfReads.shrink(kept);
 }
 
 export function demandReturnType(ctx: CheckerContext, sym: Symbol, read: Node): void {
@@ -1402,13 +1394,14 @@ export function demandReturnType(ctx: CheckerContext, sym: Symbol, read: Node): 
 	if (!isUnresolvedType(fnType.typeReturn) && !hasParamTypedByDefault(sym)) return;
 	const decl = sym.declNode;
 	if (decl == null || sym.overloads.length > 0) return;
-	const local = decl.kind == NodeKind.VariableDecl && _forwardLocals.has(sym);
+	const walk = walkOf(ctx);
+	const local = decl.kind == NodeKind.VariableDecl && walk.forwardLocals.has(sym);
 	if (!local && (decl.resolvedSym != sym || (decl.kind != NodeKind.FunctionDecl && decl.kind != NodeKind.MethodDecl))) return;
-	const at = _routinesInFlight.indexOf(sym);
+	const at = walk.routinesInFlight.indexOf(sym);
 	if (at >= 0) {
 		const discarded = discardedCall(ctx, read);
-		if (discarded != null) _discardedInFlightCalls.push({ call: discarded, sym });
-		else if (at < _routinesInFlight.length - 1) refuseInferenceCycle(ctx, at, read, "the return type of");
+		if (discarded != null) walk.discardedInFlightCalls.push({ call: discarded, sym });
+		else if (at < walk.routinesInFlight.length - 1) refuseInferenceCycle(ctx, at, read, "the return type of");
 		else if (!local && ctx.currentFunction == sym) readOwnReturn(ctx, sym, read);
 		return;
 	}
@@ -1418,7 +1411,7 @@ export function demandReturnType(ctx: CheckerContext, sym: Symbol, read: Node): 
 	}
 	const discarded = discardedCall(ctx, read);
 	if (discarded != null && laterInTheModuleWalk(ctx, sym, decl) && !hasParamTypedByDefault(sym)) {
-		_discardedInFlightCalls.push({ call: discarded, sym });
+		walk.discardedInFlightCalls.push({ call: discarded, sym });
 		return;
 	}
 	if (ctx.decoratorsPending) return;
@@ -1532,7 +1525,7 @@ function demandMethodBody(ctx: CheckerContext, decl: Node, sym: Symbol): void {
 	if (genericStr != "") closeScope(ctx.table);
 	closeScope(ctx.table);
 	leaveDeclarationState(ctx, saved);
-	_methodsCheckedOnDemand.add(decl);
+	walkOf(ctx).methodsCheckedOnDemand.add(decl);
 }
 
 function laterInTheModuleWalk(ctx: CheckerContext, sym: Symbol, decl: Node): boolean {
@@ -1547,22 +1540,24 @@ function discardedCall(ctx: CheckerContext, callee: Node): Node | null {
 	return stmt != null && stmt.kind == NodeKind.CallExpr && (stmt.data as CallExprData).callee == callee ? stmt : null;
 }
 
-function settleDiscardedCalls(sym: Symbol): void {
+function settleDiscardedCalls(ctx: CheckerContext, sym: Symbol): void {
+	const pendingCalls = walkOf(ctx).discardedInFlightCalls;
 	let kept = 0;
-	for (const pending of _discardedInFlightCalls) {
+	for (const pending of pendingCalls) {
 		if (pending.sym == sym) pending.call.nodeType = sym.symbolType.typeReturn;
 		else {
-			_discardedInFlightCalls[kept] = pending;
+			pendingCalls[kept] = pending;
 			kept += 1;
 		}
 	}
-	_discardedInFlightCalls.shrink(kept);
+	pendingCalls.shrink(kept);
 }
 
 function refuseInferenceCycle(ctx: CheckerContext, at: number, read: Node, what: string): void {
-	const head = routineDisplayName(ctx, _routinesInFlight[at]);
+	const inFlight = walkOf(ctx).routinesInFlight;
+	const head = routineDisplayName(ctx, inFlight[at]);
 	const chain: string[] = [];
-	for (let i = at; i < _routinesInFlight.length; i += 1) chain.push(routineDisplayName(ctx, _routinesInFlight[i]));
+	for (let i = at; i < inFlight.length; i += 1) chain.push(routineDisplayName(ctx, inFlight[i]));
 	chain.push(head);
 	const through = chain.slice(1, chain.length - 1).map((n: string): string => "'" + n + "'").join(", ");
 	addError(ctx, `cannot infer ${what} '${head}': ${through} ${chain.length > 3 ? "read" : "reads"} it while '${head}' is still being checked (${chain.join(" -> ")}); annotate ${what} '${head}'`,
@@ -1577,9 +1572,10 @@ export function demandBindingType(ctx: CheckerContext, sym: Symbol, read: Node):
 	recordConsumed(sym.modulePath);
 	if (sym.state == SymbolState.Checked) return;
 	if (sym.state == SymbolState.Checking) {
-		const at = _routinesInFlight.indexOf(sym);
+		const inFlight = walkOf(ctx).routinesInFlight;
+		const at = inFlight.indexOf(sym);
 		if (at < 0) return;
-		if (at == _routinesInFlight.length - 1) {
+		if (at == inFlight.length - 1) {
 			addError(ctx, `cannot infer the type of '${sym.name}': its own initializer reads it; annotate the type of '${sym.name}'`, read.location.line, read.location.column);
 		} else {
 			refuseInferenceCycle(ctx, at, read, "the type of");
@@ -1605,7 +1601,7 @@ function checkBindingOnDemand(ctx: CheckerContext, sym: Symbol): void {
 	const saved = enterDeclarationState(ctx, top);
 	const hoistMark = ctx.pendingHoisted.length;
 	checkStmt(ctx, decl);
-	_bindingsCheckedOnDemand.set(decl, ctx.pendingHoisted.slice(hoistMark, ctx.pendingHoisted.length));
+	walkOf(ctx).bindingsCheckedOnDemand.set(decl, ctx.pendingHoisted.slice(hoistMark, ctx.pendingHoisted.length));
 	ctx.pendingHoisted.shrink(hoistMark);
 	leaveDeclarationState(ctx, saved);
 }
@@ -2225,8 +2221,6 @@ function checkClassMember(ctx: CheckerContext, node: Node, className: string, cl
 	unfriend(scope, friends);
 }
 
-let _fieldsCheckedOnDemand: HashSet<Node> = new HashSet<Node>();
-let _fieldsInFlight: Node[] = [];
 
 function storeFieldType(owner: Type, name: string, held: Type): void {
 	const slot = owner.typeNames.indexOf(name);
@@ -2280,7 +2274,7 @@ export function demandFieldType(ctx: CheckerContext, owner: Symbol, name: string
 		copyFieldToSubclass(owner, declaring, name, field, isStatic);
 		return;
 	}
-	if (_fieldsInFlight.indexOf(field) >= 0) {
+	if (walkOf(ctx).fieldsInFlight.indexOf(field) >= 0) {
 		addError(ctx, `'${name}' implicitly has type any because it does not have a type annotation and is referenced directly or indirectly in its own initializer`, read.location.line, read.location.column);
 		field.nodeType = errorType();
 		if (!isStatic) storeFieldType(unwrapRef(declaring.symbolType), name, field.nodeType);
@@ -2316,7 +2310,7 @@ function demandFieldBody(ctx: CheckerContext, cls: Symbol, classDecl: Node, fiel
 	openScope(ctx.table, ScopeKind.Class);
 	ctx.table.current.privateAccess = cls;
 	checkClassMemberNode(ctx, field, cls.name, cls.symbolType);
-	_fieldsCheckedOnDemand.add(field);
+	walkOf(ctx).fieldsCheckedOnDemand.add(field);
 	closeScope(ctx.table);
 	leaveDeclarationState(ctx, saved);
 }
@@ -2334,8 +2328,8 @@ function checkClassMemberNode(ctx: CheckerContext, node: Node, className: string
 			const fieldSym = makeSymbol(pd.propName, SymbolKind.Property, node.nodeType, false);
 			fieldSym.state = SymbolState.Shaped;
 			sgRecordSym(ctx, node.location.line, node.location.column, node.location.column + pd.propName.length, fieldSym, node.nodeType, SymbolKind.Property, pd.propName, className, true);
-			if (pd.propInitializer != null && _fieldsCheckedOnDemand.has(node)) {
-				_fieldsCheckedOnDemand.delete(node);
+			if (pd.propInitializer != null && walkOf(ctx).fieldsCheckedOnDemand.has(node)) {
+				walkOf(ctx).fieldsCheckedOnDemand.delete(node);
 			} else if (pd.propInitializer != null) {
 				const savedBoundary = ctx.staticInitBoundary;
 				if (pd.propIsStatic) {
@@ -2346,9 +2340,9 @@ function checkClassMemberNode(ctx: CheckerContext, node: Node, className: string
 				}
 				const hoistMark = ctx.pendingHoisted.length;
 				const inferring = pd.propType == "";
-				if (inferring) _fieldsInFlight.push(node);
+				if (inferring) walkOf(ctx).fieldsInFlight.push(node);
 				checkExpr(ctx, pd.propInitializer, node.nodeType);
-				if (inferring) _fieldsInFlight.pop();
+				if (inferring) walkOf(ctx).fieldsInFlight.pop();
 				if (inferring) refuseGenericRoutineBinding(ctx, pd.propInitializer, `field '${pd.propName}'`);
 				if (!pd.propIsStatic && takeDefaultArgTemps(ctx, hoistMark).length > 0) {
 					addError(ctx, "the initializer of field '" + pd.propName + "' passes an argument that a default value reads, and a field initializer has no statement to bind it in — pass a variable, or assign the field in the constructor",
@@ -2378,7 +2372,7 @@ function checkClassMemberNode(ctx: CheckerContext, node: Node, className: string
 			// Skip body check for generic methods (body re-checked per instantiation,
 			// like top-level generic fns at checkFunctionDecl:358).
 			if (!isGenericFn(d.methodFlags)) {
-				if (_methodsCheckedOnDemand.has(node)) _methodsCheckedOnDemand.delete(node);
+				if (walkOf(ctx).methodsCheckedOnDemand.has(node)) walkOf(ctx).methodsCheckedOnDemand.delete(node);
 				else checkMethodBody(ctx, node, sym, classType);
 			} else if (isGenericFn(d.methodFlags)) {
 				markBodyIdentifiersUsed(ctx, d.methodBody);
@@ -2445,12 +2439,12 @@ function checkMethodBody(ctx: CheckerContext, node: Node, sym: Symbol, classType
 	const d = node.data as MethodDeclData;
 	if (d.methodIsStatic) openStaticReceiverScope(ctx, classType.sym);
 	const outer = beginReturnInference(ctx, sym.symbolType);
-	_routinesInFlight.push(sym);
+	walkOf(ctx).routinesInFlight.push(sym);
 	node.paramSyms = checkFunctionBody(ctx, sym, d.methodParams, d.methodBody, node.paramLocations!, d.methodDefaults);
-	_routinesInFlight.pop();
+	walkOf(ctx).routinesInFlight.pop();
 	settleReturnInference(ctx, sym, d.methodName, d.methodFlags, d.nameLocation, outer);
 	attachAsyncGeneratorDriver(ctx, d.methodBody, sym.symbolType.typeReturn, d.methodFlags, d.nameLocation);
-	settleDiscardedCalls(sym);
+	settleDiscardedCalls(ctx, sym);
 	settleSelfReads(ctx, sym);
 	if (node.nodeType != null && node.nodeType != sym.symbolType && node.nodeType.kind == TypeKind.Function) {
 		node.nodeType.typeReturn = sym.symbolType.typeReturn;
@@ -3077,14 +3071,6 @@ function spliceStatementsAt(stmts: Node[], at: int32, picked: Node[]): void {
 	for (const r of rebuilt) stmts.push(r);
 }
 
-interface BlockPosition {
-	stmts: Node[];
-	at: int32;
-	scope: Cursor<Scope>;
-}
-
-let _blocksInFlight: BlockPosition[] = [];
-let _forwardLocals: HashSet<Symbol> = new HashSet<Symbol>();
 
 function isLocalFunctionStmt(node: Node): boolean {
 	if (node.kind != NodeKind.FunctionDecl || node.flags.has(NodeFlag.Converter) || node.flags.has(NodeFlag.WhenDeferred)) return false;
@@ -3117,14 +3103,15 @@ function forwardDeclareLocal(ctx: CheckerContext, node: Node): void {
 	const sym = declSymbol(ctx, node, d.declName, SymbolKind.Variable, declared != null ? declared : createClosureType(paramTypes, fd.funcExprParams, inferredType()), false);
 	sym.declNode = node;
 	defineOrError(ctx, sym, node);
-	_forwardLocals.add(sym);
+	walkOf(ctx).forwardLocals.add(sym);
 }
 
 export function undefinedVariableMessage(ctx: CheckerContext, name: string): string {
 	if (name == "this" && insideObjectLiteralFunction()) return "'this' in a function inside an object literal is not supported: write an arrow function or a class";
 	const undefinedName = "Undefined variable '" + name + "'";
-	for (let b = _blocksInFlight.length - 1; b >= 0; b -= 1) {
-		const pos = _blocksInFlight[b];
+	const blocks = walkOf(ctx).blocksInFlight;
+	for (let b = blocks.length - 1; b >= 0; b -= 1) {
+		const pos = blocks[b];
 		for (let i = pos.at; i < pos.stmts.length; i += 1) {
 			const s = pos.stmts[i];
 			if (i > pos.at && s.kind == NodeKind.FunctionDecl && (s.data as FunctionDeclData).fnName == name) {
@@ -3162,11 +3149,11 @@ function checkBlock(ctx: CheckerContext, node: Node): void {
 			continue;
 		}
 		if (ctx.currentFunction != null && isLocalFunctionStmt(d.statements[i])) forwardDeclareLocalRun(ctx, d.statements, i);
-		_blocksInFlight.push({ stmts: d.statements, at: i, scope: ctx.table.current });
+		walkOf(ctx).blocksInFlight.push({ stmts: d.statements, at: i, scope: ctx.table.current });
 		const _cs0 = _slowTrace ? performance.now() : 0;
 		checkStmt(ctx, d.statements[i]);
 		const _cs1 = _slowTrace ? performance.now() : 0;
-		_blocksInFlight.pop();
+		walkOf(ctx).blocksInFlight.pop();
 		if (_slowTrace && _cs1 - _cs0 > 100) {
 			console.log(`        SLOWSTMT ${ctx.modulePath}:${d.statements[i].location.line} ${_cs1 - _cs0}ms kind=${d.statements[i].kind}`);
 		}
@@ -3781,12 +3768,12 @@ export function checkProgramBody(ctx: CheckerContext, program: Node): void {
 	}
 }
 
-let _needPath: HashMap<Node, int32> = new HashMap<Node, int32>();
 
-export function checksInFlight(): int32 {
-	return (_routinesInFlight.length + _methodsCheckedOnDemand.size + _bindingsCheckedOnDemand.size + _discardedInFlightCalls.length
-		+ _selfReads.length + _fieldsCheckedOnDemand.size + _fieldsInFlight.length + _blocksInFlight.length + _forwardLocals.size
-		+ _needPath.size) as int32;
+export function checksInFlight(registry: DispatchRegistry): int32 {
+	const walk = registry.walk;
+	return (walk.routinesInFlight.length + walk.methodsCheckedOnDemand.size + walk.bindingsCheckedOnDemand.size + walk.discardedInFlightCalls.length
+		+ walk.selfReads.length + walk.fieldsCheckedOnDemand.size + walk.fieldsInFlight.length + walk.blocksInFlight.length + walk.forwardLocals.size
+		+ walk.needPath.size) as int32;
 }
 const NO_CYCLE: int32 = 2147483647;
 
@@ -3910,11 +3897,11 @@ function noteInferredNeed(ctx: CheckerContext, user: Node, need: Node): void {
 }
 
 function checkNeedsFirst(ctx: CheckerContext, decl: Node, depth: int32): int32 {
-	const onPath = _needPath.get(decl);
+	const onPath = walkOf(ctx).needPath.get(decl);
 	if (onPath != null) return onPath;
 	const needs = ctx.inferredNeeds.get(decl);
 	if (needs == null) return NO_CYCLE;
-	_needPath.set(decl, depth);
+	walkOf(ctx).needPath.set(decl, depth);
 	let low = NO_CYCLE;
 	for (const need of needs) {
 		const reached = checkNeedsFirst(ctx, need, depth + 1);
@@ -3924,7 +3911,7 @@ function checkNeedsFirst(ctx: CheckerContext, decl: Node, depth: int32): int32 {
 		}
 		checkDeclarationFirst(ctx, need);
 	}
-	_needPath.delete(decl);
+	walkOf(ctx).needPath.delete(decl);
 	ctx.inferredNeeds.delete(decl);
 	return low;
 }
@@ -3943,7 +3930,7 @@ function checkDeclarationFirst(ctx: CheckerContext, decl: Node): void {
 		},
 		NodeKind.PropertyDecl => {
 			const owner = ctx.inferredOwners.get(decl);
-			if (owner != null && owner.resolvedSym != null && isUnresolvedFieldType(decl.nodeType) && !_fieldsCheckedOnDemand.has(decl)) {
+			if (owner != null && owner.resolvedSym != null && isUnresolvedFieldType(decl.nodeType) && !walkOf(ctx).fieldsCheckedOnDemand.has(decl)) {
 				demandFieldBody(ctx, owner.resolvedSym, owner, decl);
 			}
 		},

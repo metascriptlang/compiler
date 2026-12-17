@@ -128,8 +128,8 @@ export function callDemandField(ctx: CheckerContext, owner: Symbol, name: string
 	demandFieldType(ctx, owner, name, isStatic, read);
 }
 
-export function callSelfReadType(callee: Node): Type | null {
-	return selfReadType(callee);
+export function callSelfReadType(ctx: CheckerContext, callee: Node): Type | null {
+	return selfReadType(ctx, callee);
 }
 
 export function callUndefinedVariableMessage(ctx: CheckerContext, name: string): string {

@@ -304,6 +304,7 @@ export const DISPATCH_REGISTRY_FIELD_ROLES: { [K in keyof DispatchRegistry]-?: F
 	partitions: derivedAs("fresh, as a reading registry makes it: summaries of checked bodies, rebuilt on demand; no lend waits on a cycle once its graph is checked"),
 	instantiation: encodedAs("rows h/H/c/C/k/K: the instance hooks; the restored modules register themselves, no local generic is open (asserted at write) and placement starts after the checks"),
 	headers: derivedAs("the graphs that take the reading registry: loading a graph reads every C header it holds"),
+	walk: derivedAs("fresh, as a reading registry makes it: no routine, field or block check is in flight between checks (asserted at write)"),
 };
 
 export const DISP_METHOD_ENTRY_FIELD_ROLES: { [K in keyof DispMethodEntry]-?: FieldRole } = {
@@ -446,7 +447,7 @@ export function processFreshness(registry: DispatchRegistry | null): string {
 	if (registeredModuleCount(st) != 0) return "module contexts are registered";
 	if (localGenericCount(st) != 0) return "a local generic is declared";
 	if (forwardTablesPending() != 0) return "forward type tables are not empty";
-	if (checksInFlight() != 0) return "a routine, field or block check is in flight";
+	if (registry != null && checksInFlight(registry) != 0) return "a routine, field or block check is in flight";
 	return "";
 }
 
@@ -1596,7 +1597,7 @@ export function writeStdUnit(u: StdUnitInput, stats: StdUnitStats): string {
 	if (!opTablesAtRest()) return "type-bound ops are written to a module table";
 	if (localGenericCount(u.db.dispatchRegistry.instantiation) != 0) return "a local generic was never released";
 	if (forwardTablesPending() != 0) return "forward type tables hold entries";
-	if (checksInFlight() != 0) return "a routine, field or block check is still in flight";
+	if (checksInFlight(u.db.dispatchRegistry) != 0) return "a routine, field or block check is still in flight";
 	if (engineMark() != u.engineMark) return "the compile-time engine ran during the prelude";
 	const o = new UnitOut();
 	let blob = "";

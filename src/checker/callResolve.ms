@@ -2439,7 +2439,7 @@ export function checkCallExpr(ctx: CheckerContext, node: Node, expectedType: Typ
 	refuseJoinOfValues(ctx, node);
 	tracker.argIdents.shrink(identsFrom);
 	settleUnassignedArgs(ctx, readsFrom);
-	const seen = node.kind == NodeKind.CallExpr && isUnresolvedType(r) ? callSelfReadType((node.data as CallExprData).callee) : null;
+	const seen = node.kind == NodeKind.CallExpr && isUnresolvedType(r) ? callSelfReadType(ctx, (node.data as CallExprData).callee) : null;
 	if (seen != null) {
 		node.nodeType = seen;
 		r = seen;
