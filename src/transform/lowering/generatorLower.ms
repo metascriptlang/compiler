@@ -387,12 +387,17 @@ function rewriteJumps(node: Node, sc: StateCollector, capBreak: boolean, capCont
 	return node;
 }
 
-function hasEscapingJump(node: Node, sc: StateCollector, capBreak: boolean, capContinue: boolean, inCLoop: boolean): boolean {
+function hasEscapingJump(node: Node, sc: StateCollector, capBreak: boolean, capContinue: boolean, inCLoop: boolean, underFinally: boolean): boolean {
 	if (node == null || isScopeBoundary(node)) return false;
-	if (node.kind == NodeKind.ReturnStmt) return sc.genReturns == true && crossesFinally(sc, -1);
+	if (node.kind == NodeKind.ReturnStmt) return sc.genReturns == true && (underFinally || crossesFinally(sc, -1));
 	if (node.kind == NodeKind.BreakStmt || node.kind == NodeKind.ContinueStmt) {
 		const idx = jumpFrame(sc, node, capBreak, capContinue);
-		return idx >= 0 && (inCLoop || crossesFinally(sc, idx));
+		return idx >= 0 && (inCLoop || underFinally || crossesFinally(sc, idx));
+	}
+	if (node.kind == NodeKind.TryCatchStmt) {
+		const td = node.data as TryCatchStmtData;
+		const runsFinally = td.finallyBody != null && !isEmptyBlock(td.finallyBody);
+		return anyChild(node, (child: Node): boolean => hasEscapingJump(child, sc, capBreak, capContinue, inCLoop, underFinally || (runsFinally && child != td.finallyBody)));
 	}
 	let cb = capBreak;
 	let cc = capContinue;
@@ -408,11 +413,11 @@ function hasEscapingJump(node: Node, sc: StateCollector, capBreak: boolean, capC
 	} else if (node.kind == NodeKind.SwitchStmt) {
 		cb = true;
 	}
-	return anyChild(node, (child: Node): boolean => hasEscapingJump(child, sc, cb, cc, inLoop));
+	return anyChild(node, (child: Node): boolean => hasEscapingJump(child, sc, cb, cc, inLoop, underFinally));
 }
 
 function needsSplit(stmt: Node, sc: StateCollector): boolean {
-	return containsYield(stmt) || hasEscapingJump(stmt, sc, false, false, false);
+	return containsYield(stmt) || hasEscapingJump(stmt, sc, false, false, false, false);
 }
 
 export function allocState(sc: StateCollector): number {
