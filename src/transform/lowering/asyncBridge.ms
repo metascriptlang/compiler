@@ -38,7 +38,7 @@ import { cloneNodeKeepSem } from "../../monomorphize/clone";
 import { asyncGeneratorIter } from "./asyncDesugar";
 import { statementCanRaise } from "../../checker/raises";
 import { stmtCountAfter } from "../testUtil";
-import { DISOWN_PROCS, disownStmt } from "./spawnLower";
+import { disownProcs, disownStmt } from "./spawnLower";
 import { exitBlock } from "./returnThroughFinallyLower";
 
 // ===== Variable Type Collection =====
@@ -334,7 +334,7 @@ function handOutAfterScopes(block: Node, releaseSym: Symbol | null, handOut: Rep
 	const call = (stmts[n - 2].data as ExprStmtData).expr;
 	if (call.kind != NodeKind.CallExpr) return false;
 	const callee = (call.data as CallExprData).callee.resolvedSym;
-	if (callee == null || !DISOWN_PROCS.some((name: string): boolean => callee == runtimeProcSym(name))) return false;
+	if (callee == null || !disownProcs().some((name: string): boolean => callee == runtimeProcSym(name))) return false;
 	const loc = block.location;
 	if (handOut.reply == null) {
 		handOut.reply = freshOwnedSym(ctx, "reply", fnReturnInner);

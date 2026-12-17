@@ -1636,8 +1636,6 @@ function maybePresent(maybe: Node, loc: SourceLocation): Node {
 	return present;
 }
 
-const USER_COPY_DESTROY: readonly AttachedOp[] = [AttachedOp.AttachedDestructor, AttachedOp.AttachedAsgn];
-
 // A nullable struct, or a nullable union with a struct arm, whose struct has an onCopy or an onDestroy, or a nullable union of classes with its own onDestroy: a null value
 // holds no value, so its hooks run only when the value is present.
 function maybePayloadHasUserHook(st: InstantiationState, maybe: Type): boolean {
@@ -1646,7 +1644,7 @@ function maybePayloadHasUserHook(st: InstantiationState, maybe: Type): boolean {
 	const arms = payload.kind == TypeKind.Union ? payload.typeChildren : [payload];
 	for (const arm of arms) {
 		if (arm.kind != TypeKind.Struct) continue;
-		for (const op of USER_COPY_DESTROY) if (userHookOf(st, arm, op) != null) return true;
+		for (const op of [AttachedOp.AttachedDestructor, AttachedOp.AttachedAsgn]) if (userHookOf(st, arm, op) != null) return true;
 	}
 	return payload.kind == TypeKind.Union && payload.typeChildren.every((arm: Type): boolean => arm.kind == TypeKind.Ref) && userHookOf(st, payload, AttachedOp.AttachedDestructor) != null;
 }

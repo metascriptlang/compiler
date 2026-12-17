@@ -166,7 +166,9 @@ export function disownStmt(value: Node, t: Type | null, loc: SourceLocation): No
 	return makeExprStmt(makeCall(runtimeRef(proc, loc), [value], loc), loc);
 }
 
-export const DISOWN_PROCS = ["msOrcDisown", "msOrcDisownRo", "msOrcDisownValue", "msClosureDisown", "msClosureDisownRo"];
+export function disownProcs(): string[] {
+	return ["msOrcDisown", "msOrcDisownRo", "msOrcDisownValue", "msClosureDisown", "msClosureDisownRo"];
+}
 
 function reachedThroughView(t: Type): boolean {
 	const ref = unwrapRefNullUnion(t);

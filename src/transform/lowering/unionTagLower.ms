@@ -8,7 +8,12 @@ import { memberLabels, accessHead } from "../native/unionProjectLower";
 
 export const TAG_FIELD = "$tag";
 export const VALUE_FIELD = "$v";
-const ECHO_BUILTIN_KINDS: readonly BuiltinKind[] = [BuiltinKind.Echo, BuiltinKind.ToString, BuiltinKind.UnionText, BuiltinKind.UnionDebug];
+function echoesValue(kind: BuiltinKind): boolean {
+	return match (kind) {
+		BuiltinKind.Echo | BuiltinKind.ToString | BuiltinKind.UnionText | BuiltinKind.UnionDebug => true,
+		_ => false,
+	};
+}
 
 export function lowerUnionTags(program: Node, ctx: TransformContext): Node {
 	return lowerNode(program, "", ctx);
@@ -130,7 +135,7 @@ function unwrapCallArguments(node: Node): Node {
 	const d = node.data as CallExprData;
 	const kind = callBuiltinKind(node);
 	const sym = d.callee.resolvedSym;
-	const echo = ECHO_BUILTIN_KINDS.indexOf(kind) >= 0 || isRuntimeProcCall(node, "msPrintln") || (sym != null && sym.nativeName == "msStringFromValue");
+	const echo = echoesValue(kind) || isRuntimeProcCall(node, "msPrintln") || (sym != null && sym.nativeName == "msStringFromValue");
 	if (sym == null && !echo) return node;
 	const formals = sym != null && sym.symbolType != null && sym.symbolType.kind == TypeKind.Function && sym.nativeName != "" ? sym.symbolType.typeChildren : null;
 	for (let i = 0; i < d.arguments.length; i += 1) {
