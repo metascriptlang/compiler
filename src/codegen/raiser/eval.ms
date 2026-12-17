@@ -75,8 +75,23 @@ export function evalSourceFull(code: string): RaiserContext {
 // resolve to the .rms prelude (extern → host functions) regardless of the build
 // target. The build target's prelude (e.g. .jms's pure-MS startsWith via asBytes)
 // does not run in the VM. Cached — built once per process.
-let _raiserPreludeCtx: CheckerContext | null = null;
-let _raiserPreludeBuilding = false;
+class RaiserPrelude {
+	ctx: CheckerContext | null = null;   // null while it is being built
+	ownSyms: HashSet<Symbol> | null = null;
+	moduleSyms: HashSet<Symbol> | null = null;
+	tiersTried: HashSet<string> = new HashSet<string>();
+}
+
+let _raiserPrelude: RaiserPrelude | null = null;
+
+function buildingRaiserPrelude(): boolean {
+	return _raiserPrelude != null && _raiserPrelude!.ctx == null;
+}
+
+function raiserPrelude(): RaiserPrelude {
+	raiserPreludeCtx();
+	return _raiserPrelude!;
+}
 
 function engineDefines(): DefineTable {
 	const outer = getComptimeOuterCtx();
@@ -84,15 +99,15 @@ function engineDefines(): DefineTable {
 }
 
 function raiserPreludeCtx(): CheckerContext {
-	if (_raiserPreludeCtx == null) {
-		if (_raiserPreludeBuilding) throw new Error("internal: a @comptime block in a module the Raiser prelude loads asked for the Raiser prelude while it was being built");
+	if (_raiserPrelude == null || _raiserPrelude!.ctx == null) {
+		if (_raiserPrelude != null) throw new Error("internal: a @comptime block in a module the Raiser prelude loads asked for the Raiser prelude while it was being built");
 		const root = resolveRuntimeDir();
 		const stdPath = root != "" ? join(root, "std") : "";
-		_raiserPreludeBuilding = true;
-		_raiserPreludeCtx = heldForProcess((): CheckerContext => keepingComptimeOuter((): CheckerContext => underLiftedOps(_engine != null ? _engine.lifted : freshLiftedOps(), (): CheckerContext => withDuVariantsApart((): CheckerContext => buildPreludeContext(stdPath, engineDefines(), ".rms")))));
-		_raiserPreludeBuilding = false;
+		const building = new RaiserPrelude();
+		_raiserPrelude = building;
+		building.ctx = heldForProcess((): CheckerContext => keepingComptimeOuter((): CheckerContext => underLiftedOps(_engine != null ? _engine.lifted : freshLiftedOps(), (): CheckerContext => withDuVariantsApart((): CheckerContext => buildPreludeContext(stdPath, engineDefines(), ".rms")))));
 	}
-	return _raiserPreludeCtx;
+	return _raiserPrelude!.ctx!;
 }
 
 interface EngineLowering {
@@ -501,37 +516,36 @@ function engineLacksTierOf(m: ExtensionMethod): boolean {
 	return !scopes.has(stem + ".rms") && !scopes.has(stem + ".ms");
 }
 
-let _vmPreludeSyms: HashSet<Symbol> | null = null;
-let _vmStdHelpers: HashSet<Symbol> | null = null;
-
 function addWithOverloads(set: HashSet<Symbol>, s: Symbol): void {
 	set.add(s);
 	for (const o of s.overloads) set.add(o);
 }
 
 function isVmPreludeSym(sym: Symbol): boolean {
-	if (_raiserPreludeBuilding) return false;
-	if (_vmPreludeSyms == null) {
+	if (buildingRaiserPrelude()) return false;
+	const held = raiserPrelude();
+	if (held.ownSyms == null) {
 		const own = new HashSet<Symbol>();
-		const prelude = raiserPreludeCtx();
+		const prelude = held.ctx!;
 		for (const s of globalScope(prelude.table).symbols.values()) addWithOverloads(own, s);
 		for (const path of prelude.ownModules) {
 			for (const s of prelude.preludeModuleScopes.get(path) ?? []) addWithOverloads(own, s);
 		}
-		const exts = raiserPreludeCtx().extensionRegistry;
+		const exts = prelude.extensionRegistry;
 		if (exts != null) {
 			for (const e of extensionsOf(exts)) if (e.sym != null) own.add(e.sym);
 		}
-		_vmPreludeSyms = own;
+		held.ownSyms = own;
 	}
 	const origin = sym.instantiatedFrom != null ? sym.instantiatedFrom : sym;
-	return _vmPreludeSyms!.has(origin);
+	return held.ownSyms!.has(origin);
 }
 
 function isVmStdHelper(sym: Symbol): boolean {
-	if (_raiserPreludeBuilding) return false;
-	if (_vmStdHelpers == null) {
-		const prelude = raiserPreludeCtx();
+	if (buildingRaiserPrelude()) return false;
+	const held = raiserPrelude();
+	if (held.moduleSyms == null) {
+		const prelude = held.ctx!;
 		const own = new HashSet<Symbol>();
 		for (const scope of prelude.preludeModuleScopes.values()) {
 			for (const s of scope) addWithOverloads(own, s);
@@ -541,10 +555,10 @@ function isVmStdHelper(sym: Symbol): boolean {
 				if (ext.sym != null) addWithOverloads(own, ext.sym!);
 			}
 		}
-		_vmStdHelpers = own;
+		held.moduleSyms = own;
 	}
 	const origin = sym.instantiatedFrom != null ? sym.instantiatedFrom : sym;
-	return _vmStdHelpers!.has(origin);
+	return held.moduleSyms!.has(origin);
 }
 
 // A module bound but not yet registered (inside an import cycle) is the scope its routines compile against, unless its check already reported an error: a body read from it would run with the error's holes, so the helper is rechecked instead and the error names it.
@@ -558,7 +572,7 @@ function cleanBoundModuleCtx(modulePath: string): CheckerContext | null {
 }
 
 function engineBodyCtx(definingModulePath: string, owner: Symbol | null, moduleInCheck: boolean = false): CheckerContext | null {
-	if (_engine == null || _raiserPreludeBuilding) return null;
+	if (_engine == null || buildingRaiserPrelude()) return null;
 	const outer = getComptimeOuterCtx();
 	if (outer == null || outer.registry == null || outer.graph == null) return null;
 	const mod = findModule(outer.graph, definingModulePath);
@@ -707,7 +721,7 @@ function routineShape(sym: Symbol): string {
 }
 
 function raiserCounterpart(own: Symbol): Symbol {
-	if (_raiserPreludeBuilding || own.modulePath == "" || !isRoutineSym(own) || isVmPreludeSym(own) || isVmStdHelper(own)) return own;
+	if (buildingRaiserPrelude() || own.modulePath == "" || !isRoutineSym(own) || isVmPreludeSym(own) || isVmStdHelper(own)) return own;
 	const dot = own.modulePath.lastIndexOf(".");
 	const raiserPath = own.modulePath.slice(0, dot) + ".rms";
 	const scope = jsTierScope(own.modulePath) ?? raiserPreludeCtx().preludeModuleScopes.get(raiserPath);
@@ -725,7 +739,7 @@ function isStdTierSym(sym: Symbol): boolean {
 }
 
 function raiserCounterpartClass(own: Symbol): Symbol {
-	if (_raiserPreludeBuilding || own.symbolKind != SymbolKind.Class || !isStdTierSym(own)) return own;
+	if (buildingRaiserPrelude() || own.symbolKind != SymbolKind.Class || !isStdTierSym(own)) return own;
 	const stem = own.modulePath.slice(0, own.modulePath.byteLength - 4);
 	const scopes = raiserPreludeCtx().preludeModuleScopes;
 	const scope = jsTierScope(own.modulePath) ?? scopes.get(stem + ".rms") ?? scopes.get(stem + ".ms");
@@ -784,22 +798,21 @@ function raiserTierOf(sym: Symbol): Symbol | null {
 
 // The Raiser prelude's scope for the module of a JS std symbol: its .rms tier, or the .ms module every
 // native tier shares. A std module outside the prelude list joins the Raiser prelude the first time.
-const _tierModulesTried = new HashSet<string>();
-
 function jsTierScope(jsPath: string): Symbol[] | null {
 	if (!jsPath.endsWith(".jms")) return null;
 	const stem = jsPath.slice(0, jsPath.byteLength - 4);
-	const scopes = raiserPreludeCtx().preludeModuleScopes;
+	const shared = raiserPrelude();
+	const prelude = shared.ctx!;
+	const scopes = prelude.preludeModuleScopes;
 	const held = scopes.get(stem + ".rms") ?? scopes.get(stem + ".ms");
-	if (held != null || _tierModulesTried.has(stem)) return held ?? null;
-	_tierModulesTried.add(stem);
+	if (held != null || shared.tiersTried.has(stem)) return held ?? null;
+	shared.tiersTried.add(stem);
 	const specifier = stdModuleName(jsPath);
 	if (specifier == "" || !(exists(stem + ".rms") || exists(stem + ".ms"))) return null;
 	const root = resolveRuntimeDir();
-	const prelude = raiserPreludeCtx();
 	heldForProcess((): void => keepingComptimeOuter((): void => loadPreludeStdModule(prelude, specifier, root != "" ? join(root, "std") : "", ".rms")));
-	_vmPreludeSyms = null;
-	_vmStdHelpers = null;
+	shared.ownSyms = null;
+	shared.moduleSyms = null;
 	return scopes.get(stem + ".rms") ?? scopes.get(stem + ".ms") ?? null;
 }
 
