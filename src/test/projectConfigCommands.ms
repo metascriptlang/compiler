@@ -1067,7 +1067,7 @@ function configureCacheChecks(): void {
 	const exeRuns = [runExe(copies[0]), runExe(copies[1]), runExe(copies[1]), runExe(copies[1], ["-Dtag=x"])];
 	for (const c of copies) removeAll(c);
 	record("a graph that read the compiler's path is configured again by a compiler at another path", `${copies[0]}|${copies[1]}`,
-		exeRuns.slice(0, 2).map((o: string): string => { const at = o.indexOf("exe=", 0); return at < 0 ? o : o.slice(at + 4, o.indexOf(" ", at)); }).join("|"));
+		exeRuns.slice(0, 2).map((o: string): string => { const at = o.indexOf("exe=", 0); return at < 0 ? o : o.slice(at + 4, o.indexOf(" ", at)).replaceAll("\\", "/"); }).join("|"));
 	record("a build with nothing changed reuses the configure that read the compiler's path", "cached", configured(exeRuns[2]));
 	record("a -D option still configures again", "evaluated", configured(exeRuns[3]));
 
