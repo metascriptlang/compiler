@@ -69,6 +69,7 @@ export class TransformContext {
 	convSyms: Symbol[];
 	convDecls: Node[];
 	textRoutines: Node[];  // console.log text routines minted until the pass that emits them takes them
+	yieldTemps: HashSet<Symbol>;  // temps an awaited assignment was spilled into, which the async state split writes straight to its target
 	conditional: ConditionalRun | null;  // the run of lowerConditionalExpr in progress
 }
 
@@ -99,7 +100,7 @@ export interface EnumToStringCopy {
 }
 
 export function createTransformContext(): TransformContext {
-	return { tempCounter: 0, checkerCtx: null as unknown as CheckerContext, jsBackend: false, raiserBackend: false, reloadableModules: [], rangeChecks: true, fatalRecoverable: false, jsOverflowChecks: true, boundChecks: true, objChecks: true, keepBuiltinMemberCalls: false, pendingTupleOps: [], pendingUnionEqs: [], cyclicCache: createNameSet(), acyclicCache: createNameSet(), liftCounter: 0, instanceLiftCounters: new HashMap<string, number>(), liftedEnvNames: [], actorImpls: new HashMap<Symbol, Symbol>(), lendingImpls: new HashSet<Symbol>(), jsEnumToStrings: [], tdzFlags: new HashMap<Symbol, Symbol>(), liftTables: null, importClosure: null, frameReach: null, facts: 0 as BitSet<ModuleFact>, factsCollected: false, deferPending: false, expandTryDepth: 0, actorClasses: [], asyncBridgeNames: 0, splitDiags: [], typeofRoutines: new Map<string, Symbol>(), typeofDecls: [], convNames: [], convSyms: [], convDecls: [], textRoutines: [], conditional: null };
+	return { tempCounter: 0, checkerCtx: null as unknown as CheckerContext, jsBackend: false, raiserBackend: false, reloadableModules: [], rangeChecks: true, fatalRecoverable: false, jsOverflowChecks: true, boundChecks: true, objChecks: true, keepBuiltinMemberCalls: false, pendingTupleOps: [], pendingUnionEqs: [], cyclicCache: createNameSet(), acyclicCache: createNameSet(), liftCounter: 0, instanceLiftCounters: new HashMap<string, number>(), liftedEnvNames: [], actorImpls: new HashMap<Symbol, Symbol>(), lendingImpls: new HashSet<Symbol>(), jsEnumToStrings: [], tdzFlags: new HashMap<Symbol, Symbol>(), liftTables: null, importClosure: null, frameReach: null, facts: 0 as BitSet<ModuleFact>, factsCollected: false, deferPending: false, expandTryDepth: 0, actorClasses: [], asyncBridgeNames: 0, splitDiags: [], typeofRoutines: new Map<string, Symbol>(), typeofDecls: [], convNames: [], convSyms: [], convDecls: [], textRoutines: [], yieldTemps: new HashSet<Symbol>(), conditional: null };
 }
 
 export function createTransformContextWithChecker(cc: CheckerContext): TransformContext {

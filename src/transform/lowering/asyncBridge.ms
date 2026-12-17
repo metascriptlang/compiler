@@ -122,8 +122,8 @@ function makeOwnValueStmt(retFutSym: Symbol, retFutType: Type, fnReturnInner: Ty
 
 // ===== Core: Rewrite a was-async function body =====
 
-function takeAssignedYieldTarget(stmts: Node[], varSym: Symbol, lifted: SymSet): Node | null {
-	if (!isAssignedYieldTemp(varSym) || symSetContains(lifted, varSym) || stmts.length == 0 || stmts[0].kind != NodeKind.ExprStmt) return null;
+function takeAssignedYieldTarget(stmts: Node[], varSym: Symbol, lifted: SymSet, ctx: TransformContext): Node | null {
+	if (!isAssignedYieldTemp(varSym, ctx) || symSetContains(lifted, varSym) || stmts.length == 0 || stmts[0].kind != NodeKind.ExprStmt) return null;
 	const e = (stmts[0].data as ExprStmtData).expr;
 	if (e.kind != NodeKind.BinaryExpr) return null;
 	const d = e.data as BinaryExprData;
@@ -563,7 +563,7 @@ function buildAsyncStateDispatch(sc: StateCollector, yfs: YieldFuture[], lifted:
 					if (ctx.raiserBackend) rawRead.nodeType = varType;
 				}
 			}
-			const assignedTarget = takeAssignedYieldTarget(state.stmts, varSym, lifted);
+			const assignedTarget = takeAssignedYieldTarget(state.stmts, varSym, lifted, ctx);
 			const written = assignedTarget ?? makeTypedIdentResolved(varSym, varType, loc);
 			if (assignedTarget == null && !symSetContains(lifted, varSym)) {
 				const resumeDecl = makeVarDecl(varSym.name, makeDefaultValue(varType!, loc), DeclKind.Let, loc);
