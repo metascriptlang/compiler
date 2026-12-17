@@ -368,12 +368,12 @@ export function unmetConstraint(param: Type, bound: Type, params: Type[], types:
 	if (raw == null) return null;
 	const constraint = substituteParams(raw, params, types);
 	if (constraint == null || isUnresolvedType(constraint) || hasGenericParams(constraint)) return null;
-	if (tupleFitsArray(bound, constraint)) return null;
 	return meetsConstraint(bound, constraint) ? null : constraint;
 }
 
 function meetsConstraint(bound: Type, constraint: Type): boolean {
-	if (isAssignable(bound, constraint) || literalHoldsFields(bound, constraint) || holdsConstraintMembers(bound, constraint)) return true;
+	if (isAssignable(bound, constraint) || fitsArrayConstraint(bound, constraint) || literalHoldsFields(bound, constraint) || holdsConstraintMembers(bound, constraint)) return true;
+	if (constraint.kind == TypeKind.Union && constraint.typeChildren.some((member: Type): boolean => fitsArrayConstraint(bound, member))) return true;
 	if (bound.kind != TypeKind.Union || bound.typeChildren.length == 0) return false;
 	for (const member of bound.typeChildren) {
 		if (member == null || !meetsConstraint(member, constraint)) return false;
@@ -415,11 +415,12 @@ function holdsConstraintMembers(bound: Type, constraint: Type): boolean {
 	return true;
 }
 
-function tupleFitsArray(tuple: Type, array: Type): boolean {
+function fitsArrayConstraint(bound: Type, array: Type): boolean {
 	const held = unwrapRef(array);
-	if (tuple.kind != TypeKind.Tuple || held.kind != TypeKind.Array || held.typeReturn == null) return false;
+	if (held.kind != TypeKind.Array || held.typeReturn == null) return false;
+	if (bound.kind != TypeKind.Tuple) return isUnknownType(held.typeReturn) && isArrayType(bound) && (isReadonlyArray(array) || !isReadonlyArray(bound));
 	if (isUnknownType(held.typeReturn)) return true;
-	for (const element of tuple.typeChildren) {
+	for (const element of bound.typeChildren) {
 		if (!isAssignable(element, held.typeReturn)) return false;
 	}
 	return true;

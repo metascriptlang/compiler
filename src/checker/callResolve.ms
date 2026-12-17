@@ -120,7 +120,7 @@ function inferClassArgsFromFormals(ctx: CheckerContext, args: Node[], classSym: 
 		if (formal.kind == TypeKind.Varargs || !hasGenericParams(formal) || (isContextSensitive(args[i]) && args[i].kind != NodeKind.ArrayLiteral)) continue;
 		const mark = ctx.errors.length;
 		clearCheckerState(args[i]);
-		callCheckExpr(ctx, args[i], args[i].kind == NodeKind.ArrayLiteral ? tupleContextOf(formal) : null);
+		callCheckExpr(ctx, args[i], args[i].kind == NodeKind.ArrayLiteral ? tupleContextFor(args[i], formal) : null);
 		const argType = args[i].nodeType;
 		const clean = ctx.errors.length == mark && argType != null && !isUnresolvedType(argType);
 		ctx.errors = ctx.errors.slice(0, mark);
@@ -3063,13 +3063,16 @@ function checkCallExprInner(ctx: CheckerContext, node: Node, expectedType: Type 
 				} else if (nonEmptyArrayLit) {
 					const written = paramExpected != null ? skipModifier(paramExpected) : null;
 					const genericTuple = written != null && written.kind == TypeKind.Tuple && hasGenericParams(written);
-					if (!genericTuple) paramExpected = tupleContextOf(paramExpected);
+					if (!genericTuple) paramExpected = tupleContextFor(d.arguments[ai], paramExpected);
 				}
 			}
 		}
 		const calleeSym = node.resolvedSym != null ? node.resolvedSym : d.callee.resolvedSym;
 		if (ai == 0 && calleeSym != null && calleeSym.builtinKind == BuiltinKind.PromiseSpawn) ctx.pendingSpawnThunk = true;
 		if (extMultiFiltered.length > 1 && literalArgs[ai]) paramExpected = null;
+		if (extMultiFiltered.length > 1 && d.arguments[ai].kind == NodeKind.ArrayLiteral) {
+			paramExpected = overloadTupleContext(ctx, d.arguments[ai], extMultiFiltered.map((e: ExtensionMethod): Type | null => formalAtPosition(getExtFnType(e), e.isStatic ? ai : ai + 1))) ?? paramExpected;
+		}
 		if (paramExpected != null && paramExpected.kind == TypeKind.Varargs) {
 			const restElem = getElementType(unwrapRef(unwrapVarargs(paramExpected)));
 			paramExpected = restElem != null && restElem.kind != TypeKind.Inferred && !isUnknownType(restElem) ? restElem : null;
@@ -4443,6 +4446,50 @@ function tupleContextOf(formal: Type | null): Type | null {
 		erased = substituteBound(erased, notYet);
 	}
 	return hasGenericParams(erased) ? null : erased;
+}
+
+// The apparent type of a type parameter is its constraint, so a bracket literal under a parameter constrained to
+// `readonly unknown[] | []` is a tuple of its own elements.
+function tupleContextFor(literal: Node, formal: Type | null): Type | null {
+	const param = skipModifier(formal);
+	if (param == null || param.kind != TypeKind.GenericParam) return tupleContextOf(formal);
+	const constraint = param.typeExtra;
+	const elements = (literal.data as ArrayLiteralData).elements;
+	if (constraint == null || elements.length == 0 || elements.some((e: Node): boolean => e.kind == NodeKind.SpreadExpr)) return null;
+	const members: readonly Unowned<Type>[] = constraint.kind == TypeKind.Union ? constraint.typeChildren : [constraint];
+	if (!members.some((m: Type): boolean => m.kind == TypeKind.Tuple)) return null;
+	const slots: Unowned<Type>[] = [];
+	for (const _ of elements) slots.push(inferredType());
+	return createTuple(slots);
+}
+
+// A literal goes to the overload that takes an array when its elements fit one element type of it; otherwise the
+// overload that takes the literal as a tuple is the one that applies.
+function overloadTupleContext(ctx: CheckerContext, literal: Node, formals: (Type | null)[]): Type | null {
+	let context: Type | null = null;
+	for (const formal of formals) {
+		if (context == null) context = tupleContextFor(literal, formal);
+	}
+	if (context == null) return null;
+	const elements = (literal.data as ArrayLiteralData).elements;
+	let shared: Type | null = null;
+	for (const e of elements) {
+		if (e.nodeType == null) callCheckExpr(ctx, e, null);
+		if (shared == null && !holdsNever(e.nodeType)) shared = e.nodeType;
+	}
+	if (shared == null) return null;
+	for (const e of elements) {
+		if (!holdsNever(e.nodeType) && !isAssignable(e.nodeType, shared)) return context;
+	}
+	const list = createRef(createArray(shared));
+	const taken = formals.some((f: Type | null): boolean => f != null && tupleContextFor(literal, f) == null && fitsFormal(list, f));
+	return taken ? null : context;
+}
+
+function holdsNever(t: Type | null): boolean {
+	if (t == null) return true;
+	const held = isAwaitable(t) ? awaitedType(t) : t;
+	return held == null || held.kind == TypeKind.Never;
 }
 
 function literalParamsAwaitFormal(arg: Node): boolean {
