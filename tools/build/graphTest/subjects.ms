@@ -93,7 +93,7 @@ test "coreTests runs the core indexes, tests none of them, and a core is a lane 
 	assert fast.ok, fast.ok ? "" : diagnostic(fast.error);
 	for (const tier of CORE_TIERS) assert !fast.value.includes(`${tier} --tests-in-dir`) && fast.value.includes(`${fullTier(tier)} --tests-in-dir`), `tests and ${tier}`;
 	for (const tier of SLOW_TIERS) assert !fast.value.includes(`${tier} --tests-in-dir`), `tests runs ${tier}`;
-	assert fast.value.includes("src/test/handoff/index.ms --tests-in-dir --tests-shard=2/3");
+	assert fast.value.includes("src/test/handoff/index.ms --tests-in-dir --tests-no-exec") && fast.value.includes("/_test_handoff --shard=2/12)");
 	const slow = build(["--dry-run", "slowTests"], cwd());
 	assert slow.ok, slow.ok ? "" : diagnostic(slow.error);
 	assert !slow.value.includes("core.ms --tests-in-dir") && slow.value.includes("src/test/handoffSlow/index.ms --tests-in-dir");

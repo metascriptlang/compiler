@@ -45,23 +45,24 @@ test "standalone CI targets use the supplied compiler without rebuilding it" {
 	}
 }
 
-test "the standalone and gate targets shard the c, cSlow and handoff tiers, and one shard runs a tier whole" {
+test "a sharded tier links one test binary that its shards run, the standalone and gate targets alike, and one shard runs a tier whole" {
+	const links = (plan: string, tier: string): number => plan.split("\n").filter((line: string): boolean => line.includes(`${tier} --tests-in-dir --tests-no-exec`)).length;
 	const standalone = build(["--dry-run", "tests"], cwd());
 	assert standalone.ok, standalone.ok ? "" : diagnostic(standalone.error);
-	assert standalone.value.includes("src/test/c/index.ms --tests-in-dir --tests-shard=2/3");
+	assert links(standalone.value, "src/test/c/index.ms") == 1 && links(standalone.value, "src/test/handoff/index.ms") == 1, standalone.value;
+	assert standalone.value.includes("/_test_c --shard=11/12)") && standalone.value.includes("/_test_handoff --shard=11/12)") && !standalone.value.includes("--tests-shard="), standalone.value;
+	const measured = dryRun(["-Dlanes=tests.c2,tests.c11"]);
+	assert measured.ok, measured.ok ? "" : diagnostic(measured.error);
+	assert links(measured.value, "src/test/c/index.ms") == 1 && measured.value.includes("/_test_c --shard=2/12") && measured.value.includes("/_test_c --shard=11/12"), measured.value;
+	assert measured.value.includes("write tests.c2.log\n") && measured.value.includes("write tests.c11.log\n") && !measured.value.includes("--tests-shard="), measured.value;
 	const whole = dryRun(["-Dlanes=tests.c", "-DtestShards=1"]);
 	assert whole.ok, whole.ok ? "" : diagnostic(whole.error);
-	assert whole.value.includes("src/test/c/index.ms --tests-in-dir") && !whole.value.includes("--tests-shard=");
-	const third = dryRun(["-Dlanes=tests.c2", "-DtestShards=3"]);
-	assert third.ok, third.ok ? "" : diagnostic(third.error);
-	assert third.value.includes("src/test/c/index.ms --tests-in-dir --tests-shard=2/3");
-	const slow = "src/test/cSlow/index.ms --tests-in-dir";
-	const unsharded = dryRun(["-Dlanes=tests.cSlow", "-DtestShards=1"]);
-	assert unsharded.ok, unsharded.ok ? "" : diagnostic(unsharded.error);
-	assert unsharded.value.includes(slow) && !unsharded.value.includes("--tests-shard=");
+	assert whole.value.includes("src/test/c/index.ms --tests-in-dir") && !whole.value.includes("--tests-no-exec") && !whole.value.includes("--shard=");
 	const split = dryRun(["-Dlanes=tests.cSlow3", "-DtestShards=4"]);
 	assert split.ok, split.ok ? "" : diagnostic(split.error);
-	assert split.value.includes(`${slow} --tests-shard=3/4`);
+	assert links(split.value, "src/test/cSlow/index.ms") == 1 && split.value.includes("/_test_cSlow --shard=3/4"), split.value;
+	const fraction = dryRun(["-Dlanes=tests.c", "-DtestShards=1.5"]);
+	assert !fraction.ok && diagnostic(fraction.error).includes("-DtestShards=1.5:"), fraction.ok ? fraction.value : diagnostic(fraction.error);
 }
 
 test "TSan reads SAN's threaded-list artifact, not its stdout" {

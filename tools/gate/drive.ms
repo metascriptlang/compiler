@@ -595,7 +595,7 @@ function driven(top: string, asked: Asked, choice: Choice): number {
 		const ram = env.get("GATE_TEST_RAM") != "" ? env.get("GATE_TEST_RAM") : `${home}/.metascript/gate-test-ram`;
 		const laneRun = (only: string): LaneRun => ({
 			subject: cand, limitSecs: laneLimit, par: slots, guardShards: setting("GATE_GUARD_SHARDS", slots), hcrShards: setting("GATE_HCR_SHARDS", slots),
-			testShards: setting("GATE_TEST_SHARDS", 3), raiser: choice.raiser, only, release: asked.release, solanaReplays: solanaWantsReplays(asked.release, solanaPaths), solanaJobs: solanaJobs(testRoomKb(ram)),
+			testShards: setting("GATE_TEST_SHARDS", 0), raiser: choice.raiser, only, release: asked.release, solanaReplays: solanaWantsReplays(asked.release, solanaPaths), solanaJobs: solanaJobs(testRoomKb(ram)),
 			hcrIcOracle: hcrWantsIcOracle(asked.release, hcrPaths), suiteSkip,
 			fmtRoots: fmtRoots(choice.land, asked.paths, (path: string): boolean => isFile(`${top}/${path}`)), joined: joinedTiers(tiersKept ?? []),
 		});
@@ -738,7 +738,7 @@ function driven(top: string, asked: Asked, choice: Choice): number {
 				ensureDir(`${out}/tier`);
 				put(`${out}/tier/keep`, scoped.map((tier: string): string => `${tier}\n`).join(""));
 				tiersKept = scoped;
-				const tiers = joinedJobs(testJobs(setting("GATE_TEST_SHARDS", 3)).filter((job: TestJob): boolean => scoped.includes(job.file)));
+				const tiers = joinedJobs(testJobs(setting("GATE_TEST_SHARDS", 0)).filter((job: TestJob): boolean => scoped.includes(job.file)));
 				for (const job of tiers) parts.push(testPart(lane, job));
 			} else {
 				jobs.push(graphJob(lane, lane, lane, only));

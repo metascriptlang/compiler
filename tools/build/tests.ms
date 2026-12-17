@@ -2,7 +2,7 @@ import {
 	Arg, BuildNode, Command, Executable, LazyPath, mscExe, runArtifact, step,
 	systemCommand, test as runTest,
 } from "std/build";
-import { CORE_TIERS, fullTier, SLOW_TIERS, testJobs, tierArgs, TIERS } from "../gate/lanes";
+import { CORE_TIERS, fullTier, SLOW_TIERS, TestJob, testJobs, testNode, TIERS } from "../gate/lanes";
 import { msc } from "./compiler";
 import { candidate, positiveOption, withCandidateLibDir } from "./laneGraph";
 import { needsCandidate, SPAWNS_A_COMPILER, TIER_SUBJECTS } from "./tierSubjects";
@@ -30,6 +30,22 @@ export function tierNode(compiler: Executable | null, entry: LazyPath, args: str
 	}
 	for (const p of readAtRun) c.addFileInput(p);
 	return c;
+}
+
+export interface ShardedTierNodes {
+	link: Command;
+	runs: Command[];
+}
+
+export function tierShards(compiler: Executable | null, entry: LazyPath, shards: string[], readAtRun: LazyPath[], name: string): ShardedTierNodes {
+	const link = tierNode(compiler, entry, ["--tests-no-exec"], []);
+	const binary = link.addPrefixedOutputFileArg("--output=", `_test_${name}`);
+	const runs = shards.map((shard: string): Command => {
+		const run = systemCommand([binary, `--shard=${shard}`], { expectExitCode: 0, env: compiler == null ? {} : { MSC: compiler, MSC_LIB_DIR: treeLibDir } });
+		for (const p of readAtRun) run.addFileInput(p);
+		return run;
+	});
+	return { link, runs };
 }
 
 
@@ -71,13 +87,25 @@ const tiers: TierNode[] = [];
 const indexTiers = TIERS.filter((tier: string): boolean => !CORE_TIERS.includes(tier));
 const readByTier = new Map<string, LazyPath[]>();
 for (const tier of TIERS) readByTier.set(tier, readAtRunTime(indexTiers, CORE_TIERS.includes(tier) ? fullTier(tier) : tier));
-for (const job of testJobs(3)) {
-	const args = tierArgs(job);
-	const node = tierNode(needsCandidate(TIERS, TIER_SUBJECTS, job.file) || !runsAtRoot(mscExe()) ? msc : null, repoPath(job.file), args.slice(2), readByTier.get(job.file)!);
-	node.describe(["tests", job.file].concat(args.slice(2)).join(" "));
-	const check = inProcessTierCheck(job.file);
-	if (check != null) node.addFileInput(check);
-	tiers.push({ file: job.file, node });
+const jobs = testJobs(0);
+for (const file of TIERS) {
+	const compiler = needsCandidate(TIERS, TIER_SUBJECTS, file) || !runsAtRoot(mscExe()) ? msc : null;
+	const check = inProcessTierCheck(file);
+	const shards = jobs.filter((job: TestJob): boolean => job.file == file && job.shard != "-").map((job: TestJob): string => job.shard);
+	if (shards.length == 0) {
+		const node = tierNode(compiler, repoPath(file), [], readByTier.get(file)!);
+		node.describe(`tests ${file}`);
+		if (check != null) node.addFileInput(check);
+		tiers.push({ file, node });
+		continue;
+	}
+	const sharded = tierShards(compiler, repoPath(file), shards, readByTier.get(file)!, testNode(file, "-").substring("tests.".length));
+	sharded.link.describe(`the test binary of ${file}`);
+	if (check != null) sharded.link.addFileInput(check);
+	for (let i = 0; i < shards.length; i++) {
+		sharded.runs[i].describe(`tests ${file} --shard=${shards[i]}`);
+		tiers.push({ file, node: sharded.runs[i] });
+	}
 }
 export const tests = tierStep(tiers, SLOW_TIERS.concat(CORE_TIERS), false, "every tier index but the slow ones and the cores");
 export const slowTests = tierStep(tiers, SLOW_TIERS, true, "every slow tier index");

@@ -1,7 +1,14 @@
 import { readFile } from "std/fs";
 export const TIERS = ["src/test/c/index.ms", "src/test/c/core.ms", "src/test/cSlow/index.ms", "src/test/js/index.ms", "src/test/js/core.ms", "src/test/handoff/index.ms", "src/test/handoff/core.ms", "src/test/handoffSlow/index.ms", "src/test/checker3pass/index.ms", "src/test/lang/index.ms", "src/test/lang/core.ms", "src/test/fmt/index.ms", "src/test/helpers.ms", "src/test/crypto/index.ms"];
 export const GRAPH_LANES_WINDOWS = ["boundary", "build", "cache", "corpus", "crypto", "fmt", "guard", "lsp", "san", "solana", "suite", "tests", "toolchain", "tools"];
-const SHARDED_TIERS = ["src/test/c/index.ms", "src/test/cSlow/index.ms", "src/test/handoff/index.ms"];
+// A sharded tier links one test binary and runs it as this many shards, each every n-th module: the smallest count whose
+// longest shard, over the modules in their order and their measured run times, stays near the tier's slowest module
+// (rtx gates 2026-12-15/16 and the 2026-12-17 A/B; c 12 and handoff 12 near 230-465 s, cSlow 10 near its 410 s module).
+interface ShardedTier {
+	file: string;
+	shards: number;
+}
+const SHARDED_TIERS: ShardedTier[] = [{ file: "src/test/c/index.ms", shards: 12 }, { file: "src/test/cSlow/index.ms", shards: 10 }, { file: "src/test/handoff/index.ms", shards: 12 }];
 export const SLOW_TIERS = ["src/test/cSlow/index.ms", "src/test/handoffSlow/index.ms"];
 export const CORE_TIERS = ["src/test/c/core.ms", "src/test/js/core.ms", "src/test/handoff/core.ms", "src/test/lang/core.ms"];
 
@@ -60,11 +67,14 @@ export interface TestJob {
 	shard: string;
 }
 
+// shards 0 splits each sharded tier by its measured count, any other count splits every one by it, and 1 runs each whole
 export function testJobs(shards: number): TestJob[] {
 	const jobs: TestJob[] = [];
 	for (const file of TIERS) {
-		if (SHARDED_TIERS.includes(file) && shards > 1) {
-			for (let i = 0; i < shards; i++) jobs.push({ file, shard: `${i}/${shards}` });
+		const sharded = SHARDED_TIERS.find((tier: ShardedTier): boolean => tier.file == file);
+		const count = sharded == null ? 1 : shards == 0 ? sharded.shards : shards;
+		if (count > 1) {
+			for (let i = 0; i < count; i++) jobs.push({ file, shard: `${i}/${count}` });
 		} else jobs.push({ file, shard: "-" });
 	}
 	return jobs;
@@ -188,8 +198,11 @@ export function candidateArgs(): string[] {
 
 export function laneOptions(lane: string, r: LaneRun): string[] {
 	if (lane == "build") return CANDIDATE_OPTIONS.slice();
-	if (lane == testNode(JOINED_TIER, "-") && r.joined != "") return [`-DtestShards=${r.testShards}`, `-DjoinedTiers=${r.joined}`, "--summary=all"];
-	if (lane.startsWith("tests.")) return [`-DtestShards=${r.testShards}`, "--summary=all"];
+	if (lane.startsWith("tests.")) {
+		const options = r.testShards == 0 ? [] : [`-DtestShards=${r.testShards}`];
+		if (lane == testNode(JOINED_TIER, "-") && r.joined != "") options.push(`-DjoinedTiers=${r.joined}`);
+		return options.concat(["--summary=all"]);
+	}
 	if (lane == "suite") return r.suiteSkip == "" ? ["--summary=all"] : [`-DsuiteSkip=${r.suiteSkip}`, "--summary=all"];
 	if (lane == "corpus" || lane == "san" || lane == "tsan") {
 		const more = lane == "corpus" ? [`-DcorpusRaiser=${r.raiser ? 1 : 0}`] : [];
@@ -314,7 +327,9 @@ test "a path no tier can import as a module needs no tier emitted" {
 	assert changed.filter(isModulePath).join(" ") == "src/test/js/a.ms std/fs/host.cms std/core/array.jms";
 }
 
-test "only the c, cSlow and handoff tiers are sharded, and the handoff core, whose three builds cost more than its run, runs whole" {
+test "only the c, cSlow and handoff tiers are sharded, each by its measured count unless one count is given, and the handoff core runs whole" {
+	const counts = (jobs: TestJob[]): string => ["src/test/c/index.ms", "src/test/cSlow/index.ms", "src/test/handoff/index.ms"].map((file: string): string => `${jobs.filter((j: TestJob): boolean => j.file == file).length}`).join(" ");
+	assert counts(testJobs(0)) == "12 10 12" && testJobs(0).length == 45 && testJobs(0)[11].shard == "11/12" && testJobs(0)[12].file == "src/test/c/core.ms";
 	assert testJobs(3).map((j: TestJob): string => `${j.file} ${j.shard}`).slice(0, 6).join("|") == "src/test/c/index.ms 0/3|src/test/c/index.ms 1/3|src/test/c/index.ms 2/3|src/test/c/core.ms -|src/test/cSlow/index.ms 0/3|src/test/cSlow/index.ms 1/3";
 	assert testJobs(3).length == 20 && testJobs(1).length == 14 && testJobs(1)[2].shard == "-";
 	assert testJobs(3).filter((j: TestJob): boolean => j.shard != "-").every((j: TestJob): boolean => j.file == "src/test/c/index.ms" || j.file == "src/test/cSlow/index.ms" || j.file == "src/test/handoff/index.ms");
@@ -381,6 +396,7 @@ test "a lane's build names its nodes, the candidate, its limit and what the lane
 	assert laneOptions("tests.c", { ...r, suiteSkip: "/t/out/gate/suite.skip" }).join(" ") == "-DtestShards=3 --summary=all";
 	assert laneOptions("tests.core", r).join(" ") == "-DtestShards=3 --summary=all" && laneOptions("tests.core", { ...r, joined: "src/test/helpers.ms" }).join(" ") == "-DtestShards=3 -DjoinedTiers=src/test/helpers.ms --summary=all";
 	assert laneOptions("tests.c", { ...r, joined: "src/test/helpers.ms" }).join(" ") == "-DtestShards=3 --summary=all";
+	assert laneOptions("tests.c3", { ...r, testShards: 0 }).join(" ") == "--summary=all" && laneOptions("tests.core", { ...r, testShards: 0, joined: "src/test/helpers.ms" }).join(" ") == "-DjoinedTiers=src/test/helpers.ms --summary=all";
 }
 
 test "the candidate node is built with the build lane's options, so the build lane takes both generations from the store" {

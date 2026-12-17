@@ -1,5 +1,5 @@
-import { Arg, mscExe, option } from "std/build";
-import { JOINED_TIER, memberFilter, ownNode, testJobs, testNode, tierArgs } from "../gate/lanes";
+import { Arg, LazyPath, mscExe, option, systemCommand } from "std/build";
+import { JOINED_TIER, memberFilter, ownNode, roomOverTheMeasuredPeak, TestJob, testJobs, testNode, tierArgs } from "../gate/lanes";
 import { bootstrapCommand, msc, nextGeneration, stage2 } from "./compiler";
 import {
 	addLaneFile,
@@ -14,6 +14,7 @@ import {
 	raiser,
 	testModeFlags,
 	wanted,
+	withCandidateLibDir,
 } from "./laneGraph";
 import { repoPath, sources } from "./paths";
 import { guardShards, inProcessTierCheck, suiteCommand } from "./tests";
@@ -50,19 +51,34 @@ export function addGateLanes(): void {
 	for (const file of ownTests == "" ? [] : ownTests.split(",")) lane(ownNode(file), testCommand(candidate, [file, "--tests-in-dir"]), testEnvironment, sources.concat([repoPath(file)]));
 	const ownGuards = option("ownGuards", "the comma-separated guards a slice adds or edits, run by one runner", "");
 	if (ownGuards != "") lane("ownGuard", raiser.concat(["src/test/guard/run.ms"]), { MSC: candidate, GUARD_ONLY: ownGuards });
-	const testShards = positiveOption(
-		"testShards",
-		"how many runs split the C tier between them; 1 runs it whole",
-		3,
-	);
+	const testShards = option("testShards", "how many runs split each sharded tier's one test binary between them; 1 runs a tier whole; each tier's measured count when unset", 0);
+	if (!(testShards >= 0 && testShards <= 2147483647 && testShards == Math.floor(testShards))) throw new Error(`-DtestShards=${testShards}: expected a positive int32, or 0 for each tier's measured count`);
 	const joinedTiers = option("joinedTiers", `the comma-separated members of ${JOINED_TIER} its one test binary tests, as a land gives when it keeps only some; every member when unset`, "");
 	if (wanted(testNode(JOINED_TIER, "-"))) {
 		const filters = joinedTiers == "" ? [] : joinedTiers.split(",").map((tier: string): string => `--tests-filter=${memberFilter(tier)}`);
 		laneNode(testNode(JOINED_TIER, "-"), testCommand(candidate, [JOINED_TIER, "--tests-in-dir"].concat(filters)), testEnvironment);
 	}
+	const tierBinaries = new Map<string, LazyPath>();
+	const tierBinary = (job: TestJob): LazyPath => {
+		const made = tierBinaries.get(job.file);
+		if (made != null) return made;
+		const link = systemCommand(testCommand(candidate, [job.file, "--tests-in-dir", "--tests-no-exec"]), {
+			env: withCandidateLibDir({ MSC: candidate }), inputs: sources, description: `the test binary of ${job.file}`, expectExitCode: 0,
+			timeout: (laneLimit + 60) * 1000, maxRss: roomOverTheMeasuredPeak("tests"),
+		});
+		const check = inProcessTierCheck(job.file);
+		if (check != null) link.addFileInput(check);
+		const binary = link.addPrefixedOutputFileArg("--output=", `_test_${testNode(job.file, "-").substring("tests.".length)}`);
+		tierBinaries.set(job.file, binary);
+		return binary;
+	};
 	for (const job of testJobs(testShards)) {
 		const name = testNode(job.file, job.shard);
 		if (!wanted(name)) continue;
+		if (job.shard != "-") {
+			laneNode(name, [tierBinary(job), `--shard=${job.shard}`], testEnvironment);
+			continue;
+		}
 		const node = laneNode(name, testCommand(candidate, tierArgs(job)), testEnvironment);
 		const check = inProcessTierCheck(job.file);
 		if (check != null) node.addFileInput(check);
