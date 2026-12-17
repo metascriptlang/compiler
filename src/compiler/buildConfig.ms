@@ -5,7 +5,7 @@ import { platform } from "std/process";
 import { memoryModeOnTarget, createDefineTable } from "./defines";
 import { ensureDir, writeFile, removeAll } from "std/fs";
 import { System, exists, readFile } from "../utils/system";
-import { registerCoreParsers } from "../parser/statements/core";
+import "../parser/statements/core";
 import { parseSource } from "../parser/statements/validation";
 import { resolveImportWithConfig, createDefaultConfig, Backend } from "../module/resolver";
 import { declOfStatement, getDeclName } from "../checker/collectPass";
@@ -800,8 +800,6 @@ function extractDeps(depsNode: Node): DepsSection {
 	return ds;
 }
 
-let _parsersRegistered = false;
-
 export function loadBuildConfig(filePath: string, showTime: boolean, system: Readonly<System> | null = null): BuildConfig {
 	const defBs = defaultBuildSection();
 	const defRs = defaultResolveSection();
@@ -875,10 +873,6 @@ export interface BuildWarning {
 }
 
 export function parseBuildSettings(source: string): Result<BuildSettings, string> {
-	if (!_parsersRegistered) {
-		registerCoreParsers();
-		_parsersRegistered = true;
-	}
 	const modifiers: SourceLocation[] = [];
 	const program = try parseSource(source, createDefineTable(), modifiers);
 	return Result.ok(selectBuildSettings(program, modifiers));
@@ -965,8 +959,6 @@ export function loadLspSection(dir: string): LspSection {
 // ===== Tests — package/deps extraction =====
 
 function testExtractFromSource(source: string): BuildConfig {
-	registerCoreParsers();
-	_parsersRegistered = true;
 	const configObj = parseBuildSource(source);
 	if (configObj == null) {
 		return {
@@ -1103,8 +1095,6 @@ test "validateBuildConfig flags bad lsp.os and lsp.mm, and lsp.gc as a field msc
 }
 
 function shapeProblem(source: string): string {
-	registerCoreParsers();
-	_parsersRegistered = true;
 	const configObj = parseBuildSource(source);
 	if (configObj == null) return "unparsed";
 	const p = checkConfigShape(configObj);
