@@ -12,7 +12,7 @@ import { typeAsReadName, declaredFieldOfRead, heldProperty, heldOfMember, isRead
 import { cloneNodeKeepSem } from "../monomorphize/clone";
 import { callCheckExpr, callInstantiateGeneric } from "./checkerCallbacks";
 import { BlockStmtData } from "../ast/node";
-import { routineKindFlag } from "./context";
+import { routineKindFlag, scratchOf } from "./context";
 import { asyncIteratorYield, sendingAsyncIteratorSent, typeDisplayName, iteratorSlotView, isIterator, asyncGeneratorReturnType } from "./types";
 import { ensureShaped, genericInstanceOf } from "./resolvePass";
 import { constBindingInitializer, constantLiteralOf, enumMemberLiteral, isUntypedConstant, isUntypedIntegerConstant, exactUntypedInteger, integerValueOf, integerValueFits, typedIntegerLiteral, constHoldsFloat, constFloatValue, floatTruncatesInto } from "./constFold";
@@ -914,9 +914,10 @@ function declaredCall(ctx: CheckerContext, expr: Node, name: string): Node | nul
 	const synthCall = createNodeAt(NodeKind.CallExpr,
 		{ callee: memberNode, arguments: [], isDirectCall: true, resolvedOverloadIdx: -1 }, loc);
 	const errMark = ctx.errors.length;
-	_probedToString = synthCall;
+	const scratch = scratchOf(ctx);
+	scratch.probedToString = synthCall;
 	callCheckExpr(ctx, synthCall, null);
-	_probedToString = null;
+	scratch.probedToString = null;
 	const fits = ctx.errors.length == errMark;
 	while (ctx.errors.length > errMark) { ctx.errors.pop(); }
 	const userBound = fits && synthCall.nodeType != null
@@ -931,11 +932,9 @@ export function declaredCallResultType(ctx: CheckerContext, t: Type, name: strin
 	return call == null ? null : call.nodeType;
 }
 
-let _probedToString: Node | null = null;
-
 // `x.toString()` on a value type with no user `toString` is the std dump, like the implicit forms.
 export function synthExplicitDump(ctx: CheckerContext, node: Node): void {
-	if (node == _probedToString || node.kind != NodeKind.CallExpr) return;
+	if (node == scratchOf(ctx).probedToString || node.kind != NodeKind.CallExpr) return;
 	const d = node.data as CallExprData;
 	if (d.arguments.length != 0 || d.callee.kind != NodeKind.MemberExpr) return;
 	const me = d.callee.data as MemberExprData;

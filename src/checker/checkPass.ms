@@ -948,7 +948,7 @@ function checkVariableDecl(ctx: CheckerContext, node: Node): void {
 	if (typing != null) walk.routinesInFlight.push(typing);
 	checkExpr(ctx, d.initializer, declType);
 	if (typing != null) walk.routinesInFlight.pop();
-	if (heldClosures.length > 0) exitOwnInitializer();
+	if (heldClosures.length > 0) exitOwnInitializer(ctx);
 	if (forwardLocal != null) walk.forwardLocals.delete(forwardLocal);
 	if (ctx.targetOs == "solana" && d.declKind == DeclKind.Const && d.initializer != null
 			&& (ctx.table.current.scopeKind == ScopeKind.Module || ctx.table.current.scopeKind == ScopeKind.Global)) {
@@ -3107,7 +3107,7 @@ function forwardDeclareLocal(ctx: CheckerContext, node: Node): void {
 }
 
 export function undefinedVariableMessage(ctx: CheckerContext, name: string): string {
-	if (name == "this" && insideObjectLiteralFunction()) return "'this' in a function inside an object literal is not supported: write an arrow function or a class";
+	if (name == "this" && insideObjectLiteralFunction(ctx)) return "'this' in a function inside an object literal is not supported: write an arrow function or a class";
 	const undefinedName = "Undefined variable '" + name + "'";
 	const blocks = walkOf(ctx).blocksInFlight;
 	for (let b = blocks.length - 1; b >= 0; b -= 1) {

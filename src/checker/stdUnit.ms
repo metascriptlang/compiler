@@ -209,6 +209,7 @@ export const CHECKER_CONTEXT_FIELD_ROLES: { [K in keyof CheckerContext]-?: Field
 	preludeBodyViews: derivedAs("empty: preludeBodyCtx builds each view again on first use"),
 	globalImportsCtx: refusedUnlessNull("no build.ms global import is visible to a std module"),
 	instantiation: derivedAs("its registry's, as createContext gives it"),
+	scratch: derivedAs("fresh, as createContext gives it: no body, literal or annotation is in check between checks"),
 	instantiatingCtx: encodedAs("reference row 1: a context of the unit, refused otherwise"),
 	interf: encodedAs("row t"),
 	interfSet: encodedAs("row u"),

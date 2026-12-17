@@ -14,8 +14,9 @@ import { Node, NodeKind, NodeFlag, TypeAnnotationData, createNodeAt, makeLoc, Pr
 import { createReadonlyArray, getAttachedOp, setAttachedOp, peelThrough, PEEL_ALIAS, peelToStructOrUnion, skipModifier, unwrapRefNullUnion, isUnknownType, isOrdinalEnum, hasGenericParams, UnifyBindings, symGenericParams, builtinGenericParams, declGenericParams, genericParamNamesOf, genericParamsOf, substituteParams, createUnifyBindings, inferredType, errorType, noneType, isUnresolvedType, createReadonlyView, getSysType, numberType, stringType, booleanType, voidType, nullType, neverType, charType, cstringType, createPrimitive, createStringLiteral, createBooleanLiteral, createEnumLiteral, createArray, createFunction, createClosureType, createStruct, createResult, createPromise, createIterator, createUnion, createGenericParam, createDistinct, createGenericInstance, instantiateGenericBody, isResult, getResultOkType, getResultErrType, createSizedArray, createSpan, createBorrow, createPtr, createCursor, createRef, createArc, createLocked, createOwned, createUnowned, isUnownedSlot, withoutUnowned, unownedOutsideArrays, noteSubclass, isPlainFunctionPointer, isOwnedRef, isAtomicRef, isValuePointee, countedReferenceOf, countedReferenceText, boxedCountedReference, boxedReferenceRefusal, boundParamName, createVar, createSink, setMinArity, assignType, isStructType, isNumeric, unwrapRef, propagateToOwner, propagateGenericParam, createConditionalType, setInferParams, evaluateConditionalType, typeDisplayName, emptyType, createTuple, findSharedBooleanDiscriminant, findSharedEnumDiscriminant, enumDiscriminantTypeOf, collectEnumDiscriminantValues, unknownType, createBrandDistinct, nonPrimitiveType, createBitSet, nullableUnionOf, isNullableShape, withoutReadonlyView, isReadonlyView, isMaybeType, isAwaitable, awaitedType, isSysType, isSharedType, createUnionInOrder, nestedViewType, ownedAlternativeOf, findViewType, createOutVar, keyOfType, indexedAccessOf, createKeyOfType, isKeyConstraint, functionSlotOf, getProperty, isPrimitiveKind, isStringLike, unifyType, numberLiteralTypeOf, markDuVariant, bindParam, declaredTypeParams, withDefaultTypeArgs, substituteBound, markDistributive, createIndexedAccessType, createMappedType, evaluateMappedType, unwrapToStruct, brandIntersection, createIntersectionType, mappedRefusal, MappedModifier, mappedIsGeneric, mappedIndexKey, mappedValueAt, peelTransparentInstance, isIterator, isSteppedIterator, spelled, createSendable, createNoThrow, createJsKept, copyTypeShallow, plainFunctionPointerType, getMinArity, viewShown, nestedViewShown, viewTypeArgumentFault, createIteratorResult, minTypeArgCount } from "./types";
 import { ScopeKind, lookupSymbol, defineSymbol, defineSymbolAs, makeSymbol, openScope, closeScope, hasFlag, isTypeSymbol, SymbolFlag, setFlag, parentClassSymOf, RoutineFlag, routineFlagSet, builtinKindName } from "./symbol";
 import { refuseAliasCycle } from "./aliasCycle";
-import { mintingCtx, DispatchRegistry, replicaOriginOf, markUsedIn, noteImported, findExportedSymbol, CheckerContext, reportDuplicateConverter, getExtReceiverType, addError, addWarning, sgRecordSym, extractGenericParamDecls, getStaticExtTypeName, getExtReceiverText, isLifecycleHookName, lifecycleHookOp, hookReceiverSym, hookReceiverFormal, createContext, findDeclaredExt, findAllExtensionsByName, getExtFnType, stripReceiverParam, stampItem, stdSymbol } from "./context";
+import { scratchOf, mintingCtx, DispatchRegistry, replicaOriginOf, markUsedIn, noteImported, findExportedSymbol, CheckerContext, reportDuplicateConverter, getExtReceiverType, addError, addWarning, sgRecordSym, extractGenericParamDecls, getStaticExtTypeName, getExtReceiverText, isLifecycleHookName, lifecycleHookOp, hookReceiverSym, hookReceiverFormal, createContext, findDeclaredExt, findAllExtensionsByName, getExtFnType, stripReceiverParam, stampItem, stdSymbol } from "./context";
 import { ForwardTables, AnnotationWrap } from "./declarationTables";
+import { DefaultReferenceCheck } from "./checkScratch";
 import { checkFieldDecoratorNames } from "./decoratorHelpers";
 import { getIdentId } from "./idents";
 import { proxyAtExtern } from "./proxy";
@@ -381,10 +382,8 @@ function appendStructFields(operandStruct: Type, operandLabel: string, accumName
 // `infer X` vars from a conditional's extends clause, in scope only while its
 // true/false branches resolve. A branch's bare `X` resolves against this stack to
 // a GenericParam (substituted by evaluateConditionalType) instead of erroring.
-let inferScope: Type[] = [];
-let inferDeclared: Unowned<Type>[] | null = null;
-
-function inferScopeFind(name: string): Type | null {
+function inferScopeFind(ctx: CheckerContext, name: string): Type | null {
+	const inferScope = scratchOf(ctx).inferScope;
 	for (let i = inferScope.length - 1; i >= 0; i -= 1) { if (inferScope[i].typeName == name) return inferScope[i]; }
 	return null;
 }
@@ -394,7 +393,7 @@ function isOperatorOperand(text: string): boolean {
 }
 
 function declareInfer(ctx: CheckerContext, name: string): Type {
-	const declared = inferDeclared;
+	const declared = scratchOf(ctx).inferDeclared;
 	if (declared == null) return createGenericParam(name);
 	for (const gp of declared) { if (gp.typeName == name) return gp; }
 	const gp = createGenericParam(name);
@@ -1241,16 +1240,17 @@ function resolveLayer(text: string, ctx: CheckerContext, line: int32, col: int32
 				const truePart = afterQ.slice(0, colonIdx).trim();
 				const falsePart = afterQ.slice(colonIdx + 1, afterQ.length).trim();
 				const checkType = resolveAnnotation(checkPart, ctx, line, col);
-				const outerDeclared = inferDeclared;
+				const scratch = scratchOf(ctx);
+				const outerDeclared = scratch.inferDeclared;
 				const declared: Unowned<Type>[] = [];
-				inferDeclared = declared;
+				scratch.inferDeclared = declared;
 				const extendsType = resolveTypeTest(constraintPart, ctx, line, col);
-				inferDeclared = outerDeclared;
-				const inferSaved = inferScope.length;
-				for (const gp of declared) inferScope.push(gp);
+				scratch.inferDeclared = outerDeclared;
+				const inferSaved = scratch.inferScope.length;
+				for (const gp of declared) scratch.inferScope.push(gp);
 				const trueType = resolveAnnotation(truePart, ctx, line, col);
 				const falseType = resolveAnnotation(falsePart, ctx, line, col);
-				while (inferScope.length > inferSaved) { inferScope.pop(); }
+				while (scratch.inferScope.length > inferSaved) { scratch.inferScope.pop(); }
 				const cond = createConditionalType(checkType, extendsType, trueType, falseType);
 				setInferParams(cond, declared);
 				markDistributive(cond);
@@ -1743,7 +1743,7 @@ function resolveLayer(text: string, ctx: CheckerContext, line: int32, col: int32
 		"char" => charType(),
 		"cstring" => cstringType(),
 		_ => {
-			const inferred = inferScopeFind(trimmed);
+			const inferred = inferScopeFind(ctx, trimmed);
 			if (inferred != null) return inferred;
 			const sym = lookupTypeSym(ctx, trimmed);
 			if (sym != null && line > 0 && isGenericTypeDecl(sym)) {
@@ -2035,12 +2035,13 @@ export function thenablePromised(ctx: CheckerContext, t: Type | null): Type | nu
 }
 
 export function ensureShaped(sym: Symbol, ctx: CheckerContext): void {
-	const saved = defaultReferenceCheck;
-	defaultReferenceCheck = null;
+	const scratch = scratchOf(ctx);
+	const saved = scratch.defaultReferenceCheck;
+	scratch.defaultReferenceCheck = null;
 	try {
 		ensureShapedImpl(sym, ctx);
 	} finally {
-		defaultReferenceCheck = saved;
+		scratch.defaultReferenceCheck = saved;
 	}
 }
 
@@ -2279,21 +2280,12 @@ function matchDefaultConstraint(source: Type, target: Type, seen: Type[]): Defau
 	return isAssignableCheck(source, target) ? DefaultConstraintMatch.Matches : DefaultConstraintMatch.Mismatch;
 }
 
-class DefaultReferenceCheck {
-	ctx: CheckerContext;
-	declared: Type[];
-	index: int32;
-	valid: boolean;
-	location: SourceLocation;
-}
-
-let defaultReferenceCheck: DefaultReferenceCheck | null = null;
-
 function resolveDefaultAnnotation(
 	annotation: Node, check: DefaultReferenceCheck,
 ): Type {
-	const saved = defaultReferenceCheck;
-	defaultReferenceCheck = check;
+	const scratch = scratchOf(check.ctx);
+	const saved = scratch.defaultReferenceCheck;
+	scratch.defaultReferenceCheck = check;
 	try {
 		return annotatedType(
 			(annotation.data as TypeAnnotationData).annotationType,
@@ -2301,12 +2293,12 @@ function resolveDefaultAnnotation(
 			check.location.line, check.location.column,
 		);
 	} finally {
-		defaultReferenceCheck = saved;
+		scratch.defaultReferenceCheck = saved;
 	}
 }
 
 function checkDefaultReference(ctx: CheckerContext, type: Type): void {
-	const check = defaultReferenceCheck;
+	const check = scratchOf(ctx).defaultReferenceCheck;
 	if (check == null || check.ctx != ctx) return;
 	for (let i = check.index; i < check.declared.length; i += 1) {
 		if (type != check.declared[i]) continue;

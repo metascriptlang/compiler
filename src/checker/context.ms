@@ -1,6 +1,7 @@
 import { platform } from "std/process";
 import { DispatchRegistry, DispatchRecords, DispatchReadSink, DispMethodEntry, createDispatchRegistry } from "./dispatchRegistry";
 import type { FlowMemos } from "./flowMemos";
+import { CheckScratch } from "./checkScratch";
 import { DefaultsRows, DefaultsTables } from "./declarationTables";
 export { DefaultsRows, DefaultsTables } from "./declarationTables";
 import { HookedInstance, HostedHook, InstantiationState } from "./instantiationState";
@@ -1899,6 +1900,7 @@ export class CheckerContext {
 	globalImportsCtx: CheckerContext | null;
 	instantiatingCtx: CheckerContext;
 	instantiation: InstantiationState;        // its registry's, or that of the compile a view of a process prelude is made for
+	scratch: CheckScratch;
 	interf: Symbol[];
 	interfSet: HashSet<Symbol>;
 	interfNames: HashMap<Symbol, string[]>;
@@ -2023,6 +2025,7 @@ export function createContext(dispatchRegistry: DispatchRegistry = createDispatc
 		globalImportsCtx: null,
 		instantiatingCtx: null as unknown as CheckerContext,
 		instantiation: dispatchRegistry.instantiation,
+		scratch: new CheckScratch(),
 		interf: [],
 		interfSet: new HashSet<Symbol>(),
 		interfNames: new HashMap<Symbol, string[]>(),
@@ -2152,6 +2155,10 @@ export function mintingCtx(ctx: CheckerContext): CheckerContext {
 export function flowMemosOf(ctx: CheckerContext): FlowMemos {
 	const host = ctx.instantiatingCtx != null ? ctx.instantiatingCtx : ctx;
 	return host.dispatchRegistry.flow;
+}
+
+export function scratchOf(ctx: CheckerContext): CheckScratch {
+	return mintingCtx(ctx).scratch;
 }
 
 export function instantiationOf(ctx: CheckerContext): InstantiationState {

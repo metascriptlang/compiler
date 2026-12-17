@@ -12,7 +12,7 @@ import { isAssignOp, isLogicalAssignOp } from "../ast/operators";
 import { TokenKind, createToken } from "../lexer/token";
 import { isJsKeptFunction, iterableElemType, signatureText, isLiteralKind, heldAt, isReadonlyArray, READONLY_ARRAY_WRITE, genericParamsOf, unownedSlotOf, ownedSlotOf, withoutOwned, isOwnedRef, peelTransparentInstance, isStdCollection, isTagCarriedUnion, symGenericParams, genericParamNamesOf, runtimeClassSym, soleUnionMember, isFunctionKind, isArrayShaped, inferredType, noneType, numberType, int32Type, float64Type, isFloatType, createReadonlyView, propagateReadonlyView, isReadonlyView, isNodeGraphType, createRef, createStruct, stringType, booleanType, charType, voidType, nullType, errorType, createArray, createTuple, isAtomicRef, createSpan, createFunction, createClosureType, closureStorageType, createPrimitive, anonStructName, isNumeric, isIntegerType, getElementType, getProperty, sizeOfType, typeNameOf, isIndexableMapType, unwrapRef, unwrapRefNullUnion, isDiscriminatedUnion, getDiscriminantName, findVariantByStringDiscriminant, findSharedStringDiscriminant, findSharedNumberDiscriminant, findVariantByNumberDiscriminant, findFieldInVariant, findUnionVariant, isAmbiguousVariant, hasGenericParams, getMinArity, setMinArity, skipModifier, createPromise, isAwaitable, isAffineAwaitable, awaitedType, asyncBodyType, isResult, getResultOkType, getAttachedOp, instantiateGenericBody, isStringLike, isPrimitiveKind, isStructType, isMaybeType, unwrapMaybeType, typeDisplayName, booleanLiteralValue, peelToStructOrUnion, unknownRefusal, unknownRefusalText, UnknownRefusal, smuggledIntoUnknown, objectConversion, ObjConv, isUnknownType, isUnresolvedType, distinctCallTarget, literalTagDiscriminant, withoutReadonlyView, isViewType, unwrapRefBase, spelled, peelThrough, PEEL_ALL, PEEL_ALIAS, literalBase, getResultErrType, isValuePointee, classParentOf, isNullableShape, isOutParam, distinctBody, genericInstanceMembers, functionSlotOf, holdsInferred, createNumberLiteral, numberLiteralBase, integerLiteralName, fractionLiteralName, widenNumberLiteralType, isIterator, isLockedRef, getBuiltinKind, withoutNullMember, nullableUnionOf, createUnion, isSendableFunction, copyTypeShallow, isLiteralSet, isEnumLiteral, withoutUnowned, classBodyOf, instantiatedUnionBehind, asyncIteratorYield, sendingIteratorSent, sendingAsyncIteratorSent, isGeneratorResult, generatorYieldType, generatorReturnType, asyncGeneratorReturnType, isSteppedIterator, findSharedBooleanDiscriminant, findVariantByBooleanDiscriminant } from "./types";
 import { ScopeKind, SymbolFlag, defineSymbol, isCapturableValue, isCapturedAcross, isFrameValue, lookupSymbol, makeSymbol, makeSymbolState, openScope, closeScope, hasOverloads, hasFlag, isDeclaredCompileTime, setFlag, markConsumed, classDeclNodeOf, parentClassSymOf, isVisibleSymbol, scopeHolding, Scope, RoutineFlag, routineFlagSet } from "./symbol";
-import { defaultsOf, flowMemosOf, stdSymbol, markUsedIn, noteDefaultSource, noteDefaultCheckedAtDeclaration, CheckerContext, Severity, addError, addErrorRange, addWarning, findAllExtensionsByName, resolveOperatorCall, resolveUserOperator, ExtensionMethod, isCancelled, filterExtsByReceiverType, getExtFnType, sgRecordSym, findExportedSymbol, isGenericFn, isEngineCheckMode, macroConverterFor, isGeneratorFlags, routineFlags, routineSuspends, refusesTypeAsValue, extDeclaresReceiver, addFatalError, hasAccessor, dispatchMethodOf, instantiationOf } from "./context";
+import { scratchOf, defaultsOf, flowMemosOf, stdSymbol, markUsedIn, noteDefaultSource, noteDefaultCheckedAtDeclaration, CheckerContext, Severity, addError, addErrorRange, addWarning, findAllExtensionsByName, resolveOperatorCall, resolveUserOperator, ExtensionMethod, isCancelled, filterExtsByReceiverType, getExtFnType, sgRecordSym, findExportedSymbol, isGenericFn, isEngineCheckMode, macroConverterFor, isGeneratorFlags, routineFlags, routineSuspends, refusesTypeAsValue, extDeclaresReceiver, addFatalError, hasAccessor, dispatchMethodOf, instantiationOf } from "./context";
 import {
 	isAssignable, isReinterpretUnsafe, isUnnamedShape,
 	sameType, sameGenericBase, dropsReadonlyView, isValueStructDecl, sameNominal, expectsEnumMember, valueStructBaseDepth, numericConvRefuses, viewFieldNotHeld, numericRefusalReason, explainStructuralPrefix, fieldReprMismatch } from "./compat";
@@ -846,7 +846,7 @@ function checkExprKind(ctx: CheckerContext, node: Node, expectedType: Type | nul
 			return;
 		},
 		NodeKind.ArrayAccess => { checkArrayAccess(ctx, node, expectedType); return; },
-		NodeKind.ObjectLiteral => { _objectLiteralsOpen += 1; checkObjectLiteral(ctx, node, expectedType); _objectLiteralsOpen -= 1; return; },
+		NodeKind.ObjectLiteral => { scratchOf(ctx).objectLiteralsOpen += 1; checkObjectLiteral(ctx, node, expectedType); scratchOf(ctx).objectLiteralsOpen -= 1; return; },
 		NodeKind.ArrayLiteral => { checkArrayLiteral(ctx, node, expectedType); return; },
 		NodeKind.ArrowFunction => checkArrowExpr(ctx, node, expectedType),
 		NodeKind.FunctionExpr => checkFuncExpr(ctx, node, expectedType),
@@ -4190,12 +4190,11 @@ function isSliceSource(t: Type): boolean {
 		|| k == TypeKind.GenericParam || k == TypeKind.Error || isUnresolvedType(base) || hasGenericParams(base);
 }
 
-let _invokedScopes: Cursor<Scope>[] = [];
-
 export function readIsDeferred(ctx: CheckerContext, declScope: Cursor<Scope>): boolean {
+	const invoked = scratchOf(ctx).invokedScopes;
 	let scope = ctx.table.current;
 	while (scope != null && scope != declScope && scope.scopeKind != ScopeKind.Module) {
-		if (scope.scopeKind == ScopeKind.Function && _invokedScopes.indexOf(scope) < 0) return true;
+		if (scope.scopeKind == ScopeKind.Function && invoked.indexOf(scope) < 0) return true;
 		if (scope.scopeKind == ScopeKind.Class && scope != ctx.staticInitBoundary) return true;
 		scope = scope.parent;
 	}
@@ -4206,26 +4205,16 @@ export function usedBeforeDeclaration(name: string): string {
 	return `Block-scoped variable '${name}' used before its declaration`;
 }
 
-interface OwnInitializer {
-	sym: Symbol;
-	scope: Cursor<Scope>;
-	held: Node[];
-	annotated: boolean;
-}
-
-let _ownInitializers: OwnInitializer[] = [];
-let _heldScopes: Cursor<Scope>[] = [];
-
 export function enterOwnInitializer(ctx: CheckerContext, sym: Symbol, held: Node[], annotated: boolean): void {
-	_ownInitializers.push({ sym, scope: ctx.table.current, held, annotated });
+	scratchOf(ctx).ownInitializers.push({ sym, scope: ctx.table.current, held, annotated });
 }
 
-export function exitOwnInitializer(): void {
-	_ownInitializers.pop();
+export function exitOwnInitializer(ctx: CheckerContext): void {
+	scratchOf(ctx).ownInitializers.pop();
 }
 
-function heldByOwnInitializer(fnNode: Node): boolean {
-	for (const o of _ownInitializers) {
+function heldByOwnInitializer(ctx: CheckerContext, fnNode: Node): boolean {
+	for (const o of scratchOf(ctx).ownInitializers) {
 		for (const h of o.held) {
 			if (h == fnNode || (h.location.line > 0 && h.location.line == fnNode.location.line && h.location.column == fnNode.location.column)) return true;
 		}
@@ -4234,7 +4223,8 @@ function heldByOwnInitializer(fnNode: Node): boolean {
 }
 
 function refuseOwnInitializerRead(ctx: CheckerContext, sym: Symbol, read: Node): boolean {
-	for (const o of _ownInitializers) {
+	const scratch = scratchOf(ctx);
+	for (const o of scratch.ownInitializers) {
 		if (o.sym != sym) continue;
 		const name = sym.name;
 		if (!o.annotated) {
@@ -4243,7 +4233,7 @@ function refuseOwnInitializerRead(ctx: CheckerContext, sym: Symbol, read: Node):
 		}
 		let scope = ctx.table.current;
 		while (scope != null && scope != o.scope) {
-			if (_heldScopes.indexOf(scope) >= 0) return false;
+			if (scratch.heldScopes.indexOf(scope) >= 0) return false;
 			scope = scope.parent;
 		}
 		if (!readIsDeferred(ctx, o.scope)) {
@@ -4311,7 +4301,7 @@ function checkIdentifier(ctx: CheckerContext, node: Node, expectedType: Type | n
 	ensureShaped(sym, ctx);
 	node.resolvedSym = sym;
 	markUsedIn(ctx, sym);
-	if (_ownInitializers.length > 0 && refuseOwnInitializerRead(ctx, sym, node)) { node.nodeType = errorType(); return; }
+	if (scratchOf(ctx).ownInitializers.length > 0 && refuseOwnInitializerRead(ctx, sym, node)) { node.nodeType = errorType(); return; }
 	if (sym.symbolKind == SymbolKind.Function || (sym.symbolKind == SymbolKind.Variable && sym.symbolType != null
 			&& sym.symbolType.kind == TypeKind.Function && isUnresolvedType(sym.symbolType.typeReturn))) callDemandReturn(ctx, sym, node);
 	if (sym.symbolKind == SymbolKind.Variable && hasFlag(sym, SymbolFlag.Global)) refuseModuleReadBeforeDeclaration(ctx, sym, node);
@@ -4658,7 +4648,7 @@ function shortCircuitType(ctx: CheckerContext, d: BinaryExprData, leftType: Type
 function resolveSuper(ctx: CheckerContext, node: Node): Type {
 	const thisSym = lookupSymbol(ctx.table, "this");
 	if (thisSym == null || thisSym.symbolType == null) {
-		if (insideObjectLiteralFunction()) {
+		if (insideObjectLiteralFunction(ctx)) {
 			addError(ctx, "'super' in a function inside an object literal is not supported: write an arrow function or a class", node.location.line, node.location.column);
 			return errorType();
 		}
@@ -5159,10 +5149,11 @@ export function checkAnonymousFunction(ctx: CheckerContext, name: string, params
 	const savedCtorExits = ctx.ctorExits;
 	ctx.ctorExits = null;
 	const invoked = ctx.calleeExpr == fnNode;
-	const held = !invoked && _ownInitializers.length > 0 && heldByOwnInitializer(fnNode);
+	const scratch = scratchOf(ctx);
+	const held = !invoked && scratch.ownInitializers.length > 0 && heldByOwnInitializer(ctx, fnNode);
 	openScope(ctx.table, ScopeKind.Function);
-	if (invoked) _invokedScopes.push(ctx.table.current);
-	if (held) _heldScopes.push(ctx.table.current);
+	if (invoked) scratch.invokedScopes.push(ctx.table.current);
+	if (held) scratch.heldScopes.push(ctx.table.current);
 	const savedBoundary = ctx.readonlyBoundary;
 	if (ctx.pendingSpawnThunk || isSendableFunction(fnExpected)) {
 		ctx.pendingSpawnThunk = false;
@@ -5235,8 +5226,8 @@ export function checkAnonymousFunction(ctx: CheckerContext, name: string, params
 		if (temps.length > 0) bodyIntoBlock(result, temps);
 	}
 	if (suspends) refuseUsedSuspendingViewParams(ctx, paramSyms, paramValueTypes, paramLocs, fnNode.location);
-	if (held) _heldScopes.pop();
-	if (invoked) _invokedScopes.pop();
+	if (held) scratch.heldScopes.pop();
+	if (invoked) scratch.invokedScopes.pop();
 	closeScope(ctx.table);
 	releaseNames(ctx, boundNames);
 	ctx.readonlyBoundary = savedBoundary;
@@ -5451,11 +5442,8 @@ function checkArrowExpr(ctx: CheckerContext, node: Node, expectedType: Type | nu
 	return fnType;
 }
 
-let _objectLiteralsOpen = 0;
-let _literalFunctionsOpen = 0;
-
-export function insideObjectLiteralFunction(): boolean {
-	return _literalFunctionsOpen > 0;
+export function insideObjectLiteralFunction(ctx: CheckerContext): boolean {
+	return scratchOf(ctx).literalFunctionsOpen > 0;
 }
 
 function checkFuncExpr(ctx: CheckerContext, node: Node, expectedType: Type | null): Type {
@@ -5463,10 +5451,11 @@ function checkFuncExpr(ctx: CheckerContext, node: Node, expectedType: Type | nul
 	resolveTypeExpr(node.typeExpr, ctx);
 	resolveTypeExprs(node.typeExprs, ctx);
 	padLiteralParams(d.funcExprParams, d.funcExprParamTypes, node, expectedType);
-	const inLiteral = _objectLiteralsOpen > 0;
-	if (inLiteral) _literalFunctionsOpen += 1;
+	const scratch = scratchOf(ctx);
+	const inLiteral = scratch.objectLiteralsOpen > 0;
+	if (inLiteral) scratch.literalFunctionsOpen += 1;
 	const fnType = checkAnonymousFunction(ctx, "(anon)", d.funcExprParams, d.funcExprParamTypes, d.funcExprBody, node.paramLocations!, d.funcExprReturnType, expectedType, d.funcExprFlags, node, d.funcExprDefaults);
-	if (inLiteral) _literalFunctionsOpen -= 1;
+	if (inLiteral) scratch.literalFunctionsOpen -= 1;
 	carryDefaults(ctx, fnType, "(anon)", d.funcExprDefaults);
 	return fnType;
 }
