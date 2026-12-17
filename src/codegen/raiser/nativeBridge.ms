@@ -1,18 +1,13 @@
 import { Symbol, Type, TypeKind } from "../../ast/node";
 import { stdModuleName } from "../../module/tiers";
 import { typeDisplayName } from "../../checker/types";
+import { RaiserFuncMap } from "./context";
 import { resolveRuntimeDir, isBuiltinStubHeader } from "../../utils/path";
 
-let _collecting = false;
-let _demands: Symbol[] = [];
-
-export function collectNativeDemands(on: boolean): void {
-	_collecting = on;
-}
-
-export function takeNativeDemands(): Symbol[] {
-	const taken = _demands;
-	_demands = [];
+export function takeNativeDemands(funcMap: RaiserFuncMap): Symbol[] {
+	const taken = funcMap.nativeDemands;
+	if (taken == null) return [];
+	funcMap.nativeDemands = [];
 	return taken;
 }
 
@@ -78,11 +73,12 @@ export function isNativeExtern(sym: Symbol): boolean {
 }
 
 // "" when the run builds a bridge for sym, the reason it cannot when sym is the program's own C, null otherwise.
-export function demandNativeBridge(sym: Symbol): string | null {
-	if (!_collecting || !isNativeExtern(sym)) return null;
+export function demandNativeBridge(funcMap: RaiserFuncMap, sym: Symbol): string | null {
+	const demands = funcMap.nativeDemands;
+	if (demands == null || !isNativeExtern(sym)) return null;
 	if (nativeSignature(sym) == "") return signatureRefusal(sym);
-	for (const d of _demands) if (d.nativeName == sym.nativeName) return "";
-	_demands.push(sym);
+	for (const d of demands) if (d.nativeName == sym.nativeName) return "";
+	demands.push(sym);
 	return "";
 }
 

@@ -53,7 +53,7 @@ import { RaiserChunkSet, encodeRaiserChunk, encodeRaiserProgram } from "../raise
 import { encodeRaiserArtifact, loadRaiserArtifact } from "../raiser/artifact";
 import { RAISER_RUNTIME_FINGERPRINT } from "../raiser/fingerprint";
 import { createFuncMap } from "../codegen/raiser/context";
-import { collectNativeDemands, takeNativeDemands, bridgeSource, isProgramModule } from "../codegen/raiser/nativeBridge";
+import { takeNativeDemands, bridgeSource, isProgramModule } from "../codegen/raiser/nativeBridge";
 import { loadBridgeLibrary } from "../raiser/nativeBridge";
 import { registerNetworkHosts, runtimeHostRoutines } from "../raiser/hostTable";
 import { HostRoutines } from "../raiser/hostRegistry";
@@ -9233,7 +9233,6 @@ export function compileRaiser(filePath: string, opts: CliOptions, session: Build
 	const unitPaths = units.unitPaths;
 	const unitCtxs = units.unitCtxs;
 	if (opts.verbose) verboseLog(`generating bytecode (${modules.length} modules)`);
-	collectNativeDemands(buildNative);
 	const plan = units.plan;
 	const exported = units.exported;
 	let raiserMod: RaiserModule | null = null;
@@ -9241,9 +9240,8 @@ export function compileRaiser(filePath: string, opts: CliOptions, session: Build
 	let queued: CheckerError[] = [];
 	try {
 		if (opts.viaChunks) {
-			const built = generateRaiserChunks(modules, graph.dispatchRegistry, units.routines, units.clonedFrom, plan, exported, exportRoutines, raiserChunkReuse(units));
+			const built = generateRaiserChunks(modules, graph.dispatchRegistry, units.routines, units.clonedFrom, plan, exported, exportRoutines, raiserChunkReuse(units), buildNative);
 			keepRaiserUnits(units, built);
-			collectNativeDemands(false);
 			dumpRaiserChunks(built.set);
 			const linked = linkRaiserChunks(built);
 			raiserMod = linked.module;
@@ -9252,9 +9250,9 @@ export function compileRaiser(filePath: string, opts: CliOptions, session: Build
 			if (opts.viaArtifact && !queued.some((e: CheckerError): boolean => e.fatal)) raiserMod = throughArtifact(built.set, opts, units.routines, demands.length == 0 ? savedArtifact : null);
 		} else {
 			const funcMap = createFuncMap(graph.dispatchRegistry, units.routines);
+			if (buildNative) funcMap.nativeDemands = [];
 			raiserMod = generateRaiserProject(modules, funcMap, plan, exported, exportRoutines);
-			collectNativeDemands(false);
-			demands = takeNativeDemands();
+			demands = takeNativeDemands(funcMap);
 			queued = funcMap.errors;
 		}
 	} finally {

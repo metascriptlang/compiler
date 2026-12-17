@@ -13,7 +13,6 @@ import { VmLayouts, memKindOf, vmLayoutOf, vmStructPlacement, structPlacementFit
 import { raiserPackedEligible, raiserCountedBlockEligible, raiserStructSlotUnion, raiserStructArm } from "../../analyzer/classify";
 import { RaiserValue, RaiserValueKind, createClassType, setClassPlacement, CLOSURE_LAYOUT, raiserInt, raiserConstString, raiserFloat, raiserBool, raiserNil, RAISER_NO_CLASS, ARITY_ADAPTER_LAYOUT } from "../../raiser/value";
 import { isMetaWireSym } from "../../compiler/meta/nodeSym";
-import { createNameSet } from "../../transform/context";
 import { canFormAcycle } from "../../transform/cycles";
 import { RaiserCompState, emitInst, allocReg, allocWord, allocBool, allocRef, allocDyn, classOfReg, addConst, emitLoadConst, classOfConstant, emitBranchIfFalsy, emitJumpPlaceholder, patchJumpTo, codeLen, queueRaiserCompileError, emitTrap, emitTrapNil, resolveRoutine, slotInst, closurePairFields, closurePairKinds, classSymOfType } from "./context";
 import { sameType, nonNullMemberOfNullable } from "../../checker/compat";
@@ -429,7 +428,7 @@ export function structShapeOperand(s: RaiserCompState, t: Type | null, laid: Typ
 		const placement = slotPlacementOf(s, laid, kinds);
 		if (placement != null) setClassPlacement(classType, placement, placedMaybeValues(s, laid, placement));
 	}
-	const cyclic = slotCyclicOf(laid);
+	const cyclic = slotCyclicOf(s, laid);
 	for (let i = 0; i < cyclic.length && i < classType.cyclic.length; i += 1) classType.cyclic[i] = cyclic[i];
 	const uncounted = slotUncountedOf(laid);
 	for (let i = 0; i < uncounted.length && i < classType.uncounted.length; i += 1) classType.uncounted[i] = uncounted[i];
@@ -825,18 +824,15 @@ function isViewSlot(t: Type | null): boolean {
 	return bare != null && bare.kind == TypeKind.Span;
 }
 
-const cyclicTypes = createNameSet();
-const acyclicTypes = createNameSet();
-
-export function isCyclicType(t: Type | null): boolean {
-	return canFormAcycle(t, cyclicTypes, acyclicTypes);
+export function isCyclicType(s: RaiserCompState, t: Type | null): boolean {
+	return canFormAcycle(t, s.funcMap.cycles.cyclic, s.funcMap.cycles.acyclic);
 }
 
-export function slotCyclicOf(t: Type | null): boolean[] {
+export function slotCyclicOf(s: RaiserCompState, t: Type | null): boolean[] {
 	const shape = peelToStructOrUnion(t);
 	const flags: boolean[] = [];
 	if (shape == null || shape.kind != TypeKind.Struct || isMaybeType(shape)) return flags;
-	for (let i = 0; i < shape.typeNames.length; i += 1) flags.push(i < shape.typeChildren.length && isCyclicType(shape.typeChildren[i]) && !isUnownedSlot(shape.typeChildren[i]));
+	for (let i = 0; i < shape.typeNames.length; i += 1) flags.push(i < shape.typeChildren.length && isCyclicType(s, shape.typeChildren[i]) && !isUnownedSlot(shape.typeChildren[i]));
 	return flags;
 }
 
@@ -992,7 +988,7 @@ export function newArrayInst(s: RaiserCompState, dest: number, count: number, el
 		return raiserABC(RaiserOpcode.NewBlockArray, dest, stride, blockElementClassOperand(s, elementType));
 	}
 	const cls = regClassOf(s, elementType);
-	return slotInst(RaiserOpcode.NewArray, dest, count, 0, arrayClassSlot(cls, isCyclicType(elementType), isUncountedElement(elementType), elemWidthOf(cls, elementType), isUnownedSlot(elementType)));
+	return slotInst(RaiserOpcode.NewArray, dest, count, 0, arrayClassSlot(cls, isCyclicType(s, elementType), isUncountedElement(elementType), elemWidthOf(cls, elementType), isUnownedSlot(elementType)));
 }
 
 export function allocFor(s: RaiserCompState, t: Type | null): int32 {

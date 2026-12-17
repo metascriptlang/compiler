@@ -628,7 +628,7 @@ function emitReleaseCountedFields(s: RaiserCompState, cell: int32, type: Type | 
 	const t = skipModifier(type);
 	if (t == null || !isStructType(t)) return;
 	const uncounted = slotUncountedOf(t);
-	const cyclic = slotCyclicOf(t);
+	const cyclic = slotCyclicOf(s, t);
 	for (let i = 0; i < t.typeNames.length; i += 1) {
 		const fieldType = skipModifier(t.typeChildren[i]);
 		if (fieldType == null || uncounted[i] || isInlineSlot(s, t, i) || !inRefFile(regClassOf(s, fieldType))) continue;

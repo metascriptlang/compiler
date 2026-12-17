@@ -360,8 +360,6 @@ function loadInvariantReadsBeforeLoop(s: RaiserCompState, parts: (Node | null)[]
 	return outerReads;
 }
 
-let _loopWrites: WriteEffects | null = null;
-
 // The summaries a loop hoist asks, built as the JS cursor pass builds them: a reader of a field or a length sees every write.
 function everyWriteSeen(t: Type | null): RcInfo {
 	const rc = noRcInfo();
@@ -375,12 +373,6 @@ export function projectLoopWrites(paths: string[], programs: Node[], dispatchReg
 	tables.jsArrayResizes = true;
 	for (let i = 0; i < paths.length; i += 1) noteUnitDecls(tables, paths[i], programs[i]);
 	return { tables, checker: null, unit: "", rcOf: everyWriteSeen, aliasMemo: new HashMap<Type, HashMap<Type, int32>>() };
-}
-
-export function swapLoopWrites(w: WriteEffects | null): WriteEffects | null {
-	const outer = _loopWrites;
-	_loopWrites = w;
-	return outer;
 }
 
 class LoopScan {
@@ -482,7 +474,7 @@ function loopMayWrite(w: WriteEffects, scan: LoopScan, slots: string[]): boolean
 // the loop can resize, are read once before the loop when the loop test reads them on its first pass: each
 // equal read in the loop then takes the register the load left, as a hoisted string read does.
 function hoistFieldReadsBeforeLoop(s: RaiserCompState, parts: (Node | null)[], test: Node | null): void {
-	const w = _loopWrites;
+	const w = s.funcMap.loopWrites;
 	if (w == null || test == null) return;
 	const reads: Node[] = [];
 	collectTestReads(test, reads);

@@ -33,7 +33,7 @@ import {
 	resolveStaticInitGuard, queueRaiserDiagnostics,
 } from "./context";
 import { linkExternsToExports } from "./exportLink";
-import { compileStmt, compileBodyReleasingOnRaise, threadConstantTests, dropDeadConstantLoads, swapLoopWrites, projectLoopWrites } from "./statements";
+import { compileStmt, compileBodyReleasingOnRaise, threadConstantTests, dropDeadConstantLoads, projectLoopWrites } from "./statements";
 import { bodyIsErrorBlind } from "../../checker/raises";
 import { compilePackedExpr, compileExpr, staticCalleeIndex, emitsRoutine, classTypeOperand, compileHostForward, runtimeHostName, noteHostSignature, wordAddressNode, isCountedInlineSlot, zeroInlineCountedSlot, isCountedInline } from "./expressions";
 import { createLegacyEntry, locationResult } from "./packedCalls";
@@ -928,15 +928,7 @@ export function compileModuleBody(program: Node, funcMap: RaiserFuncMap, globals
 }
 
 export function generateRaiserProject(modules: RaiserModuleInput[], globalFuncMap: RaiserFuncMap, plan: DynamicModulePlan = new DynamicModulePlan(), exported: ExportedSymInfo[] = [], keepGlobals: boolean = false): RaiserModule {
-	const outer = swapLoopWrites(projectLoopWrites(modules.map((m: RaiserModuleInput): string => m.modulePath), modules.map((m: RaiserModuleInput): Node => m.program), globalFuncMap.dispatchRegistry, []));
-	try {
-		return generateProjectCode(modules, globalFuncMap, plan, exported, keepGlobals);
-	} finally {
-		swapLoopWrites(outer);
-	}
-}
-
-function generateProjectCode(modules: RaiserModuleInput[], globalFuncMap: RaiserFuncMap, plan: DynamicModulePlan, exported: ExportedSymInfo[], keepGlobals: boolean): RaiserModule {
+	globalFuncMap.loopWrites = projectLoopWrites(modules.map((m: RaiserModuleInput): string => m.modulePath), modules.map((m: RaiserModuleInput): Node => m.program), globalFuncMap.dispatchRegistry, []);
 	queueRaiserDiagnostics(globalFuncMap, linkExternsToExports(modules.map((m: RaiserModuleInput): Node => m.program)));
 	const functions: RaiserFunction[] = [];
 	const globals: RaiserGlobalMap = { items: [] };

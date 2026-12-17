@@ -19,7 +19,7 @@ import { declaredTypeLayout } from "../../transform/native/hcrIndirect";
 import { isLiteralAlias } from "../../transform/native/hcrLift";
 import {
 	RaiserFuncMap, RaiserGlobalMap, RaiserGlobalEntry, RaiserFunctionSource, RaiserChunkLinks, RaiserRoutineKind,
-	CHUNK_IMPORT_BASE, createFuncMap, createCompState, createCompiledFunction,
+	CHUNK_IMPORT_BASE, RaiserCycleVerdicts, createFuncMap, createCompState, createCompiledFunction,
 	takeRaiserCompileErrors, compileInsideStd,
 	stdCallRefusal, declaredSymbol, constructorKey, classSymOfType,
 	allocBool, allocDyn, allocRef, emitInst, emitLoadConst, emitBranchIfFalsy, emitJumpPlaceholder,
@@ -31,11 +31,12 @@ import {
 	ACTOR_EXIT_STOP, ACTOR_RUNTIME_MODULE, RaiserModuleInput,
 } from "./rgen";
 import { emitsRoutine } from "./expressions";
-import { swapLoopWrites, projectLoopWrites } from "./statements";
+import { projectLoopWrites } from "./statements";
 import { createLegacyEntry } from "./packedCalls";
 import { regClassOf, zeroScalar } from "./valueCopy";
 import { isScalarClass } from "./context";
 import { takeNativeDemands } from "./nativeBridge";
+import { WriteEffects } from "../../analyzer/writeEffects";
 import { flowStart, flowStop } from "../../compiler/flows";
 import {
 	RaiserChunkRef, RaiserChunkImport, RaiserChunk, RaiserProgramRecord, RaiserChunkSet, RaiserChunkLink,
@@ -116,6 +117,8 @@ interface ChunkDecls {
 	registry: DispatchRegistry;
 	hosts: HostRoutines | null;             // the host routine table the chunks call into
 	rows: ChunkDeclRows[];
+	buildsNative: boolean;
+	cycles: RaiserCycleVerdicts;
 }
 
 function chunkModuleId(path: string): string {
@@ -313,7 +316,7 @@ function placed(decl: ChunkDecl, mi: int32): ChunkDecl {
 }
 
 function collectDecls(modules: RaiserModuleInput[], registry: DispatchRegistry, hosts: HostRoutines | null, clonedFrom: HashMap<Symbol, Symbol>, heldRows: (mi: int32) => ChunkDeclRows | null): ChunkDecls {
-	const table: ChunkDecls = { modules, moduleIds: [], decls: [], routines: new HashMap<Symbol, int32>(), ctors: new HashMap<Symbol, int32>(), inits: new HashMap<Symbol, int32>(), globals: new HashMap<Symbol, int32>(), copyGlobals: new HashMap<Symbol, int32>(), copyStmts: new HashSet<Node>(), notes: [], registry, hosts, rows: [] };
+	const table: ChunkDecls = { modules, moduleIds: [], decls: [], routines: new HashMap<Symbol, int32>(), ctors: new HashMap<Symbol, int32>(), inits: new HashMap<Symbol, int32>(), globals: new HashMap<Symbol, int32>(), copyGlobals: new HashMap<Symbol, int32>(), copyStmts: new HashSet<Node>(), notes: [], registry, hosts, rows: [], buildsNative: false, cycles: new RaiserCycleVerdicts() };
 	for (const m of modules) table.moduleIds.push(chunkModuleId(m.modulePath));
 	const keys = new HashMap<string, int32>();
 	for (let mi: int32 = 0; mi < modules.length; mi += 1) table.rows.push(heldRows(mi) ?? moduleDeclRows(modules[mi].program, clonedFrom));
@@ -594,12 +597,12 @@ function compileSources(st: ChunkState, local: int32, name: string, inStd: boole
 	st.stdCalls = calls;
 	if (failed != "") {
 		diagnostics.push({ message: `[${st.chunk.id}] ${name}: ${failed}`, line: 0, column: 0, endLine: 0, endColumn: 0, fatal: true, severity: Severity.Error, tags: 0 });
-		const failedFn: BuiltFunction = { source: failedSource(name, failed), copyKey: "", diagnostics, stdCalls, nativeDemands: takeNativeDemands(), inStd };
+		const failedFn: BuiltFunction = { source: failedSource(name, failed), copyKey: "", diagnostics, stdCalls, nativeDemands: takeNativeDemands(st.funcMap), inStd };
 		st.slots[local] = failedFn;
 		return [];
 	}
 	if (sources.length == 0) throw new Error(`internal: compiling ${name} in chunk ${st.chunk.id} created no function`);
-	st.slots[local] = { source: sources[0], copyKey: "", diagnostics, stdCalls, nativeDemands: takeNativeDemands(), inStd };
+	st.slots[local] = { source: sources[0], copyKey: "", diagnostics, stdCalls, nativeDemands: takeNativeDemands(st.funcMap), inStd };
 	return sources;
 }
 
@@ -631,7 +634,9 @@ function compileDecl(st: ChunkState, at: int32): void {
 
 function newChunkState(table: ChunkDecls, id: string, inStd: boolean, library: boolean): ChunkState {
 	const chunk: RaiserChunk = { id, library, functions: [], imports: [], globals: [], globalImports: [], classes: [], exports: [], init: -1, deinit: -1, layouts: [], beforeReload: [], afterReload: [] };
-	return { table, chunk, funcMap: createFuncMap(table.registry, table.hosts), slots: [], inStd, own: new HashMap<int32, int32>(), imports: new HashMap<string, int32>(), globalSlots: new HashMap<Symbol, ChunkGlobalSlot>(), globalImports: new HashMap<string, int32>(), classes: new HashMap<string, int32>(), pending: [], compilingInStd: false, stdCalls: [], laidOut: new HashSet<Node>() };
+	const funcMap = createFuncMap(table.registry, table.hosts, table.cycles);
+	if (table.buildsNative) funcMap.nativeDemands = [];
+	return { table, chunk, funcMap, slots: [], inStd, own: new HashMap<int32, int32>(), imports: new HashMap<string, int32>(), globalSlots: new HashMap<Symbol, ChunkGlobalSlot>(), globalImports: new HashMap<string, int32>(), classes: new HashMap<string, int32>(), pending: [], compilingInStd: false, stdCalls: [], laidOut: new HashSet<Node>() };
 }
 
 function drainCarried(st: ChunkState): void {
@@ -662,10 +667,11 @@ export function chunkReloadsApart(modulePath: string): boolean {
 	return !isLibraryModule(chunkModuleId(modulePath));
 }
 
-function compileModuleChunk(table: ChunkDecls, mi: int32, hostKeepsGlobals: boolean): RaiserChunk {
+function compileModuleChunk(table: ChunkDecls, mi: int32, hostKeepsGlobals: boolean, writes: WriteEffects): RaiserChunk {
 	const input = table.modules[mi];
 	const id = table.moduleIds[mi];
 	const st = newChunkState(table, id, stdModuleName(input.modulePath) != "", isLibraryModule(id));
+	st.funcMap.loopWrites = writes;
 	st.funcMap.links = linksOf(st);
 	try {
 		const pd = input.program.data as ProgramData;
@@ -833,13 +839,14 @@ export interface ChunkReuse {
 	compiling: (mi: int32, compile: () => RaiserChunk) => RaiserChunk;
 }
 
-export function generateRaiserChunks(modules: RaiserModuleInput[], dispatchRegistry: DispatchRegistry, routines: HostRoutines | null, clonedFrom: HashMap<Symbol, Symbol>, plan: DynamicModulePlan = new DynamicModulePlan(), exported: ExportedSymInfo[] = [], keepGlobals: boolean = false, reuse: ChunkReuse | null = null): RaiserBuiltChunks {
+export function generateRaiserChunks(modules: RaiserModuleInput[], dispatchRegistry: DispatchRegistry, routines: HostRoutines | null, clonedFrom: HashMap<Symbol, Symbol>, plan: DynamicModulePlan = new DynamicModulePlan(), exported: ExportedSymInfo[] = [], keepGlobals: boolean = false, reuse: ChunkReuse | null = null, buildNative: boolean = false): RaiserBuiltChunks {
 	const fDecls = flowStart();
 	const linkDiagnostics = linkExternsToExports(modules.map((m: RaiserModuleInput): Node => m.program));
 	const table = collectDecls(modules, dispatchRegistry, routines, clonedFrom, (mi: int32): ChunkDeclRows | null => {
 		const held = reuse != null ? reuse.held(mi) : null;
 		return held != null ? held.rows : null;
 	});
+	table.buildsNative = buildNative;
 	flowStop("r.chunks.decls", fDecls);
 	const fModules = flowStart();
 	const hostKeepsGlobals = keepGlobals || exported.length > 0;
@@ -854,12 +861,7 @@ export function generateRaiserChunks(modules: RaiserModuleInput[], dispatchRegis
 		const writes = shared != null ? shared : projectLoopWrites(paths, programs, dispatchRegistry, reloadable);
 		flowStop("r.chunks.loopWrites", fWrites);
 		writes.unit = paths[mi];
-		const outer = swapLoopWrites(writes);
-		try {
-			return compileModuleChunk(table, mi, hostKeepsGlobals);
-		} finally {
-			swapLoopWrites(outer);
-		}
+		return compileModuleChunk(table, mi, hostKeepsGlobals, writes);
 	};
 	const chunks: RaiserChunk[] = [];
 	for (let mi: int32 = 0; mi < modules.length; mi += 1) {

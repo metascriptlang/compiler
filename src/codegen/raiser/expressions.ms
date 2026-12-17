@@ -65,7 +65,7 @@ import { isNamespaceRef } from "../../transform/lowering/namespaceValueLower";
 // shape, one phase earlier than the reference needs it.
 function checkHostBridgeCoverage(funcMap: RaiserFuncMap, sym: Symbol, callee: Node): string {
 	if (lookupHostIn(funcMap.routines, sym.nativeName) != null) return "";
-	const native = demandNativeBridge(sym);
+	const native = demandNativeBridge(funcMap, sym);
 	if (native == "") return "";
 	const reason = native ?? `no host bridge for '${sym.nativeName}'`;
 	let msg = reason;
@@ -4958,7 +4958,7 @@ export function classTypeOperand(s: RaiserCompState, className: string, classSym
 		}
 		ancestor = classParentOf(ancestor);
 	}
-	const cyclic = slotCyclicOf(classSym.symbolType);
+	const cyclic = slotCyclicOf(s, classSym.symbolType);
 	for (let i = 0; i < cyclic.length && i < classType.cyclic.length; i += 1) classType.cyclic[i] = cyclic[i];
 	const uncounted = slotUncountedOf(classSym.symbolType);
 	for (let i = 0; i < uncounted.length && i < classType.uncounted.length; i += 1) classType.uncounted[i] = uncounted[i];
