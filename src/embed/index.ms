@@ -2217,6 +2217,26 @@ test "a reloaded program runs its edited chunk in a fresh VM and reads no unchan
 	removeAll(dir);
 }
 
+test "a reloaded program reads the text constants of a chunk it did not read again, and they equal the edited chunk's" {
+	const dir = projectDir();
+	writeFile(`${dir}/logic.ms`, `export function label(): string { return "v1"; }\n`);
+	writeFile(`${dir}/words.ms`, `export function word(): string { return "unchanged text"; }\n`);
+	writeFile(`${dir}/main.ms`, `import { label } from "./logic";\nimport { word } from "./words";\n`
+		+ `export function same(): string { return \`\${word() == label()} \${word()}\`; }\n`);
+	const editor = testInterpreter();
+	const loaded = loadProgram(savedBytes(editor, `${dir}/main.ms`));
+	assert loaded.ok, loaded.ok ? "" : loaded.error.message;
+	const app = loaded.value;
+	assert textCall(app, "same") == "false unchanged text";
+	writeFile(`${dir}/logic.ms`, `export function label(): string { return "unchanged text"; }\n`);
+	const reloaded = reloadProgram(app, savedBytes(editor, `${dir}/main.ms`));
+	assert reloaded.ok, reloaded.ok ? "" : reloaded.error.message;
+	const read = reloaded.value.reloaded.join(",");
+	assert read.includes("logic.ms") && !read.includes("words.ms") && !read.includes("main.ms"), read;
+	assert textCall(app, "same") == "true unchanged text";
+	removeAll(dir);
+}
+
 test "a reload whose changed chunk does not verify is refused and the running program keeps running" {
 	const dir = projectDir();
 	writeFile(`${dir}/logic.ms`, `export function label(): string { return "v1"; }\n`);
@@ -2461,6 +2481,24 @@ test "an in-place reload runs an edited body, keeps each module variable's value
 	assert appChunks(swapped) == "logic.ms", appChunks(swapped);
 	assert intOf(app, indirect) == "163", intOf(app, indirect);
 	assert intOf(app, ticks) == "12", intOf(app, ticks);
+	removeAll(dir);
+}
+
+test "a string constant a module variable holds across an in-place reload equals the same text in the new body" {
+	const dir = projectDir();
+	const logic = `let kept: string = "";\nexport function keep(): void { kept = "held across the reload"; }\n`
+		+ `export function check(): string { return \`\${kept == "held across the reload"} v1\`; }\n`;
+	writeFile(`${dir}/logic.ms`, logic);
+	writeFile(`${dir}/main.ms`, `import { keep, check } from "./logic";\nexport function hold(): string { keep(); return check(); }\nexport function compare(): string { return check(); }\n`);
+	const editor = testInterpreter();
+	const loaded = loadProgram(savedBytes(editor, `${dir}/main.ms`));
+	assert loaded.ok, loaded.ok ? "" : loaded.error.message;
+	const app = loaded.value;
+	assert textCall(app, "hold") == "true v1";
+	writeFile(`${dir}/logic.ms`, logic.replace("} v1", "} v2"));
+	const swapped = reloadProgramInPlace(app, savedBytes(editor, `${dir}/main.ms`));
+	assert appChunks(swapped) == "logic.ms", appChunks(swapped);
+	assert textCall(app, "compare") == "true v2";
 	removeAll(dir);
 }
 
