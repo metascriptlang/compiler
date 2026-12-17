@@ -180,8 +180,14 @@ export function solanaJobs(roomKb: number | null): number {
 	return roomKb == null ? 0 : Math.max(1, Math.floor(roomKb / SOLANA_NODE_KB));
 }
 
+const CANDIDATE_OPTIONS = ["-DcandidateLto=1"];
+
+export function candidateArgs(): string[] {
+	return ["build", "--colors=off", "-Dlanes=candidate"].concat(CANDIDATE_OPTIONS).concat(["lanes"]);
+}
+
 export function laneOptions(lane: string, r: LaneRun): string[] {
-	if (lane == "build") return ["-DcandidateLto=1"];
+	if (lane == "build") return CANDIDATE_OPTIONS.slice();
 	if (lane == testNode(JOINED_TIER, "-") && r.joined != "") return [`-DtestShards=${r.testShards}`, `-DjoinedTiers=${r.joined}`, "--summary=all"];
 	if (lane.startsWith("tests.")) return [`-DtestShards=${r.testShards}`, "--summary=all"];
 	if (lane == "suite") return r.suiteSkip == "" ? ["--summary=all"] : [`-DsuiteSkip=${r.suiteSkip}`, "--summary=all"];
@@ -375,6 +381,11 @@ test "a lane's build names its nodes, the candidate, its limit and what the lane
 	assert laneOptions("tests.c", { ...r, suiteSkip: "/t/out/gate/suite.skip" }).join(" ") == "-DtestShards=3 --summary=all";
 	assert laneOptions("tests.core", r).join(" ") == "-DtestShards=3 --summary=all" && laneOptions("tests.core", { ...r, joined: "src/test/helpers.ms" }).join(" ") == "-DtestShards=3 -DjoinedTiers=src/test/helpers.ms --summary=all";
 	assert laneOptions("tests.c", { ...r, joined: "src/test/helpers.ms" }).join(" ") == "-DtestShards=3 --summary=all";
+}
+
+test "the candidate node is built with the build lane's options, so the build lane takes both generations from the store" {
+	const r: LaneRun = { subject: "/c/msc", limitSecs: 5400, par: 4, guardShards: 4, hcrShards: 2, testShards: 3, raiser: true, only: "", release: false, solanaReplays: false, solanaJobs: 0, hcrIcOracle: true, suiteSkip: "", fmtRoots: "", joined: "" };
+	assert candidateArgs().join(" ") == `build --colors=off -Dlanes=candidate ${laneOptions("build", r).join(" ")} lanes`;
 }
 
 test "a release ladder runs wasmmix in its three modes, and solana runs as many nodes at once as the free RAM holds" {

@@ -2,6 +2,7 @@ import { Arg, mscExe, option } from "std/build";
 import { JOINED_TIER, memberFilter, ownNode, testJobs, testNode, tierArgs } from "../gate/lanes";
 import { bootstrapCommand, msc, nextGeneration, stage2 } from "./compiler";
 import {
+	addLaneFile,
 	addLaneLog,
 	candidate,
 	lane,
@@ -25,7 +26,7 @@ function addBuildLane(): void {
 		laneRun,
 	);
 	addLaneLog("build", check);
-	lanes.addCopyFile(check.addOutputFileArg("msc"), "candidate");
+	check.addOutputFileArg("msc");
 }
 
 function testCommand(compiler: Arg, args: string[]): Arg[] {
@@ -36,6 +37,7 @@ function testCommand(compiler: Arg, args: string[]): Arg[] {
 }
 
 export function addGateLanes(): void {
+	if (wanted("candidate")) addLaneFile("candidate", stage2.getEmittedBin());
 	if (wanted("build")) addBuildLane();
 	const testEnvironment: Record<string, Arg> = { MSC: candidate };
 	const suiteSkip = option("suiteSkip", "the file of the tests the suite lane leaves out, one '<module> > <test name>' a line, as a land gives it; every test runs when unset", "");

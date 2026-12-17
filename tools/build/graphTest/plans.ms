@@ -89,6 +89,16 @@ test "a narrowed TSan rerun leaves the ordinary lane list unchanged" {
 	), `TSan rerun must not update the ordinary lane list`;
 }
 
+test "the candidate node compiles the two generations the gate tests and runs no fixed-point check" {
+	const ran = dryRun(["-Dlanes=candidate"]);
+	assert ran.ok, ran.ok ? "" : diagnostic(ran.error);
+	const compiles = ran.value.split("\n").filter((line: string): boolean =>
+		line.includes(" build ") && line.includes("/src/index.ms --output="),
+	);
+	assert compiles.length == 2, ran.value;
+	assert !ran.value.includes("--next="), ran.value;
+}
+
 test "the build lane compiles two generations and leaves the third to its check" {
 	const ran = dryRun(["-Dlanes=build"]);
 	assert ran.ok, ran.ok ? "" : diagnostic(ran.error);

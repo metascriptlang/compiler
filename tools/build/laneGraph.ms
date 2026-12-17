@@ -75,6 +75,11 @@ export function validateLaneSelection(): void {
 	}
 }
 
+export function addLaneFile(name: string, file: LazyPath): void {
+	scheduled.push(name);
+	lanes.addCopyFile(file, name);
+}
+
 export function addLaneLog(name: string, node: Command): LazyPath {
 	scheduled.push(name);
 	const log = node.captureStdOut();
