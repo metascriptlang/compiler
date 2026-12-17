@@ -105,6 +105,9 @@ function raiserPreludeCtx(): CheckerContext {
 		const stdPath = root != "" ? join(root, "std") : "";
 		const building = new RaiserPrelude();
 		_raiserPrelude = building;
+		defer {
+			if (building.ctx == null) _raiserPrelude = null;
+		}
 		building.ctx = heldForProcess((): CheckerContext => keepingComptimeOuter((): CheckerContext => underLiftedOps(_engine != null ? _engine.lifted : freshLiftedOps(), (): CheckerContext => withDuVariantsApart((): CheckerContext => buildPreludeContext(stdPath, engineDefines(), ".rms")))));
 	}
 	return _raiserPrelude!.ctx!;
