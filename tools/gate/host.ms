@@ -107,6 +107,18 @@ export function peakKbOf(output: string): number {
 	return Math.floor(most / 1024);
 }
 
+export function lanePeaksKb(output: string): Map<string, number> {
+	const found = new Map<string, number>();
+	for (const line of output.split("\n")) {
+		const at = line.indexOf("- lane ");
+		if (at < 0) continue;
+		const words = line.substring(at + "- lane ".length).split(" ");
+		const kb = peakKbOf(line);
+		if (words.length > 1 && words[1] != "reused" && kb > 0) found.set(words[0], Math.max(kb, found.get(words[0]) ?? 0));
+	}
+	return found;
+}
+
 test "the least of the limits holds, and a limit that is no positive integer is refused by name" {
 	const least = capJobs(12, ["", "8", "010", "30"]);
 	assert least.ok && least.value == 8;
@@ -156,4 +168,9 @@ test "a peak is the largest MaxRSS a build summary prints, rounded up past its w
 	assert peakKbOf("+- lane tests.handoff success 9m MaxRSS:6G\n+- msc reused 1s MaxRSS:150M") == Math.floor(7000000000 / 1024);
 	assert peakKbOf("MaxRSS:900K MaxRSS:3B") == Math.floor(901000 / 1024);
 	assert peakKbOf("failure") == 0 && peakKbOf("MaxRSS:G") == 0;
+}
+
+test "each lane node a summary shows run keeps its own peak, and a reused node, which ran nothing, has none" {
+	const peaks = lanePeaksKb("|  +- lane hcr.0 success 4m MaxRSS:900M\n|  +- lane hcr.1 failure 2m MaxRSS:3G\n+- lane corpus reused 1ms\n+- the test binary of x success 9s MaxRSS:2G\n+- lane fmt success 1s");
+	assert peaks.size == 2 && peaks.get("hcr.0") == Math.floor(901000000 / 1024) && peaks.get("hcr.1") == Math.floor(4000000000 / 1024);
 }

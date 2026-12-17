@@ -4,7 +4,7 @@ import { availableParallelism } from "std/os";
 import { BUILDER_PREDATES, Choice, PHASES } from "./select";
 import { Ended, Job, runJobs, TIMED_OUT } from "./jobs";
 import { killedForMemory, blindToTiers, builtDirectory, candidateArgs, joinedJobs, joinedTiers, fmtRoots, GRAPH_LANES_WINDOWS, compilerPath, graphArgs, hcrWantsIcOracle, isModulePath, laneLog, LaneLog, LaneRun, partName, solanaJobs, solanaWantsReplays, scopeTiers, TestJob, testJobs, testNode, testMode, tierCompiles, TIERS, toolsLaneNodes } from "./lanes";
-import { capJobs, freeCores, idleBetween, idleOfTop, jobsInRam, owedKb, peakKbOf, ramRoom, roomKb, shareOfCores, TEST_JOB_KB, TIER_EMIT_KB } from "./host";
+import { capJobs, freeCores, idleBetween, idleOfTop, jobsInRam, lanePeaksKb, owedKb, peakKbOf, ramRoom, roomKb, shareOfCores, TEST_JOB_KB, TIER_EMIT_KB } from "./host";
 import { busy, green, keptFrom, logEnded, opened, resumeKey, ResumeFacts } from "./resume";
 import { addLog, Finished, freshOf, judge, Judged, shortSubjects, Lane, linesOf as fileLines, mainRedsPath, notRemembered, plain, readKnown, redOnMainBefore, rerunLanes, rerunReds, rerunSubjects, rerunsWholeLane, Scope, subjectOf, summary, mainRerunFailure } from "./verdict";
 import { formatKnown, heldRows, recordedKnown, unnotedRows } from "./known";
@@ -294,11 +294,18 @@ export function testPeakKb(ram: string, node: string): number {
 	return most >= 0 ? most : TEST_JOB_KB;
 }
 
-function recordTestPeak(ram: string, node: string, output: string): void {
-	const kb = peakKbOf(output);
+function putPeak(ram: string, name: string, kb: number): void {
 	if (kb == 0 || !ensureDir(ram).ok) return;
-	writeFile(`${ram}/peak.${node}.${pid}`, `${kb}\n`);
-	rename(`${ram}/peak.${node}.${pid}`, `${ram}/peak.${node}`);
+	writeFile(`${ram}/${name}.${pid}`, `${kb}\n`);
+	rename(`${ram}/${name}.${pid}`, `${ram}/${name}`);
+}
+
+function recordTestPeak(ram: string, node: string, output: string): void {
+	putPeak(ram, `peak.${node}`, peakKbOf(output));
+}
+
+function recordLanePeaks(ram: string, output: string): void {
+	for (const [node, kb] of lanePeaksKb(output)) putPeak(ram, `lane.${node}`, kb);
 }
 
 export interface Ticket {
@@ -768,6 +775,7 @@ function driven(top: string, asked: Asked, choice: Choice): number {
 			}
 			const held = state.get(e.name);
 			if (held == null) return;
+			recordLanePeaks(ram, e.output);
 			const made = outcome(e.name, e);
 			held.text = made.text;
 			held.rc = made.rc;
