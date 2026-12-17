@@ -17,7 +17,7 @@
 import {
 	RaiserValue, RaiserValueKind,
 	raiserNil, raiserBool, raiserInt, raiserFloat, raiserObject, raiserArray,
-	RaiserArrayHeap, RaiserObjectHeap, createArrayHeap, createStructHeap, copyGraph,
+	RaiserArrayHeap, RaiserObjectHeap, createArrayHeap, createStructHeap, copyGraph, copyGraphWith, createCopyMap,
 	heapAllocObject, heapObjectSetField, heapObjectGetField,
 	heapAllocArray, heapArrayPush, heapArrayLen, heapArrayGet, heapArrayRc,
 	heapAllocString, heapStringText, heapAllocBigInt, heapBigIntText, handleIndex, handleKind, heapStringHandles,
@@ -120,6 +120,12 @@ function crossHeaps(
 	return copyGraph(fromArrays, fromObjects, toArrays, toObjects, v);
 }
 
+function copyIntoHost(fromArrays: RaiserArrayHeap, fromObjects: RaiserObjectHeap, toArrays: RaiserArrayHeap, toObjects: RaiserObjectHeap, v: RaiserValue): RaiserValue {
+	const map = createCopyMap();
+	map.toHost = true;
+	return copyGraphWith(fromArrays, fromObjects, toArrays, toObjects, v, map);
+}
+
 export function hostValue(v: RaiserValue): RaiserHostValue {
 	if (!isScalarKind(v.kind)) {
 		const kind = v.kind.toString();
@@ -144,7 +150,7 @@ export function hostObject(names: string[], values: RaiserHostValue[]): RaiserHo
 	const handle = heapAllocObject(objectHeap);
 	for (let i = 0; i < names.length; i += 1) {
 		const v = values[i];
-		const copied = crossHeaps(v.root, v.arrayHeap, v.objectHeap, arrayHeap, objectHeap);
+		const copied = copyIntoHost(v.arrayHeap, v.objectHeap, arrayHeap, objectHeap, v.root);
 		heapObjectSetField(arrayHeap, objectHeap, handle, names[i], copied);
 	}
 	return { root: raiserObject(handle), arrayHeap, objectHeap };
@@ -155,7 +161,7 @@ export function hostArray(items: RaiserHostValue[]): RaiserHostValue {
 	const objectHeap = createStructHeap();
 	const handle = heapAllocArray(arrayHeap);
 	for (const v of items) {
-		const copied = crossHeaps(v.root, v.arrayHeap, v.objectHeap, arrayHeap, objectHeap);
+		const copied = copyIntoHost(v.arrayHeap, v.objectHeap, arrayHeap, objectHeap, v.root);
 		heapArrayPush(arrayHeap, handle, copied);
 	}
 	return { root: raiserArray(handle), arrayHeap, objectHeap };
@@ -203,7 +209,7 @@ export function copyToHost(
 	if (isScalarKind(v.kind) && !isHeapString(v)) return hostValue(v);
 	const arrays = createArrayHeap();
 	const objects = createStructHeap();
-	const root = copyGraph(arrayHeap, objectHeap, arrays, objects, v);
+	const root = copyIntoHost(arrayHeap, objectHeap, arrays, objects, v);
 	return { root, arrayHeap: arrays, objectHeap: objects };
 }
 

@@ -18,7 +18,7 @@ import { CheckSession } from "../checker/orchestrator";
 import { ModuleError, ErrorSeverity } from "../module/graph";
 import { RaiserModule } from "../raiser/module";
 import { RaiserContext } from "../raiser/context";
-import { RaiserValue, RaiserValueKind } from "../raiser/value";
+import { RaiserValue, RaiserValueKind, rcIncref, rcDecref } from "../raiser/value";
 import { RaiserHostFn, RaiserHostValue, RaiserPrintSink, boxVoid, unboxString, copyToHost, copyToVm, returnToVm } from "../raiser/marshal";
 import { HostCapability, HostRoutines, declareHostRoutine, registerHostFn, routeHostFnThroughSystem, raiseFromHost, createHostRoutines, addHostRoutine } from "../raiser/hostRegistry";
 import { RaiserVM, HostCall, RaiserInPlaceHostFn, registerInPlaceHostFn, addInPlaceHostRoutine, vmCallHeld, vmDumpStack, vmReleaseRun, vmRunDueTimers, vmRunReadyWork, vmNextTimerDelayMs, vmNextTimerDueMs, vmDropPendingWork } from "../raiser/vm";
@@ -565,16 +565,29 @@ function invoke(interp: Interpreter, routine: Routine, args: RaiserHostValue[]):
 	if (args.length != routine.arity) return Result.err(`'${routine.name}' takes ${routine.arity} argument(s), got ${args.length}`);
 	const vm = run.vm!;
 	const passed: RaiserValue[] = [];
-	for (const arg of args) passed.push(copyToVm(vm.arrayHeap, vm.objectHeap, arg));
+	try {
+		for (const arg of args) passed.push(copyToVm(vm.arrayHeap, vm.objectHeap, arg));
+	} catch (e) {
+		for (const placed of passed) {
+			rcIncref(vm.arrayHeap, vm.objectHeap, placed);
+			rcDecref(vm.arrayHeap, vm.objectHeap, placed);
+		}
+		return Result.err(`argument ${passed.length + 1} of '${routine.name}': ${e.message}`);
+	}
 	const result = vmCallHeld(vm, routine.funcIdx, passed, sinkParams(routine));
 	if (vm.error != "") {
 		const failure = `raiser runtime error in '${routine.name}': ${vm.error}\n${vmDumpStack(vm)}`;
 		vmReleaseRun(vm);
 		return Result.err(failure);
 	}
-	const copied = copyToHost(vm.arrayHeap, vm.objectHeap, result);
-	vmReleaseRun(vm);
-	return Result.ok(copied);
+	try {
+		const copied = copyToHost(vm.arrayHeap, vm.objectHeap, result);
+		vmReleaseRun(vm);
+		return Result.ok(copied);
+	} catch (e) {
+		vmReleaseRun(vm);
+		return Result.err(`the result of '${routine.name}': ${e.message}`);
+	}
 }
 
 // A host call returns once its routine and the promise jobs it queued ran; a timer it armed, or a host promise it

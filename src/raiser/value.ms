@@ -2136,7 +2136,7 @@ function rcDestroyBox(arrHeap: RaiserArrayHeap, objHeap: RaiserObjectHeap, handl
 // Reaching a node allocates its destination shell and queues a job to fill it, so a chain as long as the heap
 // costs job-list space, not stack frames.
 
-enum RaiserCopyKind { Array, Object }
+enum RaiserCopyKind { Array, Object, Plain }
 
 interface RaiserCopyJob {
 	kind: RaiserCopyKind;
@@ -2150,6 +2150,9 @@ export interface RaiserCopyMap {
 	jobs: RaiserCopyJob[];
 	viewFixups: int64[];
 	sharesHeap: boolean;
+	sameImage: boolean;
+	toHost: boolean;
+	staging: boolean;
 }
 
 export function createCopyMap(): RaiserCopyMap {
@@ -2159,6 +2162,9 @@ export function createCopyMap(): RaiserCopyMap {
 		jobs: [],
 		viewFixups: [],
 		sharesHeap: false,
+		sameImage: false,
+		toHost: false,
+		staging: false,
 	};
 }
 
@@ -2182,6 +2188,8 @@ function disownFresh(dstArr: RaiserArrayHeap, dstObj: RaiserObjectHeap, handle: 
 function copyArrayShell(srcArr: RaiserArrayHeap, dstArr: RaiserArrayHeap, val: RaiserValue, map: RaiserCopyMap): RaiserValue {
 	if (map.arrays.has(val.intVal)) return raiserArray(map.arrays.get(val.intVal)!);
 	if (seqBase(seqCellOf(val.intVal)) != 0) return raiserArray(copySeqViewShell(srcArr, dstArr, val.intVal, map));
+	const partsType = seqIsBlock(seqCellOf(val.intVal)) ? seqBlockType(seqCellOf(val.intVal)) : 0;
+	if (partsType != 0 && !map.sameImage) throw new Error(`an array of structs laid inline that hold strings cannot be passed into another program: only its program knows that layout; pass an array of plain objects`);
 	const dstHandle = heapAllocArrayLike(dstArr, srcArr, val.intVal);
 	heapArraySetRc(dstArr, dstHandle, 0);
 	map.arrays.set(val.intVal, dstHandle);
@@ -2213,6 +2221,15 @@ function copyObjectShell(srcObj: RaiserObjectHeap, dstArr: RaiserArrayHeap, dstO
 	if (map.objects.has(val.intVal)) return raiserObject(map.objects.get(val.intVal)!);
 	const t = isObjectCell(val.intVal) || handleIndex(val.intVal) < srcObj.objects.length ? heapObjectClass(srcObj, val.intVal) : RAISER_NO_CLASS;
 	if (map.sharesHeap && !copiesAsValue(t)) return val;
+	if (map.toHost && t.destroyFn >= 0) throw new Error(`a host value cannot keep ${layoutShown(t)}: its onDestroy hook runs only in its program, and the host's copy would be dropped without it; return a struct or plain object without a hook`);
+	if (!map.sameImage && t.tableIndex >= 0) {
+		if (!copiesAsValue(t) || t.name == ARITY_ADAPTER_LAYOUT || t.destroyFn >= 0) throw new Error(`${layoutShown(t)} cannot be passed into another program: ${t.name == CLOSURE_LAYOUT || t.name == ARITY_ADAPTER_LAYOUT ? "its function" : t.destroyFn >= 0 && copiesAsValue(t) ? "its onDestroy hook" : "its class"} belongs to the program it came from; pass a struct or plain object`);
+		const plain = heapAllocObject(dstObj);
+		dstObj.objects[handleIndex(plain)].rc = 0;
+		map.objects.set(val.intVal, plain);
+		map.jobs.push({ kind: RaiserCopyKind.Plain, source: raiserObject(val.intVal), dst: plain });
+		return raiserObject(plain);
+	}
 	if (isObjectCell(val.intVal)) {
 		const cellCopy = objectCellHandle(heapNewObjectCell(dstArr.mem, t, 0));
 		map.objects.set(val.intVal, cellCopy);
@@ -2287,6 +2304,24 @@ export function copiesAsValue(layout: Readonly<RaiserClassType>): boolean {
 	return layout.depth < 0 && layout.name != CLOSURE_LAYOUT;
 }
 
+function layoutShown(t: Readonly<RaiserClassType>): string {
+	if (t.name == CLOSURE_LAYOUT || t.name == ARITY_ADAPTER_LAYOUT) return "a closure";
+	if (t.depth >= 0) return `an instance of class '${t.name}'`;
+	return t.name != "" ? `a value of '${t.name}'` : "a struct value";
+}
+
+function fillPlain(srcArr: RaiserArrayHeap, srcObj: RaiserObjectHeap, dstArr: RaiserArrayHeap, dstObj: RaiserObjectHeap, job: RaiserCopyJob, map: RaiserCopyMap): void {
+	const handle = job.source.intVal;
+	const t = heapObjectClass(srcObj, handle);
+	const count = heapObjectFieldCount(srcObj, handle);
+	for (let i = 0; i < count; i += 1) {
+		if (isObjectCell(handle) && isInlineField(t, i)) throw new Error(`${layoutShown(t)} cannot be passed into another program: its field '${t.fields[i]}' is laid inline, and only its program knows that layout; pass a plain object`);
+		const copied = copyShell(srcArr, srcObj, dstArr, dstObj, heapObjectFieldValueAt(srcArr, srcObj, handle, i as int64), map);
+		appendField(dstObj.objects[handleIndex(job.dst)], heapObjectFieldNameAt(srcObj, handle, i as int64), copied);
+		rcIncref(dstArr, dstObj, copied);
+	}
+}
+
 function fillObject(srcArr: RaiserArrayHeap, srcObj: RaiserObjectHeap, dstArr: RaiserArrayHeap, dstObj: RaiserObjectHeap, job: RaiserCopyJob, map: RaiserCopyMap): void {
 	if (isObjectCell(job.source.intVal)) {
 		const cls = objectCellClass(srcArr.types, job.source.intVal);
@@ -2342,12 +2377,24 @@ export function copyGraphWith(srcArr: RaiserArrayHeap, srcObj: RaiserObjectHeap,
 		dstArr.types = srcArr.types;
 		dstObj.types = srcArr.types;
 	}
+	map.sameImage = srcArr.types == dstArr.types || srcArr.types == NO_CLASS_TYPES;
+	if (!map.sameImage && !map.staging) {
+		// Stage in a scratch heap first: a refused part must leave the destination heap untouched.
+		const scratchArr = createArrayHeap(dstArr.types);
+		const scratchObj = createStructHeap(dstArr.types);
+		const stage = createCopyMap();
+		stage.toHost = map.toHost;
+		stage.staging = true;
+		const staged = copyGraphWith(srcArr, srcObj, scratchArr, scratchObj, val, stage);
+		return copyGraphWith(scratchArr, scratchObj, dstArr, dstObj, staged, map);
+	}
 	const root = copyShell(srcArr, srcObj, dstArr, dstObj, val, map);
 	while (map.jobs.length > 0) {
 		const job = map.jobs.pop()!;
 		match (job.kind) {
 			RaiserCopyKind.Array => fillArray(srcArr, srcObj, dstArr, dstObj, job, map),
 			RaiserCopyKind.Object => fillObject(srcArr, srcObj, dstArr, dstObj, job, map),
+			RaiserCopyKind.Plain => fillPlain(srcArr, srcObj, dstArr, dstObj, job, map),
 		}
 	}
 	for (let f = 0; f < map.viewFixups.length; f += 2) seqPointViewInto(seqCellOf(map.viewFixups[f]), map.viewFixups[f + 1]);
