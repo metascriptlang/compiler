@@ -202,7 +202,7 @@ export function tableMarks(db: TransAmDb): string[] {
 	return [
 		`${hookChangeMark(db.dispatchRegistry.instantiation)}`,
 		`${linkFlags().size + linkObjects().size}`, `${wellKnownShape()}`,
-		`${db.exportRegistry.cTags.size}`, `${compileTimeReadCount()}/${db.routines != null ? db.routines.unrecordedCalls : 0}`, `${db.externalReads.paths.length}`, `${localGenericCount(db.dispatchRegistry.instantiation)}`, `${forwardTablesPending()}`,
+		`${db.exportRegistry.cTags.size}`, `${compileTimeReadCount()}/${db.routines != null ? db.routines.unrecordedCalls : 0}`, `${db.externalReads.paths.length}`, `${localGenericCount(db.dispatchRegistry.instantiation)}`, `${forwardTablesPending(db.dispatchRegistry)}`,
 		`${ctorVariantRoutines(db.dispatchRegistry.ctors).length}`,
 	];
 }

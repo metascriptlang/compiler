@@ -2228,7 +2228,7 @@ const CENSUS_TABLES = ["held notes", "hook scans", "maybe types", "du variants",
 
 export function loweredCensus(registry: DispatchRegistry): int32[] {
 	const defaults = defaultsMark(registry.defaults);
-	return [heldNoteMark(), hookScanMark(registry.instantiation), maybeMark(), duVariantMark(), defaults.checked, defaults.stored, routineFlagMark(), routineFlagTextMark(), dispatchRegistryVersion(registry), hookChangeMark(registry.instantiation), ctorVariantRoutines(registry.ctors).length as int32, localGenericCount(registry.instantiation), forwardTablesPending(), (linkFlags().size + linkObjects().size) as int32];
+	return [heldNoteMark(), hookScanMark(registry.instantiation), maybeMark(), duVariantMark(), defaults.checked, defaults.stored, routineFlagMark(), routineFlagTextMark(), dispatchRegistryVersion(registry), hookChangeMark(registry.instantiation), ctorVariantRoutines(registry.ctors).length as int32, localGenericCount(registry.instantiation), forwardTablesPending(registry), (linkFlags().size + linkObjects().size) as int32];
 }
 
 // A unit carries the union variants, held-slot notes and routine flag texts its head and tail registered, so those three tables are not a reason to refuse one.

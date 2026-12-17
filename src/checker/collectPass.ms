@@ -8,7 +8,7 @@ import { inferredType, noneType, freshPrimitive, freshRef, createModuleNamespace
 import { builtinKindName, builtinKindNamed, defineSymbol, defineSymbolAs, redefineSymbol, makeSymbol, makeSymbolState, initSymbol, lookupSymbol, lookupLocal, setFlag, hasFlag, SymbolFlag, openScope, closeScope, ScopeKind, RoutineFlag, routineFlagSet, isCTagSpelling } from "./symbol";
 import { constantLiteralOf, integerValueFits, typedIntegerLiteral } from "./constFold";
 import { makeIntNumber } from "./literalNodes";
-import { receiverBaseName, isEngineCheckMode, CheckerContext, ExportedSymInfo, exportSym, exportSymAs, noteImported, buildExportInfo, addError, findExportedSymbol, findModuleExports, registerExtension, createExtMethod, isStaticExtensionFlag, isGenericFn, getExtTypeName, sgRecordSym, dispatchRecordMethod, nextDisamb, addRuntimeConverter, reportDuplicateConverter, stampOwner, stampItem, replicaOriginOf, isStaticExtensionSym, newSym, isExportedBy, isNativePattern, reexportExt, isOutsideResolvedStd, routineKindFlag } from "./context";
+import { mintingCtx, receiverBaseName, isEngineCheckMode, CheckerContext, ExportedSymInfo, exportSym, exportSymAs, noteImported, buildExportInfo, addError, findExportedSymbol, findModuleExports, registerExtension, createExtMethod, isStaticExtensionFlag, isGenericFn, getExtTypeName, sgRecordSym, dispatchRecordMethod, nextDisamb, addRuntimeConverter, reportDuplicateConverter, stampOwner, stampItem, replicaOriginOf, isStaticExtensionSym, newSym, isExportedBy, isNativePattern, reexportExt, isOutsideResolvedStd, routineKindFlag } from "./context";
 import { isGlobalImport } from "./prelude";
 import { adoptCtorRoutines, ctorTablesOf } from "./ctorRoutine";
 import { definedValue, hasSymbol, createDefineTable } from "../compiler/defines";
@@ -764,12 +764,11 @@ export function declSymbol(ctx: CheckerContext, node: Node, name: string, kind: 
 	return sym;
 }
 
-const retainedTypeParams = new HashMap<Symbol, Type[]>();
-
-export function takeRetainedTypeParams(sym: Symbol): Type[] | null {
-	const kept = retainedTypeParams.get(sym);
+export function takeRetainedTypeParams(ctx: CheckerContext, sym: Symbol): Type[] | null {
+	const retained = mintingCtx(ctx).dispatchRegistry.forward.retainedTypeParams;
+	const kept = retained.get(sym);
 	if (kept == null) return null;
-	retainedTypeParams.delete(sym);
+	retained.delete(sym);
 	return kept;
 }
 
@@ -782,7 +781,7 @@ function takeSymbol(ctx: CheckerContext, node: Node, name: string, kind: SymbolK
 	}
 	const keptTypeParams = adopted.typeParams;
 	initSymbol(adopted, name, kind, symType, mutable, SymbolState.Hollow);
-	if (keptTypeParams.length > 0) retainedTypeParams.set(adopted, keptTypeParams);
+	if (keptTypeParams.length > 0) mintingCtx(ctx).dispatchRegistry.forward.retainedTypeParams.set(adopted, keptTypeParams);
 	adopted.instanceArgs = null;
 	adopted.instanceParams = null;
 	adoptCtorRoutines(ctorTablesOf(ctx), adopted);

@@ -14,7 +14,8 @@ import { Node, NodeKind, NodeFlag, TypeAnnotationData, createNodeAt, makeLoc, Pr
 import { createReadonlyArray, getAttachedOp, setAttachedOp, peelThrough, PEEL_ALIAS, peelToStructOrUnion, skipModifier, unwrapRefNullUnion, isUnknownType, isOrdinalEnum, hasGenericParams, UnifyBindings, symGenericParams, builtinGenericParams, declGenericParams, genericParamNamesOf, genericParamsOf, substituteParams, createUnifyBindings, inferredType, errorType, noneType, isUnresolvedType, createReadonlyView, getSysType, numberType, stringType, booleanType, voidType, nullType, neverType, charType, cstringType, createPrimitive, createStringLiteral, createBooleanLiteral, createEnumLiteral, createArray, createFunction, createClosureType, createStruct, createResult, createPromise, createIterator, createUnion, createGenericParam, createDistinct, createGenericInstance, instantiateGenericBody, isResult, getResultOkType, getResultErrType, createSizedArray, createSpan, createBorrow, createPtr, createCursor, createRef, createArc, createLocked, createOwned, createUnowned, isUnownedSlot, withoutUnowned, unownedOutsideArrays, noteSubclass, isPlainFunctionPointer, isOwnedRef, isAtomicRef, isValuePointee, countedReferenceOf, countedReferenceText, boxedCountedReference, boxedReferenceRefusal, boundParamName, createVar, createSink, setMinArity, assignType, isStructType, isNumeric, unwrapRef, propagateToOwner, propagateGenericParam, createConditionalType, setInferParams, evaluateConditionalType, typeDisplayName, emptyType, createTuple, findSharedBooleanDiscriminant, findSharedEnumDiscriminant, enumDiscriminantTypeOf, collectEnumDiscriminantValues, unknownType, createBrandDistinct, nonPrimitiveType, createBitSet, nullableUnionOf, isNullableShape, withoutReadonlyView, isReadonlyView, isMaybeType, isAwaitable, awaitedType, isSysType, isSharedType, createUnionInOrder, nestedViewType, ownedAlternativeOf, findViewType, createOutVar, keyOfType, indexedAccessOf, createKeyOfType, isKeyConstraint, functionSlotOf, getProperty, isPrimitiveKind, isStringLike, unifyType, numberLiteralTypeOf, markDuVariant, bindParam, declaredTypeParams, withDefaultTypeArgs, substituteBound, markDistributive, createIndexedAccessType, createMappedType, evaluateMappedType, unwrapToStruct, brandIntersection, createIntersectionType, mappedRefusal, MappedModifier, mappedIsGeneric, mappedIndexKey, mappedValueAt, peelTransparentInstance, isIterator, isSteppedIterator, spelled, createSendable, createNoThrow, createJsKept, copyTypeShallow, plainFunctionPointerType, getMinArity, viewShown, nestedViewShown, viewTypeArgumentFault, createIteratorResult, minTypeArgCount } from "./types";
 import { ScopeKind, lookupSymbol, defineSymbol, defineSymbolAs, makeSymbol, openScope, closeScope, hasFlag, isTypeSymbol, SymbolFlag, setFlag, parentClassSymOf, RoutineFlag, routineFlagSet, builtinKindName } from "./symbol";
 import { refuseAliasCycle } from "./aliasCycle";
-import { replicaOriginOf, markUsedIn, noteImported, findExportedSymbol, CheckerContext, reportDuplicateConverter, getExtReceiverType, addError, addWarning, sgRecordSym, extractGenericParamDecls, getStaticExtTypeName, getExtReceiverText, isLifecycleHookName, lifecycleHookOp, hookReceiverSym, hookReceiverFormal, createContext, findDeclaredExt, findAllExtensionsByName, getExtFnType, stripReceiverParam, stampItem, stdSymbol } from "./context";
+import { mintingCtx, DispatchRegistry, replicaOriginOf, markUsedIn, noteImported, findExportedSymbol, CheckerContext, reportDuplicateConverter, getExtReceiverType, addError, addWarning, sgRecordSym, extractGenericParamDecls, getStaticExtTypeName, getExtReceiverText, isLifecycleHookName, lifecycleHookOp, hookReceiverSym, hookReceiverFormal, createContext, findDeclaredExt, findAllExtensionsByName, getExtFnType, stripReceiverParam, stampItem, stdSymbol } from "./context";
+import { ForwardTables, AnnotationWrap } from "./declarationTables";
 import { checkFieldDecoratorNames } from "./decoratorHelpers";
 import { getIdentId } from "./idents";
 import { proxyAtExtern } from "./proxy";
@@ -41,31 +42,13 @@ function anyHasGenericParams(types: Type[]): boolean {
 	return false;
 }
 
-interface ForwardNullable {
-	target: Type;
-	members: Type[];
+export function forwardTablesPending(registry: DispatchRegistry): int32 {
+	const t = registry.forward;
+	return (t.nullables.length + t.owners.length + t.wraps.length) as int32;
 }
 
-interface ForwardOwner {
-	owner: Type;
-	member: Type;
-}
-
-interface ForwardWrap {
-	target: Type;
-	inner: Type;
-	wrap: AnnotationWrap;
-	ctx: CheckerContext;
-	line: int32;
-	col: int32;
-}
-
-const _forwardNullables: ForwardNullable[] = [];
-const _forwardOwners: ForwardOwner[] = [];
-const _forwardWraps: ForwardWrap[] = [];
-
-export function forwardTablesPending(): int32 {
-	return (_forwardNullables.length + _forwardOwners.length + _forwardWraps.length) as int32;
+function forwardOf(ctx: CheckerContext): ForwardTables {
+	return mintingCtx(ctx).dispatchRegistry.forward;
 }
 
 function declaresType(t: Type | null, sym: Symbol): boolean {
@@ -91,40 +74,40 @@ function waitsOnForwardAlias(t: Type | null): boolean {
 	return union != null && union.kind == TypeKind.Union && union.typeChildren.some((m: Type): boolean => isForwardAlias(m));
 }
 
-function isDeferredNullable(t: Type): boolean {
-	for (const entry of _forwardNullables) {
+function isDeferredNullable(f: ForwardTables, t: Type): boolean {
+	for (const entry of f.nullables) {
 		if (entry.target == t) return true;
 	}
 	return false;
 }
 
-function deferNullableUnion(members: Type[]): Type {
+function deferNullableUnion(f: ForwardTables, members: Type[]): Type {
 	const target = createUnion(members);
-	_forwardNullables.push({ target: target, members: members });
+	f.nullables.push({ target: target, members: members });
 	return target;
 }
 
-function recordForwardFields(owner: Type, fieldTypes: readonly Unowned<Type>[]): void {
+function recordForwardFields(f: ForwardTables, owner: Type, fieldTypes: readonly Unowned<Type>[]): void {
 	for (const t of fieldTypes) {
-		if (isForwardAlias(t) || isDeferredNullable(t)) _forwardOwners.push({ owner: owner, member: t });
+		if (isForwardAlias(t) || isDeferredNullable(f, t)) f.owners.push({ owner: owner, member: t });
 	}
 }
 
 function deferWrapUntilAliasShaped(ctx: CheckerContext, wrap: AnnotationWrap, inner: Type, line: int32, col: int32): Type {
 	const target = copyTypeShallow(inner);
-	_forwardWraps.push({ target: target, inner: inner, wrap: wrap, ctx: ctx, line: line, col: col });
+	forwardOf(ctx).wraps.push({ target: target, inner: inner, wrap: wrap, ctx: ctx, line: line, col: col });
 	return target;
 }
 
-function settleForwardTypes(): void {
+function settleForwardTypes(f: ForwardTables): void {
 	let w = 0;
-	while (w < _forwardWraps.length) {
-		const entry = _forwardWraps[w];
+	while (w < f.wraps.length) {
+		const entry = f.wraps[w];
 		if (waitsOnForwardAlias(entry.inner)) {
 			w = w + 1;
 			continue;
 		}
-		_forwardWraps.splice(w, 1);
+		f.wraps.splice(w, 1);
 		const settled = match (entry.wrap) {
 			AnnotationWrap.Owned => ownedAnnotationOf(entry.ctx, entry.inner, entry.line, entry.col),
 			AnnotationWrap.Unowned => unownedAnnotationOf(entry.ctx, entry.inner, entry.line, entry.col),
@@ -136,8 +119,8 @@ function settleForwardTypes(): void {
 		assignType(entry.target, settled);
 	}
 	let i = 0;
-	while (i < _forwardNullables.length) {
-		const entry = _forwardNullables[i];
+	while (i < f.nullables.length) {
+		const entry = f.nullables[i];
 		let waiting = false;
 		let failed = false;
 		for (const m of entry.members) {
@@ -149,17 +132,17 @@ function settleForwardTypes(): void {
 			continue;
 		}
 		if (!failed) assignType(entry.target, nullableUnionOf(entry.members));
-		_forwardNullables.splice(i, 1);
+		f.nullables.splice(i, 1);
 	}
 	let j = 0;
-	while (j < _forwardOwners.length) {
-		const entry = _forwardOwners[j];
-		if (isForwardAlias(entry.member) || isDeferredNullable(entry.member)) {
+	while (j < f.owners.length) {
+		const entry = f.owners[j];
+		if (isForwardAlias(entry.member) || isDeferredNullable(f, entry.member)) {
 			j = j + 1;
 			continue;
 		}
 		propagateToOwner(entry.owner, entry.member);
-		_forwardOwners.splice(j, 1);
+		f.owners.splice(j, 1);
 	}
 }
 
@@ -965,29 +948,6 @@ function utilityType(head: string, args: string[], ctx: CheckerContext, line: in
 	return settleMapped(ctx, evaluateMappedType(mapped), line, col);
 }
 
-enum AnnotationWrap {
-	RefArray,
-	Vec,
-	SizedArray,
-	Promise,
-	Iterator,
-	IteratorResult,
-	BitSet,
-	Span,
-	Borrow,
-	Ptr,
-	Cursor,
-	Ref,
-	Arc,
-	Locked,
-	Owned,
-	Unowned,
-	Readonly,
-	ReadonlyArray,
-	CFunction,
-	JsFunction,
-	NoThrow,
-}
 
 struct AnnotationLayer { wrap: AnnotationWrap; size: int32; inner: string; }
 
@@ -1364,7 +1324,7 @@ function resolveLayer(text: string, ctx: CheckerContext, line: int32, col: int32
 		if (line > 0) refuseVoidMember(ctx, unionParts, members, trimmed, line, col);
 		if (members.length > 0 && isNullableShape(members) && !anyHasGenericParams(members)) {
 			for (const m of members) {
-				if (isForwardAlias(m)) return deferNullableUnion(members);
+				if (isForwardAlias(m)) return deferNullableUnion(forwardOf(ctx), members);
 			}
 			return nullableUnionOf(members);
 		}
@@ -1483,7 +1443,7 @@ function resolveLayer(text: string, ctx: CheckerContext, line: int32, col: int32
 		const objectType = createStruct("", names, types, true);
 		if (optionalFields.length > 0) objectType.optionalFields = optionalFields;
 		if (readonlyFields.length > 0) objectType.readonlyFields = readonlyFields;
-		recordForwardFields(objectType, types);
+		recordForwardFields(forwardOf(ctx), objectType, types);
 		return createRef(objectType);
 	}
 
@@ -2258,7 +2218,7 @@ export function defineTypeParams(ctx: CheckerContext, sym: Symbol, params: strin
 		names.push(colonPos > 0 ? trimmed.slice(0, colonPos) : trimmed);
 		constraints.push(colonPos > 0 ? trimmed.slice(colonPos + 1, trimmed.length) : "");
 	}
-	const kept = takeRetainedTypeParams(sym);
+	const kept = takeRetainedTypeParams(ctx, sym);
 	const reuse = kept != null && sameParamNames(kept, names);
 	const declared: Type[] = [];
 	for (const name of names) {
@@ -3159,7 +3119,7 @@ export function resolveTypeAlias(ctx: CheckerContext, node: Node): void {
 			node.nodeType = sym.symbolType;
 			refuseAliasCycle(ctx, d, sym, resolved);
 		}
-		settleForwardTypes();
+		settleForwardTypes(forwardOf(ctx));
 		return;
 	}
 
@@ -3237,7 +3197,7 @@ export function resolveTypeAlias(ctx: CheckerContext, node: Node): void {
 		if (bodyParam >= 0) sym.typeParams[bodyParam] = sym.symbolType;
 	}
 	refuseAliasCycle(ctx, d, sym, resolved);
-	settleForwardTypes();
+	settleForwardTypes(forwardOf(ctx));
 }
 
 // Resolve discriminated union: type X = match (disc: EnumType) { EnumVal => { fields }, ... }

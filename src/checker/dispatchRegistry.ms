@@ -5,7 +5,7 @@ import { FlowMemos } from "./flowMemos";
 import { PartitionsState } from "./partitionsState";
 import { InstantiationState } from "./instantiationState";
 import { CheckWalk } from "./checkWalk";
-import { DefaultsTables, CtorTables } from "./declarationTables";
+import { DefaultsTables, CtorTables, ForwardTables } from "./declarationTables";
 import { HeaderFacts } from "../module/cimport/emit";
 
 export interface DispMethodEntry {
@@ -45,6 +45,7 @@ export class DispatchRegistry {
 	defaults: DefaultsTables;
 	ctors: CtorTables;
 	reach: HashMap<Type, Type[]>;
+	forward: ForwardTables;
 }
 
 export function createDispatchRegistry(): DispatchRegistry {
@@ -69,6 +70,7 @@ export function createDispatchRegistry(): DispatchRegistry {
 		defaults: new DefaultsTables(),
 		ctors: new CtorTables(),
 		reach: new HashMap<Type, Type[]>(),
+		forward: new ForwardTables(),
 	};
 }
 
