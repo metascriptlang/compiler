@@ -6593,20 +6593,20 @@ function cachedFieldIndexOf(vm: RaiserVM, func: RaiserFunction, pc: int32, handl
 	if (!isObjectCell(handle)) return cachedFieldIndex(func, pc, vm.objectHeap.objects[handleIndex(handle)], ni);
 	const t = objectCellClass(handle);
 	const cached = func.fieldCache[pc];
-	if (cached >= 0 && cached < t.fields.length && t.fieldIds[cached] == func.nameIds[ni]) return cached;
+	if (cached >= 0 && cached < t.fields.length && (t.fieldIds[cached] == func.nameIds[ni] || t.fields[cached] == func.names[ni])) return cached;
 	const found = t.fields.indexOf(func.names[ni]) as int32;
 	if (found >= 0) func.fieldCache[pc] = found;
 	return found;
 }
 
 // The position of field `names[ni]` in `obj`, -1 when it has none. A laid slot hits on the
-// interned id of its name; a field past the layout and a miss compare text, and a found
-// position is remembered at `pc`.
+// interned id of its name, or on its text when no image placed the type; a field past the layout
+// and a miss compare text, and a found position is remembered at `pc`.
 function cachedFieldIndex(func: RaiserFunction, pc: int32, obj: RaiserObjectData, ni: int32): int32 {
 	const cached = func.fieldCache[pc];
 	const laid = obj.slots.length as int32;
 	if (cached >= 0 && cached < laid) {
-		if (obj.classType.fieldIds[cached] == func.nameIds[ni]) return cached;
+		if (obj.classType.fieldIds[cached] == func.nameIds[ni] || obj.classType.fields[cached] == func.names[ni]) return cached;
 	} else if (cached >= laid && cached - laid < obj.added.length) {
 		if (obj.added[cached - laid] == func.names[ni]) return cached;
 	}
