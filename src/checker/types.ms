@@ -448,6 +448,8 @@ export function generationOwnedTypes(): int32 {
 }
 
 function derivedFrom(base: Type, derive: () => Type): Type {
+	const owner = _hold != processHold ? holdOf(base) : null;
+	if (owner != null) return heldIn(owner, derive);
 	if (_hold == processHold || !_processHeld.has(base)) return heldIn(baseHold(base), derive);
 	return heldForProcess(derive);
 }

@@ -1,5 +1,5 @@
 import { Node, Symbol, Type } from "../ast/node";
-import { TypeHold, swapHeldTypes, activeTypeHold, openGenerationHold, typeOwner, symbolOwner } from "./types";
+import { TypeHold, swapHeldTypes, activeTypeHold, openGenerationHold, typeOwner, symbolOwner, createArray, int32Type, copyTypeShallow, createReadonlyView, withoutReadonlyView } from "./types";
 import { swapHeldSymbols } from "./symbol";
 import { env } from "std/process";
 
@@ -283,4 +283,19 @@ function auditEdge(gen: CompileArena, edge: string): void {
 	if (_audited.has(line)) return;
 	_audited.add(line);
 	console.error(`[HOLD-AUDIT] ${line}`);
+}
+
+test "a view cached on a generation's type is held by that generation, also when a session's hold makes it" {
+	const gen = openGeneration();
+	const frame = enterGeneration(gen);
+	const list = copyTypeShallow(createArray(int32Type()));
+	const readonlyShell = copyTypeShallow(createReadonlyView(copyTypeShallow(list)));
+	leaveGeneration(frame);
+	const outer = swapHeldTypes(new TypeHold());
+	const readonly = createReadonlyView(list);
+	const mutable = withoutReadonlyView(readonlyShell);
+	swapHeldTypes(outer);
+	assert typeOwner(list) === gen && typeOwner(readonlyShell) === gen;
+	assert typeOwner(readonly) === gen && list.readonlyView === readonly;
+	assert typeOwner(mutable) === gen && readonlyShell.mutableView === mutable;
 }
