@@ -40,7 +40,7 @@ import { metaTypeSeeds, isMetaSeedName, seedsComplete } from "../../compiler/met
 import { cloneNodeForCheck, cloneNodeKeepSem } from "../../monomorphize/clone";
 import { lookupModuleCtx, moduleCtxInCheck, preludeModuleCtx, preludeBodyCtx, registerEngineBodyCtxFn, instanceArgsOf, instanceParamsOf, instantiateGenericFunction, instantiateClassConstructor, instanceCtorBody } from "../../checker/instantiate";
 import { boundModuleCtx } from "../../checker/checkerCallbacks";
-import { synthToken } from "../../compiler/meta/bridge";
+import { synthToken, heapHandles, holdMetaHandles, metaHandlesOf } from "../../compiler/meta/bridge";
 import { generateRaiser, generateRaiserProject, RaiserModuleInput, appendProgramToImage, lowerForRaiser, underLiftedOps, unwrapToFuncDecl } from "./rgen";
 import { CallInlining } from "../../transform/lowering/iterInline";
 import { LiftedOpsState, freshLiftedOps } from "../../transform/lowering/destructorLifting";
@@ -301,6 +301,7 @@ function freshEngine(dispatchRegistry: DispatchRegistry, routines: HostRoutines,
 	funcMap.classIds = image.classIds;
 	funcMap.compileMissing = ensureCompiledIntoEngine;
 	const vm = createVM(image, routines, true);
+	holdMetaHandles(vm.objectHeap, token != null ? metaHandlesOf(token) : dispatchRegistry.metaHandles);
 	vm.printSink = (text: string): void => { writeToolchainLine(text); };
 	const bodyCtxs = new HashMap<CheckerContext, CheckerContext>();
 	const instanceCtxs = new HashMap<Symbol, CheckerContext>();
@@ -1304,7 +1305,7 @@ function ensureCompiledIntoEngine(sym: Symbol): int32 {
 		engineName = "$comptime:helper";
 		(clone.data as FunctionDeclData).fnName = engineName;
 	}
-	callComptimeHelperPreparer(clone, seedCtx != null ? seedCtx : _engine.token);
+	callComptimeHelperPreparer(clone, seedCtx != null ? seedCtx : _engine.token, heapHandles(_engine.vm.objectHeap));
 	if (_engine.token != null) callHelperBindSymBaker(clone, sym, _engine.token);
 	if (isClass) declareReplica(clone, sym);
 	defer forgetReplica(clone);

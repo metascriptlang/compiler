@@ -81,6 +81,8 @@ import {
 import { bigToString } from "../../raiser/bigint";
 import { allocWireObject, wireGet, wireSet, WIRE_LOC, WIRE_SYMBOL } from "../../raiser/wire";
 import { createDefineTable } from "../defines";
+import { MetaHandles } from "../../checker/dispatchRegistry";
+import { CheckerContext } from "../../checker/context";
 
 // ===== Synthetic location/token helpers =====
 
@@ -723,49 +725,54 @@ function setNodeArrays(objHeap: RaiserObjectHeap, arrHeap: RaiserArrayHeap, h: i
 	wireSet(arrHeap, objHeap, h, name, raiserArray(outerHandle));
 }
 
-// bindSym (NIM-REF CT-20): bake-time resolves a name in the macro's
-// declaring module and registers the real Symbol here; the baked literal
-// carries the index as `symHandle` and valueToNode rebinds it on the way out.
-// A handle baked into a macro body outlives the compilation that baked it, so
-// the baked tables only grow; a handle that marshals an argument lives in the
-// expansion's VM heaps, so boundMark/releaseBound drop it with them. Baked
-// handles count up from BAKED_HANDLE_BASE, so baking while an expansion is
-// running (a getImpl reaching a body that calls another macro) is never cut.
+// bindSym (NIM-REF CT-20): bake-time resolves a name in the macro's declaring module and registers the real
+// Symbol in its compile's MetaHandles; the baked literal carries the index as `symHandle`, and valueToNode
+// rebinds it through the table the VM's object heap holds. Baked handles count up from BAKED_HANDLE_BASE,
+// so baking while an expansion runs (a getImpl reaching a body that calls another macro) is never cut by its release.
 const BAKED_HANDLE_BASE: int32 = 1073741824;
 
-let _boundSyms: Symbol[] = [];
-let _bakedSyms: Symbol[] = [];
-
-export function registerBoundSym(sym: Symbol): number {
-	_boundSyms.push(sym);
-	return _boundSyms.length - 1;
+// Keyed as the macro cache and the comptime engine key their compile: the graph's registry, else the context's own.
+export function metaHandlesOf(ctx: CheckerContext): MetaHandles {
+	return (ctx.moduleGraph != null ? ctx.moduleGraph.dispatchRegistry : ctx.dispatchRegistry).metaHandles;
 }
 
-export function registerBakedSym(sym: Symbol): number {
-	_bakedSyms.push(sym);
-	return BAKED_HANDLE_BASE + _bakedSyms.length - 1;
+// A heap no compile handed its table marshals into one of its own, which holds no baked handle.
+export function heapHandles(objHeap: RaiserObjectHeap): MetaHandles {
+	if (objHeap.host == null) objHeap.host = new MetaHandles();
+	return objHeap.host as MetaHandles;
 }
 
-export function boundSymAt(index: int32): Symbol | null {
+export function holdMetaHandles(objHeap: RaiserObjectHeap, handles: MetaHandles): void {
+	objHeap.host = handles;
+}
+
+export function registerBoundSym(h: MetaHandles, sym: Symbol): number {
+	h.boundSyms.push(sym);
+	return h.boundSyms.length - 1;
+}
+
+export function registerBakedSym(h: MetaHandles, sym: Symbol): number {
+	h.bakedSyms.push(sym);
+	return BAKED_HANDLE_BASE + h.bakedSyms.length - 1;
+}
+
+export function boundSymAt(h: MetaHandles, index: int32): Symbol | null {
 	if (index >= BAKED_HANDLE_BASE) {
 		const baked = index - BAKED_HANDLE_BASE;
-		return baked < _bakedSyms.length ? _bakedSyms[baked] : null;
+		return baked < h.bakedSyms.length ? h.bakedSyms[baked] : null;
 	}
-	if (index < 0 || index >= _boundSyms.length) return null;
-	return _boundSyms[index];
+	if (index < 0 || index >= h.boundSyms.length) return null;
+	return h.boundSyms[index];
 }
 
-let _boundTypes: Type[] = [];
-let _bakedTypes: Type[] = [];
-
-export function registerBoundType(t: Type): number {
-	_boundTypes.push(t);
-	return _boundTypes.length - 1;
+export function registerBoundType(h: MetaHandles, t: Type): number {
+	h.boundTypes.push(t);
+	return h.boundTypes.length - 1;
 }
 
-export function registerBakedType(t: Type): number {
-	_bakedTypes.push(t);
-	return BAKED_HANDLE_BASE + _bakedTypes.length - 1;
+export function registerBakedType(h: MetaHandles, t: Type): number {
+	h.bakedTypes.push(t);
+	return BAKED_HANDLE_BASE + h.bakedTypes.length - 1;
 }
 
 export interface BoundMark {
@@ -773,39 +780,39 @@ export interface BoundMark {
 	types: int32;
 }
 
-export function boundMark(): BoundMark {
-	return { syms: _boundSyms.length, types: _boundTypes.length };
+export function boundMark(h: MetaHandles): BoundMark {
+	return { syms: h.boundSyms.length, types: h.boundTypes.length };
 }
 
-export function releaseBound(mark: BoundMark): void {
-	_boundSyms.shrink(mark.syms);
-	_boundTypes.shrink(mark.types);
+export function releaseBound(h: MetaHandles, mark: BoundMark): void {
+	h.boundSyms.shrink(mark.syms);
+	h.boundTypes.shrink(mark.types);
 }
 
-export function boundHandleCount(): int32 {
-	return _boundSyms.length + _boundTypes.length;
+export function boundHandleCount(h: MetaHandles): int32 {
+	return h.boundSyms.length + h.boundTypes.length;
 }
 
-export function boundTypeAt(index: int32): Type | null {
+export function boundTypeAt(h: MetaHandles, index: int32): Type | null {
 	if (index >= BAKED_HANDLE_BASE) {
 		const baked = index - BAKED_HANDLE_BASE;
-		return baked < _bakedTypes.length ? _bakedTypes[baked] : null;
+		return baked < h.bakedTypes.length ? h.bakedTypes[baked] : null;
 	}
-	if (index < 0 || index >= _boundTypes.length) return null;
-	return _boundTypes[index];
+	if (index < 0 || index >= h.boundTypes.length) return null;
+	return h.boundTypes[index];
 }
 
 export function boundSymOfObject(arrHeap: RaiserArrayHeap, objHeap: RaiserObjectHeap, handle: int64): Symbol | null {
 	const sh = wireGet(arrHeap, objHeap, handle, "symHandle");
-	if (sh.kind == RaiserValueKind.Int) return boundSymAt(sh.intVal as int32);
-	if (sh.kind == RaiserValueKind.Float) return boundSymAt(sh.floatVal as int32);
+	if (sh.kind == RaiserValueKind.Int) return boundSymAt(heapHandles(objHeap), sh.intVal as int32);
+	if (sh.kind == RaiserValueKind.Float) return boundSymAt(heapHandles(objHeap), sh.floatVal as int32);
 	return null;
 }
 
 export function boundTypeOfObject(arrHeap: RaiserArrayHeap, objHeap: RaiserObjectHeap, handle: int64): Type | null {
 	const th = wireGet(arrHeap, objHeap, handle, "typeHandle");
-	if (th.kind == RaiserValueKind.Int) return boundTypeAt(th.intVal as int32);
-	if (th.kind == RaiserValueKind.Float) return boundTypeAt(th.floatVal as int32);
+	if (th.kind == RaiserValueKind.Int) return boundTypeAt(heapHandles(objHeap), th.intVal as int32);
+	if (th.kind == RaiserValueKind.Float) return boundTypeAt(heapHandles(objHeap), th.floatVal as int32);
 	return null;
 }
 
@@ -832,7 +839,7 @@ function symbolToValue(sym: Symbol, objHeap: RaiserObjectHeap, arrHeap: RaiserAr
 }
 
 function setTypeFields(objHeap: RaiserObjectHeap, arrHeap: RaiserArrayHeap, handle: int64, t: Type, loc: SourceLocation, includeTypeAst: boolean): void {
-	wireSet(arrHeap, objHeap, handle, "typeHandle", raiserInt(registerBoundType(t) as int64));
+	wireSet(arrHeap, objHeap, handle, "typeHandle", raiserInt(registerBoundType(heapHandles(objHeap), t) as int64));
 	if (includeTypeAst) {
 		wireSet(arrHeap, objHeap, handle, "nodeType", builtNodeToValue(mapTypeToAst(t, loc), objHeap, arrHeap, false));
 	}
@@ -903,7 +910,7 @@ export function nodeToValue(nodeIn: Node, objHeap: RaiserObjectHeap, arrHeap: Ra
 	if (!syntaxFlags.isEmpty()) wireSet(arrHeap, objHeap, handle, "flags", raiserInt((syntaxFlags as uint64) as int64));
 	if (node.flags.has(NodeFlag.WhenRaiser)) setBool(arrHeap, objHeap, handle, "whenRaiser", true);
 	if (node.resolvedSym != null && declaresLocal(node)) {
-		wireSet(arrHeap, objHeap, handle, "declSymHandle", raiserInt(registerBoundSym(node.resolvedSym) as int64));
+		wireSet(arrHeap, objHeap, handle, "declSymHandle", raiserInt(registerBoundSym(heapHandles(objHeap), node.resolvedSym) as int64));
 	}
 	if (node.genericDefaults != null) {
 		const defaults: Node[] = [];
@@ -914,7 +921,7 @@ export function nodeToValue(nodeIn: Node, objHeap: RaiserObjectHeap, arrHeap: Ra
 	}
 	if (node.paramSyms != null) {
 		const ph = heapAllocArray(arrHeap);
-		for (const p of node.paramSyms) heapArrayPush(arrHeap, ph, raiserInt(registerBoundSym(p) as int64));
+		for (const p of node.paramSyms) heapArrayPush(arrHeap, ph, raiserInt(registerBoundSym(heapHandles(objHeap), p) as int64));
 		wireSet(arrHeap, objHeap, handle, "paramSymHandles", raiserArray(ph));
 	}
 	setLocs(objHeap, arrHeap, handle, "paramLocations", node.paramLocations);
@@ -962,7 +969,7 @@ export function nodeToValue(nodeIn: Node, objHeap: RaiserObjectHeap, arrHeap: Ra
 			const d = node.data as IdentifierData;
 			setStr(objHeap, arrHeap, handle, "name", d.name);
 			if (node.resolvedSym != null) {
-				wireSet(arrHeap, objHeap, handle, "symHandle", raiserInt(registerBoundSym(node.resolvedSym) as int64));
+				wireSet(arrHeap, objHeap, handle, "symHandle", raiserInt(registerBoundSym(heapHandles(objHeap), node.resolvedSym) as int64));
 			}
 		},
 
@@ -996,7 +1003,7 @@ export function nodeToValue(nodeIn: Node, objHeap: RaiserObjectHeap, arrHeap: Ra
 					setTypeFields(objHeap, arrHeap, calleeVal.intVal, winner.symbolType, d.callee.location, includeTypeAst);
 					wireSet(arrHeap, objHeap, calleeVal.intVal, "resolvedSym", symbolToValue(winner, objHeap, arrHeap));
 				}
-				wireSet(arrHeap, objHeap, calleeVal.intVal, "symHandle", raiserInt(registerBoundSym(winner) as int64));
+				wireSet(arrHeap, objHeap, calleeVal.intVal, "symHandle", raiserInt(registerBoundSym(heapHandles(objHeap), winner) as int64));
 			}
 			setNodes(objHeap, arrHeap, handle, "arguments", d.arguments);
 			setStr(objHeap, arrHeap, handle, "typeArg", node.typeArg);
@@ -1754,7 +1761,7 @@ function wireParamSyms(objHeap: RaiserObjectHeap, arrHeap: RaiserArrayHeap, h: i
 	const ph = wireGet(arrHeap, objHeap, h, "paramSymHandles");
 	if (ph.kind != RaiserValueKind.Array) return out;
 	for (let i = 0; i < heapArrayLen(arrHeap, ph.intVal); i += 1) {
-		const s = boundSymAt(heapArrayGet(arrHeap, ph.intVal, i).intVal as int32);
+		const s = boundSymAt(heapHandles(objHeap), heapArrayGet(arrHeap, ph.intVal, i).intVal as int32);
 		if (s != null) out.push(s);
 	}
 	return out;
@@ -1904,8 +1911,8 @@ export function valueToTypedNode(val: RaiserValue, t: Type | null, objHeap: Rais
 				if (out != null) {
 					if (wireGet(arrHeap, objHeap, handle, "argOrigin").kind != RaiserValueKind.Int) fromTemplate(out);
 					const typeHandle = wireGet(arrHeap, objHeap, handle, "typeHandle");
-					if (typeHandle.kind == RaiserValueKind.Int) out.nodeType = boundTypeAt(typeHandle.intVal as int32);
-					else if (typeHandle.kind == RaiserValueKind.Float) out.nodeType = boundTypeAt(typeHandle.floatVal as int32);
+					if (typeHandle.kind == RaiserValueKind.Int) out.nodeType = boundTypeAt(heapHandles(objHeap), typeHandle.intVal as int32);
+					else if (typeHandle.kind == RaiserValueKind.Float) out.nodeType = boundTypeAt(heapHandles(objHeap), typeHandle.floatVal as int32);
 					const ntField = wireGet(arrHeap, objHeap, handle, "nodeType");
 					if (ntField.kind == RaiserValueKind.Object) {
 						out.nodeTypeAst = valueToNode(ntField, objHeap, arrHeap, fallbackLoc);
@@ -1939,7 +1946,7 @@ export function valueToTypedNode(val: RaiserValue, t: Type | null, objHeap: Rais
 					if (typed != null && readBool(arrHeap, objHeap, handle, "folded")) out.flags = out.flags.incl(NodeFlag.Folded);
 					const declHandle = wireGet(arrHeap, objHeap, handle, "declSymHandle");
 					if (declHandle.kind == RaiserValueKind.Int && declaresLocal(out)) {
-						const declSym = boundSymAt(declHandle.intVal as int32);
+						const declSym = boundSymAt(heapHandles(objHeap), declHandle.intVal as int32);
 						if (declSym != null) _wireDeclared.set(out, declSym);
 					}
 				}
@@ -2105,7 +2112,7 @@ function readNodeFromObject(h: int64, kind: NodeKind, objHeap: RaiserObjectHeap,
 		NodeKind.Identifier => {
 			const n = createNodeAt(NodeKind.Identifier, { name: gensymName(arrHeap, objHeap, h, readStr(objHeap, arrHeap, h, "name")) }, loc);
 			const hv = wireGet(arrHeap, objHeap, h, "symHandle");
-			const bound = hv.kind == RaiserValueKind.Int ? boundSymAt(hv.intVal as int32) : null;
+			const bound = hv.kind == RaiserValueKind.Int ? boundSymAt(heapHandles(objHeap), hv.intVal as int32) : null;
 			if (bound != null) {
 				n.resolvedSym = bound;
 				n.flags = n.flags.incl(NodeFlag.BoundSym);

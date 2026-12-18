@@ -5,6 +5,7 @@ import { Node, Symbol } from "../../ast/node";
 import { RaiserVM } from "../../raiser/vm";
 import { CheckerContext, CheckerError, ExportRegistry } from "../../checker/context";
 import { Module, ModuleGraph } from "../../module/graph";
+import { MetaHandles } from "../../checker/dispatchRegistry";
 
 // Comptime engine: compile a macro wrapper into the ONE shared project-wide image
 // and return the persistent VM plus the absolute
@@ -92,10 +93,10 @@ export function registerMacroBodyPreparer(fn: MacroBodyPreparerFn): void {
 	macroBodyPreparerFn = fn;
 }
 
-type ComptimeHelperPreparerFn = (decl: Node, scope: CheckerContext) => void;
-let comptimeHelperPreparerFn: ComptimeHelperPreparerFn = (decl: Node, scope: CheckerContext): void => {};
-export function callComptimeHelperPreparer(decl: Node, scope: CheckerContext): void {
-	comptimeHelperPreparerFn(decl, scope);
+type ComptimeHelperPreparerFn = (decl: Node, scope: CheckerContext, handles: MetaHandles) => void;
+let comptimeHelperPreparerFn: ComptimeHelperPreparerFn = (decl: Node, scope: CheckerContext, handles: MetaHandles): void => {};
+export function callComptimeHelperPreparer(decl: Node, scope: CheckerContext, handles: MetaHandles): void {
+	comptimeHelperPreparerFn(decl, scope, handles);
 }
 export function registerComptimeHelperPreparer(fn: ComptimeHelperPreparerFn): void {
 	comptimeHelperPreparerFn = fn;

@@ -35,6 +35,14 @@ export class GeneratedProcs {
 	sealed: boolean = false;
 }
 
+// The symbols and types a compile's macro code names by handle (NIM-REF CT-20): a baked handle lives as long as the compile, a bound one as long as the expansion that marshalled it.
+export class MetaHandles {
+	boundSyms: Symbol[] = [];
+	boundTypes: Type[] = [];
+	bakedSyms: Symbol[] = [];
+	bakedTypes: Type[] = [];
+}
+
 export type DispatchReadSink = (classSym: Symbol, methodName: string) => void;
 
 export class DispatchRegistry {
@@ -66,6 +74,7 @@ export class DispatchRegistry {
 	takenOver: HashMap<Symbol, Node>;  // the declaration that replaced a dropped one, for its symbol: a C build's lowering fills it
 	ownedCycles: boolean;  // the build counts owned edges as plain ones when it classifies cycles (a debug or test build)
 	generatedProcs: GeneratedProcs;
+	metaHandles: MetaHandles;
 }
 
 export function createDispatchRegistry(): DispatchRegistry {
@@ -98,6 +107,7 @@ export function createDispatchRegistry(): DispatchRegistry {
 		takenOver: new HashMap<Symbol, Node>(),
 		ownedCycles: true,
 		generatedProcs: new GeneratedProcs(),
+		metaHandles: new MetaHandles(),
 	};
 }
 

@@ -1477,12 +1477,13 @@ export interface RaiserObjectHeap {
 	objects: RaiserObjectData[];
 	freeList: int64[];
 	types: Readonly<RaiserClassType[]>;
+	host: unknown;   // what the embedder that marshals its own objects into this heap keeps for their handles
 }
 
 export function createStructHeap(types: Readonly<RaiserClassType[]> = NO_CLASS_TYPES): RaiserObjectHeap {
 	const objects: RaiserObjectData[] = [];
 	const freeList: int64[] = [];
-	return { objects, freeList, types };
+	return { objects, freeList, types, host: null };
 }
 
 export function heapAllocObject(heap: RaiserObjectHeap): int64 {

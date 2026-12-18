@@ -6,7 +6,7 @@ import { isReadonlyView, withoutReadonlyView, typeDisplayName, instantiateGeneri
 import { RaiserValue, RaiserValueKind, raiserNil, raiserInt, raiserBool } from "../../raiser/value";
 import { wireGet } from "../../raiser/wire";
 import { HostCapability, HostRoutines, storeHostIn, raiseFromHost } from "../../raiser/hostRegistry";
-import { mapTypeToAst, nodeToValue, builtNodeToValue, boundSymAt, boundSymOfObject, boundTypeOfObject, attachFieldTypeNodes } from "./bridge";
+import { mapTypeToAst, nodeToValue, builtNodeToValue, boundSymAt, boundSymOfObject, boundTypeOfObject, attachFieldTypeNodes, heapHandles } from "./bridge";
 import { recordBodyRead } from "../../checker/bodyReads";
 import { sameType } from "../../checker/compat";
 import { declaredCallResultType } from "../../checker/fit";
@@ -115,7 +115,7 @@ function hostBindSym(call: HostCall, args: RaiserValue[]): RaiserValue {
 	const bound = args[1].kind == RaiserValueKind.Float ? args[1].floatVal as int32 : args[1].intVal as int32;
 	const macroScope = activeMacroScope();
 	const name = unboxString(call, args[0]);
-	let sym: Symbol | null = bound >= 0 ? boundSymAt(bound) : null;
+	let sym: Symbol | null = bound >= 0 ? boundSymAt(heapHandles(call.objectHeap), bound) : null;
 	if (bound < 0 && macroScope != null) {
 		const home = scopeDefining(macroScope.table, activeMacroDefiner(), name);
 		if (home != null && home.scopeKind != ScopeKind.Global) {

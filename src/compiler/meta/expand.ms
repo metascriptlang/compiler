@@ -75,7 +75,8 @@ import { RaiserContext } from "../../raiser/context";
 import { RaiserVM, vmReleaseHeaps } from "../../raiser/vm";
 import { callWithComptimeHostPolicy } from "./hostPolicy";
 import { bindExpandedSubtree } from "../../binder/binder";
-import { takeWireRefusals, nodeToValue, builtNodeToValue, stripMacroArgWrappers, mkNumber, mkString, mkBool, mkNull, synthToken, mapTypeToAst, registerBakedSym, registerBakedType, valueToExpansion, boundMark, releaseBound } from "./bridge";
+import { takeWireRefusals, nodeToValue, builtNodeToValue, stripMacroArgWrappers, mkNumber, mkString, mkBool, mkNull, synthToken, mapTypeToAst, registerBakedSym, registerBakedType, valueToExpansion, boundMark, releaseBound, heapHandles, metaHandlesOf } from "./bridge";
+import { MetaHandles } from "../../checker/dispatchRegistry";
 import { symbolCarried } from "../../checker/symbol";
 import { ensureShaped, resolveAnnotation, predicateTextOf } from "../../checker/resolvePass";
 import { parseIntStr, splitTopLevel } from "../../utils/string";
@@ -223,7 +224,7 @@ function markQuoteLocals(n: Node | null, scope: string[]): void {
 	}
 }
 
-function lowerQuoteExpr(node: Node): Node {
+function lowerQuoteExpr(h: MetaHandles, node: Node): Node {
 	const d = node.data as QuoteExprData;
 	const body = d.quoteBody;
 	if (body == null) return mkNull(node.location);
@@ -245,11 +246,11 @@ function lowerQuoteExpr(node: Node): Node {
 		if (isSpliceCall(inner)) {
 			result = (inner.data as CallExprData).arguments[0];
 		} else {
-			result = nodeToASTLiteral(inner, loc);
+			result = nodeToASTLiteral(h, inner, loc);
 		}
 	} else {
 		// Multi-statement or non-expression: lower the entire BlockStmt
-		result = nodeToASTLiteral(body, loc);
+		result = nodeToASTLiteral(h, body, loc);
 	}
 
 	_quoteSpliceActive = false;
@@ -422,43 +423,43 @@ function typeNameBindings(text: string, locals: string[], ctx: CheckerContext, l
 	return operand;
 }
 
-function typeOperandLiteral(operand: Node | null, loc: SourceLocation): Node {
-	const literal = nodeToASTLiteral(operand, loc, false);
+function typeOperandLiteral(h: MetaHandles, operand: Node | null, loc: SourceLocation): Node {
+	const literal = nodeToASTLiteral(h, operand, loc, false);
 	if (operand == null || operand.typeExprs == null) return literal;
 	const elements: Node[] = [];
-	for (const binding of operand.typeExprs) elements.push(nodeToASTLiteral(binding, loc, false));
+	for (const binding of operand.typeExprs) elements.push(nodeToASTLiteral(h, binding, loc, false));
 	const d = literal.data as ObjectLiteralData;
 	d.keys.push("boundTypeNames");
 	d.properties.push(createNodeAt(NodeKind.ArrayLiteral, { elements }, loc));
 	return literal;
 }
 
-function addQuotedTypeOperand(keys: string[], values: Node[], text: string, locals: string[], loc: SourceLocation): void {
+function addQuotedTypeOperand(h: MetaHandles, keys: string[], values: Node[], text: string, locals: string[], loc: SourceLocation): void {
 	const operand = quotedTypeOperand(text, locals, loc);
 	if (operand == null) return;
 	keys.push("boundTypeExpr");
-	values.push(typeOperandLiteral(operand, loc));
+	values.push(typeOperandLiteral(h, operand, loc));
 }
 
-function addQuotedTypeOperands(keys: string[], values: Node[], text: string, locals: string[], loc: SourceLocation): void {
+function addQuotedTypeOperands(h: MetaHandles, keys: string[], values: Node[], text: string, locals: string[], loc: SourceLocation): void {
 	if (text == "") return;
 	const elements: Node[] = [];
 	for (const part of splitTopLevel(text, ",")) {
 		const operand = quotedTypeOperand(part.trim(), locals, loc);
 		if (operand == null) return;
-		elements.push(typeOperandLiteral(operand, loc));
+		elements.push(typeOperandLiteral(h, operand, loc));
 	}
 	keys.push("boundTypeExprs");
 	values.push(createNodeAt(NodeKind.ArrayLiteral, { elements }, loc));
 }
 
-function addQuotedSignature(keys: string[], values: Node[], paramTypes: string[], returnType: string, locals: string[], loc: SourceLocation): void {
+function addQuotedSignature(h: MetaHandles, keys: string[], values: Node[], paramTypes: string[], returnType: string, locals: string[], loc: SourceLocation): void {
 	const elements: Node[] = [];
 	let anyBound = false;
 	for (const text of paramTypes) {
 		const operand = quotedTypeOperand(text.trim(), locals, loc);
 		anyBound = anyBound || operand != null;
-		elements.push(typeOperandLiteral(operand, loc));
+		elements.push(typeOperandLiteral(h, operand, loc));
 	}
 	if (anyBound) {
 		keys.push("boundTypeExprs");
@@ -466,7 +467,7 @@ function addQuotedSignature(keys: string[], values: Node[], paramTypes: string[]
 	}
 	if (returnType == "void") return;
 	const predicate = predicateTextOf(returnType);
-	addQuotedTypeOperand(keys, values, predicate != null ? predicate.target : returnType, locals, loc);
+	addQuotedTypeOperand(h, keys, values, predicate != null ? predicate.target : returnType, locals, loc);
 }
 
 function typeLocalsAt(node: Node): string[] {
@@ -475,20 +476,20 @@ function typeLocalsAt(node: Node): string[] {
 	return locals;
 }
 
-function addQuotedTypeSlots(node: Node, keys: string[], values: Node[], loc: SourceLocation): void {
+function addQuotedTypeSlots(h: MetaHandles, node: Node, keys: string[], values: Node[], loc: SourceLocation): void {
 	match (node.kind) {
-		NodeKind.FunctionDecl => { const d = node.data as FunctionDeclData; addQuotedSignature(keys, values, d.fnParamTypes, d.fnReturnType, typeLocalsAt(node), loc); },
-		NodeKind.ArrowFunction => { const d = node.data as ArrowFunctionData; addQuotedSignature(keys, values, d.arrowParamTypes, d.arrowReturnType, typeLocalsAt(node), loc); },
-		NodeKind.FunctionExpr => { const d = node.data as FunctionExprData; addQuotedSignature(keys, values, d.funcExprParamTypes, d.funcExprReturnType, typeLocalsAt(node), loc); },
-		NodeKind.MethodDecl => { const d = node.data as MethodDeclData; addQuotedSignature(keys, values, d.methodParamTypes, d.methodReturnType, typeLocalsAt(node), loc); },
-		NodeKind.ConstructorDecl => addQuotedSignature(keys, values, (node.data as ConstructorDeclData).ctorParamTypes, "", typeLocalsAt(node), loc),
-		NodeKind.TypeAnnotation => addQuotedTypeOperand(keys, values, (node.data as TypeAnnotationData).annotationType, typeLocalsAt(node), loc),
-		NodeKind.PropertyDecl => addQuotedTypeOperand(keys, values, (node.data as PropertyDeclData).propType, typeLocalsAt(node), loc),
-		NodeKind.SizeofExpr => addQuotedTypeOperand(keys, values, (node.data as SizeofExprData).sizeofType, typeLocalsAt(node), loc),
-		NodeKind.VariableDecl => addQuotedTypeOperand(keys, values, (node.data as VariableDeclData).declType, typeLocalsAt(node), loc),
-		NodeKind.TypeAssertion => addQuotedTypeOperand(keys, values, (node.data as TypeAssertionData).asType, typeLocalsAt(node), loc),
-		NodeKind.SatisfiesExpr => addQuotedTypeOperand(keys, values, (node.data as SatisfiesExprData).satisfiesType, typeLocalsAt(node), loc),
-		NodeKind.CallExpr | NodeKind.NewExpr => addQuotedTypeOperands(keys, values, node.typeArg, typeLocalsAt(node), loc),
+		NodeKind.FunctionDecl => { const d = node.data as FunctionDeclData; addQuotedSignature(h, keys, values, d.fnParamTypes, d.fnReturnType, typeLocalsAt(node), loc); },
+		NodeKind.ArrowFunction => { const d = node.data as ArrowFunctionData; addQuotedSignature(h, keys, values, d.arrowParamTypes, d.arrowReturnType, typeLocalsAt(node), loc); },
+		NodeKind.FunctionExpr => { const d = node.data as FunctionExprData; addQuotedSignature(h, keys, values, d.funcExprParamTypes, d.funcExprReturnType, typeLocalsAt(node), loc); },
+		NodeKind.MethodDecl => { const d = node.data as MethodDeclData; addQuotedSignature(h, keys, values, d.methodParamTypes, d.methodReturnType, typeLocalsAt(node), loc); },
+		NodeKind.ConstructorDecl => addQuotedSignature(h, keys, values, (node.data as ConstructorDeclData).ctorParamTypes, "", typeLocalsAt(node), loc),
+		NodeKind.TypeAnnotation => addQuotedTypeOperand(h, keys, values, (node.data as TypeAnnotationData).annotationType, typeLocalsAt(node), loc),
+		NodeKind.PropertyDecl => addQuotedTypeOperand(h, keys, values, (node.data as PropertyDeclData).propType, typeLocalsAt(node), loc),
+		NodeKind.SizeofExpr => addQuotedTypeOperand(h, keys, values, (node.data as SizeofExprData).sizeofType, typeLocalsAt(node), loc),
+		NodeKind.VariableDecl => addQuotedTypeOperand(h, keys, values, (node.data as VariableDeclData).declType, typeLocalsAt(node), loc),
+		NodeKind.TypeAssertion => addQuotedTypeOperand(h, keys, values, (node.data as TypeAssertionData).asType, typeLocalsAt(node), loc),
+		NodeKind.SatisfiesExpr => addQuotedTypeOperand(h, keys, values, (node.data as SatisfiesExprData).satisfiesType, typeLocalsAt(node), loc),
+		NodeKind.CallExpr | NodeKind.NewExpr => addQuotedTypeOperands(h, keys, values, node.typeArg, typeLocalsAt(node), loc),
 		_ => {},
 	};
 }
@@ -513,14 +514,14 @@ function bindSymHostOf(declCtx: CheckerContext): Symbol | null {
 	return null;
 }
 
-function bindSymCall(hostSym: Symbol, name: string, bound: Symbol, loc: SourceLocation): Node {
+function bindSymCall(h: MetaHandles, hostSym: Symbol, name: string, bound: Symbol, loc: SourceLocation): Node {
 	const callee = createNodeAt(NodeKind.Identifier, { name: "msMetaBindSym" }, loc);
 	callee.resolvedSym = hostSym;
 	callee.flags = callee.flags.incl(NodeFlag.BoundSym);
 	return createNodeAt(NodeKind.TypeAssertion, {
 		asExpr: createNodeAt(NodeKind.CallExpr, {
 			callee: callee,
-			arguments: [mkString(name, loc), mkNumber(registerBakedSym(bound), loc)],
+			arguments: [mkString(name, loc), mkNumber(registerBakedSym(h, bound), loc)],
 		}, loc),
 		asType: metaNodeType,
 	}, loc);
@@ -536,7 +537,7 @@ function bindSymCall(hostSym: Symbol, name: string, bound: Symbol, loc: SourceLo
 //
 // Implementation strategy: build an ObjectLiteralData with kind, line, column,
 // + the kind-specific fields. Recursive for child Node fields.
-function nodeToASTLiteral(node: Node | null, loc: SourceLocation, includeTypeAst: boolean = true): Node {
+function nodeToASTLiteral(h: MetaHandles, node: Node | null, loc: SourceLocation, includeTypeAst: boolean = true): Node {
 	if (node == null) return mkNull(loc);
 	node = stripMacroArgWrappers(node);
 	if (node == null) return mkNull(loc);
@@ -565,25 +566,25 @@ function nodeToASTLiteral(node: Node | null, loc: SourceLocation, includeTypeAst
 		for (const annotation of node.genericDefaults) {
 			defaults.push(annotation != null ? annotation : null as unknown as Node);
 		}
-		addNodeArrayField(keys, values, "genericDefaults", defaults, loc, includeTypeAst);
+		addNodeArrayField(h, keys, values, "genericDefaults", defaults, loc, includeTypeAst);
 	}
 	if (declaredTypeName(node) != "") addStrField(keys, values, "typeArg", node.typeArg, loc);
 
 	// Append kind-specific fields
-	addKindFields(node, keys, values, loc);
-	if (_quoteSpliceActive) addQuotedTypeSlots(node, keys, values, loc);
+	addKindFields(h, node, keys, values, loc);
+	if (_quoteSpliceActive) addQuotedTypeSlots(h, node, keys, values, loc);
 
 	if (node.nodeType != null) {
 		keys.push("typeHandle");
-		values.push(mkNumber(registerBakedType(node.nodeType), loc));
+		values.push(mkNumber(registerBakedType(h, node.nodeType), loc));
 		if (includeTypeAst) {
 			const typeAst = mapTypeToAst(node.nodeType, loc);
 			keys.push("nodeType");
-			values.push(nodeToASTLiteral(typeAst, loc, false));
+			values.push(nodeToASTLiteral(h, typeAst, loc, false));
 		}
 	} else if (includeTypeAst && node.nodeTypeAst != null) {
 		keys.push("nodeType");
-		values.push(nodeToASTLiteral(node.nodeTypeAst, loc, false));
+		values.push(nodeToASTLiteral(h, node.nodeTypeAst, loc, false));
 	}
 
 	// Symbol introspection: surface name + kind for nodes the checker bound
@@ -592,7 +593,7 @@ function nodeToASTLiteral(node: Node | null, loc: SourceLocation, includeTypeAst
 	if (node.resolvedSym != null && _bindSymHost != null) {
 		keys.push("resolvedSym");
 		values.push(createNodeAt(NodeKind.MemberExpr, {
-			object: bindSymCall(_bindSymHost, node.resolvedSym.name, node.resolvedSym, loc), property: "resolvedSym", isOptional: false,
+			object: bindSymCall(h, _bindSymHost, node.resolvedSym.name, node.resolvedSym, loc), property: "resolvedSym", isOptional: false,
 		}, loc));
 	} else if (node.resolvedSym != null) {
 		const symKeys: string[] = ["name", "kind"];
@@ -608,7 +609,7 @@ function nodeToASTLiteral(node: Node | null, loc: SourceLocation, includeTypeAst
 	const carried = quotedSymbolOf(node) ?? symbolCarried(node);
 	if (carried != null) {
 		keys.push("symHandle");
-		values.push(mkNumber(registerBakedSym(carried), loc));
+		values.push(mkNumber(registerBakedSym(h, carried), loc));
 	}
 
 	return createNodeAt(NodeKind.ObjectLiteral, {
@@ -651,7 +652,7 @@ function addBoolField(keys: string[], values: Node[], name: string, val: boolean
 	values.push(mkBool(val, loc));
 }
 
-function addNodeField(keys: string[], values: Node[], name: string, val: Node | null, loc: SourceLocation, includeTypeAst: boolean = true): void {
+function addNodeField(h: MetaHandles, keys: string[], values: Node[], name: string, val: Node | null, loc: SourceLocation, includeTypeAst: boolean = true): void {
 	guardChildFieldName(name);
 	keys.push(name);
 	// splice(expr) inside a quote body: emit the arg expression directly
@@ -659,15 +660,15 @@ function addNodeField(keys: string[], values: Node[], name: string, val: Node | 
 	if (_quoteSpliceActive && isSpliceCall(val)) {
 		values.push((val.data as CallExprData).arguments[0]);
 	} else {
-		values.push(nodeToASTLiteral(val, loc, includeTypeAst));
+		values.push(nodeToASTLiteral(h, val, loc, includeTypeAst));
 	}
 }
 
-function addNodeArrayField(keys: string[], values: Node[], name: string, arr: Node[], loc: SourceLocation, includeTypeAst: boolean = true): void {
+function addNodeArrayField(h: MetaHandles, keys: string[], values: Node[], name: string, arr: Node[], loc: SourceLocation, includeTypeAst: boolean = true): void {
 	guardChildFieldName(name);
 	const elements: Node[] = [];
 	for (const child of arr) {
-		elements.push(nodeToASTLiteral(child, loc, includeTypeAst));
+		elements.push(nodeToASTLiteral(h, child, loc, includeTypeAst));
 	}
 	keys.push(name);
 	values.push(createNodeAt(NodeKind.ArrayLiteral, { elements }, loc));
@@ -685,13 +686,13 @@ function addStrArrayField(keys: string[], values: Node[], name: string, arr: str
 
 // V2 — emit Node[][] as ArrayLiteral of ArrayLiteral of Node-AST-literals.
 // Macro reads `arr[i][j]` to get the j-th decorator of the i-th field.
-function addNodeArrayArrayField(keys: string[], values: Node[], name: string, arr: Node[][], loc: SourceLocation): void {
+function addNodeArrayArrayField(h: MetaHandles, keys: string[], values: Node[], name: string, arr: Node[][], loc: SourceLocation): void {
 	guardChildFieldName(name);
 	const outerElements: Node[] = [];
 	for (const inner of arr) {
 		const innerElements: Node[] = [];
 		for (const child of inner) {
-			innerElements.push(nodeToASTLiteral(child, loc));
+			innerElements.push(nodeToASTLiteral(h, child, loc));
 		}
 		outerElements.push(createNodeAt(NodeKind.ArrayLiteral, { elements: innerElements }, loc));
 	}
@@ -709,7 +710,7 @@ function addNodeArrayArrayField(keys: string[], values: Node[], name: string, ar
 // Full parity with bridge.ms nodeToValue: every NodeKind with data fields is
 // covered (src/test/native/programs/macroNodeFields.ms locks this at runtime).
 // Kinds reaching the fall-through have no fields, or are stripped earlier.
-function addKindFields(node: Node, keys: string[], values: Node[], loc: SourceLocation): void {
+function addKindFields(h: MetaHandles, node: Node, keys: string[], values: Node[], loc: SourceLocation): void {
 	const k = node.kind;
 	if (k == NodeKind.NumberLiteral) {
 		const d = node.data as NumberLiteralData;
@@ -737,88 +738,88 @@ function addKindFields(node: Node, keys: string[], values: Node[], loc: SourceLo
 	if (k == NodeKind.BinaryExpr) {
 		const d = node.data as BinaryExprData;
 		addStrField(keys, values, "operator", d.operator, loc);
-		addNodeField(keys, values, "left", d.left, loc);
-		addNodeField(keys, values, "right", d.right, loc);
+		addNodeField(h, keys, values, "left", d.left, loc);
+		addNodeField(h, keys, values, "right", d.right, loc);
 		return;
 	}
 	if (k == NodeKind.CallExpr) {
 		const d = node.data as CallExprData;
-		addNodeField(keys, values, "callee", d.callee, loc);
-		addNodeArrayField(keys, values, "arguments", d.arguments, loc);
+		addNodeField(h, keys, values, "callee", d.callee, loc);
+		addNodeArrayField(h, keys, values, "arguments", d.arguments, loc);
 		addStrField(keys, values, "typeArg", node.typeArg, loc);
 		return;
 	}
 	if (k == NodeKind.MemberExpr) {
 		const d = node.data as MemberExprData;
-		addNodeField(keys, values, "object", d.object, loc);
+		addNodeField(h, keys, values, "object", d.object, loc);
 		addStrField(keys, values, "property", d.property, loc);
 		addBoolField(keys, values, "isOptional", d.isOptional, loc);
 		return;
 	}
 	if (k == NodeKind.ArrayAccess) {
 		const d = node.data as ArrayAccessData;
-		addNodeField(keys, values, "array", d.array, loc);
-		addNodeField(keys, values, "index", d.index, loc);
+		addNodeField(h, keys, values, "array", d.array, loc);
+		addNodeField(h, keys, values, "index", d.index, loc);
 		return;
 	}
 	if (k == NodeKind.ObjectLiteral) {
 		const d = node.data as ObjectLiteralData;
-		addNodeArrayField(keys, values, "properties", d.properties, loc);
+		addNodeArrayField(h, keys, values, "properties", d.properties, loc);
 		addStrArrayField(keys, values, "keys", d.keys, loc);
 		return;
 	}
 	if (k == NodeKind.ArrayLiteral) {
 		const d = node.data as ArrayLiteralData;
-		addNodeArrayField(keys, values, "elements", d.elements, loc);
+		addNodeArrayField(h, keys, values, "elements", d.elements, loc);
 		return;
 	}
 	if (k == NodeKind.BlockStmt) {
 		const d = node.data as BlockStmtData;
-		addNodeArrayField(keys, values, "statements", d.statements, loc);
+		addNodeArrayField(h, keys, values, "statements", d.statements, loc);
 		return;
 	}
 	if (k == NodeKind.ExprStmt) {
 		const d = node.data as ExprStmtData;
-		addNodeField(keys, values, "expr", d.expr, loc);
+		addNodeField(h, keys, values, "expr", d.expr, loc);
 		return;
 	}
 	if (k == NodeKind.ReturnStmt) {
 		const d = node.data as ReturnStmtData;
-		addNodeField(keys, values, "argument", d.argument, loc);
+		addNodeField(h, keys, values, "argument", d.argument, loc);
 		return;
 	}
 	if (k == NodeKind.VariableDecl) {
 		const d = node.data as VariableDeclData;
 		addStrField(keys, values, "declName", d.declName, loc);
 		addStrField(keys, values, "declType", d.declType, loc);
-		addNodeField(keys, values, "initializer", d.initializer, loc);
+		addNodeField(h, keys, values, "initializer", d.initializer, loc);
 		addEnumField(keys, values, "declKind", metaDeclKindType, d.declKind as number, loc);
 		return;
 	}
 	if (k == NodeKind.UnaryExpr) {
 		const d = node.data as UnaryExprData;
 		addStrField(keys, values, "unaryOp", d.unaryOp, loc);
-		addNodeField(keys, values, "operand", d.operand, loc);
+		addNodeField(h, keys, values, "operand", d.operand, loc);
 		return;
 	}
 	if (k == NodeKind.ConditionalExpr) {
 		const d = node.data as ConditionalExprData;
-		addNodeField(keys, values, "ternaryCondition", d.ternaryCondition, loc);
-		addNodeField(keys, values, "ternaryConsequent", d.ternaryConsequent, loc);
-		addNodeField(keys, values, "ternaryAlternate", d.ternaryAlternate, loc);
+		addNodeField(h, keys, values, "ternaryCondition", d.ternaryCondition, loc);
+		addNodeField(h, keys, values, "ternaryConsequent", d.ternaryConsequent, loc);
+		addNodeField(h, keys, values, "ternaryAlternate", d.ternaryAlternate, loc);
 		return;
 	}
 	if (k == NodeKind.IfStmt) {
 		const d = node.data as IfStmtData;
-		addNodeField(keys, values, "condition", d.condition, loc);
-		addNodeField(keys, values, "consequent", d.consequent, loc);
-		addNodeField(keys, values, "alternate", d.alternate, loc);
+		addNodeField(h, keys, values, "condition", d.condition, loc);
+		addNodeField(h, keys, values, "consequent", d.consequent, loc);
+		addNodeField(h, keys, values, "alternate", d.alternate, loc);
 		return;
 	}
 	if (k == NodeKind.WhileStmt) {
 		const d = node.data as WhileStmtData;
-		addNodeField(keys, values, "whileCondition", d.whileCondition, loc);
-		addNodeField(keys, values, "whileBody", d.whileBody, loc);
+		addNodeField(h, keys, values, "whileCondition", d.whileCondition, loc);
+		addNodeField(h, keys, values, "whileBody", d.whileBody, loc);
 		return;
 	}
 	if (k == NodeKind.FunctionDecl) {
@@ -826,17 +827,17 @@ function addKindFields(node: Node, keys: string[], values: Node[], loc: SourceLo
 		addStrField(keys, values, "fnName", d.fnName, loc);
 		addStrArrayField(keys, values, "params", d.params, loc);
 		addStrArrayField(keys, values, "fnParamTypes", d.fnParamTypes, loc);
-		addNodeField(keys, values, "fnBody", d.fnBody, loc);
+		addNodeField(h, keys, values, "fnBody", d.fnBody, loc);
 		addStrField(keys, values, "fnFlags", d.fnFlags, loc);
 		addStrField(keys, values, "fnReturnType", d.fnReturnType, loc);
-		addNodeArrayField(keys, values, "fnDefaults", d.fnDefaults, loc);
+		addNodeArrayField(h, keys, values, "fnDefaults", d.fnDefaults, loc);
 		return;
 	}
 	if (k == NodeKind.ArrowFunction) {
 		const d = node.data as ArrowFunctionData;
 		addStrArrayField(keys, values, "arrowParams", d.arrowParams, loc);
 		addStrArrayField(keys, values, "arrowParamTypes", d.arrowParamTypes, loc);
-		addNodeField(keys, values, "arrowBody", d.arrowBody, loc);
+		addNodeField(h, keys, values, "arrowBody", d.arrowBody, loc);
 		addStrField(keys, values, "arrowFlags", d.arrowFlags, loc);
 		addStrField(keys, values, "arrowReturnType", d.arrowReturnType, loc);
 		return;
@@ -847,23 +848,23 @@ function addKindFields(node: Node, keys: string[], values: Node[], loc: SourceLo
 	if (k == NodeKind.TypeObject) {
 		const d = node.data as TypeObjectData;
 		addStrArrayField(keys, values, "typExprFieldNames", d.typExprFieldNames, loc);
-		addNodeArrayField(keys, values, "typExprFieldTypes", d.typExprFieldTypes, loc, false);
-		if (d.typExprIndexKey != null) addNodeField(keys, values, "typExprIndexKey", d.typExprIndexKey, loc, false);
-		if (d.typExprIndexValue != null) addNodeField(keys, values, "typExprIndexValue", d.typExprIndexValue, loc, false);
-		addNodeArrayArrayField(keys, values, "typExprFieldDecorators", d.typExprFieldDecorators, loc);
+		addNodeArrayField(h, keys, values, "typExprFieldTypes", d.typExprFieldTypes, loc, false);
+		if (d.typExprIndexKey != null) addNodeField(h, keys, values, "typExprIndexKey", d.typExprIndexKey, loc, false);
+		if (d.typExprIndexValue != null) addNodeField(h, keys, values, "typExprIndexValue", d.typExprIndexValue, loc, false);
+		addNodeArrayArrayField(h, keys, values, "typExprFieldDecorators", d.typExprFieldDecorators, loc);
 		addStrField(keys, values, "typExprTypeName", d.typExprTypeName, loc);
 		addStrArrayField(keys, values, "typExprOptionalFields", d.typExprOptionalFields, loc);
 		return;
 	}
 	if (k == NodeKind.TypeArray) {
 		const d = node.data as TypeArrayData;
-		addNodeField(keys, values, "typExprElement", d.typExprElement, loc, false);
+		addNodeField(h, keys, values, "typExprElement", d.typExprElement, loc, false);
 		addNumField(keys, values, "typExprSize", d.typExprSize, loc);
 		return;
 	}
 	if (k == NodeKind.TypeUnion) {
 		const d = node.data as TypeUnionData;
-		addNodeArrayField(keys, values, "typExprMembers", d.typExprMembers, loc, false);
+		addNodeArrayField(h, keys, values, "typExprMembers", d.typExprMembers, loc, false);
 		// V3 disc metadata — bridge populates for match-type DUs; empty for TS-style.
 		addStrField(keys, values, "discFieldName", d.discFieldName, loc);
 		addStrArrayField(keys, values, "variantKeys", d.variantKeys, loc);
@@ -872,19 +873,19 @@ function addKindFields(node: Node, keys: string[], values: Node[], loc: SourceLo
 	}
 	if (k == NodeKind.TypeIntersection) {
 		const d = node.data as TypeIntersectionData;
-		addNodeArrayField(keys, values, "typExprMembers", d.typExprMembers, loc, false);
+		addNodeArrayField(h, keys, values, "typExprMembers", d.typExprMembers, loc, false);
 		return;
 	}
 	if (k == NodeKind.TypeGeneric) {
 		const d = node.data as TypeGenericData;
-		addNodeField(keys, values, "typExprBase", d.typExprBase, loc, false);
-		addNodeArrayField(keys, values, "typExprArgs", d.typExprArgs, loc, false);
+		addNodeField(h, keys, values, "typExprBase", d.typExprBase, loc, false);
+		addNodeArrayField(h, keys, values, "typExprArgs", d.typExprArgs, loc, false);
 		return;
 	}
 	if (k == NodeKind.TypeFunction) {
 		const d = node.data as TypeFunctionData;
-		addNodeArrayField(keys, values, "typExprParams", d.typExprParams, loc, false);
-		addNodeField(keys, values, "typExprReturn", d.typExprReturn, loc, false);
+		addNodeArrayField(h, keys, values, "typExprParams", d.typExprParams, loc, false);
+		addNodeField(h, keys, values, "typExprReturn", d.typExprReturn, loc, false);
 		addStrArrayField(keys, values, "typExprParamNames", d.typExprParamNames, loc);
 		return;
 	}
@@ -892,14 +893,14 @@ function addKindFields(node: Node, keys: string[], values: Node[], loc: SourceLo
 	if (k == NodeKind.JSXElement) {
 		const d = node.data as JSXElementData;
 		addStrField(keys, values, "jsxTag", d.jsxTag, loc);
-		addNodeArrayField(keys, values, "jsxAttrs", d.jsxAttrs, loc);
-		addNodeArrayField(keys, values, "jsxChildren", d.jsxChildren, loc);
+		addNodeArrayField(h, keys, values, "jsxAttrs", d.jsxAttrs, loc);
+		addNodeArrayField(h, keys, values, "jsxChildren", d.jsxChildren, loc);
 		addBoolField(keys, values, "jsxSelfClosing", d.jsxSelfClosing, loc);
 		return;
 	}
 	if (k == NodeKind.JSXFragment) {
 		const d = node.data as JSXFragmentData;
-		addNodeArrayField(keys, values, "jsxFragChildren", d.jsxFragChildren, loc);
+		addNodeArrayField(h, keys, values, "jsxFragChildren", d.jsxFragChildren, loc);
 		return;
 	}
 	if (k == NodeKind.JSXText) {
@@ -909,24 +910,24 @@ function addKindFields(node: Node, keys: string[], values: Node[], loc: SourceLo
 	}
 	if (k == NodeKind.JSXExpressionContainer) {
 		const d = node.data as JSXExpressionContainerData;
-		addNodeField(keys, values, "jsxExpr", d.jsxExpr, loc);
+		addNodeField(h, keys, values, "jsxExpr", d.jsxExpr, loc);
 		return;
 	}
 	if (k == NodeKind.JSXAttribute) {
 		const d = node.data as JSXAttributeData;
 		addStrField(keys, values, "jsxAttrName", d.jsxAttrName, loc);
-		addNodeField(keys, values, "jsxAttrValue", d.jsxAttrValue, loc);
+		addNodeField(h, keys, values, "jsxAttrValue", d.jsxAttrValue, loc);
 		return;
 	}
 	if (k == NodeKind.JSXSpreadAttribute) {
 		const d = node.data as JSXSpreadAttributeData;
-		addNodeField(keys, values, "jsxSpreadArg", d.jsxSpreadArg, loc);
+		addNodeField(h, keys, values, "jsxSpreadArg", d.jsxSpreadArg, loc);
 		return;
 	}
 	if (k == NodeKind.ComputedProperty) {
 		const d = node.data as ComputedPropertyData;
-		addNodeField(keys, values, "computedKey", d.computedKey, loc);
-		addNodeField(keys, values, "computedValue", d.computedValue, loc);
+		addNodeField(h, keys, values, "computedKey", d.computedKey, loc);
+		addNodeField(h, keys, values, "computedValue", d.computedValue, loc);
 		return;
 	}
 
@@ -943,73 +944,73 @@ function addKindFields(node: Node, keys: string[], values: Node[], loc: SourceLo
 	if (k == NodeKind.UpdateExpr) {
 		const d = node.data as UpdateExprData;
 		addStrField(keys, values, "updateOp", d.updateOp, loc);
-		addNodeField(keys, values, "updateArg", d.updateArg, loc);
+		addNodeField(h, keys, values, "updateArg", d.updateArg, loc);
 		addBoolField(keys, values, "isPrefix", d.isPrefix, loc);
 		return;
 	}
 	if (k == NodeKind.TypeAssertion) {
 		const d = node.data as TypeAssertionData;
-		addNodeField(keys, values, "asExpr", d.asExpr, loc);
+		addNodeField(h, keys, values, "asExpr", d.asExpr, loc);
 		addStrField(keys, values, "asType", d.asType, loc);
 		return;
 	}
 	if (k == NodeKind.SatisfiesExpr) {
 		const d = node.data as SatisfiesExprData;
-		addNodeField(keys, values, "satisfiesExpr", d.satisfiesExpr, loc);
+		addNodeField(h, keys, values, "satisfiesExpr", d.satisfiesExpr, loc);
 		addStrField(keys, values, "satisfiesType", d.satisfiesType, loc);
 		return;
 	}
 	if (k == NodeKind.SpreadExpr) {
 		const d = node.data as SpreadExprData;
-		addNodeField(keys, values, "spreadArg", d.spreadArg, loc);
+		addNodeField(h, keys, values, "spreadArg", d.spreadArg, loc);
 		return;
 	}
 	if (k == NodeKind.NewExpr) {
 		const d = node.data as NewExprData;
-		addNodeField(keys, values, "newCallee", d.newCallee, loc);
-		addNodeArrayField(keys, values, "newArguments", d.newArguments, loc);
+		addNodeField(h, keys, values, "newCallee", d.newCallee, loc);
+		addNodeArrayField(h, keys, values, "newArguments", d.newArguments, loc);
 		addStrField(keys, values, "typeArg", node.typeArg, loc);
 		return;
 	}
 	if (k == NodeKind.TryExpr) {
 		const d = node.data as TryExprData;
-		addNodeField(keys, values, "tryArg", d.tryArg, loc);
+		addNodeField(h, keys, values, "tryArg", d.tryArg, loc);
 		addBoolField(keys, values, "hasCatch", d.hasCatch, loc);
-		if (d.hasCatch) { addNodeField(keys, values, "catchVal", d.catchVal, loc); }
+		if (d.hasCatch) { addNodeField(h, keys, values, "catchVal", d.catchVal, loc); }
 		return;
 	}
 	if (k == NodeKind.MatchExpr) {
 		const d = node.data as MatchExprData;
-		addNodeField(keys, values, "matchDisc", d.matchDisc, loc);
-		addNodeArrayField(keys, values, "matchCases", d.matchCases, loc);
+		addNodeField(h, keys, values, "matchDisc", d.matchDisc, loc);
+		addNodeArrayField(h, keys, values, "matchCases", d.matchCases, loc);
 		return;
 	}
 	if (k == NodeKind.MatchCase) {
 		const d = node.data as MatchCaseData;
-		addNodeArrayField(keys, values, "casePatterns", d.casePatterns, loc);
-		addNodeField(keys, values, "caseGuard", d.caseGuard, loc);
-		addNodeField(keys, values, "caseBody", d.caseBody, loc);
+		addNodeArrayField(h, keys, values, "casePatterns", d.casePatterns, loc);
+		addNodeField(h, keys, values, "caseGuard", d.caseGuard, loc);
+		addNodeField(h, keys, values, "caseBody", d.caseBody, loc);
 		return;
 	}
 	if (k == NodeKind.AwaitExpr) {
 		const d = node.data as AwaitExprData;
-		addNodeField(keys, values, "awaitArg", d.awaitArg, loc);
+		addNodeField(h, keys, values, "awaitArg", d.awaitArg, loc);
 		return;
 	}
 	if (k == NodeKind.YieldExpr) {
 		const d = node.data as YieldExprData;
-		addNodeField(keys, values, "yieldArg", d.yieldArg, loc);
+		addNodeField(h, keys, values, "yieldArg", d.yieldArg, loc);
 		addBoolField(keys, values, "isDelegate", d.isDelegate, loc);
 		return;
 	}
 	if (k == NodeKind.MoveExpr) {
 		const d = node.data as MoveExprData;
-		addNodeField(keys, values, "moveArg", d.moveArg, loc);
+		addNodeField(h, keys, values, "moveArg", d.moveArg, loc);
 		return;
 	}
 	if (k == NodeKind.OutExpr) {
 		const d = node.data as OutExprData;
-		addNodeField(keys, values, "outArg", d.outArg, loc);
+		addNodeField(h, keys, values, "outArg", d.outArg, loc);
 		return;
 	}
 	if (k == NodeKind.SizeofExpr) {
@@ -1019,12 +1020,12 @@ function addKindFields(node: Node, keys: string[], values: Node[], loc: SourceLo
 	}
 	if (k == NodeKind.QuoteExpr) {
 		const d = node.data as QuoteExprData;
-		addNodeField(keys, values, "quoteBody", d.quoteBody, loc);
+		addNodeField(h, keys, values, "quoteBody", d.quoteBody, loc);
 		return;
 	}
 	if (k == NodeKind.ComptimeBlock) {
 		const d = node.data as ComptimeBlockData;
-		addNodeField(keys, values, "comptimeBody", d.comptimeBody, loc);
+		addNodeField(h, keys, values, "comptimeBody", d.comptimeBody, loc);
 		return;
 	}
 	if (k == NodeKind.TypeAnnotation) {
@@ -1036,59 +1037,59 @@ function addKindFields(node: Node, keys: string[], values: Node[], loc: SourceLo
 		const d = node.data as FunctionExprData;
 		addStrArrayField(keys, values, "funcExprParams", d.funcExprParams, loc);
 		addStrArrayField(keys, values, "funcExprParamTypes", d.funcExprParamTypes, loc);
-		addNodeField(keys, values, "funcExprBody", d.funcExprBody, loc);
+		addNodeField(h, keys, values, "funcExprBody", d.funcExprBody, loc);
 		addStrField(keys, values, "funcExprFlags", d.funcExprFlags, loc);
 		addStrField(keys, values, "funcExprReturnType", d.funcExprReturnType, loc);
 		return;
 	}
 	if (k == NodeKind.ArrayPattern) {
 		const d = node.data as ArrayPatternData;
-		addNodeArrayField(keys, values, "patternElements", d.patternElements, loc);
+		addNodeArrayField(h, keys, values, "patternElements", d.patternElements, loc);
 		addBoolField(keys, values, "hasRestElement", d.hasRestElement, loc);
 		return;
 	}
 	if (k == NodeKind.ObjectPattern) {
 		const d = node.data as ObjectPatternData;
-		addNodeArrayField(keys, values, "patternProps", d.patternProps, loc);
+		addNodeArrayField(h, keys, values, "patternProps", d.patternProps, loc);
 		addBoolField(keys, values, "hasRestProp", d.hasRestProp, loc);
 		return;
 	}
 	if (k == NodeKind.ObjectPatternProp) {
 		const d = node.data as ObjectPatternPropData;
 		addStrField(keys, values, "propKey", d.propKey, loc);
-		addNodeField(keys, values, "propAlias", d.propAlias, loc);
+		addNodeField(h, keys, values, "propAlias", d.propAlias, loc);
 		return;
 	}
 	if (k == NodeKind.DestructuringDecl) {
 		const d = node.data as DestructuringDeclData;
-		addNodeField(keys, values, "destrPattern", d.destrPattern, loc);
-		addNodeField(keys, values, "destrInit", d.destrInit, loc);
+		addNodeField(h, keys, values, "destrPattern", d.destrPattern, loc);
+		addNodeField(h, keys, values, "destrInit", d.destrInit, loc);
 		addBoolField(keys, values, "destrIsConst", d.destrIsConst, loc);
 		addStrField(keys, values, "destrType", d.destrType, loc);
 		return;
 	}
 	if (k == NodeKind.ThrowStmt) {
 		const d = node.data as ThrowStmtData;
-		addNodeField(keys, values, "throwArg", d.throwArg, loc);
+		addNodeField(h, keys, values, "throwArg", d.throwArg, loc);
 		return;
 	}
 	if (k == NodeKind.DeferStmt) {
 		const d = node.data as DeferStmtData;
-		addNodeField(keys, values, "deferExpr", d.deferExpr, loc);
+		addNodeField(h, keys, values, "deferExpr", d.deferExpr, loc);
 		return;
 	}
 	if (k == NodeKind.DoWhileStmt) {
 		const d = node.data as DoWhileStmtData;
-		addNodeField(keys, values, "doBody", d.doBody, loc);
-		addNodeField(keys, values, "doCondition", d.doCondition, loc);
+		addNodeField(h, keys, values, "doBody", d.doBody, loc);
+		addNodeField(h, keys, values, "doCondition", d.doCondition, loc);
 		return;
 	}
 	if (k == NodeKind.ForStmt) {
 		const d = node.data as ForStmtData;
-		addNodeField(keys, values, "forInit", d.forInit, loc);
-		addNodeField(keys, values, "forCondition", d.forCondition, loc);
-		addNodeField(keys, values, "forUpdate", d.forUpdate, loc);
-		addNodeField(keys, values, "forBody", d.forBody, loc);
+		addNodeField(h, keys, values, "forInit", d.forInit, loc);
+		addNodeField(h, keys, values, "forCondition", d.forCondition, loc);
+		addNodeField(h, keys, values, "forUpdate", d.forUpdate, loc);
+		addNodeField(h, keys, values, "forBody", d.forBody, loc);
 		return;
 	}
 	if (k == NodeKind.ForOfStmt) {
@@ -1096,16 +1097,16 @@ function addKindFields(node: Node, keys: string[], values: Node[], loc: SourceLo
 		addStrField(keys, values, "forOfBinding", d.forOfBinding, loc);
 		addBoolField(keys, values, "forOfIsConst", d.forOfIsConst, loc);
 		addBoolField(keys, values, "forOfAwait", d.forOfAwait, loc);
-		addNodeField(keys, values, "forOfIterable", d.forOfIterable, loc);
-		addNodeField(keys, values, "forOfBody", d.forOfBody, loc);
+		addNodeField(h, keys, values, "forOfIterable", d.forOfIterable, loc);
+		addNodeField(h, keys, values, "forOfBody", d.forOfBody, loc);
 		return;
 	}
 	if (k == NodeKind.ForInStmt) {
 		const d = node.data as ForInStmtData;
 		addStrField(keys, values, "forInBinding", d.forInBinding, loc);
 		addBoolField(keys, values, "forInIsConst", d.forInIsConst, loc);
-		addNodeField(keys, values, "forInObject", d.forInObject, loc);
-		addNodeField(keys, values, "forInBody", d.forInBody, loc);
+		addNodeField(h, keys, values, "forInObject", d.forInObject, loc);
+		addNodeField(h, keys, values, "forInBody", d.forInBody, loc);
 		return;
 	}
 	if (k == NodeKind.BreakStmt) {
@@ -1125,29 +1126,29 @@ function addKindFields(node: Node, keys: string[], values: Node[], loc: SourceLo
 	}
 	if (k == NodeKind.SwitchStmt) {
 		const d = node.data as SwitchStmtData;
-		addNodeField(keys, values, "switchDisc", d.switchDisc, loc);
-		addNodeArrayField(keys, values, "switchCases", d.switchCases, loc);
+		addNodeField(h, keys, values, "switchDisc", d.switchDisc, loc);
+		addNodeArrayField(h, keys, values, "switchCases", d.switchCases, loc);
 		return;
 	}
 	if (k == NodeKind.SwitchCase) {
 		const d = node.data as SwitchCaseData;
-		addNodeArrayField(keys, values, "caseTests", d.caseTests, loc);
-		addNodeArrayField(keys, values, "caseStmts", d.caseStmts, loc);
+		addNodeArrayField(h, keys, values, "caseTests", d.caseTests, loc);
+		addNodeArrayField(h, keys, values, "caseStmts", d.caseStmts, loc);
 		addBoolField(keys, values, "isDefault", d.isDefault, loc);
 		return;
 	}
 	if (k == NodeKind.MatchStmt) {
 		const d = node.data as MatchStmtData;
-		addNodeField(keys, values, "matchStmtDisc", d.matchStmtDisc, loc);
-		addNodeArrayField(keys, values, "matchStmtCases", d.matchStmtCases, loc);
+		addNodeField(h, keys, values, "matchStmtDisc", d.matchStmtDisc, loc);
+		addNodeArrayField(h, keys, values, "matchStmtCases", d.matchStmtCases, loc);
 		return;
 	}
 	if (k == NodeKind.TryCatchStmt) {
 		const d = node.data as TryCatchStmtData;
-		addNodeField(keys, values, "tryBody", d.tryBody, loc);
+		addNodeField(h, keys, values, "tryBody", d.tryBody, loc);
 		addStrField(keys, values, "catchName", d.catchName, loc);
-		addNodeField(keys, values, "catchBody", d.catchBody, loc);
-		addNodeField(keys, values, "finallyBody", d.finallyBody, loc);
+		addNodeField(h, keys, values, "catchBody", d.catchBody, loc);
+		addNodeField(h, keys, values, "finallyBody", d.finallyBody, loc);
 		return;
 	}
 	if (k == NodeKind.ImportDecl) {
@@ -1160,7 +1161,7 @@ function addKindFields(node: Node, keys: string[], values: Node[], loc: SourceLo
 	}
 	if (k == NodeKind.ExportDecl) {
 		const d = node.data as ExportDeclData;
-		addNodeField(keys, values, "exportedDecl", d.exportedDecl, loc);
+		addNodeField(h, keys, values, "exportedDecl", d.exportedDecl, loc);
 		return;
 	}
 	if (k == NodeKind.TypeAliasDecl) {
@@ -1182,7 +1183,7 @@ function addKindFields(node: Node, keys: string[], values: Node[], loc: SourceLo
 		addStrField(keys, values, "interfaceName", d.interfaceName, loc);
 		addStrArrayField(keys, values, "interfaceFields", d.interfaceFields, loc);
 		addStrArrayField(keys, values, "interfaceFieldTypes", d.interfaceFieldTypes, loc);
-		addNodeArrayArrayField(keys, values, "interfaceFieldDecorators", d.interfaceFieldDecorators, loc);
+		addNodeArrayArrayField(h, keys, values, "interfaceFieldDecorators", d.interfaceFieldDecorators, loc);
 		addStrArrayField(keys, values, "interfaceOptionalFields", d.interfaceOptionalFields, loc);
 		addStrField(keys, values, "nativeName", d.nativeName, loc);
 		return;
@@ -1191,13 +1192,13 @@ function addKindFields(node: Node, keys: string[], values: Node[], loc: SourceLo
 		const d = node.data as ClassDeclData;
 		addStrField(keys, values, "className", d.className, loc);
 		addStrField(keys, values, "classExtends", d.classExtends, loc);
-		addNodeArrayField(keys, values, "classBody", d.classBody, loc);
+		addNodeArrayField(h, keys, values, "classBody", d.classBody, loc);
 		return;
 	}
 	if (k == NodeKind.ActorDecl) {
 		const d = node.data as ActorDeclData;
 		addStrField(keys, values, "actorName", d.actorName, loc);
-		addNodeArrayField(keys, values, "actorBody", d.actorBody, loc);
+		addNodeArrayField(h, keys, values, "actorBody", d.actorBody, loc);
 		return;
 	}
 	if (k == NodeKind.PropertyDecl) {
@@ -1207,7 +1208,7 @@ function addKindFields(node: Node, keys: string[], values: Node[], loc: SourceLo
 		addBoolField(keys, values, "propIsStatic", d.propIsStatic, loc);
 		addBoolField(keys, values, "propIsReadonly", d.propIsReadonly, loc);
 		addStrField(keys, values, "propVisibility", d.propVisibility, loc);
-		addNodeField(keys, values, "propInitializer", d.propInitializer, loc);
+		addNodeField(h, keys, values, "propInitializer", d.propInitializer, loc);
 		return;
 	}
 	if (k == NodeKind.MethodDecl) {
@@ -1215,7 +1216,7 @@ function addKindFields(node: Node, keys: string[], values: Node[], loc: SourceLo
 		addStrField(keys, values, "methodName", d.methodName, loc);
 		addStrArrayField(keys, values, "methodParams", d.methodParams, loc);
 		addStrArrayField(keys, values, "methodParamTypes", d.methodParamTypes, loc);
-		addNodeField(keys, values, "methodBody", d.methodBody, loc);
+		addNodeField(h, keys, values, "methodBody", d.methodBody, loc);
 		addBoolField(keys, values, "methodIsStatic", d.methodIsStatic, loc);
 		addStrField(keys, values, "methodFlags", d.methodFlags, loc);
 		addStrField(keys, values, "methodReturnType", d.methodReturnType, loc);
@@ -1225,7 +1226,7 @@ function addKindFields(node: Node, keys: string[], values: Node[], loc: SourceLo
 		const d = node.data as ConstructorDeclData;
 		addStrArrayField(keys, values, "ctorParams", d.ctorParams, loc);
 		addStrArrayField(keys, values, "ctorParamTypes", d.ctorParamTypes, loc);
-		addNodeField(keys, values, "ctorBody", d.ctorBody, loc);
+		addNodeField(h, keys, values, "ctorBody", d.ctorBody, loc);
 		return;
 	}
 	if (k == NodeKind.ExternDecl) {
@@ -1243,44 +1244,44 @@ function addKindFields(node: Node, keys: string[], values: Node[], loc: SourceLo
 		addStrArrayField(keys, values, "macroDeclParamTypes", d.macroDeclParamTypes, loc);
 		addStrField(keys, values, "macroDeclTypeParams", d.macroDeclTypeParams, loc);
 		addStrField(keys, values, "macroDeclReturnType", d.macroDeclReturnType, loc);
-		addNodeField(keys, values, "macroDeclBody", d.macroDeclBody, loc);
+		addNodeField(h, keys, values, "macroDeclBody", d.macroDeclBody, loc);
 		return;
 	}
 	if (k == NodeKind.DecoratedDecl) {
 		const d = node.data as DecoratedDeclData;
-		addNodeArrayField(keys, values, "decorators", d.decorators, loc);
-		addNodeField(keys, values, "decoratedNode", d.decoratedNode, loc);
+		addNodeArrayField(h, keys, values, "decorators", d.decorators, loc);
+		addNodeField(h, keys, values, "decoratedNode", d.decoratedNode, loc);
 		return;
 	}
 	if (k == NodeKind.MacroInvocation) {
 		const d = node.data as MacroInvocationData;
 		addStrField(keys, values, "macroName", d.macroName, loc);
-		addNodeArrayField(keys, values, "macroArgs", d.macroArgs, loc);
+		addNodeArrayField(h, keys, values, "macroArgs", d.macroArgs, loc);
 		addBoolField(keys, values, "macroHasParens", d.macroHasParens, loc);
 		return;
 	}
 	if (k == NodeKind.TestDecl) {
 		const d = node.data as TestDeclData;
 		addStrField(keys, values, "testName", d.testName, loc);
-		addNodeField(keys, values, "testBody", d.testBody, loc);
+		addNodeField(h, keys, values, "testBody", d.testBody, loc);
 		return;
 	}
 	if (k == NodeKind.AssertStmt) {
 		const d = node.data as AssertStmtData;
-		addNodeField(keys, values, "assertExpr", d.assertExpr, loc);
+		addNodeField(h, keys, values, "assertExpr", d.assertExpr, loc);
 		addStrField(keys, values, "assertSource", d.assertSource, loc);
 		addStrField(keys, values, "assertMessage", d.assertMessage, loc);
-		addNodeField(keys, values, "assertMessageExpr", d.assertMessageExpr, loc);
+		addNodeField(h, keys, values, "assertMessageExpr", d.assertMessageExpr, loc);
 		return;
 	}
 	if (k == NodeKind.Program) {
 		const d = node.data as ProgramData;
-		addNodeArrayField(keys, values, "programStmts", d.programStmts, loc);
+		addNodeArrayField(h, keys, values, "programStmts", d.programStmts, loc);
 		return;
 	}
 	if (k == NodeKind.SpliceMany) {
 		const d = node.data as SpliceManyData;
-		addNodeArrayField(keys, values, "spliceNodes", d.spliceNodes, loc);
+		addNodeArrayField(h, keys, values, "spliceNodes", d.spliceNodes, loc);
 		return;
 	}
 
@@ -1629,12 +1630,12 @@ function tryRewriteCompileWarning(node: Node): Node {
 // Apply preprocess rewrites to a single node (post-order — assumes children
 // already preprocessed). Pulls out the per-node post-rewrites previously inline
 // in `preprocessNode`'s tail so the recursion can be delegated to walkNode.
-function applyPreprocessRewrites(node: Node): Node {
+function applyPreprocessRewrites(h: MetaHandles, node: Node): Node {
 	if (node == null) return node;
 
 	// Phase C: quote { } lowering — convert to ObjectLiteral tree
 	if (node.kind == NodeKind.QuoteExpr) {
-		return lowerQuoteExpr(node);
+		return lowerQuoteExpr(h, node);
 	}
 
 	tryRewriteMacroError(node);
@@ -1650,16 +1651,16 @@ function applyPreprocessRewrites(node: Node): Node {
 // Walk the macro body in place, rewriting recognized patterns.
 // Order: recurse into children FIRST (via walkNode's post-order), then
 // applyPreprocessRewrites at each node.
-function preprocessNode(node: Node): Node {
-	return walkNode(node, applyPreprocessRewrites);
+function preprocessNode(h: MetaHandles, node: Node): Node {
+	return walkNode(node, (n: Node): Node => applyPreprocessRewrites(h, n));
 }
 
 // Public preprocessing entry: rewrite the macro body's recognized patterns
 // in place. Idempotent.
-function preprocessMacroBody(body: Node, scope: CheckerContext, definer: string, params: string[]): void {
+function preprocessMacroBody(h: MetaHandles, body: Node, scope: CheckerContext, definer: string, params: string[]): void {
 	if (body == null) return;
 	const outer = enterMetaScope(scope, definer, params, body);
-	preprocessNode(body);
+	preprocessNode(h, body);
 	leaveMetaScope(outer);
 }
 
@@ -1698,7 +1699,7 @@ function bakeHelperBindSym(node: Node, helper: Symbol, home: CheckerContext, sit
 		addError(site, `'${helper.name}': bindSym('${symName}') needs "std/meta" in the module graph`, node.location.line, node.location.column);
 		return;
 	}
-	const baked = (bindSymCall(hostSym, symName, boundSym, node.location).data as TypeAssertionData).asExpr;
+	const baked = (bindSymCall(metaHandlesOf(site), hostSym, symName, boundSym, node.location).data as TypeAssertionData).asExpr;
 	const bakedArgs = (baked.data as CallExprData).arguments;
 	if (node.nodeType != null) {
 		(baked.data as CallExprData).callee.nodeType = hostSym.symbolType;
@@ -1796,7 +1797,7 @@ function bakeTypeIntrinsics(node: Node, ctx: CheckerContext, macroSym: Symbol, m
 				addError(ctx, `Macro '${macroName}': bindSym('${symName}') needs "std/meta" in the module graph`, node.location.line, node.location.column);
 				return node;
 			}
-			return bindSymCall(hostSym, symName, boundSym, node.location);
+			return bindSymCall(metaHandlesOf(ctx), hostSym, symName, boundSym, node.location);
 		}
 		if (intrinsic == BuiltinKind.MetaGetTypeImpl
 				&& cd.arguments.length == 1
@@ -1826,7 +1827,7 @@ function bakeTypeIntrinsics(node: Node, ctx: CheckerContext, macroSym: Symbol, m
 				// NodeData unique-field-name rule; a bare literal would type as its own
 				// anonymous struct and expose only the keys it happens to carry.
 				_bindSymHost = bindSymHostOf(declCtx);
-				const literal = nodeToASTLiteral(implementation, node.location, false);
+				const literal = nodeToASTLiteral(metaHandlesOf(ctx), implementation, node.location, false);
 				_bindSymHost = null;
 				return createNodeAt(NodeKind.TypeAssertion, { asExpr: literal, asType: metaNodeType }, node.location);
 			}
@@ -2103,7 +2104,7 @@ function invokeMacroOrThrow(node: Node, ctx: CheckerContext): Node {
 	if (!_preparedMacros.has(decl.macroDeclBody)) {
 		_macroPreprocesses += 1;
 		const prepared = cloneNodeForCheck(decl.macroDeclBody);
-		preprocessMacroBody(prepared, regCtx, macroSym.name, params);
+		preprocessMacroBody(metaHandlesOf(ctx), prepared, regCtx, macroSym.name, params);
 		_preparedMacros.set(decl.macroDeclBody, prepared);
 	}
 
@@ -2133,8 +2134,9 @@ function invokeMacroOrThrow(node: Node, ctx: CheckerContext): Node {
 		return node;
 	}
 	const vm = cm.vm;
-	const handles = boundMark();
-	defer releaseBound(handles);
+	const handles = heapHandles(vm.objectHeap);
+	const mark = boundMark(handles);
+	defer releaseBound(handles, mark);
 	const marshalArgs: RaiserValue[] = [];
 	for (const arg of d.macroArgs) {
 		const av = nodeToValue(stripMacroArgWrappers(arg), vm.objectHeap, vm.arrayHeap);
@@ -2552,11 +2554,11 @@ registerExpandMacroInvocation(expandMacroInvocation);
 registerMacroBodyPreparer((body: Node, ctx: CheckerContext, macroSym: Symbol, macroName: string): Node => {
 	const decl = macroDeclOf(macroSym);
 	const params: string[] = decl != null ? macroParamNames(decl) : [];
-	preprocessMacroBody(body, macroScopeOf(ctx, macroSym), macroSym.name, params);
+	preprocessMacroBody(metaHandlesOf(ctx), body, macroScopeOf(ctx, macroSym), macroSym.name, params);
 	return bakeMacroBody(body, ctx, macroSym, macroName, false, params, null);
 });
-registerComptimeHelperPreparer((decl: Node, scope: CheckerContext): void => {
-	preprocessMacroBody(decl, scope, "", []);
+registerComptimeHelperPreparer((decl: Node, scope: CheckerContext, handles: MetaHandles): void => {
+	preprocessMacroBody(handles, decl, scope, "", []);
 });
 registerHelperBindSymBaker(bakeHelperBindSyms);
 
@@ -2621,7 +2623,7 @@ test "preprocessMacroBody leaves a NodeKind member access for its resolved symbo
 	}, synthToken(loc));
 	const ret = createNode(NodeKind.ReturnStmt, { argument: member }, synthToken(loc));
 	const body = createNode(NodeKind.BlockStmt, { statements: [ret] }, synthToken(loc));
-	preprocessMacroBody(body, metaTestScope(), "", []);
+	preprocessMacroBody(new MetaHandles(), body, metaTestScope(), "", []);
 	const retData = (body.data as BlockStmtData).statements[0].data as ReturnStmtData;
 	assert retData.argument == member;
 }
@@ -2751,7 +2753,7 @@ test "tryRewriteCreateNodeAt leaves a call to a user function named createNodeAt
 test "nodeToASTLiteral builds ObjectLiteral for NumberLiteral" {
 	const loc = makeLoc(2, 5);
 	const numNode = mkNumber(42, loc);
-	const literal = nodeToASTLiteral(numNode, loc);
+	const literal = nodeToASTLiteral(new MetaHandles(), numNode, loc);
 	assert literal.kind == NodeKind.ObjectLiteral;
 	const d = literal.data as ObjectLiteralData;
 	assert d.keys.join(",") == "kind,line,column,endLine,endColumn,value";
@@ -2763,7 +2765,7 @@ test "nodeToASTLiteral builds ObjectLiteral for NumberLiteral" {
 test "nodeToASTLiteral builds ObjectLiteral for Identifier" {
 	const loc = makeLoc(1, 0);
 	const idNode = createNode(NodeKind.Identifier, { name: "foo" }, synthToken(loc));
-	const literal = nodeToASTLiteral(idNode, loc);
+	const literal = nodeToASTLiteral(new MetaHandles(), idNode, loc);
 	assert literal.kind == NodeKind.ObjectLiteral;
 	const d = literal.data as ObjectLiteralData;
 	assert d.keys.join(",") == "kind,line,column,endLine,endColumn,name";
@@ -2776,7 +2778,7 @@ test "nodeToASTLiteral writes the explicit type arguments of a call" {
 		callee, arguments: [], isDirectCall: true, resolvedOverloadIdx: 0,
 	}, synthToken(loc));
 	call.typeArg = "int32";
-	const d = nodeToASTLiteral(call, loc).data as ObjectLiteralData;
+	const d = nodeToASTLiteral(new MetaHandles(), call, loc).data as ObjectLiteralData;
 	let found = "";
 	for (let i = 0; i < d.keys.length; i += 1) {
 		if (d.keys[i] == "typeArg") found = (d.properties[i].data as StringLiteralData).value;

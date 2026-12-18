@@ -3595,9 +3595,9 @@ test "rechecking a module that passes typed arguments to a macro keeps no handle
 		return checkMessages(db, "/m/use.ms");
 	};
 	for (let k = 0; k < 2; k += 1) assert edit(k) == "";
-	const afterTwo = boundHandleCount();
+	const afterTwo = boundHandleCount(db.dispatchRegistry.metaHandles);
 	for (let k = 2; k < 8; k += 1) assert edit(k) == "";
-	assert boundHandleCount() == afterTwo, `${boundHandleCount() - afterTwo} handles stayed over 6 rechecks`;
+	assert boundHandleCount(db.dispatchRegistry.metaHandles) == afterTwo, `${boundHandleCount(db.dispatchRegistry.metaHandles) - afterTwo} handles stayed over 6 rechecks`;
 }
 
 const HANDLE_LIB = 'import { Node, NodeKind, bindSym, getImpl } from "std/meta";\n'
