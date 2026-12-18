@@ -590,9 +590,12 @@ function exitOnModuleErrors(opts: CliOptions, graph: ModuleGraph, prefix: string
 
 // Load module graph, validate, and cross-module type check. Exits on errors.
 // Always config-aware — uses ResolverConfig for backend extensions, std/, search paths.
-// Module-level ExportRegistry + PreludeContext — populated by loadAndCheckGraph, used by build loops
-let graphRegistry: ExportRegistry = null as unknown as ExportRegistry;
-let graphPreludeCtx: CheckerContext = null as unknown as CheckerContext;
+// What the graph check produced, read by the build loops after it.
+interface CheckedGraph {
+	graph: ModuleGraph;
+	registry: ExportRegistry;
+	preludeCtx: CheckerContext;
+}
 
 // Global set of compiled .o file paths — deduplicates @compile directives across modules.
 // Reference parity: @compile directive processes each unique file path exactly once.
@@ -621,11 +624,11 @@ export function gcModeOf(gc: string): GcMode {
 
 // Apply --mm flag: set GcMode on the shared prelude context so all modules inherit it.
 // analyzeProgram checks ctx.gcMode and skips DRC injection for None/Manual.
-export function applyGcMode(opts: CliOptions): void {
-	if (graphPreludeCtx == null) return;
-	graphPreludeCtx.gcMode = gcModeOf(opts.gcMode);
-	graphPreludeCtx.targetOs = opts.targetOs;
-	graphPreludeCtx.targetInfo = opts.targetInfo;
+export function applyGcMode(opts: CliOptions, preludeCtx: CheckerContext): void {
+	if (preludeCtx == null) return;
+	preludeCtx.gcMode = gcModeOf(opts.gcMode);
+	preludeCtx.targetOs = opts.targetOs;
+	preludeCtx.targetInfo = opts.targetInfo;
 }
 
 // Loader-half timing gate, twin of the orchestrator's setGraphCheckTiming —
@@ -702,7 +705,7 @@ export function installModuleNameRoots(stdPath: string, project: string): void {
 	});
 }
 
-function loadAndCheckGraph(entryPath: string, config: ResolverConfig, opts: CliOptions, session: CheckSession, targetInfo: TargetInfo, gcMode: GcMode = GcMode.Drc, testBuild: boolean = false, beforeCheck: ((graph: ModuleGraph) => void) | null = null): ModuleGraph {
+function loadAndCheckGraph(entryPath: string, config: ResolverConfig, opts: CliOptions, session: CheckSession, targetInfo: TargetInfo, gcMode: GcMode = GcMode.Drc, testBuild: boolean = false, beforeCheck: ((graph: ModuleGraph) => void) | null = null): CheckedGraph {
 	if (opts.verbose) verboseLog(`loading module graph from ${entryPath}`);
 	session.routines.loopLimit = opts.vmIterations;
 	installModuleNameRoots(config.stdPath, moduleNameProjectRoot(opts.system, entryPath, opts.projectRoot));
@@ -764,10 +767,10 @@ function loadAndCheckGraph(entryPath: string, config: ResolverConfig, opts: CliO
 	// windows build's linkFlags().
 	if (beforeCheck != null) beforeCheck!(graph);
 	const fCheck = flowStart();
-	graphRegistry = checkModuleGraph(graph, config.stdPath, backendExt, opts.targetOs, targetInfo, gcMode, config, session, opts.strictNullChecks, opts.appMode, opts.mode == MODE_DEBUG);
+	const registry = checkModuleGraph(graph, config.stdPath, backendExt, opts.targetOs, targetInfo, gcMode, config, session, opts.strictNullChecks, opts.appMode, opts.mode == MODE_DEBUG);
 	flowStop("graph.check", fCheck);
-	if (session.preludeStale != "") return graph;
-	graphPreludeCtx = getPreludeContext();
+	const checked: CheckedGraph = { graph, registry, preludeCtx: getPreludeContext() };
+	if (session.preludeStale != "") return checked;
 	const fErrors = flowStart();
 	reportModuleErrors(opts, graph, "type error");
 	// Standard reference parity (main.nim: `if conf.errorCounter > 0: return` before
@@ -788,7 +791,7 @@ function loadAndCheckGraph(entryPath: string, config: ResolverConfig, opts: CliO
 	if (session.keep) markTypeOnlyImports(graph, config.stdPath, session.runtimeUses, session.rechecked);
 	else markTypeOnlyImports(graph, config.stdPath);
 	flowStop("graph.typeOnly", fTypeOnly);
-	return graph;
+	return checked;
 }
 
 // Load prelude modules (globalImports) into the module graph.
@@ -2376,12 +2379,13 @@ function placePendingInstances(st: InstantiationState, programOf: (path: string)
 	const _placed = routeInstances(st, drainPendingInstances(moduleCtxs), programOf, true, homes, classesBesideGeneric);
 }
 
-function graphCheckedModule(graph: ModuleGraph, modPath: string, mod: Module, opts: CliOptions): { program: Node, ctx: CheckerContext } {
+function graphCheckedModule(checkedGraph: CheckedGraph, modPath: string, mod: Module, opts: CliOptions): { program: Node, ctx: CheckerContext } {
+	const graph = checkedGraph.graph;
 	const program = lookupModuleProgram(graph.dispatchRegistry.instantiation, modPath);
 	const ctx = lookupModuleCtx(graph.dispatchRegistry.instantiation, modPath);
 	if (program == null || ctx == null) throw new Error(`internal: module ${modPath} was not checked by the graph phase`);
 	setOuterProgramForComptime(program);
-	setOuterCheckContext(graphRegistry, graph, mod, graphPreludeCtx);
+	setOuterCheckContext(checkedGraph.registry, graph, mod, checkedGraph.preludeCtx);
 	ctx.strictNullChecks = opts.strictNullChecks;
 	exitOnFatalCheckerErrors(opts, ctx, modPath, mod.rawSource);
 	return { program, ctx };
@@ -2728,6 +2732,7 @@ function importClosure(graph: ModuleGraph, roots: string[]): HashSet<string> {
 function placeWasmModules(
 	placed: PlacedModules,
 	graph: ModuleGraph,
+	registry: ExportRegistry,
 	entryPath: string,
 	dynamicPlan: DynamicModulePlan,
 	importerPaths: string[],
@@ -2740,7 +2745,7 @@ function placeWasmModules(
 ): JsBindings {
 	const errors = placedModuleErrors(placed.paths, dynamicPlan.lazy);
 	const exportsOf = (path: string): ExportedSymInfo[] => {
-		const found = findModuleExports(graphRegistry, path);
+		const found = findModuleExports(registry, path);
 		return found == null ? [] : found.symbols;
 	};
 	for (const importer of importerPaths) {
@@ -2935,7 +2940,8 @@ export function cmdBuildJS(entryPath: string, outputDir: string, opts: CliOption
 	registerCoreParsers();
 	const config = buildResolverConfig(Target.JS, opts);
 	const check = createCheckSession(false, createHostRoutines(opts.system));
-	const graph = loadAndCheckGraph(entryPath, config, opts, check, opts.targetInfo);
+	const checkedGraph = loadAndCheckGraph(entryPath, config, opts, check, opts.targetInfo);
+	const graph = checkedGraph.graph;
 	const outDir = outputDir != "" ? outputDir : "out";
 	const outPath = opts.outputPath != ""
 		? opts.outputPath
@@ -2965,7 +2971,7 @@ export function cmdBuildJS(entryPath: string, outputDir: string, opts: CliOption
 		const mod = findModule(graph, modPath);
 		if (mod == null) continue;
 
-		const checked = graphCheckedModule(graph, modPath, mod, opts);
+		const checked = graphCheckedModule(checkedGraph, modPath, mod, opts);
 		const program = checked.program;
 		const ctx = checked.ctx;
 		ctx.errors = [];
@@ -3016,6 +3022,7 @@ export function cmdBuildJS(entryPath: string, outputDir: string, opts: CliOption
 		wasmBindings = placeWasmModules(
 			placed,
 			graph,
+			checkedGraph.registry,
 			entryPath,
 			dynamicPlan,
 			unitPaths,
@@ -3273,7 +3280,8 @@ export function cmdCheckC(entryPath: string, opts: CliOptions): void {
 	setGraphCheckTiming(opts.showTime);
 	setGraphLoadTiming(opts.showTime);
 	const check = createCheckSession(false, createHostRoutines(opts.system));
-	const graph = loadAndCheckGraph(entryPath, config, opts, check, opts.targetInfo, gcModeOf(opts.gcMode));
+	const checkedGraph = loadAndCheckGraph(entryPath, config, opts, check, opts.targetInfo, gcModeOf(opts.gcMode));
+	const graph = checkedGraph.graph;
 	console.log(`${success("OK")} ${dim(`no type errors in ${graph.loadOrder.length} module(s)`)}`);
 }
 
@@ -3343,9 +3351,9 @@ function appendHcrFunctionExport(exports: HcrAbiExport[], moduleId: string, info
 	return Result.ok(null);
 }
 
-function hcrModuleExports(moduleId: string, modPath: string): Result<HcrAbiExport[], string> {
+function hcrModuleExports(registry: ExportRegistry, moduleId: string, modPath: string): Result<HcrAbiExport[], string> {
 	const exports: HcrAbiExport[] = [];
-	const moduleExports = findModuleExports(graphRegistry, modPath);
+	const moduleExports = findModuleExports(registry, modPath);
 	if (moduleExports == null) return Result.ok(exports);
 	for (const info of moduleExports.symbols) {
 		if (info.sym.modulePath != modPath || info.sym.symbolKind != SymbolKind.Function) continue;
@@ -3361,6 +3369,7 @@ function hcrModuleExports(moduleId: string, modPath: string): Result<HcrAbiExpor
 
 function prepareHcrBuildAbi(
 	graph: ModuleGraph,
+	registry: ExportRegistry,
 	entryPath: string,
 	outBinary: string,
 	opts: CliOptions,
@@ -3378,7 +3387,7 @@ function prepareHcrBuildAbi(
 		if (!parsed.ok) return Result.err(`invalid current HCR ABI bundle '${bundlePath}': ${parsed.error}`);
 		current = parsed.value;
 	}
-	const built = buildHcrCandidateAbi(graph, entryPath, opts, compileFlags, stdPath, coreModules);
+	const built = buildHcrCandidateAbi(graph, registry, entryPath, opts, compileFlags, stdPath, coreModules);
 	if (!built.ok) return Result.err(built.error);
 	return Result.ok({
 		bundlePath,
@@ -3396,6 +3405,7 @@ interface HcrCandidateAbi {
 
 function buildHcrCandidateAbi(
 	graph: ModuleGraph,
+	registry: ExportRegistry,
 	entryPath: string,
 	opts: CliOptions,
 	compileFlags: string,
@@ -3437,7 +3447,7 @@ function buildHcrCandidateAbi(
 		for (const globalId of globalImportIds) {
 			if (globalId != moduleId && !dependencies.includes(globalId)) dependencies.push(globalId);
 		}
-		const exports = hcrModuleExports(moduleId, modPath);
+		const exports = hcrModuleExports(registry, moduleId, modPath);
 		if (!exports.ok) return Result.err(exports.error);
 		const manifest = buildHcrModuleAbi(
 			moduleId,
@@ -3905,6 +3915,7 @@ function hcrCoreCSources(opts: CliOptions, directives: string, moduleDir: string
 
 function hcrCoreModules(
 	graph: ModuleGraph,
+	preludeCtx: CheckerContext,
 	stdPath: string,
 	session: BuildSession,
 	coreUsers: string[],
@@ -3972,7 +3983,7 @@ function hcrCoreModules(
 	kept.exports = cExports;
 	kept.stdPath = stdPath;
 	keptCHeader(opts, kept, "runtime/core/system.h", resolveRuntimeDir());
-	const baseSources = hcrCoreCSources(opts, graphPreludeCtx != null ? graphPreludeCtx.compileDirectives : "", resolveRuntimeDir());
+	const baseSources = hcrCoreCSources(opts, preludeCtx != null ? preludeCtx.compileDirectives : "", resolveRuntimeDir());
 	if (opts.targetOs != "bare" && opts.targetOs != "solana") {
 		for (const entry of compilePlatformRuntime(new HashSet<string>(), "", opts, "", true)) {
 			for (const source of hcrCoreCSources(opts, entry, resolveRuntimeDir())) baseSources.push(source);
@@ -4021,10 +4032,10 @@ function hcrCoreModules(
 	return group;
 }
 
-function hcrRootFunctions(modulePaths: string[], cc: CheckerContext): Symbol[] {
+function hcrRootFunctions(registry: ExportRegistry, modulePaths: string[], cc: CheckerContext): Symbol[] {
 	const roots: Symbol[] = [];
 	for (const modPath of modulePaths) {
-		const moduleExports = findModuleExports(graphRegistry, modPath);
+		const moduleExports = findModuleExports(registry, modPath);
 		if (moduleExports == null) continue;
 		for (const info of moduleExports.symbols) {
 			if (info.sym.modulePath != modPath || info.sym.symbolKind != SymbolKind.Function) continue;
@@ -5234,13 +5245,14 @@ resetLiftedOps();
 	if (session.check.db != null) session.check.db!.dispatchRegistry.takenOver = new HashMap<Symbol, Node>();
 	setEmitEverywhere(loweredUnitsMode() == "rw");
 	flowStop("graph.reset", fReset);
-	const graph = loadAndCheckGraph(entryPath, config, opts, session.check, opts.targetInfo, gcModeOf(opts.gcMode));
+	const checkedGraph = loadAndCheckGraph(entryPath, config, opts, session.check, opts.targetInfo, gcModeOf(opts.gcMode));
+	const graph = checkedGraph.graph;
 	const fHcr = flowStart();
 	if (session.check.preludeStale != "") {
 		session.staleReason = `${session.check.preludeStale} of the prelude changed`;
 		return BuildStatus.Stale;
 	}
-	applyGcMode(opts);
+	applyGcMode(opts, checkedGraph.preludeCtx);
 	session.moduleCount = graph.loadOrder.length as int32;
 	if (opts.hcrHost && hcrHostMissesEngine(graph, config.stdPath)) {
 		printError(`${basename(entryPath)} never imports std/hcr, so nothing calls reload() and an edit would never reach the running program; import { reload } from "std/hcr" and call reload() once per pass of the main loop`);
@@ -5251,7 +5263,7 @@ resetLiftedOps();
 	for (const path of graph.loadOrder) projectDeps.push(path);
 	for (const path of linkInputs(opts)) projectDeps.push(path);
 	for (const path of namedSources(opts)) projectDeps.push(path);
-	const hcrCore = opts.isHcr ? hcrCoreModules(graph, config.stdPath, session, hcrCoreUserModules(graph, entryPath, opts, config.stdPath), opts) : [] as string[];
+	const hcrCore = opts.isHcr ? hcrCoreModules(graph, checkedGraph.preludeCtx, config.stdPath, session, hcrCoreUserModules(graph, entryPath, opts, config.stdPath), opts) : [] as string[];
 	flowStop("graph.hcrCore", fHcr);
 	const fAbi = flowStart();
 	if (opts.verbose && opts.isHcr) {
@@ -5261,7 +5273,7 @@ resetLiftedOps();
 	if (buildFile != "" && exists(buildFile)) projectDeps.push(buildFile);
 	let hcrBuildAbi: HcrBuildAbi = null as unknown as HcrBuildAbi;
 	if (opts.isHcr && !opts.emitC) {
-		const prepared = prepareHcrBuildAbi(graph, entryPath, outBinary, opts, allFlags0, config.stdPath, hcrCore);
+		const prepared = prepareHcrBuildAbi(graph, checkedGraph.registry, entryPath, outBinary, opts, allFlags0, config.stdPath, hcrCore);
 		if (!prepared.ok) {
 			printError(`${prepared.error}`);
 			throw new Error(BUILD_STOPPED);
@@ -5273,7 +5285,7 @@ resetLiftedOps();
 	if (opts.isHcr) {
 		const abi: Result<HcrCandidateAbi, string> = hcrBuildAbi != null
 			? Result.ok({ candidate: hcrBuildAbi.candidate, modulePaths: hcrBuildAbi.modulePaths })
-			: buildHcrCandidateAbi(graph, entryPath, opts, allFlags0, config.stdPath, hcrCore);
+			: buildHcrCandidateAbi(graph, checkedGraph.registry, entryPath, opts, allFlags0, config.stdPath, hcrCore);
 		if (!abi.ok) {
 			printError(`${abi.error}`);
 			throw new Error(BUILD_STOPPED);
@@ -5352,7 +5364,7 @@ resetLiftedOps();
 		// diagnostics. Reuse the checked pair — reference parity: Nim checks each
 		// module exactly once (sem results cached on the module). LSP-only
 		// finalization (sgSortRecords, stampJsModulePaths) is skipped on this path.
-		const checked = graphCheckedModule(graph, modPath, mod, opts);
+		const checked = graphCheckedModule(checkedGraph, modPath, mod, opts);
 		if (hasErrors(checked.ctx)) {
 			totalCheckerErrors = totalCheckerErrors + errorCount(checked.ctx);
 		}
@@ -6435,7 +6447,7 @@ resetLiftedOps();
 		}
 	}
 	const fAliveArgs = flowStart();
-	const aliveRootFunctions = hcrRootFunctions(hcrModulePaths, checkedMods[0].ctx);
+	const aliveRootFunctions = hcrRootFunctions(checkedGraph.registry, hcrModulePaths, checkedMods[0].ctx);
 	const aliveCompileTime = compileTimeModules(transformedPaths, config.stdPath);
 	flowStop("alive.args", fAliveArgs);
 	const aliveSet = computeAliveSet(transformedPrograms, transformedPaths, entryPath, false, graph, exportRootModules, aliveRootFunctions, hcrModulePaths,
@@ -6530,8 +6542,8 @@ resetLiftedOps();
 		const rtObjs = compilePlatformRuntime(includePaths, coreFlags, opts, sharedDirectives);
 		for (const oFile of rtObjs) oFiles.push(oFile);
 	}
-	if (graphPreludeCtx != null && graphPreludeCtx.compileDirectives != "") {
-		const preludeObjs = processCompileDirectives(opts, graphPreludeCtx.compileDirectives, resolveRuntimeDir(), includePaths, coreFlags, opts.mode, opts.ccCompiler, opts.ccBinary, opts.verbose, opts.targetOs, opts.projectRoot, resolveRuntimeDir());
+	if (checkedGraph.preludeCtx != null && checkedGraph.preludeCtx.compileDirectives != "") {
+		const preludeObjs = processCompileDirectives(opts, checkedGraph.preludeCtx.compileDirectives, resolveRuntimeDir(), includePaths, coreFlags, opts.mode, opts.ccCompiler, opts.ccBinary, opts.verbose, opts.targetOs, opts.projectRoot, resolveRuntimeDir());
 		for (const oFile of preludeObjs) oFiles.push(oFile);
 	}
 	if (hcrImages && opts.compileEntries.length > 0) {
@@ -7389,7 +7401,8 @@ resetLiftedOps();
 	const fGraph = flowStart();
 	const check = createCheckSession(false, createHostRoutines(opts.system));
 	observeCompileTime(check.routines, compileTimeObserver(opts.cacheState));
-	const graph = loadAndCheckGraph(filePath, config, opts, check, opts.targetInfo, gcModeOf(opts.gcMode), true);
+	const checkedGraph = loadAndCheckGraph(filePath, config, opts, check, opts.targetInfo, gcModeOf(opts.gcMode), true);
+	const graph = checkedGraph.graph;
 	flowStop("phase.graph", fGraph);
 	const fA = flowStart();
 
@@ -7420,7 +7433,7 @@ resetLiftedOps();
 		// created once (instantiation is memoized), attached to the graph-check
 		// program, and the discarded re-check never recreates them, so the owner
 		// module's TU emits none of them.
-		const checked = graphCheckedModule(graph, modPath, mod, opts);
+		const checked = graphCheckedModule(checkedGraph, modPath, mod, opts);
 		checked.ctx.errors = [];
 		checkedMods.push({ program: checked.program, ctx: checked.ctx, modPath, source: mod.rawSource });
 		programByPath.set(modPath, checked.program);
@@ -7517,8 +7530,8 @@ resetLiftedOps();
 	refuseRuntimeCompileTimeReach(aliveSet);
 
 	// Compile prelude @compile directives — unconditional (reference-aligned: all @compile are always built)
-	if (graphPreludeCtx != null && graphPreludeCtx.compileDirectives != "") {
-		const preludeObjs = processCompileDirectives(opts, graphPreludeCtx.compileDirectives, resolveRuntimeDir(), includePaths, allFlags, opts.mode, opts.ccCompiler, opts.ccBinary, opts.verbose, opts.targetOs, opts.projectRoot, resolveRuntimeDir());
+	if (checkedGraph.preludeCtx != null && checkedGraph.preludeCtx.compileDirectives != "") {
+		const preludeObjs = processCompileDirectives(opts, checkedGraph.preludeCtx.compileDirectives, resolveRuntimeDir(), includePaths, allFlags, opts.mode, opts.ccCompiler, opts.ccBinary, opts.verbose, opts.targetOs, opts.projectRoot, resolveRuntimeDir());
 		for (const oFile of preludeObjs) oFiles.push(oFile);
 	}
 	for (const oFile of compileNamedSources(opts, dirname(filePath), includePaths, allFlags)) oFiles.push(oFile);
@@ -8215,7 +8228,8 @@ function emitJSModuleTree(filePath: string, opts: CliOptions, isTestBuild: boole
 	const entries = jsExplicitEntries(filePath, opts);
 	const sourceRoot = checkedDeclarationSourceRoot(entries, opts);
 	const check = createCheckSession(false, createHostRoutines(opts.system));
-	const graph = loadAndCheckGraph(filePath, config, opts, check, opts.targetInfo);
+	const checkedGraph = loadAndCheckGraph(filePath, config, opts, check, opts.targetInfo);
+	const graph = checkedGraph.graph;
 
 	// Self-contained out tree rooted at the PROJECT, not the CWD: user modules
 	// mirror the source tree, std/runtime modules land under _std/, anything
@@ -8258,7 +8272,7 @@ function emitJSModuleTree(filePath: string, opts: CliOptions, isTestBuild: boole
 
 		if (opts.verbose) verboseLog("compiling " + modPath);
 
-		const checked = graphCheckedModule(graph, modPath, mod, opts);
+		const checked = graphCheckedModule(checkedGraph, modPath, mod, opts);
 		const ctx = checked.ctx;
 		ctx.errors = [];
 
@@ -8354,7 +8368,7 @@ function emitJSModuleTree(filePath: string, opts: CliOptions, isTestBuild: boole
 	if (placed.paths.length > 0) {
 		const dynamicPlan = planDynamicModules(graph, filePath, unitPaths, stdRoot);
 		const stem = `${outRoot}/_wasm/placed`;
-		const bindings = placeWasmModules(placed, graph, filePath, dynamicPlan, unitPaths, stem, (f: BoundaryFunction, sym: Symbol): string => {
+		const bindings = placeWasmModules(placed, graph, checkedGraph.registry, filePath, dynamicPlan, unitPaths, stem, (f: BoundaryFunction, sym: Symbol): string => {
 			const bundleName = jsBundleReferenceName(sym, f.name);
 			const treeName = jsTreeFunctionName(sym, f.name, f.modulePath, modExportKeys, modExportVals, modFunctionOwnerNames);
 			const at = placed.paths.indexOf(f.modulePath);
@@ -9048,7 +9062,8 @@ function lowerRaiserUnits(filePath: string, opts: CliOptions, session: BuildSess
 	loadCompileHosts(routines);
 	const config = buildResolverConfig(Target.Raiser, opts, loaded);
 	const fCheck = flowStart();
-	const graph = loadAndCheckGraph(filePath, config, opts, check, hostTargetInfo(), GcMode.Drc, false, session != null && session.keep && opts.viaChunks ? (loadedGraph: ModuleGraph): void => settleChangedUnits(session, loadedGraph, canonicalModulePath(opts.system, filePath)) : null);
+	const checkedGraph = loadAndCheckGraph(filePath, config, opts, check, hostTargetInfo(), GcMode.Drc, false, session != null && session.keep && opts.viaChunks ? (loadedGraph: ModuleGraph): void => settleChangedUnits(session, loadedGraph, canonicalModulePath(opts.system, filePath)) : null);
+	const graph = checkedGraph.graph;
 	flowStop("r.check", fCheck);
 	if (loaded != null) for (const modPath of graph.loadOrder) loaded.push(modPath);
 
@@ -9061,7 +9076,7 @@ function lowerRaiserUnits(filePath: string, opts: CliOptions, session: BuildSess
 		if (mod == null) continue;
 
 		if (opts.verbose) verboseLog("compiling " + modPath);
-		const checked = graphCheckedModule(graph, modPath, mod, opts);
+		const checked = graphCheckedModule(checkedGraph, modPath, mod, opts);
 		checked.ctx.errors = [];
 		if (!(config.stdPath != "" && modPath.startsWith(config.stdPath))) {
 			exitOnCheckerErrors(opts, checked.ctx, modPath, mod.rawSource);
