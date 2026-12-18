@@ -61,7 +61,6 @@ extern function htons(port: uint16): uint16;
 extern function inetPton(family: int32, text: cstring, ref out: InAddr): int32 from "inet_pton";
 extern function getaddrinfo(node: cstring, service: cstring, ref hints: AddrInfo, ref result: Ptr<AddrInfo> | null): int32;
 extern function freeaddrinfo(list: Ptr<AddrInfo>): void;
-extern function gaiStrerror(code: int32): cstring from "gai_strerror";
 extern function msStringFromCStr(text: cstring): string;
 extern function listen(fd: int32, backlog: int32): int32;
 extern function bind(fd: int32, address: Ptr<void>, length: uint32): int32;
@@ -103,6 +102,7 @@ when (windows) {
 
 	extern function WSAStartup(version: uint16, ref data: WsaData): int32;
 	extern function WSAGetLastError(): int32;
+	extern function gaiStrerror(code: int32): cstring from "gai_strerrorA";
 	extern function WSASocketW(family: int32, kind: int32, protocol: int32, info: Ptr<void> | null, group: uint32, flags: uint32): uint64;
 	extern function closesocket(fd: int32): int32;
 	extern function ioctlsocket(fd: int32, command: int32, ref mode: ULong): int32;
@@ -187,6 +187,7 @@ when (windows) {
 	}
 
 	extern type SockLen: uint32 from "socklen_t";
+	extern function gaiStrerror(code: int32): cstring from "gai_strerror";
 	extern struct PollFd from "struct pollfd" { fd: int32; events: int16; revents: int16; }
 
 	@threadLocal extern let errno: int32;
