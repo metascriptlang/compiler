@@ -89,6 +89,8 @@ when (windows) {
 	@include("afunix.h");
 	@include("windows.h");
 
+	import { allocWide, freeWide, utf8Of } from "../fs/widePath";
+
 	extern type SockLen: int32 from "int";
 	extern type ULong: uint32 from "u_long";
 	extern struct WsaData from "WSADATA" {}
@@ -102,7 +104,19 @@ when (windows) {
 
 	extern function WSAStartup(version: uint16, ref data: WsaData): int32;
 	extern function WSAGetLastError(): int32;
-	extern function gaiStrerror(code: int32): cstring from "gai_strerrorA";
+	extern const GAI_STRERROR_BUFFER_SIZE: uint32;
+	extern const FORMAT_MESSAGE_FROM_SYSTEM: uint32;
+	extern const FORMAT_MESSAGE_IGNORE_INSERTS: uint32;
+	extern const FORMAT_MESSAGE_MAX_WIDTH_MASK: uint32;
+	extern function FormatMessageW(
+		flags: uint32,
+		source: Ptr<void> | null,
+		code: uint32,
+		language: uint32,
+		into: Ptr<uint16>,
+		room: uint32,
+		args: Ptr<void> | null,
+	): uint32;
 	extern function WSASocketW(family: int32, kind: int32, protocol: int32, info: Ptr<void> | null, group: uint32, flags: uint32): uint64;
 	extern function closesocket(fd: int32): int32;
 	extern function ioctlsocket(fd: int32, command: int32, ref mode: ULong): int32;
@@ -168,6 +182,18 @@ when (windows) {
 	function platformResolverName(code: int32): string {
 		return "";
 	}
+
+	// Formatted into a buffer this call owns, with the flags and room `gai_strerror` uses, because its
+	// static buffer is shared by every thread of the process.
+	function resolverReason(code: int32): string {
+		const wide = allocWide((GAI_STRERROR_BUFFER_SIZE + 1) as uint64);
+		if (wide == null) return "";
+		const flags = FORMAT_MESSAGE_FROM_SYSTEM | FORMAT_MESSAGE_IGNORE_INSERTS | FORMAT_MESSAGE_MAX_WIDTH_MASK;
+		const units = FormatMessageW(flags, null, code as uint32, 0, wide, GAI_STRERROR_BUFFER_SIZE, null);
+		const reason = units > 0 ? utf8Of(wide) : "";
+		freeWide(wide);
+		return reason;
+	}
 } else {
 	@include("errno.h");
 	@include("unistd.h");
@@ -229,6 +255,10 @@ when (windows) {
 		if (code == EAI_SYSTEM) return `EAI_SYSTEM (errno ${errno})`;
 		if (code == EAI_OVERFLOW) return "EAI_OVERFLOW";
 		return "";
+	}
+
+	function resolverReason(code: int32): string {
+		return msStringFromCStr(gaiStrerror(code));
 	}
 
 	// A descriptor that cannot be marked close-on-exec is closed and reported as a failure, so no spawned child inherits it.
@@ -454,7 +484,7 @@ export function netResolve(hostname: string): Result<IpAddress[], string> {
 	let list: Ptr<AddrInfo> | null = null;
 	const code = getaddrinfo(hostname, "0", hints, list);
 	if (code != 0) {
-		const reason = msStringFromCStr(gaiStrerror(code));
+		const reason = resolverReason(code);
 		return Result.err(`getaddrinfo ${resolverName(code)} ${hostname}: ${reason}`);
 	}
 	const found: IpAddress[] = [];
