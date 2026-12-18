@@ -697,7 +697,7 @@ function driven(top: string, asked: Asked, choice: Choice): number {
 				const unfinished = laneNodesOutside(e.output, ["success", "reused"]).filter((node: string): boolean => node == lane || node.startsWith(`${lane}.`));
 				const passed = laneLog(lane, logs.map((log: NodeLog): string => `${log.name}.log`), (name: string): string | null => logs.find((log: NodeLog): boolean => `${log.name}.log` == name)?.text ?? null);
 				if (unfinished.length == 0 && passed.rc == 0) return passed;
-				return { text: `${green == null ? failureTail(e.output, 40) : green.note}graph: the build of lane ${lane} failed${unfinished.length > 0 ? ` (${unfinished.join(", ")} did not pass)` : ""}\n`, rc: 1 };
+				return { text: `${failureTail(e.output, 40)}${green == null ? "" : green.note}graph: the build of lane ${lane} failed${unfinished.length > 0 ? ` (${unfinished.join(", ")} did not pass)` : ""}\n`, rc: 1 };
 			}
 			const dir = builtDirectory(e.output);
 			if (dir == null || !isDir(dir)) return { text: `${failureTail(e.output, 40)}graph: the build of lane ${lane} named no log directory\n`, rc: 1 };
