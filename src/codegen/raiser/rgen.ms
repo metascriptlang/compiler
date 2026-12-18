@@ -53,7 +53,6 @@ import { ctorBodiesOnDemand, isCtorSignature } from "../../checker/ctorRoutine";
 import { transformForRaiser } from "../../transform/raiserLowering";
 import { CallInlining } from "../../transform/lowering/iterInline";
 import { swapLiftedOps, LiftedOpsState } from "../../transform/lowering/destructorLifting";
-import { enterCompilerFuncs, leaveCompilerFuncs } from "../../transform/util";
 import { analyzeProgram } from "../../analyzer/index";
 import { WriteSummaries, createRoutineDecls, createWriteSummaries } from "../../analyzer/writeEffects";
 import { CheckerContext, GcMode, ExportedSymInfo, DispatchRegistry, createDispatchRegistry, dispatchEntryFor, stdPathOf } from "../../checker/context";
@@ -94,13 +93,8 @@ export function unwrapToClassDecl(node: Node): Node | null {
 //   Phase 2: Compile each function body + top-level code
 
 export function analyzeForRaiser(program: Node, ctx: CheckerContext, tables: WriteSummaries): Node {
-	const outer = enterCompilerFuncs(ctx);
-	try {
-		ctx.gcMode = GcMode.Drc;
-		return lowerLentFirst(lowerStaticFieldReads(analyzeProgram(program, ctx, tables, true)), ctx);
-	} finally {
-		leaveCompilerFuncs(outer);
-	}
+	ctx.gcMode = GcMode.Drc;
+	return lowerLentFirst(lowerStaticFieldReads(analyzeProgram(program, ctx, tables, true)), ctx);
 }
 
 export function underLiftedOps<T>(lifted: LiftedOpsState | null, body: () => T): T {

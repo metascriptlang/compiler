@@ -7,7 +7,7 @@ import { hasGenericParams } from "../checker/types";
 import { resolveImportSourcePath } from "../checker/collectPass";
 import { createTransformContextWithChecker, TransformContext, ModuleFact } from "./context";
 import { WriteSummaries, noteUnitDecls } from "../analyzer/writeEffects";
-import { bindCompilerFuncs, takeValueShareFns, addGeneratedFn, generatedFnCount, markCounterProofs } from "./util";
+import { takeValueShareFns, addGeneratedFn, generatedFnCount, markCounterProofs } from "./util";
 import { skipsModule } from "./moduleFacts";
 import { flowLap, flowMark, flowTally } from "../compiler/flows";
 import { lowerDefer, lowerPendingDefer } from "./lowering/deferLower";
@@ -200,7 +200,6 @@ export function transformProgramHead(program: Node, checkerCtx: CheckerContext, 
 	ctx.liftTables = liftTables;
 	ctx.reloadableModules = reloadableModules;
 	ctx.importClosure = importClosure;
-	bindCompilerFuncs(checkerCtx);
 	flowMark();
 	if (jsBackend) elideJsReexportBindings(program, checkerCtx);
 	let result = dropCtorSignatures(program, ctx);
@@ -267,7 +266,6 @@ function transformProgramBody(head: TransformHead, asyncModuleBody: boolean): No
 	const liftTables = ctx.liftTables;
 	if (generatedFnCount() != 0) throw new Error(`internal: ${checkerCtx.modulePath} starts its transform tail while another module's generated routines wait to be placed`);
 	for (const decl of head.generatedFns) addGeneratedFn(decl);
-	bindCompilerFuncs(checkerCtx);
 	flowMark();
 	let result = head.program;
 	if (runs(result, ctx, fact(ModuleFact.Generator), "pass.lowerYieldDelegate")) result = lowerYieldDelegate(result, ctx);
@@ -402,9 +400,7 @@ export function transformProgramEnd(program: Node, ctx: TransformContext): Node 
 // A JS build of several units brings every unit to here before any marks its cursors, so no summary
 // reads a callee body at a later stage than its caller's (NIM-REF AN-36 phase order).
 export function transformProgramMiddle(program: Node, ctx: TransformContext): Node {
-	const checkerCtx = ctx.checkerCtx;
 	const jsBackend = ctx.jsBackend;
-	bindCompilerFuncs(checkerCtx);
 	flowMark();
 	let result = spanLower(program, ctx, false);
 	flowLap("pass.spanLower");
@@ -442,7 +438,6 @@ export function transformProgramMiddle(program: Node, ctx: TransformContext): No
 export function transformProgramFinish(program: Node, ctx: TransformContext): Node {
 	const checkerCtx = ctx.checkerCtx;
 	const jsBackend = ctx.jsBackend;
-	bindCompilerFuncs(checkerCtx);
 	flowMark();
 	let result = program;
 	// The 64-bit pass runs first so the width passes below never see the nodes

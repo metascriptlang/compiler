@@ -20,6 +20,7 @@ import { isAssignOp } from "../ast/operators";
 import { exportedFunctionOf } from "../checker/decoratorHelpers";
 import { duVariantMark, duVariantsFrom, replayDuVariants, heldNotesFrom, replayHeldNotes } from "../checker/types";
 import { CheckerContext, CheckerError, stdSymbol, mintJournalOpen, mintJournalTake, replayMints, ExportedSymInfo, GcMode, dispatchOverridesFor, dispatchRegistryEntries, dispatchDeclaredEntry, installDispatchReadSink, DispatchRegistry, DispatchReadSink, DispMethodEntry, dispatchRegistryVersion, routineFlagTextMark, routineFlagTextKeysFrom, prewarmRoutineFlagTexts, hasErrors, hasFatalErrors, errorCount, findModuleExports, isGenericFn, isOutsideResolvedStd, isStaticExtensionSym, Severity, ExportRegistry, JsImportEntry, moduleItemPaths } from "../checker/context";
+import { GeneratedProcs } from "../checker/dispatchRegistry";
 import { checkModuleGraph, getPreludeContext, setGraphCheckTiming, loadStdGlobalImportModules, loadExtraGlobalImportModules, CheckSession, createCheckSession, stopIfRequested } from "../checker/orchestrator";
 import { validateTypedAST } from "../checker/validate";
 import { transformProgram, transformProgramHead, transformProgramTail, transformJsUnitBody, transformProgramMiddle, transformProgramFinish, TransformHead } from "../transform/index";
@@ -79,7 +80,7 @@ import { checkJsBundleExports, BundleExport } from "../checker/jsBundleExports";
 import { jsBundleReferenceName, jsTreeFunctionName } from "../codegen/js/expressions";
 import { jsEnumObject } from "../codegen/js/declarations";
 import { KeyedOp, sealHookSyms, opMark, opsFrom, replayOps, opsReplayable, reuseOps, dropReusedOps, rankOpModules, setEmitEverywhere, seededNamesOf, replaySeededNames, sharedOpRead, opCanonRows, hookHomes, rebindOps, enterModuleOps, leaveModuleOps } from "../codegen/c/types";
-import { sealRuntimeProcs, compilerFuncSym, bindCompilerFuncs } from "../transform/util";
+import { declaredCompilerProc } from "../transform/util";
 import { TargetInfo, hostTargetInfo, hasGenericParams, setConcurrentTypeQueries, typeNameOf } from "../checker/types";
 import { sameType } from "../checker/compat";
 import { SymbolFlag, hasFlag, isFlaggedImmutableModuleConst, moduleScopeSymbols, sealRoutineFlags, sealSymbols } from "../checker/symbol";
@@ -1655,7 +1656,7 @@ function copyModuleOutput(output: Readonly<CModuleOutput>): CModuleOutput {
 	return copy;
 }
 
-function emitModulesBounded(jobs: ModuleEmissionJob[], aliveSet: Readonly<AliveSet>, facts: Readonly<CEmissionFacts>, workers: int32, isTestBuild: boolean, hcrEntry: string, emitter: ModuleEmitter = emitModuleJob): ModuleEmissionResult[] {
+function emitModulesBounded(jobs: ModuleEmissionJob[], aliveSet: Readonly<AliveSet>, facts: Readonly<CEmissionFacts>, generated: GeneratedProcs, workers: int32, isTestBuild: boolean, hcrEntry: string, emitter: ModuleEmitter = emitModuleJob): ModuleEmissionResult[] {
 	const results: ModuleEmissionResult[] = [];
 	for (let i = 0; i < jobs.length; i += 1) results.push(new ModuleEmissionResult());
 	const order = emissionOrder(jobs);
@@ -1663,7 +1664,7 @@ function emitModulesBounded(jobs: ModuleEmissionJob[], aliveSet: Readonly<AliveS
 	let next = 0;
 	let head = 0;
 	let failed = false;
-	sealRuntimeProcs(true);
+	generated.sealed = true;
 	sealHookSyms(true);
 	sealRoutineFlags(true);
 	sealSymbols(true);
@@ -1679,7 +1680,7 @@ function emitModulesBounded(jobs: ModuleEmissionJob[], aliveSet: Readonly<AliveS
 		results[result.slot] = result;
 		if (result.failure != "" || result.output.errors.length > 0) failed = true;
 	}
-	sealRuntimeProcs(false);
+	generated.sealed = false;
 	sealHookSyms(false);
 	sealRoutineFlags(false);
 	sealSymbols(false);
@@ -1736,7 +1737,7 @@ test "bounded module emission preserves slots and joins before stopping" {
 	const aliveSet = createAliveSet();
 	const facts = new CEmissionFacts();
 	for (const workers of [1, 2, 4, 8]) {
-		const complete = emitModulesBounded(jobs, aliveSet, facts, workers, false, "", probeModuleEmission);
+		const complete = emitModulesBounded(jobs, aliveSet, facts, new GeneratedProcs(), workers, false, "", probeModuleEmission);
 		assert complete.length == jobs.length;
 		for (let slot = 0; slot < complete.length; slot += 1) {
 			assert complete[slot].completed;
@@ -1746,7 +1747,7 @@ test "bounded module emission preserves slots and joins before stopping" {
 		if (workers > 1) assert emissionOverlapped(complete);
 		const emitters: ModuleEmitter[] = [probeFailedModuleEmission, probeDiagnosticModuleEmission];
 		for (const emitter of emitters) {
-			const failed = emitModulesBounded(jobs, aliveSet, facts, workers, false, "", emitter);
+			const failed = emitModulesBounded(jobs, aliveSet, facts, new GeneratedProcs(), workers, false, "", emitter);
 			let completed = 0;
 			for (let slot = 0; slot < failed.length; slot += 1) {
 				if (!failed[slot].completed) continue;
@@ -4024,7 +4025,7 @@ function hcrCoreModules(
 	return group;
 }
 
-function hcrRootFunctions(modulePaths: string[]): Symbol[] {
+function hcrRootFunctions(modulePaths: string[], cc: CheckerContext): Symbol[] {
 	const roots: Symbol[] = [];
 	for (const modPath of modulePaths) {
 		const moduleExports = findModuleExports(graphRegistry, modPath);
@@ -4034,7 +4035,7 @@ function hcrRootFunctions(modulePaths: string[]): Symbol[] {
 			roots.push(info.sym);
 		}
 	}
-	const uninitialized = compilerFuncSym("msModuleBindingUninitialized");
+	const uninitialized = declaredCompilerProc(cc, "msModuleBindingUninitialized");
 	if (uninitialized != null) roots.push(uninitialized);
 	return roots;
 }
@@ -5599,7 +5600,6 @@ resetLiftedOps();
 			replayDuVariants(pub.pub.duVariants.slice(pub.pub.duHead, pub.pub.duVariants.length));
 			replayHeldNotes(pub.pub.heldNotes.slice(pub.pub.heldHead, pub.pub.heldNotes.length));
 			prewarmRoutineFlagTexts(pub.pub.flagTexts.slice(pub.pub.textsHead, pub.pub.flagTexts.length));
-			bindCompilerFuncs(tailCm.ctx);
 			applyLoweredCtxTexts(tailCm.ctx, pub.pub.ctxTexts);
 			const nativeCtx = createTransformContextWithChecker(tailCm.ctx);
 			nativeCtx.rangeChecks = opts.mode != MODE_DANGER;
@@ -5758,7 +5758,6 @@ resetLiftedOps();
 					replayDuVariants(pub.pub.duVariants.slice(0, pub.pub.duHead));
 					replayHeldNotes(pub.pub.heldNotes.slice(0, pub.pub.heldHead));
 					prewarmRoutineFlagTexts(pub.pub.flagTexts.slice(0, pub.pub.textsHead));
-					bindCompilerFuncs(ctx);
 					const readsBefore = enterLowerReads(modPath);
 					for (const r of verdict.reads) recordLowerRead("", r[0], r[1], r[2]);
 					leaveLowerReads(readsBefore);
@@ -6440,7 +6439,7 @@ resetLiftedOps();
 		}
 	}
 	const fAliveArgs = flowStart();
-	const aliveRootFunctions = hcrRootFunctions(hcrModulePaths);
+	const aliveRootFunctions = hcrRootFunctions(hcrModulePaths, checkedMods[0].ctx);
 	const aliveCompileTime = compileTimeModules(transformedPaths, config.stdPath);
 	flowStop("alive.args", fAliveArgs);
 	const aliveSet = computeAliveSet(transformedPrograms, transformedPaths, entryPath, false, graph, exportRootModules, aliveRootFunctions, hcrModulePaths,
@@ -6858,7 +6857,7 @@ resetLiftedOps();
 	let freshResults: ModuleEmissionResult[] = [];
 	const fEmit = flowStart();
 	try {
-		freshResults = emitModulesBounded(freshJobs, aliveSet, emissionFacts, emitWidth, false, opts.isHcr ? entryPath : "");
+		freshResults = emitModulesBounded(freshJobs, aliveSet, emissionFacts, graph.dispatchRegistry.generatedProcs, emitWidth, false, opts.isHcr ? entryPath : "");
 	} finally {
 		setConcurrentTypeQueries(false);
 	}
@@ -7546,7 +7545,7 @@ resetLiftedOps();
 		for (const p of processed) {
 			prepareCModuleEmission(p.program, p.ctx, p.modPath, aliveSet, emissionFacts);
 		}
-		emissionResults = emitModulesBounded(emissionJobs, aliveSet, emissionFacts, emitWidth, true, opts.isHcr ? filePath : "");
+		emissionResults = emitModulesBounded(emissionJobs, aliveSet, emissionFacts, graph.dispatchRegistry.generatedProcs, emitWidth, true, opts.isHcr ? filePath : "");
 	} finally {
 		setConcurrentTypeQueries(false);
 	}

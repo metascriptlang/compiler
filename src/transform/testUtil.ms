@@ -8,7 +8,6 @@ import { parseProgram } from "../parser/statements/core";
 import { createState } from "../parser/cursor";
 import { CheckerContext, createContextWithCache } from "../checker/context";
 import { standalonePreludeCtx, checkProgram } from "../checker/checkPass";
-import { bindCompilerFuncs } from "./util";
 import "../compiler/meta/comptime";
 import { createDefineTable } from "../compiler/defines";
 
@@ -18,21 +17,12 @@ export function parseInput(input: string): Result<Node, string> {
 	return parseProgram(createState(lr.value, createDefineTable()));
 }
 
-function bindStdFuncs(checkerCtx: CheckerContext): void {
-	bindCompilerFuncs(checkerCtx);
-}
-
-export function bindCStd(): void {
-	bindStdFuncs(standalonePreludeCtx(".cms"));
-}
-
 // A test's own checker context under the C std's compiler procs, as a module context shares them.
 export function shareCStdProcs(cc: CheckerContext): void {
 	cc.compilerFuncs = standalonePreludeCtx(".cms").compilerFuncs;
 }
 
 export function checkedCtx(checkerCtx: CheckerContext): TransformContext {
-	bindStdFuncs(checkerCtx);
 	return createTransformContextWithChecker(checkerCtx);
 }
 
@@ -41,7 +31,6 @@ function stdModuleCtx(backendExt: string): TransformContext {
 	const std = standalonePreludeCtx(backendExt);
 	const cc = createContextWithCache(std.table.identCache);
 	cc.compilerFuncs = std.compilerFuncs;
-	bindStdFuncs(cc);
 	return createTransformContextWithChecker(cc);
 }
 

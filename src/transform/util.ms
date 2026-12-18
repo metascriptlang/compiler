@@ -450,20 +450,6 @@ export function makeIdentResolved(sym: Symbol, loc: SourceLocation): Node {
 	return n;
 }
 
-let _runtimeSyms: GeneratedProcs = new GeneratedProcs();
-let _compilerFuncs: HashMap<string, Symbol> = new HashMap<string, Symbol>();
-let _runtimeIdentCache: IdentCache | null = null;
-
-export function sealRuntimeProcs(sealed: boolean): void {
-	_runtimeSyms.sealed = sealed;
-}
-
-export function bindCompilerFuncs(cc: CheckerContext): void {
-	_compilerFuncs = cc.compilerFuncs;
-	_runtimeIdentCache = cc.table.identCache;
-	_runtimeSyms = generatedProcsOf(cc);
-}
-
 function generatedProcsOf(cc: CheckerContext): GeneratedProcs {
 	return mintingCtx(cc).dispatchRegistry.generatedProcs;
 }
@@ -484,18 +470,6 @@ function mintGeneratedProc(table: GeneratedProcs, identCache: IdentCache | null,
 	if (identCache != null) sym.nameId = getIdentId(identCache, procName);
 	table.syms.set(procName, sym);
 	return sym;
-}
-
-export function runtimeProcSym(procName: string): Symbol {
-	return declaredProc(_compilerFuncs, procName);
-}
-
-export function generatedProcSym(procName: string): Symbol {
-	return mintGeneratedProc(_runtimeSyms, _runtimeIdentCache, procName);
-}
-
-export function generatedRef(procName: string, loc: SourceLocation): Node {
-	return makeTypedIdentResolved(generatedProcSym(procName), null, loc);
 }
 
 // The routine the compile's system module declares under `procName`, read through the module's checker context.
@@ -527,24 +501,6 @@ export function jsGlobalProcRef(ctx: TransformContext, globalName: string, loc: 
 	return makeTypedIdentResolved(sym, null, loc);
 }
 
-export type CompilerFuncScope = { funcs: HashMap<string, Symbol>, syms: GeneratedProcs, cache: IdentCache | null };
-
-export function enterCompilerFuncs(cc: CheckerContext): CompilerFuncScope {
-	const saved: CompilerFuncScope = { funcs: _compilerFuncs, syms: _runtimeSyms, cache: _runtimeIdentCache };
-	bindCompilerFuncs(cc);
-	return saved;
-}
-
-export function leaveCompilerFuncs(saved: CompilerFuncScope): void {
-	_compilerFuncs = saved.funcs;
-	_runtimeSyms = saved.syms;
-	_runtimeIdentCache = saved.cache;
-}
-
-export function compilerFuncSym(procName: string): Symbol | null {
-	return _compilerFuncs.get(procName);
-}
-
 // Reads only the symbol, so emission on any thread may ask it.
 export function isRuntimeProcSym(sym: Readonly<Symbol | null>, procName: string): boolean {
 	return sym != null && hasFlag(sym, SymbolFlag.CompilerProc) && (sym.nativeName != "" ? sym.nativeName : sym.name) == procName;
@@ -552,14 +508,6 @@ export function isRuntimeProcSym(sym: Readonly<Symbol | null>, procName: string)
 
 export function isRuntimeProcCall(node: Node, procName: string): boolean {
 	return node.kind == NodeKind.CallExpr && isRuntimeProcSym(node.resolvedSym, procName);
-}
-
-export function runtimeRef(procName: string, loc: SourceLocation): Node {
-	return makeTypedIdentResolved(runtimeProcSym(procName), null, loc);
-}
-
-export function attachedOpSym(name: string, op: AttachedOp): Symbol {
-	return markAttachedOp(runtimeProcSym(name), name, op);
 }
 
 export function attachedOpProc(cc: CheckerContext, name: string, op: AttachedOp): Symbol {
@@ -1731,12 +1679,11 @@ test "a runtime proc is the declared symbol and an undeclared name is refused" {
 
 test "a generated proc is minted once per compile and name, and a sealed table refuses a new one" {
 	const cc = createContext();
-	const outer = enterCompilerFuncs(cc);
 	const known = generatedProc(cc, "msGenKnown");
 	assert isRuntimeProcSym(known, "msGenKnown");
-	assert generatedProcSym("msGenKnown") == known, "the bound module slot and the compile's table hold different symbols";
+	assert generatedProc(cc, "msGenKnown") == known;
 	assert generatedProc(createContext(), "msGenKnown") != known;
-	sealRuntimeProcs(true);
+	generatedProcsOf(cc).sealed = true;
 	const again = generatedProc(cc, "msGenKnown");
 	let refused = "";
 	try {
@@ -1744,8 +1691,7 @@ test "a generated proc is minted once per compile and name, and a sealed table r
 	} catch (e) {
 		refused = e.message;
 	}
-	sealRuntimeProcs(false);
-	leaveCompilerFuncs(outer);
+	generatedProcsOf(cc).sealed = false;
 	assert again == known;
 	assert refused.contains("msGenNew");
 }

@@ -8,7 +8,7 @@ import { Node, NodeKind, CallExprData, BuiltinKind } from "../ast/node";
 import { walkNode } from "./walker";
 import { pickWhenRaiser } from "./lowering/whenRaiserPick";
 import { WriteSummaries } from "../analyzer/writeEffects";
-import { CheckerContext, createContext, stdPathOf } from "../checker/context";
+import { CheckerContext, stdPathOf } from "../checker/context";
 import { createTransformContextWithChecker, TransformContext, ModuleFact, transformInstantiation } from "./context";
 import { lowerStaticInit } from "./lowering/staticLower";
 import { lowerEnumNames, lowerArrayLengthAssign } from "./native/builtinLower";
@@ -64,7 +64,7 @@ import { injectRaiserRangeChecks } from "./native/rangeCheckInject";
 import { lowerStringOps, fuseSliceCompares } from "./native/stringOpLower";
 import { lowerStringIndexReads } from "./lowering/stringIndexLower";
 import { lowerBigIntOps } from "./native/bigIntOpLower";
-import { enterCompilerFuncs, leaveCompilerFuncs, callBuiltinKind, markCounterProofs } from "./util";
+import { callBuiltinKind, markCounterProofs } from "./util";
 import { lowerAsync } from "./lowering/asyncDesugar";
 import { lowerForAwait } from "./desugar/forAwaitLower";
 import { lowerAsyncBridge } from "./lowering/asyncBridge";
@@ -75,17 +75,12 @@ import { flowAddMs } from "../compiler/flows";
 import { collectFacts } from "./moduleFacts";
 
 export function transformForRaiser(program: Node, checkerCtx: CheckerContext, placed: boolean = false, namesEnums: boolean = true, liftTables: WriteSummaries | null = null, rangeChecks: boolean = true, inlining: CallInlining = new CallInlining([], null)): Node {
-	const outer = enterCompilerFuncs(checkerCtx);
-	try {
-		const ctx = createTransformContextWithChecker(checkerCtx);
-		ctx.raiserBackend = true;
-		ctx.rangeChecks = rangeChecks;
-		ctx.liftTables = liftTables;
-		ctx.keepBuiltinMemberCalls = true;  // Raiser has special-case opcodes for arr.push/console.*/etc.
-		return lowerForRaiser(program, ctx, placed, namesEnums, inlining);
-	} finally {
-		leaveCompilerFuncs(outer);
-	}
+	const ctx = createTransformContextWithChecker(checkerCtx);
+	ctx.raiserBackend = true;
+	ctx.rangeChecks = rangeChecks;
+	ctx.liftTables = liftTables;
+	ctx.keepBuiltinMemberCalls = true;  // Raiser has special-case opcodes for arr.push/console.*/etc.
+	return lowerForRaiser(program, ctx, placed, namesEnums, inlining);
 }
 
 function dropUnionTextMemberTexts(program: Node): Node {
@@ -190,29 +185,21 @@ function lowerForRaiser(program: Node, ctx: TransformContext, placed: boolean, n
 import { parseInput } from "./testUtil";
 import { checkProgram } from "../checker/checkPass";
 import { walkNode } from "./walker";
-import { NodeKind, Symbol, SymbolKind } from "../ast/node";
-import { makeSymbol } from "../checker/symbol";
-import { compilerFuncSym } from "./util";
+import { NodeKind, Symbol } from "../ast/node";
+import { compilerProc } from "./util";
 
-test "the raiser lowering names runtime procs from its own std, not from the last backend transformed" {
+test "the raiser lowering names runtime procs through the checker context it lowers with" {
 	const parsed = parseInput("enum Color { Red, Green, Blue }\nfunction raw(): int32 { return 9; }\nconst c = raw() as Color;");
 	assert parsed.ok;
 	const checkerCtx = checkProgram(parsed.value);
-	const foreign = createContext();
-	const jsHelper = makeSymbol("msCheckRangeI32", SymbolKind.Function, null, false);
-	foreign.compilerFuncs.set("msCheckRangeI32", jsHelper);
-	const saved = enterCompilerFuncs(foreign);
 	const lowered = transformForRaiser(parsed.value, checkerCtx);
-	const restored = compilerFuncSym("msCheckRangeI32");
-	leaveCompilerFuncs(saved);
 	const checks: Symbol[] = [];
 	walkNode(lowered, (n: Node): Node => {
 		if (n.kind == NodeKind.CallExpr && n.resolvedSym != null && n.resolvedSym.name == "msCheckRangeI32") checks.push(n.resolvedSym);
 		return n;
 	});
 	assert checks.length > 0;
-	for (const check of checks) assert check != jsHelper;
-	assert restored == jsHelper;
+	for (const check of checks) assert check == compilerProc(checkerCtx, "msCheckRangeI32");
 }
 
 test "the raiser lowering keeps the enum range check by default and drops it when the driver passes the danger mode" {
