@@ -11,7 +11,7 @@ import { declaresUserHook } from "../../checker/instantiate";
 import {
 	raiserPackedEligible, raiserCountedBlockEligible, classifyType, HookSymbols,
 } from "../../analyzer/classify";
-import { createTransformContext } from "../../transform/context";
+import { makeCtx } from "../../transform/testUtil";
 import { createVmLayouts, vmLayoutOf } from "../../codegen/raiser/layout";
 import { packedSlotShapeOf, countedSlotShapeOf, allocFor } from "../../codegen/raiser/valueCopy";
 import {
@@ -208,7 +208,7 @@ test "raiserPackedPlaces: unresolved cyclic and excessive layouts are refused" {
 
 test "raiserPackedPlaces: eligibility does not suppress legacy cleanup or allocation" {
 	const t = pairType();
-	const ctx = createTransformContext();
+	const ctx = makeCtx();
 	ctx.raiserBackend = true;
 	assert raiserPackedEligible(noInstances, t);
 	assert classifyType(t, ctx, HookSymbols.IfLifted).needsCleanup;
