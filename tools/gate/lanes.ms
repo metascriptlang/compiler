@@ -144,7 +144,7 @@ export function roomOverTheMeasuredPeak(node: string, measuredHere: TreePeak[] =
 		const mib = peakOf(measuredHere, key) ?? peakOf(TREE_PEAKS_SAMPLED_ON_RTX_2026_12_18, key) ?? peakOf(TREE_PEAKS_NOT_YET_SAMPLED_FROM_CGROUP_OR_LARGEST_OF_KIND, key);
 		if (mib != null) return Math.ceil(mib * 1024 * 1024 * 1.15);
 	}
-	throw new Error(`gate node '${node}' has no measured tree peak: sample it (nodeTreePeak.py) and add its row`);
+	return 0;
 }
 
 export function treePeaksOption(text: string): TreePeak[] {
@@ -516,17 +516,11 @@ test "a part killed at its time limit is not run again as one killed for memory"
 	assert !killedForMemory(1, "FAIL a\n");
 }
 
-test "a node declares its own measured tree peak, a shard its tier's run, a whole sharded tier its link, and an unmeasured node is refused" {
+test "a node declares its own measured tree peak, a shard its tier's run, a whole sharded tier its link, and an unmeasured node nothing until its host measures it" {
 	const mib = (node: string): number => Math.round(roomOverTheMeasuredPeak(node) / 1024 / 1024 / 1.15);
 	assert mib("tests.c11") == 3930 && mib("tests.handoff0") == 3582 && mib("tests.c") == 9080 && mib("tests.c.link") == 9080;
 	assert mib("guard.17") == 3428 && mib("boundary.preludePackKey") == 800 && mib("own.src_test_a_ms") == 16140 && mib("tests.jsCore") == 13317;
-	let refused = "";
-	try {
-		roomOverTheMeasuredPeak("nosuchlane");
-	} catch (e) {
-		refused = e.message;
-	}
-	assert refused.includes("'nosuchlane' has no measured tree peak");
+	assert roomOverTheMeasuredPeak("nosuchlane") == 0 && Math.round(roomOverTheMeasuredPeak("nosuchlane", treePeaksOption("nosuchlane:500")) / 1048576 / 1.15) == 500;
 }
 
 test "a host's own measured tree peak replaces the table's row, under the key the table files the node by" {

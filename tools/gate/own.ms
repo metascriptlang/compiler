@@ -85,7 +85,10 @@ export function ownArgs(own: Own, b: OwnBuild): string[] {
 	if (own.corpus.length > 0) args.push(`-DcorpusOnly=${own.corpus.join(",")}`);
 	if (own.guards.length > 0) args.push(`-DownGuards=${own.guards.join(",")}`);
 	const budget = b.roomKb == null ? 0 : ownBudgetKb(nodes, b.roomKb);
-	if (budget > 0) args.push(`--maxrss=${budget}Ki`);
+	if (budget > 0) {
+		args.push(`--maxrss=${budget}Ki`);
+		args.push(`-DgateRoomMib=${Math.floor(budget / 1024)}`);
+	}
 	return args.concat(["--summary=all", "lanes"]);
 }
 
@@ -232,7 +235,7 @@ test "the own checks run as one build of the nodes the gate lanes already are, e
 	assert ownArgs(own, { subject: "/c/msc", suiteSkip: "/t/out/own/suite.skip", limitSecs: 900, roomKb: null }).join(" ")
 		== "build --colors=off -Dlanes=suite,own.src_test_c_viewArgs_ms,own.src_test_run_ms,corpus,san,ownGuard -DlaneLimit=900 -DtestMode=release -Dsubject=/c/msc -DsuiteSkip=/t/out/own/suite.skip -DownTests=src/test/c/viewArgs.ms,src/test/run.ms -DcorpusOnly=alpha,beta -DownGuards=moveOnce --summary=all lanes";
 	const guardOnly: Own = { inSuite: [], alone: [], corpus: [], guards: ["a", "b"] };
-	assert ownArgs(guardOnly, { subject: "", suiteSkip: "/unused", limitSecs: 60, roomKb: 5000000 }).join(" ") == `build --colors=off -Dlanes=ownGuard -DlaneLimit=60 -DtestMode=release -DownGuards=a,b --maxrss=${Math.ceil(roomOverTheMeasuredPeak("ownGuard") / 1024)}Ki --summary=all lanes`;
+	assert ownArgs(guardOnly, { subject: "", suiteSkip: "/unused", limitSecs: 60, roomKb: 5000000 }).join(" ") == `build --colors=off -Dlanes=ownGuard -DlaneLimit=60 -DtestMode=release -DownGuards=a,b --maxrss=${Math.ceil(roomOverTheMeasuredPeak("ownGuard") / 1024)}Ki -DgateRoomMib=${Math.floor(Math.ceil(roomOverTheMeasuredPeak("ownGuard") / 1024) / 1024)} --summary=all lanes`;
 	assert ownNodes({ inSuite: [], alone: [], corpus: [], guards: [] }).length == 0;
 }
 
