@@ -124,16 +124,21 @@ export function failedLaneLogs(output: string): NodeLog[] {
 	return found;
 }
 
-// The lane nodes a build's summary (`--summary=all`) shows in one of the states, in its order
-export function laneNodesIn(output: string, states: string[]): string[] {
-	const found: string[] = [];
+// Each lane node's state word in a build's summary (`--summary=all`), in its order; a node drawn again under a second
+// dependent is a back-reference, `(shown above)` or `(+N more dependencies shown above)`, which carries no state.
+function laneNodeStates(output: string): string[][] {
+	const found: string[][] = [];
 	for (const line of output.split("\n")) {
 		const at = line.indexOf("- lane ");
 		if (at < 0) continue;
 		const words = line.substring(at + "- lane ".length).split(" ");
-		if (words.length > 1 && states.includes(words[1])) found.push(words[0]);
+		if (words.length > 1 && !words[1].startsWith("(")) found.push([words[0], words[1]]);
 	}
 	return found;
+}
+
+export function laneNodesIn(output: string, states: string[]): string[] {
+	return laneNodeStates(output).filter((row: string[]): boolean => states.includes(row[1])).map((row: string[]): string => row[0]);
 }
 
 const TREE_PEAK_AWK = `function keyOf(cmd,   at, head, n, w, i, out) {
@@ -180,14 +185,7 @@ BEGIN {
 `;
 
 export function laneNodesOutside(output: string, states: string[]): string[] {
-	const found: string[] = [];
-	for (const line of output.split("\n")) {
-		const at = line.indexOf("- lane ");
-		if (at < 0) continue;
-		const words = line.substring(at + "- lane ".length).split(" ");
-		if (words.length > 1 && !states.includes(words[1])) found.push(words[0]);
-	}
-	return found;
+	return laneNodeStates(output).filter((row: string[]): boolean => !states.includes(row[1])).map((row: string[]): string => row[0]);
 }
 
 // The reading of a failed build of `lane`: the logs of its failed nodes beside `green`, the logs of the nodes that passed,

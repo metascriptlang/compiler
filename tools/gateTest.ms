@@ -4,7 +4,7 @@ import { ensureDir, exists, isDir, readDirNames, readFile, removeAll, writeFile 
 import { resolve } from "std/fs/path";
 import { blindToTiers, compilerPath, CORE_TIERS, fmtRoots, fullTier, joinedJobs, joinedTiers, laneLog, memberFilter, optionalTiers, scopeTiers, TestJob, testJobs, tierCompiles, toolsNodes } from "./gate/lanes";
 import { capJobs, freeCores, idleBetween, owedKb, peakKbOf, ramRoom, shareOfCores } from "./gate/host";
-import { failedBuildLog, failureTail, laneJobLimitSecs, laneNodesIn, liveTickets, rootBuilder, testPeakKb, Ticket } from "./gate/drive";
+import { failedBuildLog, failureTail, laneJobLimitSecs, laneNodesIn, laneNodesOutside, liveTickets, rootBuilder, testPeakKb, Ticket } from "./gate/drive";
 import { rerunJudges, rerunLanes, scopeKnown } from "./gate/verdict";
 import { suiteScope } from "./gate/select";
 import { busy, digestOf, green, keptFrom, logEnded, opened, resumeKey, ResumeFacts } from "./gate/resume";
@@ -614,6 +614,10 @@ const summaryOf = "error: lane guard.1: x\nBuild Summary: 2/5 steps succeeded; 1
 record("the nodes a build's summary shows passed are read from it",
 	"guard.0,guard.2,guard.3|guard.0,guard.3",
 	`${laneNodesIn(summaryOf, ["success", "reused"]).join(",")}|${laneNodesIn(summaryOf, ["success"]).join(",")}`);
+const drawnTwice = "+- lane fmt.runner success 30s\n+- lane fmt success 32s\n|  +- lane fmt.runner (shown above)\n+- lane san success 18s\n+- updateSourceFiles #216 success 0ms\n|  +- lane san (+1 more dependencies shown above)\n+- lane hcr.1 transitive failure\n";
+record("a node the summary draws again under a second dependent keeps the state it was first drawn with",
+	"fmt.runner,fmt,san|hcr.1",
+	`${laneNodesIn(drawnTwice, ["success", "reused"]).join(",")}|${laneNodesOutside(drawnTwice, ["success", "reused"]).join(",")}`);
 const greenBeside = failedBuildLog("guard", redBuild, [{ name: "guard.0", text: "ok a\n\nSECS=1\nRC=0\nEND\n" }, { name: "guard.3", text: "ok d\n\nSECS=1\nRC=0\nEND\n" }]);
 record("a failed build's red logs are read beside the logs of its green nodes, in shard order",
 	"ok a\n\nFAIL one: broke\n\nboom\n\nFAIL guard shard 2/4: exit 139 with no named failure\nok d\n\n|139",
