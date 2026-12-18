@@ -36,7 +36,8 @@ import "../parser/statements/core";
 import { Node, NodeKind, ProgramData, ImportDeclData, ExportDeclData, CallExprData, IdentifierData, StringLiteralData } from "../ast/node";
 import { forEachChild } from "../ast/visitor";
 import { writeFile, ensureDir, readDir, removeAll, exists } from "std/fs";
-import { System, readFile, realpath, cwd } from "../utils/system";
+import { System, readFile, realpath, cwd, machineSystem } from "../utils/system";
+import { IoError } from "std/io/errors";
 import { translateHeaderModule, HeaderTranslation, HeaderFacts, completeStructKey } from "./cimport/emit";
 import { Diagnostic, DiagSeverity } from "./cparse/error";
 import { TargetInfo, targetFor, hostTarget } from "./cparse/target";
@@ -1228,4 +1229,25 @@ test "header cache wrapper: map providers bypass the cache" {
 	assert out.indexOf("SHOULD-NEVER-SERVE") < 0;
 	assert out.indexOf("extern function vB") >= 0;
 	unregisterHeaderCacheForTest();
+}
+
+test "every header an #include reaches is read through the compile's System, one that only defines macros included" {
+	const machine = machineSystem();
+	const served = new HashMap<string, string>();
+	served.set("/virtsys/a.h", "#include \"b.h\"\ntypedef struct { int x[B_WIDTH]; } SysA;\n");
+	served.set("/virtsys/b.h", "#pragma once\n#define B_WIDTH 7\n");
+	const read: string[] = [];
+	const system: System = {
+		...machine,
+		readFile: (path: string): Result<string, IoError> => {
+			read.push(path);
+			const text = served.get(path);
+			return text != null ? Result.ok(text) : machine.readFile(path);
+		},
+	};
+	const errs: ModuleError[] = [];
+	const out = headerModuleSource("/virtsys/a.h", createDefineTable(), resolveRuntimeDir(), createFileSystemProvider(system), null, new HeaderFacts(), errs);
+	assert errs.length == 0, errs.map((e: ModuleError): string => e.message).join("; ");
+	assert read.includes("/virtsys/b.h"), read.join(", ");
+	assert out.indexOf("SysA") >= 0, out;
 }
