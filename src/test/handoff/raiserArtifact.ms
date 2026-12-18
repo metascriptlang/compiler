@@ -8,6 +8,7 @@ import { RaiserModule } from "../../raiser/module";
 import { RaiserValue, RaiserValueKind, raiserInt } from "../../raiser/value";
 import { HostRoutines, registerHostFn, addHostRoutine, createHostRoutines, fallBackToProcessRoutines, HostCapability } from "../../raiser/hostRegistry";
 import { HostCall } from "../../raiser/vm";
+import { runtimeHostRoutines } from "../../raiser/hostTable";
 import { mkdirExclusive, removeAll, writeFile } from "std/fs";
 import { tmpDir } from "std/os";
 
@@ -80,7 +81,7 @@ function compiling(): HostRoutines {
 }
 
 function runtimeTable(): HostRoutines {
-	return fallBackToProcessRoutines(createHostRoutines());
+	return fallBackToProcessRoutines(runtimeHostRoutines());
 }
 
 function project(main: string): string {
