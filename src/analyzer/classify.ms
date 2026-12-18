@@ -9,7 +9,7 @@ import { valueCopyRepr, isUnownedSlot, isReadonlyUnownedSlot, isPlainFunctionPoi
 import { InstantiationState } from "../checker/instantiationState";
 import { hasFlag, setFlag, SymbolFlag, makeSymbol } from "../checker/symbol";
 import { isSlotUnion, storesUnionTag } from "../checker/fit";
-import { TransformContext } from "../transform/context";
+import { TransformContext, mintingChecker } from "../transform/context";
 import { CheckerContext } from "../checker/context";
 import { attachedOpProc, generatedProc } from "../transform/util";
 import { makeCtx } from "../transform/testUtil";
@@ -173,12 +173,13 @@ export function classifyCleanupOnly(t: Type | null, ctx: TransformContext): RcIn
 
 function makeRcInfo(hooks: HookSymbols, ctx: TransformContext, kind: RcKind, typeName: string, destroy: string, copy: string, wasMoved: string, sink: string, seqLike: boolean): RcInfo {
 	if (hooks == HookSymbols.LeftOut) return { rcKind: kind, typeName, needsCleanup: true, seqLike, destroyFn: null, copyFn: null, wasMovedFn: null, sinkFn: null, dupFn: null };
+	const cc = mintingChecker(ctx, destroy);
 	return {
 		rcKind: kind, typeName, needsCleanup: true, seqLike,
-		destroyFn: destroy != "" ? attachedOpProc(ctx.checkerCtx, destroy, AttachedOp.AttachedDestructor) : null,
-		copyFn: copy != "" ? attachedOpProc(ctx.checkerCtx, copy, AttachedOp.AttachedAsgn) : null,
-		wasMovedFn: wasMoved != "" ? attachedOpProc(ctx.checkerCtx, wasMoved, AttachedOp.AttachedWasMoved) : null,
-		sinkFn: sink != "" ? attachedOpProc(ctx.checkerCtx, sink, AttachedOp.AttachedSink) : null,
+		destroyFn: destroy != "" ? attachedOpProc(cc, destroy, AttachedOp.AttachedDestructor) : null,
+		copyFn: copy != "" ? attachedOpProc(cc, copy, AttachedOp.AttachedAsgn) : null,
+		wasMovedFn: wasMoved != "" ? attachedOpProc(cc, wasMoved, AttachedOp.AttachedWasMoved) : null,
+		sinkFn: sink != "" ? attachedOpProc(cc, sink, AttachedOp.AttachedSink) : null,
 		dupFn: null,
 	};
 }
@@ -360,7 +361,7 @@ function classifyObject(t: Type, ctx: TransformContext, hooks: HookSymbols): RcI
 			return makeOpsInfo(RcKind.Named, resolvedName, t, false, hooks);
 		}
 	}
-	if (ctx.raiserBackend) return isMaybeType(t) && !classifyType(unwrapMaybeType(t), ctx, hooks).needsCleanup ? noRcInfo() : structCellInfo(ctx.checkerCtx);
+	if (ctx.raiserBackend) return isMaybeType(t) && !classifyType(unwrapMaybeType(t), ctx, hooks).needsCleanup ? noRcInfo() : raiserCellInfo(ctx);
 	return noRcInfo();
 }
 
@@ -430,10 +431,14 @@ export function structCellInfo(cc: CheckerContext): RcInfo {
 	};
 }
 
+function raiserCellInfo(ctx: TransformContext): RcInfo {
+	return structCellInfo(mintingChecker(ctx, "msStructCellDestroy"));
+}
+
 // A union cell is copied by the cell row unless the union's own copy is unavailable (onDestroy and no onCopy): the analyzer
 // then meets that copy, as it does on a value struct, and refuses it.
 function unionCellInfo(t: Type, ctx: TransformContext): RcInfo {
-	const info = structCellInfo(ctx.checkerCtx);
+	const info = raiserCellInfo(ctx);
 	const own = getOpByKey(t, AttachedOp.AttachedAsgn);
 	if (own != null && hasFlag(own, SymbolFlag.UnavailableOp)) info.copyFn = own;
 	return info;
@@ -542,7 +547,7 @@ export function classifyType(t: Type | null, ctx: TransformContext, hooks: HookS
 					return makeOpsInfo(RcKind.Named, mangled, t, false, hooks);
 				}
 			}
-			if (ctx.raiserBackend && (isIteratorResult(t) || (t.typeReturn != null && isStructType(t.typeReturn)))) return structCellInfo(ctx.checkerCtx);
+			if (ctx.raiserBackend && (isIteratorResult(t) || (t.typeReturn != null && isStructType(t.typeReturn)))) return raiserCellInfo(ctx);
 			return noRcInfo();
 		},
 		TypeKind.Ptr | TypeKind.Cursor => {
@@ -602,11 +607,11 @@ export function classifyType(t: Type | null, ctx: TransformContext, hooks: HookS
 				const an = anonUnionCName(t);
 				return makeOpsInfo(RcKind.Named, an, t, false, hooks);
 			}
-			if (ctx.raiserBackend && (t.typeFlags.has(TypeFlag.ValueUnion) || storesUnionTag(t))) return structCellInfo(ctx.checkerCtx);
+			if (ctx.raiserBackend && (t.typeFlags.has(TypeFlag.ValueUnion) || storesUnionTag(t))) return raiserCellInfo(ctx);
 			return noRcInfo();
 		},
 		TypeKind.SizedArray => {
-			if (!classifyType(t.typeReturn, ctx, hooks).needsCleanup) return ctx.raiserBackend ? structCellInfo(ctx.checkerCtx) : noRcInfo();
+			if (!classifyType(t.typeReturn, ctx, hooks).needsCleanup) return ctx.raiserBackend ? raiserCellInfo(ctx) : noRcInfo();
 			const sn = sizedArrayHookName(t);
 			return makeOpsInfo(RcKind.Named, sn, t, false, hooks);
 		},
@@ -618,7 +623,7 @@ export function classifyType(t: Type | null, ctx: TransformContext, hooks: HookS
 			for (const child of t.typeChildren) {
 				if (classifyType(child, ctx, hooks).needsCleanup) { hasRc = true; }
 			}
-			if (!hasRc) return ctx.raiserBackend ? structCellInfo(ctx.checkerCtx) : noRcInfo();
+			if (!hasRc) return ctx.raiserBackend ? raiserCellInfo(ctx) : noRcInfo();
 			return makeOpsInfo(RcKind.Named, tupleTypeName(t), t, false, hooks);
 		},
 		TypeKind.Set => setRepr(t) != null ? classifyType(setRepr(t), ctx, hooks) : noRcInfo(),
