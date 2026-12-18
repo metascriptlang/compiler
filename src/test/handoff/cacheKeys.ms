@@ -5,7 +5,7 @@ import { join, dirname } from "std/fs/path";
 import { cwd } from "std/process";
 import { createDefineTable } from "../../compiler/defines";
 import { hashContent } from "../../utils/contentHash";
-import { headerModuleSource, createFileSystemProvider, registerHeaderCache } from "../../module/loader";
+import { headerModuleSource, createFileSystemProvider, HeaderStore } from "../../module/loader";
 import { HeaderFacts } from "../../module/cimport/emit";
 import { headerModuleKey, lookupHeaderModule, storeHeaderModule, toolchainStamp } from "../../compiler/cache";
 import { BuildCacheState } from "../../compiler/options";
@@ -64,15 +64,13 @@ test "a file added or removed in a sub-directory changes the stamp" {
 const RUN_TAG = hashContent(`${Date.now()}`).slice(0, 16);
 
 function headerHitsOfTwoLoads(path: string, between: () => void): int32 {
-	registerHeaderCache(headerModuleKey, lookupHeaderModule, storeHeaderModule);
+	const store: HeaderStore = { dir: localCacheDir(), stamp: toolchainStamp(new BuildCacheState()), key: headerModuleKey, lookup: lookupHeaderModule, store: storeHeaderModule };
 	const first = createFileSystemProvider();
-	first.cacheDir = localCacheDir();
-	first.toolchainStamp = toolchainStamp(new BuildCacheState());
+	first.headerStore = store;
 	headerModuleSource(path, createDefineTable(), resolveRuntimeDir(), first, null, new HeaderFacts(), []);
 	between();
 	const again = createFileSystemProvider();
-	again.cacheDir = localCacheDir();
-	again.toolchainStamp = first.toolchainStamp;
+	again.headerStore = store;
 	headerModuleSource(path, createDefineTable(), resolveRuntimeDir(), again, null, new HeaderFacts(), []);
 	return again.headers.hits;
 }

@@ -99,7 +99,7 @@ import { resetLiftedOps, swapLiftedOps, copyLiftedOps } from "../transform/lower
 import { offerReadNow } from "../transform/lowering/iterInline";
 import { ifaceDigest } from "./transam/digest";
 import { createModuleGraph, findModule, addModule, ModuleGraph, Module, createModule, ModuleError, ErrorSeverity, planDynamicModules, evaluatedAlone, evaluationOrder, evaluationPositions, DynamicModulePlan } from "../module/graph";
-import { canonicalModulePath, createFileSystemProvider, isCHeaderPath, loadModule, provideSource, SourceProvider, registerHeaderCache, useImportRecords, importRecordReport } from "../module/loader";
+import { canonicalModulePath, createFileSystemProvider, isCHeaderPath, loadModule, provideSource, SourceProvider, useImportRecords, importRecordReport } from "../module/loader";
 import { registerStdUnitStamps } from "../checker/stdUnit";
 import { registerPreludeStampFn, preludePackKey } from "../checker/preludePack";
 import { modulePassIdentity } from "../checker/prelude";
@@ -152,10 +152,6 @@ import { join, isAbsolute, dirname, basename, relative, normalize, extname } fro
 import { HcrAbiExport, HcrModuleAbi, HcrReloadDecision, HcrReloadKind, HcrReloadReason, buildHcrModuleAbi, classifyHcrReload, createHcrAbiExport, hcrAbiFingerprint, hcrLayoutKey, hcrReloadDiagnostic, hcrSignatureKey, parseHcrAbiBundle, serializeHcrAbiBundle } from "./hcrAbi";
 import { VERSION } from "./usage";
 
-// Header-inline disk cache injection (loader can't import ./cache directly —
-// checker/context → module/graph layering; callbacks pattern). Registered at
-// module load so every later build engages it without an init-order hazard.
-registerHeaderCache(headerModuleKey, lookupHeaderModule, storeHeaderModule);
 registerPreludeStampFn((): string => compilerStampOf(new FileHashes()), (stdPath: string): string => stdTreeStamp(new FileHashes(), stdPath));
 registerStdUnitStamps((): string => compilerStampOf(new FileHashes()));
 
@@ -711,8 +707,7 @@ function loadAndCheckGraph(entryPath: string, config: ResolverConfig, opts: CliO
 	session.routines.loopLimit = opts.vmIterations;
 	installModuleNameRoots(config.stdPath, moduleNameProjectRoot(opts.system, entryPath, opts.projectRoot));
 	const provider = createFileSystemProvider(opts.system);
-	provider.cacheDir = compileCacheDir(opts);
-	provider.toolchainStamp = toolchainStamp(opts.cacheState);
+	provider.headerStore = { dir: compileCacheDir(opts), stamp: toolchainStamp(opts.cacheState), key: headerModuleKey, lookup: lookupHeaderModule, store: storeHeaderModule };
 	if (opts.wasmHalf) appendWasmPlan(provider, opts);
 
 	// Load preludes FIRST so they end up at the start of graph.loadOrder.

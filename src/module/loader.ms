@@ -68,8 +68,7 @@ export class SourceProvider {
 	system: System | null;      // what a path is read and canonicalized through: the compile's sandbox, or null for the machine
 	headers: HeaderTimings;     // what reading C headers through it cost, the loader half of `--time`
 	importRecords: ImportRecords;
-	cacheDir: string;           // the compile's local cache, where header modules and import records are kept without a global store; "" keeps none
-	toolchainStamp: string;     // the compile's toolchain stamp, which keys its header modules and import records
+	headerStore: HeaderStore | null; // where the compile keeps its header modules and import records; null keeps none
 }
 
 export function createMapProvider(entries: MapEntry[]): SourceProvider {
@@ -77,18 +76,18 @@ export function createMapProvider(entries: MapEntry[]): SourceProvider {
 	for (const e of entries) {
 		if (!sources.has(e.entryPath)) sources.set(e.entryPath, e.entrySource);
 	}
-	return { sources, stdRoots: new HashMap<string, string>(), useFileSystem: false, taReadFn: null as unknown as TaReadFn, readLog: null, system: null, headers: new HeaderTimings(), importRecords: new ImportRecords(), cacheDir: "", toolchainStamp: "" };
+	return { sources, stdRoots: new HashMap<string, string>(), useFileSystem: false, taReadFn: null as unknown as TaReadFn, readLog: null, system: null, headers: new HeaderTimings(), importRecords: new ImportRecords(), headerStore: null };
 }
 
 export function createFileSystemProvider(system: System | null = null): SourceProvider {
-	return { sources: new HashMap<string, string>(), stdRoots: new HashMap<string, string>(), useFileSystem: true, taReadFn: null as unknown as TaReadFn, readLog: null, system, headers: new HeaderTimings(), importRecords: new ImportRecords(), cacheDir: "", toolchainStamp: "" };
+	return { sources: new HashMap<string, string>(), stdRoots: new HashMap<string, string>(), useFileSystem: true, taReadFn: null as unknown as TaReadFn, readLog: null, system, headers: new HeaderTimings(), importRecords: new ImportRecords(), headerStore: null };
 }
 
 // Trans-Am-backed provider. The callback MUST load the file into Trans-Am, record a
 // FileText dependency on the current query frame, and return the source read result.
 // Constructed by transam/index.ms:createTaSourceProvider.
 export function createTaReadProvider(readFn: TaReadFn, system: System | null): SourceProvider {
-	return { sources: new HashMap<string, string>(), stdRoots: new HashMap<string, string>(), useFileSystem: false, taReadFn: readFn, readLog: null, system, headers: new HeaderTimings(), importRecords: new ImportRecords(), cacheDir: "", toolchainStamp: "" };
+	return { sources: new HashMap<string, string>(), stdRoots: new HashMap<string, string>(), useFileSystem: false, taReadFn: readFn, readLog: null, system, headers: new HeaderTimings(), importRecords: new ImportRecords(), headerStore: null };
 }
 
 export function provideSource(provider: SourceProvider, path: string): Result<string, string> {
@@ -127,32 +126,30 @@ export class HeaderTimings {
 //
 // Cache mechanics live in compiler/cache.ms (Layer 5) — loader.ms cannot
 // import that module (checker/context → module/graph would make the module
-// layer depend on the checker), so the implementations are injected at
-// compile.ms module load, the same cycle-breaker pattern as
-// parser/statements/callbacks.ms.
+// layer depend on the checker), so the compile that makes a provider hands
+// them in as its HeaderStore.
 
 type HeaderCacheKeyFn = (source: string, headerPath: string, target: string, stamp: string) => string;
 type HeaderCacheLookupFn = (cacheDir: string, stamp: string, key: string) => Result<string, string>;
 type HeaderCacheStoreFn = (cacheDir: string, stamp: string, key: string, deps: string[], output: string) => void;
 
-let _hcKeyFn: HeaderCacheKeyFn = null as unknown as HeaderCacheKeyFn;
-let _hcLookupFn: HeaderCacheLookupFn = null as unknown as HeaderCacheLookupFn;
-let _hcStoreFn: HeaderCacheStoreFn = null as unknown as HeaderCacheStoreFn;
-
-export function registerHeaderCache(keyFn: HeaderCacheKeyFn, lookupFn: HeaderCacheLookupFn, storeFn: HeaderCacheStoreFn): void {
-	_hcKeyFn = keyFn;
-	_hcLookupFn = lookupFn;
-	_hcStoreFn = storeFn;
+export class HeaderStore {
+	dir: string;   // the compile's local cache, where entries are kept without a global store; "" keeps none
+	stamp: string; // the compile's toolchain stamp, which keys every entry
+	key: HeaderCacheKeyFn;
+	lookup: HeaderCacheLookupFn;
+	store: HeaderCacheStoreFn;
 }
 
-// "" when the disk cache does not apply: cache unregistered, MSC_NO_HEADER_CACHE=1, or a
+// "" when the disk cache does not apply: no header store, MSC_NO_HEADER_CACHE=1, or a
 // provider whose entries may not mirror disk (Trans-Am, map providers).
 function headerCacheKey(source: string, headerPath: string, search: string[], provider: SourceProvider, defines: DefineTable): string {
-	if (_hcLookupFn == null || provider.cacheDir == "") return "";
+	const hs = provider.headerStore;
+	if (hs == null || hs.dir == "") return "";
 	if (provider.taReadFn != null || !provider.useFileSystem) return "";
 	if (env.get("MSC_NO_HEADER_CACHE") != "") return "";
 	const t = headerTarget(defines);
-	return _hcKeyFn(source, headerPath, `${t != null ? `${t.os}-${t.cpu}` : ""}\t${search.join("\t")}`, provider.toolchainStamp);
+	return hs.key(source, headerPath, `${t != null ? `${t.os}-${t.cpu}` : ""}\t${search.join("\t")}`, hs.stamp);
 }
 
 export function headerTarget(defines: DefineTable): TargetInfo {
@@ -201,7 +198,8 @@ export function headerModuleSource(path: string, defines: DefineTable, root: str
 	}
 	const search = headerSearchPaths(path, root, facts);
 	const key = headerCacheKey(raw.value, path, search, provider, defines);
-	const held: Result<string, string> = key != "" ? _hcLookupFn(provider.cacheDir, provider.toolchainStamp, key) : Result.ok("");
+	const hs = provider.headerStore;
+	const held: Result<string, string> = key != "" && hs != null ? hs.lookup(hs.dir, hs.stamp, key) : Result.ok("");
 	let entry = held.ok ? held.value : "";
 	if (entry != "") {
 		timings.hits += 1;
@@ -228,13 +226,13 @@ export function headerModuleSource(path: string, defines: DefineTable, root: str
 			outErrors.push(createModuleError(`C header ${d.file}:${d.line}:${d.col}: ${d.message}`, 0, 0, sev));
 		}
 		// A run that surfaced diagnostics recomputes next time so they surface again.
-		if (key != "" && diags.length == 0) {
+		if (key != "" && hs != null && diags.length == 0) {
 			const deps: string[] = [];
 			const seen = new HashSet<string>();
 			for (const d of probes.concat(reads)) {
 				if (!seen.has(d)) { seen.add(d); deps.push(d); }
 			}
-			_hcStoreFn(provider.cacheDir, provider.toolchainStamp, key, deps, entry);
+			hs.store(hs.dir, hs.stamp, key, deps, entry);
 		}
 	}
 	const source = unpackHeaderEntry(entry, path, search, graph, facts, outErrors);
@@ -389,8 +387,9 @@ function noteImportMiss(records: ImportRecords, reason: string): void {
 }
 
 function importRecordKey(source: string, provider: SourceProvider): string {
-	if (_hcLookupFn == null || provider.cacheDir == "" || provider.taReadFn != null || !provider.useFileSystem || env.get("MSC_NO_HEADER_CACHE") != "") return "";
-	return _hcKeyFn(source, "@imports", provider.importRecords.target, provider.toolchainStamp);
+	const hs = provider.headerStore;
+	if (hs == null || hs.dir == "" || provider.taReadFn != null || !provider.useFileSystem || env.get("MSC_NO_HEADER_CACHE") != "") return "";
+	return hs.key(source, "@imports", provider.importRecords.target, hs.stamp);
 }
 
 function importList(items: string[]): string {
@@ -483,9 +482,10 @@ function loadSourceModule(graph: ModuleGraph, path: string, provider: SourceProv
 	const records = provider.importRecords;
 	const recordKey = records.on && useConfig == 1 && mod.errors.length == 0 ? importRecordKey(mod.source, provider) : "";
 	loadStop("load.recordKey", tKey);
-	if (recordKey != "") {
+	const hs = provider.headerStore;
+	if (recordKey != "" && hs != null) {
 		const tRead = loadStart();
-		const kept = _hcLookupFn(provider.cacheDir, provider.toolchainStamp, recordKey);
+		const kept = hs.lookup(hs.dir, hs.stamp, recordKey);
 		loadStop("load.recordRead", tRead);
 		const rows = kept.ok && kept.value != "" ? importRowsOf(kept.value) : null;
 		if (rows != null) {
@@ -524,13 +524,13 @@ function loadSourceModule(graph: ModuleGraph, path: string, provider: SourceProv
 	const program = parseResult.value;
 	mod.program = program;
 	mod.parsedImports = parsedImports(program, parseState.sawImportCall);
-	if (recordKey != "") {
+	if (recordKey != "" && hs != null) {
 		if (mod.errors.length > 0) noteImportMiss(records, "not stored: parse errors");
 		else if (parseState.sawImportCall) noteImportMiss(records, "not stored: dynamic import");
 		else {
 			const text = importRowText(parsedImportRows(program));
 			if (text == "") noteImportMiss(records, "not stored: unrecordable text");
-			else _hcStoreFn(provider.cacheDir, provider.toolchainStamp, recordKey, [], text);
+			else hs.store(hs.dir, hs.stamp, recordKey, [], text);
 		}
 	}
 	loadStop("load.parse", tParse);
@@ -1137,20 +1137,19 @@ test "module source stored" {
 // ===== Header-Inline Cache Wrapper Tests =====
 //
 // These exercise the WRAPPER (engagement gating, hit short-circuit, dep
-// harvest, store conditions) against an injected fake cache; the disk
+// harvest, store conditions) against a fake header store; the disk
 // mechanics (entry format, dep verification, marker GC) live in
-// compiler/cache.ms Layer 5 tests. Restore the null registration after each
-// test so later tests in the binary run cache-neutral.
-
-function unregisterHeaderCacheForTest(): void {
-	registerHeaderCache(null as unknown as HeaderCacheKeyFn, null as unknown as HeaderCacheLookupFn, null as unknown as HeaderCacheStoreFn);
-}
+// compiler/cache.ms Layer 5 tests.
 
 const hcwDir = "/tmp/mshcw-" + String(Math.floor(Math.random() * 1000000000));
 
-function cachingProvider(): SourceProvider {
+function fakeHeaderStore(key: HeaderCacheKeyFn, lookup: HeaderCacheLookupFn, store: HeaderCacheStoreFn): HeaderStore {
+	return { dir: hcwDir, stamp: "", key, lookup, store };
+}
+
+function cachingProvider(store: HeaderStore): SourceProvider {
 	const provider = createFileSystemProvider();
-	provider.cacheDir = hcwDir;
+	provider.headerStore = store;
 	return provider;
 }
 
@@ -1160,12 +1159,12 @@ test "header cache wrapper: miss stores deps+output, hit short-circuits" {
 	let storedKey = "";
 	let storedDeps: string[] = [];
 	let storedOut = "";
-	registerHeaderCache(
+	const hcs = fakeHeaderStore(
 		(_s: string, _h: string, _t: string, _stamp: string) => "KHCW",
 		(_dir: string, _stamp: string, k: string) => Result.ok(k == "KHCW" && storedOut != "" ? storedOut : ""),
 		(_dir: string, _stamp: string, k: string, d: string[], o: string) => { storedKey = k; storedDeps = d; storedOut = o; }
 	);
-	const cold = cachingProvider();
+	const cold = cachingProvider(hcs);
 	const out1 = headerModuleSource(hcwDir + "/a.h", createDefineTable(), resolveRuntimeDir(), cold, null, new HeaderFacts(), []);
 	assert storedKey == "KHCW";
 	assert storedOut.endsWith("\n" + out1), storedOut;
@@ -1175,60 +1174,58 @@ test "header cache wrapper: miss stores deps+output, hit short-circuits" {
 		if (d == hcwDir + "/a.c\t-") sawCompanionProbe = true;
 	}
 	assert sawCompanionProbe, storedDeps.join(",");
-	const warm = cachingProvider();
+	const warm = cachingProvider(hcs);
 	const out2 = headerModuleSource(hcwDir + "/a.h", createDefineTable(), resolveRuntimeDir(), warm, null, new HeaderFacts(), []);
 	assert out2 == out1;
 	assert cold.headers.n == 1 && cold.headers.hits == 0;
 	assert warm.headers.n == 1 && warm.headers.hits == 1;
-	unregisterHeaderCacheForTest();
 }
 
 test "header cache wrapper: an entry carries the complete structs of its header" {
 	ensureDir(hcwDir);
 	writeFile(hcwDir + "/s.h", "typedef struct { long size; int v; } HcwS;\n");
 	let storedOut = "";
-	registerHeaderCache(
+	const hcs = fakeHeaderStore(
 		(_s: string, _h: string, _t: string, _stamp: string) => "KHCWS",
 		(_dir: string, _stamp: string, k: string) => Result.ok(k == "KHCWS" && storedOut != "" ? storedOut : ""),
 		(_dir: string, _stamp: string, _k: string, _d: string[], o: string) => { storedOut = o; }
 	);
-	const out1 = headerModuleSource(hcwDir + "/s.h", createDefineTable(), resolveRuntimeDir(), cachingProvider(), null, new HeaderFacts(), []);
+	const out1 = headerModuleSource(hcwDir + "/s.h", createDefineTable(), resolveRuntimeDir(), cachingProvider(hcs), null, new HeaderFacts(), []);
 	const t = headerTarget(createDefineTable());
 	const key = completeStructKey(`${t.os}-${t.cpu}`, "HcwS", ["size", "v"], [t.longSize == 4 ? "int32" : "int64", "int32"]);
 	assert storedOut.startsWith("1\n" + key + "\n"), storedOut;
-	assert headerModuleSource(hcwDir + "/s.h", createDefineTable(), resolveRuntimeDir(), cachingProvider(), null, new HeaderFacts(), []) == out1;
-	unregisterHeaderCacheForTest();
+	assert headerModuleSource(hcwDir + "/s.h", createDefineTable(), resolveRuntimeDir(), cachingProvider(hcs), null, new HeaderFacts(), []) == out1;
 }
 
 test "header cache wrapper: diagnostics-producing runs are not stored" {
 	ensureDir(hcwDir);
 	writeFile(hcwDir + "/bad.h", "#include <nope/nada.h>\nint hcwBad(void);\n");
 	let storeCalls = 0;
-	registerHeaderCache(
+	const hcs = fakeHeaderStore(
 		(_s: string, _h: string, _t: string, _stamp: string) => "KERR",
 		(_dir: string, _stamp: string, _k: string) => Result.ok(""),
 		(_dir: string, _stamp: string, _k: string, _d: string[], _o: string) => { storeCalls = storeCalls + 1; }
 	);
 	const errs: ModuleError[] = [];
-	headerModuleSource(hcwDir + "/bad.h", createDefineTable(), resolveRuntimeDir(), cachingProvider(), null, new HeaderFacts(), errs);
+	headerModuleSource(hcwDir + "/bad.h", createDefineTable(), resolveRuntimeDir(), cachingProvider(hcs), null, new HeaderFacts(), errs);
 	assert errs.length > 0;
 	assert storeCalls == 0;
-	unregisterHeaderCacheForTest();
 	removeAll(hcwDir);
 }
 
 test "header cache wrapper: map providers bypass the cache" {
 	const entries: MapEntry[] = [];
 	entries.push(makeEntry("/virt/b.h", "extern int vB(void);\n"));
-	registerHeaderCache(
+	const hcs = fakeHeaderStore(
 		(_s: string, _h: string, _t: string, _stamp: string) => "KMAP",
 		(_dir: string, _stamp: string, _k: string) => Result.ok("SHOULD-NEVER-SERVE"),
 		(_dir: string, _stamp: string, _k: string, _d: string[], _o: string) => {}
 	);
-	const out = headerModuleSource("/virt/b.h", createDefineTable(), resolveRuntimeDir(), createMapProvider(entries), null, new HeaderFacts(), []);
+	const mapped = createMapProvider(entries);
+	mapped.headerStore = hcs;
+	const out = headerModuleSource("/virt/b.h", createDefineTable(), resolveRuntimeDir(), mapped, null, new HeaderFacts(), []);
 	assert out.indexOf("SHOULD-NEVER-SERVE") < 0;
 	assert out.indexOf("extern function vB") >= 0;
-	unregisterHeaderCacheForTest();
 }
 
 test "every header an #include reaches is read through the compile's System, one that only defines macros included" {

@@ -7,7 +7,7 @@ import { join, dirname } from "std/fs/path";
 import { cwd, env } from "std/process";
 import { localCacheDir } from "../../utils/cachePaths";
 import { hashContent } from "../../utils/contentHash";
-import { createFileSystemProvider, registerHeaderCache, loadModule, useImportRecords, importRecordReport } from "../../module/loader";
+import { createFileSystemProvider, loadModule, useImportRecords, importRecordReport } from "../../module/loader";
 import { createModuleGraph, ModuleGraph, findModule } from "../../module/graph";
 import { createDefaultConfig, Backend } from "../../module/resolver";
 import { headerModuleKey, lookupHeaderModule, storeHeaderModule, toolchainStamp } from "../../compiler/cache";
@@ -41,13 +41,11 @@ class Load {
 }
 
 function load(dir: string, records: boolean, defines: DefineTable = createDefineTable()): Load {
-	registerHeaderCache(headerModuleKey, lookupHeaderModule, storeHeaderModule);
 	const config = createDefaultConfig(Backend.C, "");
 	config.defines = defines;
 	const out = new Load();
 	const provider = createFileSystemProvider();
-	provider.cacheDir = localCacheDir();
-	provider.toolchainStamp = toolchainStamp(new BuildCacheState());
+	provider.headerStore = { dir: localCacheDir(), stamp: toolchainStamp(new BuildCacheState()), key: headerModuleKey, lookup: lookupHeaderModule, store: storeHeaderModule };
 	useImportRecords(provider, records, config);
 	flowsEnable(true);
 	loadModule(out.graph, join(dir, "m0.ms"), provider, config, 1);
