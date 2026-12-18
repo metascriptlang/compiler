@@ -22,15 +22,15 @@ function bigArg(vm: RaiserVM, i: int32): string {
 	return heapBigIntText(vm.arrayHeap, hostArg(vm, i));
 }
 
-function binary(op: (a: string, b: string) => string): (vm: RaiserVM) => void {
+function binary(op: Sendable<(a: string, b: string) => string>): Sendable<(vm: RaiserVM) => void> {
 	return (call: HostCall): void => guarded(call, (): RaiserValue => heapAllocBigInt(call.arrayHeap, op(bigArg(call, 0), bigArg(call, 1))));
 }
 
-function unary(op: (a: string) => string): (vm: RaiserVM) => void {
+function unary(op: Sendable<(a: string) => string>): Sendable<(vm: RaiserVM) => void> {
 	return (call: HostCall): void => guarded(call, (): RaiserValue => heapAllocBigInt(call.arrayHeap, op(bigArg(call, 0))));
 }
 
-function parsed(op: (text: string) => string): (vm: RaiserVM) => void {
+function parsed(op: Sendable<(text: string) => string>): Sendable<(vm: RaiserVM) => void> {
 	return (call: HostCall): void => guarded(call, (): RaiserValue => heapAllocBigInt(call.arrayHeap, op(hostArgString(call, 0))));
 }
 
