@@ -2928,6 +2928,21 @@ function isValueOnlyAt(t: Readonly<Type | null>, depth: int32, pidIsValue: boole
 			}
 			return true;
 		},
+		TypeKind.Union => {
+			for (const c of t.typeChildren) {
+				if (!isValueOnlyAt(c, depth + 1, pidIsValue)) return false;
+			}
+			return true;
+		},
+		TypeKind.GenericInstance => {
+			const body = valueStructBodyOrPhantomDecl(t);
+			if (body != null) return isValueOnlyAt(body, depth + 1, pidIsValue);
+			if (t.typeExtra == null || t.typeExtra.kind != TypeKind.Union) return false;
+			for (const a of t.typeChildren) {
+				if (!isValueOnlyAt(a, depth + 1, pidIsValue)) return false;
+			}
+			return true;
+		},
 		_ => false,
 	};
 }

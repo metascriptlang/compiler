@@ -144,7 +144,7 @@ export function checkActorNonisolatedField(ctx: CheckerContext, actorSym: Symbol
 }
 
 function crossesAsReply(t: Type | null): boolean {
-	if (t == null || !typeCarriesRef(t) || isAtomicRef(t)) return true;
+	if (t == null || isValueOnlyType(t, true) || isAtomicRef(t)) return true;
 	if (isDeepSendable(t, (SendLeaf.String | SendLeaf.Function) as int32, declaresNoHook)) return true;
 	if (t.kind == TypeKind.GenericInstance && t.typeExtra != null && t.typeExtra!.kind == TypeKind.Union) {
 		for (const a of t.typeChildren) {

@@ -1357,7 +1357,7 @@ export function peelView(n: Node): Node {
 
 export function isFreshValue(n: Node | null, s: FreshScope): boolean {
 	if (n == null) return true;
-	if (n.nodeType != null && !typeCarriesRef(n.nodeType)) return true;
+	if (n.nodeType != null && isValueOnlyType(n.nodeType)) return true;
 	const p = peelView(n);
 	if (p != n) return isFreshValue(p, s);
 	return match (p.kind) {
