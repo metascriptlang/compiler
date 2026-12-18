@@ -145,7 +145,7 @@ function lowerForRaiser(program: Node, ctx: TransformContext, placed: boolean, n
 	if (placed) result = lowerReturnThroughFinally(result, ctx, true);
 	result = lowerActorClasses(result, ctx);
 	result = lowerAwaitSpill(result, ctx);
-	result = lowerNamespaceValues(result);
+	result = lowerNamespaceValues(result, ctx);
 	result = lowerPointerAddresses(result, ctx, false);
 	result = lowerAsync(result, ctx);
 	if (placed) result = lowerVarHoist(result, ctx);

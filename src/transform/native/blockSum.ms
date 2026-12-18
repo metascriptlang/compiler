@@ -1253,7 +1253,7 @@ function blockSpanOf(array: Node, elem: Type | null, f: Fast): Symbol | null {
 function declareBlockSpans(head: Node[], f: Fast, loc: SourceLocation): void {
 	for (const b of f.spans) {
 		const spanType = b.span.symbolType!;
-		const decl = makeVarDecl(b.span.name, arraySpanLiteral(clonePlace(b.source, loc), spanType.typeReturn, spanType, loc), DeclKind.Const, loc);
+		const decl = makeVarDecl(b.span.name, arraySpanLiteral(clonePlace(b.source, loc), spanType.typeReturn, spanType, loc, f.ctx), DeclKind.Const, loc);
 		decl.resolvedSym = b.span;
 		decl.nodeType = spanType;
 		head.push(decl);

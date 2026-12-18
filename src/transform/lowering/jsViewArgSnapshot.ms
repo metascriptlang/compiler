@@ -2,13 +2,14 @@ import { Node, NodeKind, Type, TypeKind, CallExprData, NewExprData, ObjectLitera
 import { forEachChild } from "../../ast/visitor";
 import { isRoutineNode } from "../../ast/shape";
 import { routineBody } from "../../checker/effects";
+import { CheckerContext } from "../../checker/context";
 import { isReadonlyView, isViewType, skipModifier, withoutReadonlyView } from "../../checker/types";
 import { WriteEffects, WriteSummaries, LocalDefs, borrowedArgsToCopy, assertKeptWritableViewsRefused, callerDefsOf, formalOfCall, noteUnitDecls, viewArgOf, viewSources, builtViewFields, spanLocalDefinition } from "../../analyzer/writeEffects";
 import { skipConvDfa } from "../../analyzer/alias";
 import { RcInfo, classifyCleanupOnly } from "../../analyzer/classify";
 import { TransformHead } from "../index";
 import { viewFieldValue } from "./spanLower";
-import { makeCall, runtimeRef } from "../util";
+import { makeCall, makeTypedIdentResolved, compilerProc } from "../util";
 
 // NIM-REF AN-36: a view argument reads a snapshot of its source where the call may resize it. JS asks
 // the question C's injector asks (`borrowedArgsToCopy`) over its own write tables, before spanLower.
@@ -50,8 +51,8 @@ function holdsViewInStruct(a: Node | null): boolean {
 	return t != null && t.kind == TypeKind.Struct && isViewType(t);
 }
 
-function snapshotOf(view: Node): Node {
-	const copy = makeCall(runtimeRef("msSpanSnapshot", view.location), [view], view.location);
+function snapshotOf(view: Node, cc: CheckerContext): Node {
+	const copy = makeCall(makeTypedIdentResolved(compilerProc(cc, "msSpanSnapshot"), null, view.location), [view], view.location);
 	copy.nodeType = view.nodeType;
 	return copy;
 }
@@ -64,7 +65,7 @@ function readsReadonlySpan(view: Node | null): boolean {
 function snapshotHeldViews(w: WriteEffects, holder: Node, defs: LocalDefs): void {
 	for (const write of builtViewFields(defs, holder)) {
 		const d = write.data as BinaryExprData;
-		if (readsReadonlySpan(d.right) && viewSources(w, d.right, defs).length > 0) d.right = snapshotOf(d.right);
+		if (readsReadonlySpan(d.right) && viewSources(w, d.right, defs).length > 0) d.right = snapshotOf(d.right, w.checker!);
 		else snapshotHeldViews(w, d.right, defs);
 	}
 	const named = skipConvDfa(holder);
@@ -73,7 +74,7 @@ function snapshotHeldViews(w: WriteEffects, holder: Node, defs: LocalDefs): void
 	const fields = (literal.data as ObjectLiteralData).properties;
 	for (let i = 0; i < fields.length; i += 1) {
 		const view = viewFieldValue(literal, i as int32);
-		if (readsReadonlySpan(view) && viewSources(w, view, defs).length > 0) fields[i] = snapshotOf(view!);
+		if (readsReadonlySpan(view) && viewSources(w, view, defs).length > 0) fields[i] = snapshotOf(view!, w.checker!);
 		else if (holdsViewInStruct(view)) snapshotHeldViews(w, view!, defs);
 	}
 }
@@ -101,7 +102,7 @@ function snapshotScope(w: WriteEffects, root: Node): void {
 			const whole = isWholeReadonlyView(n, i as int32, args[i]);
 			if (!flags[i] || !(whole || (isReadonlySpanArg(n, i as int32, args[i]) && viewSources(w, args[i], defs).length > 0))) continue;
 			const view = whole ? viewArgOf(n, i as int32, args[i])! : args[i];
-			args[i] = snapshotOf(view);
+			args[i] = snapshotOf(view, w.checker!);
 		}
 	};
 	step(root);

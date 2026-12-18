@@ -14,7 +14,7 @@ import { DispatchRegistry, ModuleFlagTable } from "../../checker/dispatchRegistr
 import { TransformContext, mintSym, reportTransformError } from "../context";
 import { mapChildren, hasEffect } from "../walker";
 import { cloneNodeKeepSem } from "../../monomorphize/clone";
-import { makeVarDecl, makeAssign, makeExprStmt, makeIdentResolved, makeBool, makeString, makeCallResolved, makeConditional, makeIf, makeBlock, compilerFuncSym } from "../util";
+import { makeVarDecl, makeAssign, makeExprStmt, makeIdentResolved, makeBool, makeString, makeCallResolved, makeConditional, makeIf, makeBlock, declaredCompilerProc } from "../util";
 
 interface ModuleBinding {
 	sym: Symbol;
@@ -242,7 +242,7 @@ export function moduleBindingRead(n: Node): Symbol | null {
 }
 
 function failCall(binding: Node, ctx: TransformContext): Node | null {
-	const fail = compilerFuncSym("msModuleBindingUninitialized");
+	const fail = declaredCompilerProc(ctx.checkerCtx, "msModuleBindingUninitialized");
 	if (fail == null) {
 		reportTransformError(ctx, "internal: std declares no msModuleBindingUninitialized to guard a module binding read before its declaration", binding.location);
 		return null;

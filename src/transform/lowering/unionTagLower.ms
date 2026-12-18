@@ -3,7 +3,7 @@ import { storesUnionTag, unionSlotOf, narrowUnionToVariant, declaredTagUnionOf, 
 import { isLiteralSet, isMaybeType, unwrapRefNullUnion, typeDisplayName, createArray, int32Type, stringType, peelTransparentInstance, createUnion, nullType, jsMemberKind, isUnknownType, isArrayShaped, peelToStructOrUnion, unwrapRef, widenNumberLiteralType } from "../../checker/types";
 import { TransformContext, reportTransformError } from "../context";
 import { mapChildren } from "../walker";
-import { callBuiltinKind, isRuntimeProcCall, makeCall, makeIntNumber, makeString, makeTypedObjectLiteral, runtimeRef, syntheticToken } from "../util";
+import { callBuiltinKind, isRuntimeProcCall, makeCall, makeIntNumber, makeString, makeTypedObjectLiteral, compilerProcRef, syntheticToken } from "../util";
 import { memberLabels, accessHead } from "../native/unionProjectLower";
 
 export const TAG_FIELD = "$tag";
@@ -44,7 +44,7 @@ function lowerNode(node: Node, field: string, ctx: TransformContext): Node {
 			if (node.variantSlot > 0) return lowerLiteral(node);
 			return node;
 		},
-		NodeKind.UnaryExpr => unwrapTypeofOperand(node),
+		NodeKind.UnaryExpr => unwrapTypeofOperand(node, ctx),
 		NodeKind.BinaryExpr => unwrapOperands(node),
 		NodeKind.CallExpr => unwrapCallArguments(refuseHostUnion(node, ctx)),
 		_ => node,
@@ -90,7 +90,7 @@ function holdsTaggedUnion(n: Node): boolean {
 	return n != null && taggedUnion(n.nodeType) != null;
 }
 
-function unwrapTypeofOperand(node: Node): Node {
+function unwrapTypeofOperand(node: Node, ctx: TransformContext): Node {
 	const d = node.data as UnaryExprData;
 	if (d.unaryOp != "typeof") return node;
 	if (holdsTaggedUnion(d.operand)) {
@@ -99,7 +99,7 @@ function unwrapTypeofOperand(node: Node): Node {
 	}
 	const t = d.operand != null && d.operand.nodeType != null ? peelTransparentInstance(d.operand.nodeType) : null;
 	const ut = t != null && isMaybeType(t) ? taggedUnion(t.typeReturn) : null;
-	if (ut != null) d.operand = readUnion(true, d.operand, ut, [], "", createUnion([valueType(ut), nullType()]), node.location);
+	if (ut != null) d.operand = readUnion(true, d.operand, ut, [], "", createUnion([valueType(ut), nullType()]), node.location, ctx);
 	return node;
 }
 
@@ -179,7 +179,7 @@ function lowerConv(node: Node, field: string, ctx: TransformContext): Node {
 	if (direct != null) return wrapValue(node, d, direct);
 	if (isMaybeType(d.convType)) {
 		const inner = taggedUnion(d.convType.typeReturn);
-		if (inner != null) return wrapMaybeValue(node, d, inner);
+		if (inner != null) return wrapMaybeValue(node, d, inner, ctx);
 	}
 	const from = d.convExpr.nodeType;
 	if (from == null) return node;
@@ -207,9 +207,9 @@ function wrapValue(node: Node, d: HiddenStdConvData, ut: Type): Node {
 	return makeTaggedValue(slotOf(node, ut), d.convExpr, d.convType, node.location);
 }
 
-function wrapMaybeValue(node: Node, d: HiddenStdConvData, ut: Type): Node {
+function wrapMaybeValue(node: Node, d: HiddenStdConvData, ut: Type, ctx: TransformContext): Node {
 	const slot = slotOf(node, ut);
-	const call = makeCall(runtimeRef("msUnionWrapMaybe", node.location), [d.convExpr, makeIntNumber(slot as int64, node.location)], node.location);
+	const call = makeCall(compilerProcRef(ctx, "msUnionWrapMaybe", node.location), [d.convExpr, makeIntNumber(slot as int64, node.location)], node.location);
 	call.nodeType = d.convType;
 	return call;
 }
@@ -253,15 +253,15 @@ function projectConv(node: Node, field: string, ctx: TransformContext): Node {
 		return makeValueRead(src, d.convType, loc);
 	}
 	const allowed: int32[] = !checked ? [] : objectSlot ? holderSlots(d, ut) : [slotOf(node, ut)];
-	return readUnion(maybe, src, ut, allowed, accessHead(field, node, ut), d.convType, loc);
+	return readUnion(maybe, src, ut, allowed, accessHead(field, node, ut), d.convType, loc, ctx);
 }
 
-function readUnion(maybe: boolean, src: Node, ut: Type, allowed: int32[], head: string, type: Type, loc: SourceLocation): Node {
+function readUnion(maybe: boolean, src: Node, ut: Type, allowed: int32[], head: string, type: Type, loc: SourceLocation, ctx: TransformContext): Node {
 	const slots = createNode(NodeKind.ArrayLiteral, { elements: allowed.map((h: int32): Node => makeIntNumber(h as int64, loc)) }, syntheticToken(loc));
 	slots.nodeType = createArray(int32Type());
 	const labels = createNode(NodeKind.ArrayLiteral, { elements: memberLabels(ut).map((l: string): Node => makeString(l, loc)) }, syntheticToken(loc));
 	labels.nodeType = createArray(stringType());
-	const call = makeCall(runtimeRef(maybe ? "msUnionReadMaybe" : "msUnionRead", loc), [src, slots, makeString(head, loc), labels], loc);
+	const call = makeCall(compilerProcRef(ctx, maybe ? "msUnionReadMaybe" : "msUnionRead", loc), [src, slots, makeString(head, loc), labels], loc);
 	call.nodeType = type;
 	return call;
 }

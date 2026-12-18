@@ -648,7 +648,7 @@ function keptWindowOf(view: Node, dctx: DrcContext, call: Node): Node | null {
 	len.nodeType = createPrimitive(TypeKind.Int64);
 	addPre(dctx, makeExprStmt(makeCall(runtimeRef("msArrayCopyWindow", loc), [makeIdentResolved(kept, loc), data, len], loc), loc));
 	registerVar(dctx, classifyRc(array, dctx), false, kept);
-	return arraySpanLiteral(makeIdentResolved(kept, loc), elem, view.nodeType!, loc);
+	return arraySpanLiteral(makeIdentResolved(kept, loc), elem, view.nodeType!, loc, dctx.ctx);
 }
 
 // A view reads the buffer of the array or string it was cut from, and a copy of a string or a value array

@@ -7,7 +7,8 @@ import { getSysType } from "../../checker/types";
 import { makeNumber, makeString } from "../../checker/literalNodes";
 import { mangleModuleName, buildModuleNameRoots } from "../../codegen/c/names";
 import { mapChildren } from "../walker";
-import { makeCall, makeIdentResolved, runtimeRef } from "../util";
+import { makeCall, makeIdentResolved, compilerProcRef } from "../util";
+import { TransformContext } from "../context";
 
 export function isNamespaceRef(n: Node): boolean {
 	if (n.resolvedSym == null || n.resolvedSym.symbolKind != SymbolKind.Module) return false;
@@ -30,11 +31,11 @@ function dynamicImportTarget(n: Node): string {
 	return sym != null && sym.builtinKind == BuiltinKind.DynamicImport ? sym.modulePath : "";
 }
 
-function lowerNode(n: Node): Node {
+function lowerNode(n: Node, ctx: TransformContext): Node {
 	if (n == null) return n;
 	const target = dynamicImportTarget(n);
 	if (target != "") {
-		const call = makeCall(runtimeRef("msModuleImport", n.location), [makeString(mangleModuleName(buildModuleNameRoots(), target), n.location)], n.location);
+		const call = makeCall(compilerProcRef(ctx, "msModuleImport", n.location), [makeString(mangleModuleName(buildModuleNameRoots(), target), n.location)], n.location);
 		call.nodeType = n.nodeType;
 		return call;
 	}
@@ -51,10 +52,10 @@ function lowerNode(n: Node): Node {
 			return n;
 		}
 	}
-	mapChildren(n, lowerNode);
+	mapChildren(n, (c: Node): Node => lowerNode(c, ctx));
 	return n;
 }
 
-export function lowerNamespaceValues(program: Node): Node {
-	return lowerNode(program);
+export function lowerNamespaceValues(program: Node, ctx: TransformContext): Node {
+	return lowerNode(program, ctx);
 }

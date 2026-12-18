@@ -5,7 +5,7 @@ import { isNullExpr } from "../../ast/shape";
 import { TransformContext, reportTransformError, createTransformContextWithChecker } from "../context";
 import { liftedOp, hookBaseCName, hasUnionEq, anonUnionCName, opTypeKey } from "../../codegen/c/types";
 import { walkNode, hasEffect } from "../walker";
-import { cloneIdent, makeCall, makeUnary, makeBool, makeMember, makeBinary, makeNull, receiverKind, makeTypedIdentResolved, runtimeRef, isRuntimeProcCall } from "../util";
+import { cloneIdent, makeCall, makeUnary, makeBool, makeMember, makeBinary, makeNull, receiverKind, makeTypedIdentResolved, compilerProcRef, isRuntimeProcCall } from "../util";
 import { typeNameOf, tupleTypeName, createFunction, createStruct, createClosureType, createTuple, createRef, createPtr, createMaybeType, inferredType, numberType, stringType, booleanType, isMaybeType, isResult, isStringLike, hasNullMember, peelThrough, PEEL_ALIAS, peelTransparentInstance, isAwaitable, peelToStructOrUnion, isStdCollectionKind, isNumeric } from "../../checker/types";
 import { cloneIfPure } from "../place";
 import { resolveOperatorCall, ExtensionMethod, getExtFnType, declaredKeyHash, createContext, createExtensionRegistry, registerExtension } from "../../checker/context";
@@ -233,7 +233,7 @@ function lowerClosureEquality(node: Node, ctx: TransformContext): Node {
 	const op = d.operator;
 	if (op != "==" && op != "===" && op != "!=" && op != "!==") return node;
 	if (!isClosureValue(resolveType(ctx, d.left)) || !isClosureValue(resolveType(ctx, d.right))) return node;
-	const same = makeCall(runtimeRef("msClosureSame", node.location), [d.left, d.right], node.location);
+	const same = makeCall(compilerProcRef(ctx, "msClosureSame", node.location), [d.left, d.right], node.location);
 	same.nodeType = booleanType();
 	return op == "!=" || op == "!==" ? makeUnary("!", same, node.location) : same;
 }

@@ -21,7 +21,7 @@ import { frameReach } from "./operandOrder";
 import {
 	makeIdentResolved, makeTypedIdentResolved, makeBlock, makeVarDecl, makeExprStmt,
 	makeReturn, makeIf, makeBinary, makeAssign, makeBool, makeUnary,
-	makeCall, makeNumber, makeSwitch, makeSwitchCase, isCSwitchableType, runtimeRef, resultPlaceholder, takeOverDecl,
+	makeCall, makeNumber, makeSwitch, makeSwitchCase, isCSwitchableType, compilerProcRef, resultPlaceholder, takeOverDecl,
 } from "../util";
 import { booleanType, int32Type } from "../../checker/types";
 import { stmtCountAfter, firstStmtKindAfter, parseInput, makeCtx, getStmts } from "../testUtil";
@@ -602,7 +602,7 @@ function buildHashSwitch(cases: Node[], matchSym: Symbol, discType: Type | null,
 			}
 			hashCases.push(makeSwitchCase([makeNumber(bucket.hash, loc)], [chain], false, loc));
 		}
-		stmts.push(makeSwitch(makeCall(runtimeRef("msStringHash", loc), [discNode], loc), hashCases, loc));
+		stmts.push(makeSwitch(makeCall(compilerProcRef(ctx, "msStringHash", loc), [discNode], loc), hashCases, loc));
 		stmts.push(makeSwitch(makeIdentResolved(armSym, loc), dispatchCases, loc));
 	}
 	if (!defaultInSwitch && !isEmptyBlock(defaultBody)) {

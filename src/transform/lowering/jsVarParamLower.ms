@@ -8,7 +8,7 @@ import {
 import { TransformContext, createTransformContextWithChecker, freshTempSym, reportTransformError } from "../context";
 import { CheckerContext } from "../../checker/context";
 import { mapChildren } from "../walker";
-import { makeIdentResolved, makeVarDecl, makeNumber, makeString, makeArrayAccess, makeAssign, makeExprStmt, makeCall, runtimeRef, makeBlock, makeReturn } from "../util";
+import { makeIdentResolved, makeVarDecl, makeNumber, makeString, makeArrayAccess, makeAssign, makeExprStmt, makeCall, compilerProcRef, makeBlock, makeReturn } from "../util";
 import { isRoutineNode } from "../../ast/shape";
 import { projectedPlace } from "../place";
 import { indexedType } from "../coercion/accessJS";
@@ -191,7 +191,7 @@ function pairize(arg: Node, run: VarParamRun): Node {
 	const carrier = checkedCarrierOf(arg);
 	const cell = cellOfPlace(arg, run);
 	if (carrier == null || cell == arg) return cell;
-	return makeCall(runtimeRef("msMaybeCell", arg.location), [cell, makeString(nullAccessHead(carrier), arg.location), makeString("null", arg.location)], arg.location);
+	return makeCall(compilerProcRef(run.ctx, "msMaybeCell", arg.location), [cell, makeString(nullAccessHead(carrier), arg.location), makeString("null", arg.location)], arg.location);
 }
 
 function cellOfPlace(arg: Node, run: VarParamRun): Node {
@@ -220,7 +220,7 @@ function cellOfPlace(arg: Node, run: VarParamRun): Node {
 		if (!isRangeAccess(cont)) cont.nodeType = null;
 		if (indexed == null) return pairLit(cont, rw(ad.index, run), inner);
 		const cellOf = indexed.kind == TypeKind.Span ? "msSpanCell" : "msArrayCell";
-		return makeCall(runtimeRef(cellOf, inner.location), [cont, rw(ad.index, run)], inner.location);
+		return makeCall(compilerProcRef(run.ctx, cellOf, inner.location), [cont, rw(ad.index, run)], inner.location);
 	}
 	if (inner.kind == NodeKind.HiddenDeref) {
 		const cell = cellLit(rw((inner.data as HiddenDerefData).expr, run), inner);

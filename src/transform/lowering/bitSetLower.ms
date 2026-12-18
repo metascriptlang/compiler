@@ -2,7 +2,7 @@ import { Node, NodeKind, NodeData, BinaryExprData, CallExprData, TypeAssertionDa
 import { bitSetElemType, setRepr, booleanType, createPrimitive } from "../../checker/types";
 import { TransformContext, freshTempSym, reportTransformError } from "../context";
 import { walkNode, walkExpandBlocks, mapExprChildren, mapExprChildrenWith } from "../walker";
-import { makeBinary, makeUnary, makeNumber, makeIdentResolved, makeArrayAccess, makeCall, makeConditional, makeVarDecl, makeBlock, makeReturn, runtimeRef } from "../util";
+import { makeBinary, makeUnary, makeNumber, makeIdentResolved, makeArrayAccess, makeCall, makeConditional, makeVarDecl, makeBlock, makeReturn, compilerProcRef } from "../util";
 import { cloneIfPure } from "../place";
 import { cloneNodeKeepSem } from "../../monomorphize/clone";
 import { hoistStmtValue } from "../blockExpand";
@@ -99,13 +99,13 @@ function isZero(expr: Node, t: Type, loc: SourceLocation): Node {
 	return typedBinary(expr, "==", typedNumber(0, t, loc), booleanType(), loc);
 }
 
-function lowerWordCall(node: Node, op: SetOp, recv: Node, repr: Type): Node {
+function lowerWordCall(node: Node, op: SetOp, recv: Node, repr: Type, ctx: TransformContext): Node {
 	const d = node.data as CallExprData;
 	const loc = node.location;
 	return match (op) {
 		SetOp.IsEmpty => typedBinary(recv, "==", typedNumber(0, repr, loc), booleanType(), loc),
-		SetOp.Size => lowerWordCard(recv, repr, loc),
-		SetOp.Hash => lowerWordHash(recv, repr, loc),
+		SetOp.Size => lowerWordCard(recv, repr, loc, ctx),
+		SetOp.Hash => lowerWordHash(recv, repr, loc, ctx),
 		SetOp.Has => typedBinary(typedBinary(recv, "&", shiftMember(d.arguments[1], repr), repr, loc), "!=", typedNumber(0, repr, loc), booleanType(), loc),
 		SetOp.Incl => typedBinary(recv, "|", shiftMember(d.arguments[1], repr), recv.nodeType, loc),
 		SetOp.Excl => typedBinary(recv, "&", complementOf(shiftMember(d.arguments[1], repr), repr, loc), recv.nodeType, loc),
@@ -120,8 +120,8 @@ function lowerWordBinary(node: Node, repr: Type): Node {
 	return node;
 }
 
-function cardCall(word: Node, loc: SourceLocation): Node {
-	const call = makeCall(runtimeRef("msSetCard32", loc), [word], loc);
+function cardCall(word: Node, loc: SourceLocation, ctx: TransformContext): Node {
+	const call = makeCall(compilerProcRef(ctx, "msSetCard32", loc), [word], loc);
 	call.nodeType = int32Type();
 	return call;
 }
@@ -132,29 +132,29 @@ function asUint32(operand: Node, loc: SourceLocation): Node {
 	return cast;
 }
 
-function hashWordInto(acc: Node, word: Node, loc: SourceLocation): Node {
-	const call = makeCall(runtimeRef("msSetHashWord", loc), [acc, word], loc);
+function hashWordInto(acc: Node, word: Node, loc: SourceLocation, ctx: TransformContext): Node {
+	const call = makeCall(compilerProcRef(ctx, "msSetHashWord", loc), [acc, word], loc);
 	call.nodeType = createPrimitive(TypeKind.Int64);
 	return call;
 }
 
-function foldWordHashes(words: Node[], loc: SourceLocation): Node {
+function foldWordHashes(words: Node[], loc: SourceLocation, ctx: TransformContext): Node {
 	let acc = typedNumber(0, createPrimitive(TypeKind.Int64), loc);
-	for (const word of words) acc = hashWordInto(acc, word, loc);
+	for (const word of words) acc = hashWordInto(acc, word, loc, ctx);
 	return acc;
 }
 
-function lowerWordHash(recv: Node, repr: Type, loc: SourceLocation): Node {
-	if (repr.kind != TypeKind.Uint64) return foldWordHashes([recv], loc);
+function lowerWordHash(recv: Node, repr: Type, loc: SourceLocation, ctx: TransformContext): Node {
+	if (repr.kind != TypeKind.Uint64) return foldWordHashes([recv], loc, ctx);
 	const shifted = typedBinary(cloneNodeKeepSem(recv), ">>", typedNumber(32, int32Type(), loc), repr, loc);
-	return foldWordHashes([asUint32(recv, loc), asUint32(shifted, loc)], loc);
+	return foldWordHashes([asUint32(recv, loc), asUint32(shifted, loc)], loc, ctx);
 }
 
-function lowerWordCard(recv: Node, repr: Type, loc: SourceLocation): Node {
-	if (repr.kind != TypeKind.Uint64) return cardCall(recv, loc);
-	const low = cardCall(asUint32(recv, loc), loc);
+function lowerWordCard(recv: Node, repr: Type, loc: SourceLocation, ctx: TransformContext): Node {
+	if (repr.kind != TypeKind.Uint64) return cardCall(recv, loc, ctx);
+	const low = cardCall(asUint32(recv, loc), loc, ctx);
 	const shifted = typedBinary(cloneNodeKeepSem(recv), ">>", typedNumber(32, int32Type(), loc), repr, loc);
-	const high = cardCall(asUint32(shifted, loc), loc);
+	const high = cardCall(asUint32(shifted, loc), loc, ctx);
 	return typedBinary(low, "+", high, int32Type(), loc);
 }
 
@@ -226,15 +226,15 @@ function arrayIsEmpty(recv: Node, n: int32, loc: SourceLocation): Node {
 	return typedBinary(acc, "==", typedNumber(0, byteType(), loc), booleanType(), loc);
 }
 
-function arrayHash(recv: Node, n: int32, loc: SourceLocation): Node {
+function arrayHash(recv: Node, n: int32, loc: SourceLocation, ctx: TransformContext): Node {
 	const words: Node[] = [];
 	for (let i = 0; i < n; i += 1) words.push(wordAt(recv, i, loc));
-	return foldWordHashes(words, loc);
+	return foldWordHashes(words, loc, ctx);
 }
 
-function arraySize(recv: Node, n: int32, loc: SourceLocation): Node {
-	let total = cardCall(wordAt(recv, 0, loc), loc);
-	for (let i = 1; i < n; i += 1) total = typedBinary(total, "+", cardCall(wordAt(recv, i, loc), loc), int32Type(), loc);
+function arraySize(recv: Node, n: int32, loc: SourceLocation, ctx: TransformContext): Node {
+	let total = cardCall(wordAt(recv, 0, loc), loc, ctx);
+	for (let i = 1; i < n; i += 1) total = typedBinary(total, "+", cardCall(wordAt(recv, i, loc), loc, ctx), int32Type(), loc);
 	return total;
 }
 
@@ -257,14 +257,14 @@ function arrayInclExcl(op: SetOp, recv: Node, member: Node, repr: Type, loc: Sou
 	return arrayLiteral(elements, repr, loc);
 }
 
-function lowerArrayCall(node: Node, op: SetOp, recv: Node, repr: Type): Node {
+function lowerArrayCall(node: Node, op: SetOp, recv: Node, repr: Type, ctx: TransformContext): Node {
 	const d = node.data as CallExprData;
 	const loc = node.location;
 	const n = wordCount(repr);
 	return match (op) {
 		SetOp.IsEmpty => arrayIsEmpty(recv, n, loc),
-		SetOp.Hash => arrayHash(recv, n, loc),
-		SetOp.Size => arraySize(recv, n, loc),
+		SetOp.Hash => arrayHash(recv, n, loc, ctx),
+		SetOp.Size => arraySize(recv, n, loc, ctx),
 		SetOp.Has => arrayHas(recv, d.arguments[1], loc),
 		SetOp.Incl | SetOp.Excl => arrayInclExcl(op, recv, d.arguments[1], repr, loc),
 		_ => lowerArraySetOp(op, recv, d.arguments[1], repr, loc),
@@ -348,8 +348,8 @@ function lowerCall(node: Node, ctx: TransformContext): Node {
 	const op = setOpOf(d.callee);
 	if (op == null || d.arguments.length != (isUnarySetOp(op) ? 1 : 2)) return node;
 	if (ctx.keepBuiltinMemberCalls && op == SetOp.Size) return node;
-	if (repr.kind == TypeKind.SizedArray) return lowerArrayCall(node, op, recv, repr);
-	return lowerWordCall(node, op, recv, repr);
+	if (repr.kind == TypeKind.SizedArray) return lowerArrayCall(node, op, recv, repr, ctx);
+	return lowerWordCall(node, op, recv, repr, ctx);
 }
 
 function lowerCompound(node: Node, ctx: TransformContext): Node {

@@ -25,7 +25,7 @@ import { isRangeSlice } from "./spanLower";
 import {
 	makeIdentResolved, makeNumber, makeBlock, makeVarDecl, makeWhile,
 	makeBinary, makeAssign, makeExprStmt, makeMember, makeArrayAccess, makeCall,
-	makeIf, runtimeRef, extractBodyStmts, boolToDeclKind, counterType, makeCounterStep,
+	makeIf, compilerProcRef, extractBodyStmts, boolToDeclKind, counterType, makeCounterStep,
 	makeBool, makeNull, makeBreak, makeTryCatch, makeTryFinally, makeCatchSym, makeHiddenSubConv,
 } from "../util";
 import { stmtCountAfter, firstStmtKindAfter, parseInput, getStmts, makeCtx } from "../testUtil";
@@ -225,7 +225,7 @@ function lowerArrayForOf(d: ForOfStmtData, ctx: TransformContext, loc: SourceLoc
 	idxDecl.nodeType = indexType;
 	preamble.push(idxDecl);
 
-	const lenDecl = makeVarDecl(lenSym.name, lengthOf(iterExpr, isString, loc), DeclKind.Const, loc);
+	const lenDecl = makeVarDecl(lenSym.name, lengthOf(iterExpr, isString, loc, ctx), DeclKind.Const, loc);
 	lenDecl.resolvedSym = lenSym;
 	lenDecl.nodeType = indexType;
 	preamble.push(lenDecl);
@@ -267,13 +267,13 @@ function lowerArrayForOf(d: ForOfStmtData, ctx: TransformContext, loc: SourceLoc
 		let itemAccess: Node;
 		if (isString) {
 			const nextSym = freshTempSym(ctx, "next", indexType);
-			const end = makeCall(runtimeRef("msStringCodePointEnd", loc), [clonePlace(iterExpr, loc), makeIdentResolved(idxSym, loc)], loc);
+			const end = makeCall(compilerProcRef(ctx, "msStringCodePointEnd", loc), [clonePlace(iterExpr, loc), makeIdentResolved(idxSym, loc)], loc);
 			end.nodeType = indexType;
 			const nextDecl = makeVarDecl(nextSym.name, end, DeclKind.Const, loc);
 			nextDecl.resolvedSym = nextSym;
 			nextDecl.nodeType = indexType;
 			whileStmts.push(nextDecl);
-			itemAccess = makeCall(runtimeRef("msStringByteSlice", loc), [clonePlace(iterExpr, loc), makeIdentResolved(idxSym, loc), makeIdentResolved(nextSym, loc)], loc);
+			itemAccess = makeCall(compilerProcRef(ctx, "msStringByteSlice", loc), [clonePlace(iterExpr, loc), makeIdentResolved(idxSym, loc), makeIdentResolved(nextSym, loc)], loc);
 			stringStep = makeExprStmt(makeAssign(makeIdentResolved(idxSym, loc), makeIdentResolved(nextSym, loc), loc), loc);
 		} else {
 			itemAccess = makeArrayAccess(clonePlace(iterExpr, loc), makeIdentResolved(idxSym, loc), loc);
@@ -299,7 +299,7 @@ function lowerArrayForOf(d: ForOfStmtData, ctx: TransformContext, loc: SourceLoc
 
 	// The length check, then the step, close the body and a `continue` reaches them, so the latch tests the bound right after the step.
 	const step = stringStep != null ? stringStep : incStmt;
-	const tail = appendLoopTail(extractBodyStmts(d.forOfBody), lengthCanChange ? lengthCheck(iterExpr, lenSym, loc) : step, ctx, loc, d.forOfLabel);
+	const tail = appendLoopTail(extractBodyStmts(d.forOfBody), lengthCanChange ? lengthCheck(iterExpr, lenSym, loc, ctx) : step, ctx, loc, d.forOfLabel);
 	for (const s of tail.tailStmts) whileStmts.push(s);
 	if (lengthCanChange) whileStmts.push(step);
 	const whileLabel = tail.tailLabel;
@@ -360,8 +360,8 @@ function cannotRebind(sym: Symbol | null, rebound: Rebound): boolean {
 	return !symSetContains(reboundSyms(rebound), sym);
 }
 
-function lengthCheck(iterExpr: Node, lenSym: Symbol, loc: SourceLocation): Node {
-	const changed = makeBinary(lengthOf(iterExpr, false, loc), "!=", makeIdentResolved(lenSym, loc), loc);
+function lengthCheck(iterExpr: Node, lenSym: Symbol, loc: SourceLocation, ctx: TransformContext): Node {
+	const changed = makeBinary(lengthOf(iterExpr, false, loc, ctx), "!=", makeIdentResolved(lenSym, loc), loc);
 	const raise = createNodeAt(NodeKind.UnreachableStmt, { unreachableMsg: "the length of the array changed while iterating over it" }, loc);
 	const guard = makeIf(changed, makeBlock([raise], loc), makeBlock([], loc), loc);
 	guard.flags = guard.flags.incl(NodeFlag.LengthGuard);
@@ -372,9 +372,9 @@ export function isArrayLengthGuard(n: Node): boolean {
 	return n.kind == NodeKind.IfStmt && n.flags.has(NodeFlag.LengthGuard);
 }
 
-function lengthOf(iterExpr: Node, isString: boolean, loc: SourceLocation): Node {
+function lengthOf(iterExpr: Node, isString: boolean, loc: SourceLocation, ctx: TransformContext): Node {
 	if (!isString) return makeMember(clonePlace(iterExpr, loc), "length", loc);
-	const call = makeCall(runtimeRef("msStringByteLength", loc), [clonePlace(iterExpr, loc)], loc);
+	const call = makeCall(compilerProcRef(ctx, "msStringByteLength", loc), [clonePlace(iterExpr, loc)], loc);
 	call.nodeType = int32Type();
 	return call;
 }

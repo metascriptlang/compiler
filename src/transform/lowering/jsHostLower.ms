@@ -12,23 +12,23 @@ import { classParentOf, isNullableShape } from "../../checker/types";
 import { hasFlag, SymbolFlag } from "../../checker/symbol";
 import { TransformContext } from "../context";
 import { walkNode } from "../walker";
-import { makeCall, makeMember, runtimeRef, generatedRef, makeIdentResolved, makeExprStmt } from "../util";
+import { makeCall, makeMember, compilerProcRef, generatedProcRef, makeIdentResolved, makeExprStmt } from "../util";
 
 export function lowerJsHostMembers(program: Node, ctx: TransformContext): Node {
-	return walkNode(program, lowerHostNode);
+	return walkNode(program, (n: Node): Node => lowerHostNode(n, ctx));
 }
 
-function lowerHostNode(node: Node): Node {
-	if (node.kind == NodeKind.CallExpr) return keepFilledDefault(node, hostCall(node));
+function lowerHostNode(node: Node, ctx: TransformContext): Node {
+	if (node.kind == NodeKind.CallExpr) return keepFilledDefault(node, hostCall(node, ctx));
 	if (node.kind == NodeKind.NewExpr) return hostNew(node);
-	if (node.kind == NodeKind.ClassDecl) return hostCalledDefaults(node);
-	if (node.kind == NodeKind.YieldExpr) return nullishYieldRead(node);
+	if (node.kind == NodeKind.ClassDecl) return hostCalledDefaults(node, ctx);
+	if (node.kind == NodeKind.YieldExpr) return nullishYieldRead(node, ctx);
 	return node;
 }
 
-function nullishYieldRead(node: Node): Node {
+function nullishYieldRead(node: Node, ctx: TransformContext): Node {
 	if (node.nodeType == null || (node.data as YieldExprData).isDelegate || !isNullableShape([node.nodeType])) return node;
-	const read = generatedRef("((#) ?? null)", node.location);
+	const read = generatedProcRef(ctx, "((#) ?? null)", node.location);
 	read.resolvedSym!.nativeName = read.resolvedSym!.name;
 	const call = makeCall(read, [node], node.location);
 	call.nodeType = node.nodeType;
@@ -74,18 +74,18 @@ function isSpan(t: Type | null): boolean {
 }
 
 // An array or a typed array reaches the host as it is; a span value becomes the host's array.
-function hostArg(arg: Node): Node {
+function hostArg(arg: Node, ctx: TransformContext): Node {
 	let source = arg;
 	if ((source.kind == NodeKind.HiddenStdConv || source.kind == NodeKind.HiddenSubConv) && isSpan((source.data as HiddenStdConvData).convType)) {
 		source = (source.data as HiddenStdConvData).convExpr;
 	}
 	if (!isSpan(source.nodeType)) return source;
-	const host = makeCall(runtimeRef("msSpanHost", arg.location), [source], arg.location);
+	const host = makeCall(compilerProcRef(ctx, "msSpanHost", arg.location), [source], arg.location);
 	host.nodeType = source.nodeType;
 	return host;
 }
 
-function hostCall(node: Node): Node {
+function hostCall(node: Node, ctx: TransformContext): Node {
 	const d = node.data as CallExprData;
 	if (d.callee.kind == NodeKind.Identifier && (d.callee.data as IdentifierData).name == "super") {
 		if (hostClassType(node.nodeType) || hostMember(d.callee.resolvedSym) || hostConstructor(d.callee.resolvedSym)) d.arguments = written(d.arguments);
@@ -95,7 +95,7 @@ function hostCall(node: Node): Node {
 	const sym = node.resolvedSym ?? d.callee.resolvedSym;
 	if (!hostMember(sym)) return node;
 	const mem = d.callee.data as MemberExprData;
-	const args = written(d.arguments).map(hostArg);
+	const args = written(d.arguments).map((a: Node): Node => hostArg(a, ctx));
 	if (mem.property.startsWith("get_")) {
 		if (args.length != 0) throw new Error(`internal: host getter '${mem.property}' called with arguments`);
 		const read = makeMember(mem.object, mem.property.slice(4), node.location);
@@ -106,7 +106,7 @@ function hostCall(node: Node): Node {
 	const owner = mem.object.resolvedSym;
 	const isStatic = owner != null && owner.symbolKind == SymbolKind.Class;
 	const pattern = isStatic ? `${owner!.name}.${mem.property}(@)` : `#.${mem.property}(@)`;
-	const callee = generatedRef(pattern, node.location);
+	const callee = generatedProcRef(ctx, pattern, node.location);
 	callee.resolvedSym!.nativeName = pattern;
 	const call = makeCall(callee, isStatic ? args : [mem.object].concat(args), node.location);
 	call.nodeType = node.nodeType;
@@ -129,16 +129,16 @@ function overHostClass(t: Type | null): boolean {
 	return false;
 }
 
-function hostCalledDefaults(node: Node): Node {
+function hostCalledDefaults(node: Node, ctx: TransformContext): Node {
 	if (node.resolvedSym == null || !overHostClass(node.resolvedSym.symbolType)) return node;
 	for (const member of (node.data as ClassDeclData).classBody) {
 		const decl = member.kind == NodeKind.DecoratedDecl ? (member.data as DecoratedDeclData).decoratedNode : member;
-		if (decl.kind == NodeKind.MethodDecl) fillOmittedArguments(decl);
+		if (decl.kind == NodeKind.MethodDecl) fillOmittedArguments(decl, ctx);
 	}
 	return node;
 }
 
-function fillOmittedArguments(method: Node): void {
+function fillOmittedArguments(method: Node, ctx: TransformContext): void {
 	const d = method.data as MethodDeclData;
 	if (d.methodDefaults == null || method.paramSyms == null || d.methodBody == null || d.methodBody.kind != NodeKind.BlockStmt) return;
 	const fills: Node[] = [];
@@ -146,10 +146,10 @@ function fillOmittedArguments(method: Node): void {
 		const value = d.methodDefaults[i];
 		const param = method.paramSyms[i];
 		if (value == null || param == null) continue;
-		const fill = generatedRef("if (# === undefined) # = #", value.location);
+		const fill = generatedProcRef(ctx, "if (# === undefined) # = #", value.location);
 		fill.resolvedSym!.nativeName = fill.resolvedSym!.name;
 		const at = value.location;
-		fills.push(walkNode(makeExprStmt(makeCall(fill, [makeIdentResolved(param, at), makeIdentResolved(param, at), value], at), at), lowerHostNode));
+		fills.push(walkNode(makeExprStmt(makeCall(fill, [makeIdentResolved(param, at), makeIdentResolved(param, at), value], at), at), (n: Node): Node => lowerHostNode(n, ctx)));
 	}
 	if (fills.length == 0) return;
 	const body = d.methodBody.data as BlockStmtData;

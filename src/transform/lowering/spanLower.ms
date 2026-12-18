@@ -19,7 +19,7 @@ import { cloneIfPure, cloneSpanPath } from "../place";
 import {
 	makeMember, makeTypedObjectLiteral, makeNumber, makeBinary, makeCall,
 	makeVarDecl, makeIdentResolved, makeHiddenAddr, isRuntimeProcSym,
-	makeHiddenStdConv, runtimeRef, generatedRef,
+	makeHiddenStdConv, compilerProcRef, generatedProcRef,
 } from "../util";
 import { overloadRoutine } from "../../checker/symbol";
 import { parseInput, makeCtx, checkedCtx } from "../testUtil";
@@ -36,7 +36,7 @@ export function spanLower(program: Node, ctx: TransformContext, final: boolean):
 		if (!ctx.jsBackend && !final && !splitsPure(node)) return node;
 		// Zero-copy slicing: ArrayAccess with range index and Span result type
 		if (node.kind == NodeKind.ArrayAccess) {
-			return ctx.jsBackend ? lowerRangeAccessJS(node) : lowerRangeAccess(node, ctx);
+			return ctx.jsBackend ? lowerRangeAccessJS(node, ctx) : lowerRangeAccess(node, ctx);
 		}
 
 		if (node.kind == NodeKind.HiddenStdConv || node.kind == NodeKind.HiddenSubConv) {
@@ -54,7 +54,7 @@ export function spanLower(program: Node, ctx: TransformContext, final: boolean):
 				if (isBrandDistinct(srcType)) srcType = brandBase(srcType);
 				if (srcType != null && srcType.kind == TypeKind.Ref && srcType.typeReturn != null) srcType = srcType.typeReturn;
 				if (srcType != null && ctx.jsBackend) {
-					const view = spanViewJS(d.convExpr, srcType, node.location);
+					const view = spanViewJS(d.convExpr, srcType, node.location, ctx);
 					if (view != null) {
 						view.nodeType = targetType;
 						return view;
@@ -71,7 +71,7 @@ export function spanLower(program: Node, ctx: TransformContext, final: boolean):
 					}
 
 					if (srcType.kind == TypeKind.Array) {
-						return arraySpanLiteral(d.convExpr, spanTarget.typeReturn, targetType, loc);
+						return arraySpanLiteral(d.convExpr, spanTarget.typeReturn, targetType, loc, ctx);
 					} else if (typedArrayElement(srcType) != null) {
 						return typedArraySpan(d.convExpr, spanTarget.typeReturn, targetType, loc);
 					} else if (srcType.kind == TypeKind.SizedArray) {
@@ -81,7 +81,7 @@ export function spanLower(program: Node, ctx: TransformContext, final: boolean):
 						return spanLiteral(dataExpr, lenExpr, targetType, loc);
 					} else if (srcType.kind == TypeKind.String) {
 						// String -> Span<char>: { data: msStringBytesOf(str), len: str.len }
-						const bytes = stringBytesSlot(d.convExpr, loc);
+						const bytes = stringBytesSlot(d.convExpr, loc, ctx);
 						bytes.nodeType = createPtr(spanTarget.typeReturn);
 						const dataExpr2 = makeHiddenStdConv(bytes, createPtr(spanTarget.typeReturn), loc);
 						const lenExpr2 = makeMember(secondRead(d.convExpr), "len", loc);
@@ -286,16 +286,16 @@ function spanLiteral(data: Node, len: Node, spanType: Type, loc: SourceLocation)
 	return makeTypedObjectLiteral([SPAN_DATA, SPAN_LEN], [data, len], spanType, loc);
 }
 
-function arrayFirstSlot(array: Node, loc: SourceLocation): Node {
-	return makeCall(generatedRef(ARRAY_FIRST_SLOT, loc), [makeMember(array, "p", loc)], loc);
+function arrayFirstSlot(array: Node, loc: SourceLocation, ctx: TransformContext): Node {
+	return makeCall(generatedProcRef(ctx, ARRAY_FIRST_SLOT, loc), [makeMember(array, "p", loc)], loc);
 }
 
-function arraySlotAt(array: Node, offset: Node, loc: SourceLocation): Node {
-	return makeCall(runtimeRef(ARRAY_SLOT_AT, loc), [makeMember(array, "p", loc), offset], loc);
+function arraySlotAt(array: Node, offset: Node, loc: SourceLocation, ctx: TransformContext): Node {
+	return makeCall(compilerProcRef(ctx, ARRAY_SLOT_AT, loc), [makeMember(array, "p", loc), offset], loc);
 }
 
-function stringBytesSlot(str: Node, loc: SourceLocation): Node {
-	return makeCall(generatedRef(STRING_BYTES_SLOT, loc), [str], loc);
+function stringBytesSlot(str: Node, loc: SourceLocation, ctx: TransformContext): Node {
+	return makeCall(generatedProcRef(ctx, STRING_BYTES_SLOT, loc), [str], loc);
 }
 
 function skipConvDfa(n: Node): Node {
@@ -466,8 +466,8 @@ function inlineSpanLocals(view: Node, definitionOf: (local: Node) => Node | null
 	});
 }
 
-export function arraySpanLiteral(array: Node, elem: Type | null, spanType: Type, loc: SourceLocation): Node {
-	const elems = arrayFirstSlot(array, loc);
+export function arraySpanLiteral(array: Node, elem: Type | null, spanType: Type, loc: SourceLocation, ctx: TransformContext): Node {
+	const elems = arrayFirstSlot(array, loc, ctx);
 	elems.nodeType = createPtr(elem);
 	const dataExpr = makeHiddenStdConv(elems, spanDataPtr(elem), loc);
 	const lenExpr = makeMember(secondRead(array), "length", loc);
@@ -634,7 +634,7 @@ function lowerRangeAccess(node: Node, ctx: TransformContext): Node {
 
 	let dataExpr: Node;
 	if (arrType.kind == TypeKind.Array || arrType.kind == TypeKind.String) {
-		const slot = arraySlotAt(d.array, startExpr, loc);
+		const slot = arraySlotAt(d.array, startExpr, loc, ctx);
 		slot.nodeType = createPtr(resultType.typeReturn);
 		dataExpr = makeHiddenStdConv(slot, spanDataPtr(resultType.typeReturn), loc);
 	} else if (arrType.kind == TypeKind.SizedArray || arrType.kind == TypeKind.Span) {
@@ -655,7 +655,7 @@ function lowerRangeAccess(node: Node, ctx: TransformContext): Node {
 	const sourceLen = arrType.kind == TypeKind.SizedArray ? makeNumber(arrType.typeValue, loc)
 		: slicesPointer(d) ? exclusiveEnd(bd.operator, secondRead(endExpr), loc)
 		: makeMember(secondRead(d.array), "len", loc);
-	const lenExpr = makeCall(runtimeRef("msSliceLen", loc), [secondRead(startExpr), endExclusive, sourceLen], loc);
+	const lenExpr = makeCall(compilerProcRef(ctx, "msSliceLen", loc), [secondRead(startExpr), endExclusive, sourceLen], loc);
 	lenExpr.nodeType = createPrimitive(TypeKind.Int64);
 
 	return spanLiteral(dataExpr, lenExpr, resultType, loc);
@@ -671,19 +671,19 @@ function borrowedJS(src: Node, srcType: Type): Node {
 	return addr;
 }
 
-function spanViewJS(src: Node, srcType: Type, loc: SourceLocation): Node | null {
+function spanViewJS(src: Node, srcType: Type, loc: SourceLocation, ctx: TransformContext): Node | null {
 	if (srcType.kind == TypeKind.Span) return src;
 	if (src.kind == NodeKind.ArrayLiteral || srcType.kind == TypeKind.Array || srcType.kind == TypeKind.SizedArray) {
-		return makeCall(runtimeRef("msSpanOf", loc), [borrowedJS(src, srcType)], loc);
+		return makeCall(compilerProcRef(ctx, "msSpanOf", loc), [borrowedJS(src, srcType)], loc);
 	}
 	if (srcType.kind == TypeKind.String) {
-		return makeCall(runtimeRef("asBytes", loc), [src], loc);
+		return makeCall(compilerProcRef(ctx, "asBytes", loc), [src], loc);
 	}
-	if (typedArrayElement(srcType) != null) return makeCall(runtimeRef("msSpanOf", loc), [src], loc);
+	if (typedArrayElement(srcType) != null) return makeCall(compilerProcRef(ctx, "msSpanOf", loc), [src], loc);
 	return null;
 }
 
-function lowerRangeAccessJS(node: Node): Node {
+function lowerRangeAccessJS(node: Node, ctx: TransformContext): Node {
 	const d = node.data as ArrayAccessData;
 	if (d.index.kind != NodeKind.BinaryExpr) return node;
 	const bd = d.index.data as BinaryExprData;
@@ -698,11 +698,11 @@ function lowerRangeAccessJS(node: Node): Node {
 	const endExclusive = bd.operator == "..." ? makeBinary(bd.right, "+", makeNumber(1, loc), loc) : bd.right;
 	let slice: Node | null = null;
 	if (arrType.kind == TypeKind.Span) {
-		slice = makeCall(runtimeRef("msSliceSpan", loc), [d.array, bd.left, endExclusive], loc);
+		slice = makeCall(compilerProcRef(ctx, "msSliceSpan", loc), [d.array, bd.left, endExclusive], loc);
 	} else if (arrType.kind == TypeKind.Array || arrType.kind == TypeKind.SizedArray) {
-		slice = makeCall(runtimeRef("msSliceOf", loc), [borrowedJS(d.array, arrType), bd.left, endExclusive], loc);
+		slice = makeCall(compilerProcRef(ctx, "msSliceOf", loc), [borrowedJS(d.array, arrType), bd.left, endExclusive], loc);
 	} else if (arrType.kind == TypeKind.String) {
-		slice = makeCall(runtimeRef("msSliceSpan", loc), [makeCall(runtimeRef("asBytes", loc), [d.array], loc), bd.left, endExclusive], loc);
+		slice = makeCall(compilerProcRef(ctx, "msSliceSpan", loc), [makeCall(compilerProcRef(ctx, "asBytes", loc), [d.array], loc), bd.left, endExclusive], loc);
 	}
 	if (slice == null) return node;
 	slice.nodeType = resultType;
@@ -831,7 +831,7 @@ test "a slice whose slot read a hoisted call left in a local names the array thr
 	const loc = makeLoc(1, 1);
 	const elem = createPrimitive(TypeKind.Int32);
 	const xs = makeIdentResolved(freshTempSym(ctx, "xs", createArray(elem)), loc);
-	const read = arraySlotAt(xs, makeNumber(1, loc), loc);
+	const read = arraySlotAt(xs, makeNumber(1, loc), loc, ctx);
 	const slot = makeIdentResolved(freshTempSym(ctx, "ord", createPtr(elem)), loc);
 	const view = spanLiteral(slot, makeNumber(2, loc), createSpan(elem), loc);
 	const definitionOf = (local: Node): Node | null => local.resolvedSym === slot.resolvedSym ? read : null;

@@ -120,7 +120,7 @@ function scanStatements(stmts: Node[], st: LoopCache): Node[] {
 	for (const s of stmts) {
 		if (s.kind == NodeKind.WhileStmt && cachesDeclaredArrays(s, st)) {
 			const scope: Node[] = [];
-			for (const c of st.cached) scope.push(spanDecl(c, s));
+			for (const c of st.cached) scope.push(spanDecl(c, s, st.ctx));
 			rewrite(s, st);
 			scope.push(s);
 			out.push(makeBlock(scope, s.location));
@@ -278,11 +278,11 @@ function argumentsHeaderStable(n: Node, st: LoopCache): boolean {
 	return true;
 }
 
-function spanDecl(c: Cached, at: Node): Node {
+function spanDecl(c: Cached, at: Node, ctx: TransformContext): Node {
 	const spanType = c.span.symbolType;
 	let source = makeIdentResolved(c.array, at.location);
 	if (c.viaDeref) source = makeHiddenDeref(source, at.location);
-	const init = arraySpanLiteral(source, c.elem, spanType, at.location);
+	const init = arraySpanLiteral(source, c.elem, spanType, at.location, ctx);
 	const decl = makeVarDecl(c.span.name, init, DeclKind.Const, at.location);
 	decl.nodeType = spanType;
 	decl.resolvedSym = c.span;

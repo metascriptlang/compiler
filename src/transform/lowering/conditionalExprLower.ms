@@ -43,7 +43,7 @@ import { setFlag, SymbolFlag } from "../../checker/symbol";
 import { callMayRaise, newMayRaise } from "../../checker/raises";
 import { DispatchRegistry } from "../../checker/context";
 import { expandingInsideTry, mapExprChildren, mapChildren, hasEffect, walkExpandBlocksHooked } from "../walker";
-import { makeIf, makeBlock, makeExprStmt, makeVarDecl, makeAssign, makeIdentResolved, makeTypedIdentResolved, makeNull, makeReturn, makeUnary, syntheticToken, makeMember, makeArrayAccess, makeNumber, makeObjectLiteral, makeString, makeCallResolved, compilerFuncSym, makeBinary, makeHiddenStdConv, makeCall, runtimeRef, isValueLayoutType, resultPlaceholder, takeOverDecl } from "../util";
+import { makeIf, makeBlock, makeExprStmt, makeVarDecl, makeAssign, makeIdentResolved, makeTypedIdentResolved, makeNull, makeReturn, makeUnary, syntheticToken, makeMember, makeArrayAccess, makeNumber, makeObjectLiteral, makeString, makeCallResolved, declaredCompilerProc, makeBinary, makeHiddenStdConv, makeCall, compilerProcRef, isValueLayoutType, resultPlaceholder, takeOverDecl } from "../util";
 import { firstStmtKindAfter, stmtCountAfter, firstExprKindAfter, parseInput, getStmts } from "../testUtil";
 import { checkProgram } from "../../checker/checkPass";
 import { peelTransparentInstance, PEEL_MAX_DEPTH, isMaybeType, unwrapMaybeType, isBoolType, isNumeric, isIntegerType, int32Type, createPrimitive, isStringLike, isStructType, skipModifier, distinctBody, valueCopyRepr } from "../../checker/types";
@@ -1109,7 +1109,7 @@ function readCompoundTarget(bd: BinaryExprData, pre: Node[], ctx: TransformConte
 	const op = bd.operator.slice(0, bd.operator.length - 1);
 	const target = bd.left.nodeType!;
 	if (isStringLike(target)) {
-		const concat = makeCall(runtimeRef("msStringConcat", loc), [makeIdentResolved(sym, loc), bd.right], loc);
+		const concat = makeCall(compilerProcRef(ctx, "msStringConcat", loc), [makeIdentResolved(sym, loc), bd.right], loc);
 		concat.nodeType = target;
 		bd.right = concat;
 	} else if (isBitwiseCompound(bd.operator) && !isIntegerType(target)) {
@@ -1266,7 +1266,7 @@ function tdzFlagOf(n: Node, ctx: TransformContext): Symbol | null {
 
 function pushTdzGuard(binding: Node, flag: Symbol, hoisted: Node[], ctx: TransformContext): void {
 	const loc = binding.location;
-	const fail = compilerFuncSym("msModuleBindingUninitialized");
+	const fail = declaredCompilerProc(ctx.checkerCtx, "msModuleBindingUninitialized");
 	if (fail == null) {
 		reportTransformError(ctx, "internal: std declares no msModuleBindingUninitialized to guard a module binding read before its declaration", loc);
 		return;

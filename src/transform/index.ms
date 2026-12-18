@@ -302,7 +302,7 @@ function transformProgramBody(head: TransformHead, asyncModuleBody: boolean): No
 	if (asyncModuleBody) { result = lowerAsyncModuleBody(result, ctx); flowLap("pass.lowerAsyncModuleBody"); }
 	result = lowerAwaitSpill(result, ctx);
 	flowLap("pass.lowerAwaitSpill");
-	if (!jsBackend) { result = lowerNamespaceValues(result); flowLap("pass.lowerNamespaceValues"); }
+	if (!jsBackend) { result = lowerNamespaceValues(result, ctx); flowLap("pass.lowerNamespaceValues"); }
 	if (!jsBackend) { result = lowerActorPre(result, ctx); flowLap("pass.lowerActorPre"); }
 	if (!jsBackend) {
 		if (runs(result, ctx, fact(ModuleFact.Await), "pass.lowerSpawnGroup")) result = lowerSpawnGroup(result, ctx);

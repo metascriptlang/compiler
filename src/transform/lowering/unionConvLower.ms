@@ -7,7 +7,7 @@ import { parseIntegerLiteral, parseNumberLiteral } from "../../utils/string";
 import { makeFloatNumber } from "../../checker/literalNodes";
 import { TransformContext, mintSym, reportTransformError } from "../context";
 import { walkNode } from "../walker";
-import { makeBinary, makeBlock, makeCall, makeExprStmt, makeFnDecl, makeIf, makeIdentResolved, makeIntNumber, makeMember, makeReturn, makeString, makeTypedIdentResolved, makeTypedObjectLiteral, makeUnary, runtimeRef, syntheticToken, makeBool, makeNull, makeHiddenSubConv, callBuiltinKind, makeVarDecl, makeAssign } from "../util";
+import { makeBinary, makeBlock, makeCall, makeExprStmt, makeFnDecl, makeIf, makeIdentResolved, makeIntNumber, makeMember, makeReturn, makeString, makeTypedIdentResolved, makeTypedObjectLiteral, makeUnary, compilerProcRef, syntheticToken, makeBool, makeNull, makeHiddenSubConv, callBuiltinKind, makeVarDecl, makeAssign } from "../util";
 import { createNode } from "../../ast/node";
 import { memberLabels, discriminantValue } from "../native/unionProjectLower";
 import { makeSymbol } from "../../checker/symbol";
@@ -492,7 +492,7 @@ export function holdsMember(source: Type, valueSym: Symbol, vi: int32, ctx: Tran
 		ref.nodeType = tested.symbolType;
 		test = makeBinary(read(valueSym, from, loc), "instanceof", ref, loc);
 	} else if ((ctx.jsBackend || ctx.raiserBackend) && jsValueKind(member) == "array") {
-		test = makeCall(runtimeRef("msIsArray", loc), [read(valueSym, from, loc)], loc);
+		test = makeCall(compilerProcRef(ctx, "msIsArray", loc), [read(valueSym, from, loc)], loc);
 	} else {
 		const kind = makeUnary("typeof", read(valueSym, from, loc), loc);
 		kind.nodeType = stringType();
@@ -535,7 +535,7 @@ function memberMissing(source: Type, target: Type, vi: int32, ctx: TransformCont
 	const head = makeString(`member '${typeDisplayName(target)}' is not accessible for type '${typeDisplayName(source)}' using '`, loc);
 	const labels = memberLabels(source);
 	if (!ctx.jsBackend && !ctx.raiserBackend) {
-		const fail = makeCall(runtimeRef("msRaiseFieldError", loc), [head, makeString(labels.join("|"), loc), makeIntNumber(vi as int64, loc)], loc);
+		const fail = makeCall(compilerProcRef(ctx, "msRaiseFieldError", loc), [head, makeString(labels.join("|"), loc), makeIntNumber(vi as int64, loc)], loc);
 		return makeExprStmt(fail, loc);
 	}
 	const held = makeTypedObjectLiteral(["$tag"], [makeIntNumber(vi as int64, loc)], unknownType(), loc);
@@ -543,7 +543,7 @@ function memberMissing(source: Type, target: Type, vi: int32, ctx: TransformCont
 	none.nodeType = createArray(int32Type());
 	const names = createNode(NodeKind.ArrayLiteral, { elements: labels.map((l: string): Node => makeString(l, loc)) }, syntheticToken(loc));
 	names.nodeType = createArray(stringType());
-	const fail = makeCall(runtimeRef("msUnionRead", loc), [held, none, head, names], loc);
+	const fail = makeCall(compilerProcRef(ctx, "msUnionRead", loc), [held, none, head, names], loc);
 	fail.nodeType = unknownType();
 	return makeExprStmt(fail, loc);
 }
