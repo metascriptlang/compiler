@@ -25,7 +25,7 @@ export class TaFileInputStore {
 	nextFileId: int32;
 	pathIndex: HashMap<string, int32>; // filePath → array index (O(1) lookup)
 	lastChange: int32[]; // per TaDurability: revision of the last input change at or above it
-	presenceChangedAt: int32; // revision a path last gained or lost its file
+	presenceChangedAt: int32; // revision a path the store already named gained or lost its file: a resolution names each path it probes
 }
 
 export function createFileInputStore(): TaFileInputStore {
@@ -88,7 +88,6 @@ export function setFileText(
 	};
 	store.pathIndex.set(filePath, store.files.length);
 	store.files.push(entry);
-	store.presenceChangedAt = revision;
 	moveChangeMarkers(store, TaDurability.Low, revision);
 	return true;
 }

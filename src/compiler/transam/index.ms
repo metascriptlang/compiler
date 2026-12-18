@@ -898,7 +898,10 @@ function resolveProbing(db: TransAmDb, basePath: string, importSpec: string, pro
 		if (getFileId(db.fileInput, c) < 0 && !knownAbsentAt(db.absent, c, db.revision.value)) {
 			recordDiskProbe(db.absent);
 			const identity = moduleIdentity(c, db.resolverConfig, db.identityProvider);
-			if (identity != c && getFileId(db.fileInput, identity) >= 0) return identity;
+			if (identity != c) {
+				if (getFileId(db.fileInput, identity) >= 0) return identity;
+				getInputId(db.fileInput, identity, db.revision.value);
+			}
 			dbEnsureFileLoaded(db, c);
 		}
 		if (getFileId(db.fileInput, c) >= 0) return c;
@@ -913,9 +916,9 @@ function resolveProbing(db: TransAmDb, basePath: string, importSpec: string, pro
 function dbRecordDepImports(db: TransAmDb, depPath: string): void {
 	const depFileId = getFileId(db.fileInput, depPath);
 	if (depFileId < 0) return;
-	const at = db.revision.value;
 	const parsed = dbParsed(db, depPath);
 	if (parsed == null || importsStillResolved(db, depFileId)) return;
+	const presence = getPresenceChangedAt(db.fileInput);
 	recordModuleResolution(db.absent);
 	for (const imp of parsed.imports) {
 		if (imp.dynamic) continue;
@@ -927,7 +930,7 @@ function dbRecordDepImports(db: TransAmDb, depPath: string): void {
 			recordModuleImport(db.moduleDeps, depFileId, targetId);
 		}
 	}
-	if (db.revision.value == at) setImportsResolvedAt(db.moduleDeps, depFileId, at);
+	if (getPresenceChangedAt(db.fileInput) == presence) setImportsResolvedAt(db.moduleDeps, depFileId, db.revision.value);
 }
 
 function importsStillResolved(db: TransAmDb, fileId: int32): boolean {
@@ -4380,15 +4383,42 @@ test "a check after an edit resolves the imports of the edited module only, once
 	}
 }
 
-test "a path gaining or losing its file resolves the imports of every module of the walk again" {
-	const root = "/resolveAgain";
+test "an open that loads its imports from disk leaves the next edit resolving the imports of the edited module only" {
+	const root = resolveTmpDir("firstEdit");
+	try {
+		writeFile(`${root}/d.ms`, "export function d(): int32 {\n\treturn 2;\n}\n");
+		writeFile(`${root}/c.ms`, 'import { d } from "./d";\nexport function c(): int32 {\n\treturn d();\n}\n');
+		writeFile(`${root}/b.ms`, 'import { c } from "./c";\nexport function b(): int32 {\n\treturn c();\n}\n');
+		const main = 'import { b } from "./b";\nconst x: int32 = b();\n';
+		const db = createTransAmDb();
+		dbSetFileText(db, `${root}/a.ms`, main);
+		checkWithoutErrors(db, `${root}/a.ms`);
+		const first = resolutionsOfEdit(db, root, main + "// one\n");
+		const second = resolutionsOfEdit(db, root, main + "// two\n");
+		assert first == 1 && second == 1, `the first edit after the open resolved the imports of ${first} modules, the second of ${second}`;
+	} finally {
+		removeAll(root);
+	}
+}
+
+test "a path no resolution probed gaining its first file resolves the imports of the edited module only" {
+	const root = "/resolveFirstFile";
 	const db = resolveOnceDb(root);
 	dbSetFileText(db, `${root}/e.ms`, "export const e: int32 = 1;\n");
 	const gained = resolutionsOfEdit(db, root, RESOLVE_ONCE_A + "const zz: int32 = 5;\n");
+	assert gained == 1, `${gained} modules resolved after a file no import probed was created`;
+}
+
+test "a probed path gaining its file or a path losing its file resolves the imports of every module of the walk again" {
+	const root = "/resolveAgain";
+	const db = resolveOnceDb(root);
+	dbSetFileText(db, `${root}/e.ms`, "export const e: int32 = 1;\n");
+	dbSetFileText(db, `${root}/b.cms`, getFileText(db.fileInput, getFileId(db.fileInput, `${root}/b.ms`))!);
+	const gained = resolutionsOfEdit(db, root, RESOLVE_ONCE_A + "const zz: int32 = 5;\n");
 	dbRefreshExternalRead(db, `${root}/e.ms`);
 	const lost = resolutionsOfEdit(db, root, RESOLVE_ONCE_A);
-	assert gained == 4, `${gained} modules resolved after a file was created`;
-	assert lost == 4, `${lost} modules resolved after a file was removed`;
+	assert gained == 5, `${gained} modules resolved after a file was created where an import probed (the walk's four and the new b.cms)`;
+	assert lost == 5, `${lost} modules resolved after a file was removed`;
 }
 
 function cycleRoot(root: string, back: boolean): TransAmDb {
