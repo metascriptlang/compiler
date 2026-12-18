@@ -24,7 +24,7 @@ import { Node, NodeKind, NodeFlag, DeclKind, ProgramData, FunctionDeclData, Sour
 import { InstantiationState } from "../../checker/instantiationState";
 import { forEachChild } from "../../ast/visitor";
 import { TransformContext, NameSet, CycleCaches, createCycleCaches, nameSetContains, nameSetAdd, createNameSet, createTransformContext } from "../context";
-import { attachedOpSym, isRuntimeProcSym, isRuntimeProcCall, makeIdentResolved, makeTypedIdentResolved, makeBlock, makeExprStmt, makeCall, makeMember, makeAssign, makeFnDecl, makeVarDecl, makeReturn, makeIf, makeBinary, makeUnary, makeNull, makeString, makeBool, makeNumber, makeObjectLiteral, makeHiddenAddr, makeHiddenDeref, makeHiddenSubConv, makeWhile, makeArrayAccess, runtimeRef } from "../util";
+import { attachedOpProc, compilerProc, isRuntimeProcSym, isRuntimeProcCall, makeIdentResolved, makeTypedIdentResolved, makeBlock, makeExprStmt, makeCall, makeMember, makeAssign, makeFnDecl, makeVarDecl, makeReturn, makeIf, makeBinary, makeUnary, makeNull, makeString, makeBool, makeNumber, makeObjectLiteral, makeHiddenAddr, makeHiddenDeref, makeHiddenSubConv, makeWhile, makeArrayAccess } from "../util";
 import { isForeignPointer, isUnownedSlot, isReadonlyUnownedSlot, createReadonlyView, copyTypeShallow, isPlainFunctionPointer, int32Type, peelTransparentInstance, distinctBody, distinctLayerBody, isPrimitiveKind, isPrimitiveUnionMember, getAttachedOp, unwrapRef, unwrapRefNullUnion, hasAsgnFlag, isAllStringLiteralUnion, createArray, createPtr, createVar, createPrimitive, createRef, stringType, isStringLike, isAwaitable, isAtomicRef, isUnownedRef, instantiatedBodyCount, resetHeldBeyond, inlineVariantStruct, tupleTypeName, voidType, hasGenericParams, isTagCarriedUnion, isMaybeType, unwrapMaybeType, numberType, arrayElementNeedsCleanup, isUncountedElement, setRepr, hasTypeIdentity, classParentOf, isReadonlyView, isSendableFunction, typeCarriesRef, readonlyCountedElement, storesNothing, isNullableBigInt, propagateToOwner, swapHeldBeyond, copyHeldBeyond, HeldBeyondState, literalTagDiscriminant, peelToStruct, enumMemberValue, runtimeClassSym, typeDisplayName, booleanType, jsMemberKind } from "../../checker/types";
 import { storesUnionTag } from "../../checker/fit";
 import { arrayHookSuffix, emitEverywhere, noteHookDecl, setSeeding, declaresHere, anonTypeName, isAnonTypeName, arrayCTypeName, isReadonlyStructView, viewedArrayElement, refArrayCellName, hookBaseCName, copyHookSyms, resetHookSyms, anonUnionCName, setOpByKey, aliasOpByKey, requireOpByKey, getOpByKey, bindOpByKey, arrayOpElement, isRuntimeArrayFamily, liftedOp, unrecordedOp, opKey, opTypeKey, hasLiftedOp, swapHookSyms, HookSymsState } from "../../codegen/c/types";
@@ -240,11 +240,11 @@ function setHookReturnType(fnNode: Node, t: Type): void {
 // ===== Reference defaultOp =====
 // Primitives: copy/sink => assign, destroy => no-op, wasMoved => zero the field
 
-function defaultOp(hook: string, x: Node, y: Node, buf: NodeBuf, loc: SourceLocation): void {
+function defaultOp(hook: string, x: Node, y: Node, buf: NodeBuf, loc: SourceLocation, lctx: LiftCtx): void {
 	if (hook == "copy" || hook == "sink") {
 		buf.items.push(makeExprStmt(makeAssign(x, y, loc), loc));
 	} else if (hook == "wasMoved") {
-		genCall("msPlainWasMoved", hook, x, y, buf, loc);
+		genCall("msPlainWasMoved", hook, x, y, buf, loc, lctx);
 	}
 }
 
@@ -336,8 +336,8 @@ function requireWalkOp(t: Type, hook: string, lctx: LiftCtx): Symbol {
 }
 
 // Emit runtime call — unary (destroy/wasMoved) or binary (copy/sink)
-function genCall(name: string, hook: string, x: Node, y: Node, buf: NodeBuf, loc: SourceLocation): void {
-	genOpCall(attachedOpSym(name, attachedOpOf(hook)), hook, x, y, buf, loc);
+function genCall(name: string, hook: string, x: Node, y: Node, buf: NodeBuf, loc: SourceLocation, lctx: LiftCtx): void {
+	genOpCall(attachedOpProc(lctx.checkerCtx, name, attachedOpOf(hook)), hook, x, y, buf, loc);
 }
 
 function genOpCall(sym: Symbol, hook: string, x: Node, y: Node, buf: NodeBuf, loc: SourceLocation): void {
@@ -350,8 +350,8 @@ function genOpCall(sym: Symbol, hook: string, x: Node, y: Node, buf: NodeBuf, lo
 }
 
 // Copy-ref pattern: for 2-arg copy functions (msStringCopy), emit =copy(&dest, src) directly.
-function genCopyRef(increfFn: string, x: Node, y: Node, fieldName: string, buf: NodeBuf, loc: SourceLocation): void {
-	const increfSym = attachedOpSym(increfFn, AttachedOp.AttachedAsgn);
+function genCopyRef(increfFn: string, x: Node, y: Node, fieldName: string, buf: NodeBuf, loc: SourceLocation, lctx: LiftCtx): void {
+	const increfSym = attachedOpProc(lctx.checkerCtx, increfFn, AttachedOp.AttachedAsgn);
 	// Reference parity: msStringCopy is 2-arg =copy(&dest, src) — handles destroy-old internally
 	if (isRuntimeProcSym(increfSym, "msStringCopy") || isRuntimeProcSym(increfSym, "msBigIntCopy")) {
 		buf.items.push(makeExprStmt(makeCall(makeTypedIdentResolved(increfSym, null, loc),
@@ -360,15 +360,15 @@ function genCopyRef(increfFn: string, x: Node, y: Node, fieldName: string, buf: 
 	}
 	if (isRuntimeProcSym(increfSym, "msClosureCopy") || isRuntimeProcSym(increfSym, "msClosureCopyRo")) {
 		buf.items.push(makeExprStmt(makeCall(makeTypedIdentResolved(increfSym, null, loc), [clonePath(y, loc)], loc), loc));
-		genCall(increfFn == "msClosureCopyRo" ? "msClosureSinkRo" : "msClosureSink", "sink", clonePath(x, loc), clonePath(y, loc), buf, loc);
+		genCall(increfFn == "msClosureCopyRo" ? "msClosureSinkRo" : "msClosureSink", "sink", clonePath(x, loc), clonePath(y, loc), buf, loc, lctx);
 		return;
 	}
 	throw new Error(`internal: genCopyRef has no copy for '${increfFn}'; refs copy through refOp`);
 }
 
 // Inline sink: destroy old value + raw assign (eliminates per-field function call)
-function genInlineSink(destroyFn: string, xf: Node, yf: Node, buf: NodeBuf, loc: SourceLocation): void {
-	genCall(destroyFn, "destroy", xf, yf, buf, loc);
+function genInlineSink(destroyFn: string, xf: Node, yf: Node, buf: NodeBuf, loc: SourceLocation, lctx: LiftCtx): void {
+	genCall(destroyFn, "destroy", xf, yf, buf, loc, lctx);
 	// Clone xf for assign to avoid AST sharing (markPointerParams mutates in-place)
 	buf.items.push(makeExprStmt(makeAssign(clonePath(xf, loc), yf, loc), loc));
 }
@@ -377,21 +377,21 @@ function genInlineSink(destroyFn: string, xf: Node, yf: Node, buf: NodeBuf, loc:
 // Each helper owns all runtime names for its type family.
 
 // --- Standard string hook generator ---
-function stringOp(hook: string, xf: Node, yf: Node, fieldName: string, empties: boolean, buf: NodeBuf, loc: SourceLocation): void {
+function stringOp(hook: string, xf: Node, yf: Node, fieldName: string, empties: boolean, buf: NodeBuf, loc: SourceLocation, lctx: LiftCtx): void {
 	match (hook) {
 		"destroy" => {
-			genCall("msStringDecref", hook, xf, yf, buf, loc);
-			if (empties) genCall("msStringWasMoved", "wasMoved", clonePath(xf, loc), xf, buf, loc);
+			genCall("msStringDecref", hook, xf, yf, buf, loc, lctx);
+			if (empties) genCall("msStringWasMoved", "wasMoved", clonePath(xf, loc), xf, buf, loc, lctx);
 		},
-		"copy" => { genCopyRef("msStringCopy", xf, yf, fieldName, buf, loc); },
-		"sink" => { genInlineSink("msStringDecref", xf, yf, buf, loc); },
-		"wasMoved" => { genCall("msStringWasMoved", hook, xf, yf, buf, loc); },
+		"copy" => { genCopyRef("msStringCopy", xf, yf, fieldName, buf, loc, lctx); },
+		"sink" => { genInlineSink("msStringDecref", xf, yf, buf, loc, lctx); },
+		"wasMoved" => { genCall("msStringWasMoved", hook, xf, yf, buf, loc, lctx); },
 		_ => {},
 	};
 }
 
 function bigIntOp(hook: string, xf: Node, yf: Node, fieldName: string, empties: boolean, heldType: Type, lctx: LiftCtx, buf: NodeBuf, loc: SourceLocation): void {
-	if (hook == "copy") genCopyRef("msBigIntCopy", xf, yf, fieldName, buf, loc);
+	if (hook == "copy") genCopyRef("msBigIntCopy", xf, yf, fieldName, buf, loc, lctx);
 	else refOp(hook, xf, yf, empties, heldType, false, false, lctx, buf, loc);
 }
 
@@ -443,7 +443,7 @@ function heldCount(self: Symbol, lctx: LiftCtx, buf: NodeBuf, loc: SourceLocatio
 	lctx.tempCounter = ctr + 1;
 	const name = "$held_" + ctr.toString();
 	const t = createPrimitive(TypeKind.Int64);
-	const read = makeCall(runtimeRef("msHeldCount", loc), [makeIdentResolved(self, loc)], loc);
+	const read = makeCall(makeTypedIdentResolved(compilerProc(lctx.checkerCtx, "msHeldCount"), null, loc), [makeIdentResolved(self, loc)], loc);
 	read.nodeType = t;
 	const sym = liftTempSym(lctx, name, t);
 	const decl = makeVarDecl(name, read, DeclKind.Let, loc);
@@ -454,18 +454,18 @@ function heldCount(self: Symbol, lctx: LiftCtx, buf: NodeBuf, loc: SourceLocatio
 
 function takeOutThenDestroy(destroyName: string, wasMovedName: string, xf: Node, lctx: LiftCtx, buf: NodeBuf, loc: SourceLocation): void {
 	const old = keepOld(xf, lctx, buf, loc);
-	genCall(wasMovedName, "wasMoved", clonePath(xf, loc), xf, buf, loc);
-	genCall(destroyName, "destroy", old, clonePath(old, loc), buf, loc);
+	genCall(wasMovedName, "wasMoved", clonePath(xf, loc), xf, buf, loc, lctx);
+	genCall(destroyName, "destroy", old, clonePath(old, loc), buf, loc, lctx);
 }
 
-function dropEdge(edgeFn: string, owner: Symbol, xf: Node, buf: NodeBuf, loc: SourceLocation): void {
-	buf.items.push(makeExprStmt(makeCall(runtimeRef(edgeFn, loc), [makeIdentResolved(owner, loc), xf], loc), loc));
+function dropEdge(edgeFn: string, owner: Symbol, xf: Node, buf: NodeBuf, loc: SourceLocation, lctx: LiftCtx): void {
+	buf.items.push(makeExprStmt(makeCall(makeTypedIdentResolved(compilerProc(lctx.checkerCtx, edgeFn), null, loc), [makeIdentResolved(owner, loc), xf], loc), loc));
 }
 
 function takeOutThenDropEdge(edgeFn: string, owner: Symbol, xf: Node, lctx: LiftCtx, buf: NodeBuf, loc: SourceLocation): void {
 	const old = keepOld(xf, lctx, buf, loc);
-	genCall("msPtrWasMoved", "wasMoved", clonePath(xf, loc), xf, buf, loc);
-	dropEdge(edgeFn, owner, old, buf, loc);
+	genCall("msPtrWasMoved", "wasMoved", clonePath(xf, loc), xf, buf, loc, lctx);
+	dropEdge(edgeFn, owner, old, buf, loc, lctx);
 }
 
 function isArrayCell(t: Type): boolean {
@@ -580,7 +580,7 @@ function registerArrayOps(arrT: Type, lctx: LiftCtx): void {
 	const cell = createRef(arrT);
 	if (getOpByKey(cell, AttachedOp.AttachedDestructor) != null) return;
 	const canon = elem == arrT.typeReturn ? arrT : createArray(elem);
-	let cellDestroy: Symbol = attachedOpSym(runtimeCellDestroy(elem, canon, lctx), AttachedOp.AttachedDestructor);
+	let cellDestroy: Symbol = attachedOpProc(lctx.checkerCtx, runtimeCellDestroy(elem, canon, lctx), AttachedOp.AttachedDestructor);
 	if (!isRuntimeArrayFamily(canon)) {
 		const seqName = arrayCTypeName(canon) + arrayHookSuffix(canon);
 		for (const hook of ["destroy", "copy", "sink", "wasMoved"]) {
@@ -613,18 +613,18 @@ function arrayOp(hook: string, elem: Type, xf: Node, yf: Node, lctx: LiftCtx, bu
 		"destroy" => {
 			if (needsElemLoop) {
 				const old = keepOld(xf, lctx, buf, loc);
-				if (!(lctx.raiserBackend && xf.kind == NodeKind.MemberExpr)) genCall("msArrayWasMoved", "wasMoved", clonePath(xf, loc), xf, buf, loc);
+				if (!(lctx.raiserBackend && xf.kind == NodeKind.MemberExpr)) genCall("msArrayWasMoved", "wasMoved", clonePath(xf, loc), xf, buf, loc, lctx);
 				const owner = lctx.dropOwner;
 				const cellDestroy = owner != null ? runtimeCellDestroy(elem, createArray(elem), lctx) : "";
 				if (cellDestroy == "msRefArrayDestroy" || (cellDestroy == "msAcyclicRefArrayDestroy" && holdsDeepChain(elem, lctx))) {
-					dropEdge(cellDestroy == "msRefArrayDestroy" ? "msRefArrayDropEdges" : "msAcyclicRefArrayDropEdges", owner as Symbol, old, buf, loc);
+					dropEdge(cellDestroy == "msRefArrayDestroy" ? "msRefArrayDropEdges" : "msAcyclicRefArrayDropEdges", owner as Symbol, old, buf, loc, lctx);
 					return;
 				}
 				if (lctx.raiserBackend) loopUnlessRaiserCollectorCleared(elem, old, lctx, buf, loc);
 				else genArrayLoop("destroy", elem, old, clonePath(old, loc), lctx, buf, loc);
-				genCall("msArrayDestroy", hook, clonePath(old, loc), old, buf, loc);
+				genCall("msArrayDestroy", hook, clonePath(old, loc), old, buf, loc, lctx);
 			} else {
-				genCall(isU8Elem ? "msArrayUint8Destroy" : "msArrayDestroy", hook, xf, yf, buf, loc);
+				genCall(isU8Elem ? "msArrayUint8Destroy" : "msArrayDestroy", hook, xf, yf, buf, loc, lctx);
 			}
 		},
 		"copy" => {
@@ -632,16 +632,16 @@ function arrayOp(hook: string, elem: Type, xf: Node, yf: Node, lctx: LiftCtx, bu
 				// String arrays: use bulk msArrayStringCopy (allocates new payload, copies + increfs each element).
 				// The per-element loop generates msStringCopy(&arr[i], src[i]) which writes to a
 				// C temporary instead of the array slot (msArrayAccess returns by value).
-				genCall("msArrayStringCopy", hook, xf, yf, buf, loc);
+				genCall("msArrayStringCopy", hook, xf, yf, buf, loc, lctx);
 			} else if (needsElemLoop) {
 				genShrinkLoop(elem, xf, yf, lctx, buf, loc);
-				genCall("msArraySetLen", hook, xf, yf, buf, loc);
+				genCall("msArraySetLen", hook, xf, yf, buf, loc, lctx);
 				genArrayLoop("copy", elem, xf, yf, lctx, buf, loc);
 			} else if (isU8Elem || lctx.raiserBackend) {
-				genCall(isU8Elem ? "msArrayUint8Copy" : "msArrayCopy", hook, xf, yf, buf, loc);
+				genCall(isU8Elem ? "msArrayUint8Copy" : "msArrayCopy", hook, xf, yf, buf, loc, lctx);
 			} else {
-				genCall("msArraySetLen", hook, xf, yf, buf, loc);
-				genCall("msArrayCopyPayload", hook, clonePath(xf, loc), clonePath(yf, loc), buf, loc);
+				genCall("msArraySetLen", hook, xf, yf, buf, loc, lctx);
+				genCall("msArrayCopyPayload", hook, clonePath(xf, loc), clonePath(yf, loc), buf, loc, lctx);
 			}
 		},
 		"sink" => {
@@ -656,7 +656,7 @@ function arrayOp(hook: string, elem: Type, xf: Node, yf: Node, lctx: LiftCtx, bu
 			arrayOp("destroy", elem, clonePath(old, loc), clonePath(old, loc), lctx, destroyBuf, loc);
 			buf.items.push(makeIf(guardCond, makeBlock(destroyBuf.items, loc), null as unknown as Node, loc));
 		},
-		"wasMoved" => { genCall("msArrayWasMoved", hook, xf, yf, buf, loc); },
+		"wasMoved" => { genCall("msArrayWasMoved", hook, xf, yf, buf, loc, lctx); },
 		"trace" => {
 			// Reference parity: only trace array elements if element type can form cycles
 			if (needsElemLoop && elem != null) {
@@ -700,37 +700,37 @@ function refOp(hook: string, xf: Node, yf: Node, empties: boolean, heldType: Typ
 				if (edge) takeOutThenDropEdge(edgeFn, owner as Symbol, xf, lctx, buf, loc);
 				else takeOutThenDestroy(decrefFn, "msPtrWasMoved", xf, lctx, buf, loc);
 			} else {
-				if (edge) dropEdge(edgeFn, owner as Symbol, xf, buf, loc);
-				else genCall(decrefFn, hook, xf, yf, buf, loc);
-				if (empties) genCall("msPtrWasMoved", "wasMoved", clonePath(xf, loc), xf, buf, loc);
+				if (edge) dropEdge(edgeFn, owner as Symbol, xf, buf, loc, lctx);
+				else genCall(decrefFn, hook, xf, yf, buf, loc, lctx);
+				if (empties) genCall("msPtrWasMoved", "wasMoved", clonePath(xf, loc), xf, buf, loc, lctx);
 			}
 		},
 		"copy" => {
-			const incref = makeTypedIdentResolved(attachedOpSym(increfFn, AttachedOp.AttachedAsgn), null, loc);
+			const incref = makeTypedIdentResolved(attachedOpProc(lctx.checkerCtx, increfFn, AttachedOp.AttachedAsgn), null, loc);
 			buf.items.push(makeExprStmt(makeCall(incref, [clonePath(yf, loc)], loc), loc));
 			const old = storeKeepingOld(xf, yf, lctx, buf, loc);
-			genCall(decrefFn, "destroy", old, old, buf, loc);
+			genCall(decrefFn, "destroy", old, old, buf, loc, lctx);
 		},
 		"sink" => {
 			const old = storeKeepingOld(xf, yf, lctx, buf, loc);
-			genCall(decrefFn, "destroy", old, old, buf, loc);
+			genCall(decrefFn, "destroy", old, old, buf, loc, lctx);
 		},
-		"wasMoved" => { genCall("msPtrWasMoved", hook, xf, yf, buf, loc); },
+		"wasMoved" => { genCall("msPtrWasMoved", hook, xf, yf, buf, loc, lctx); },
 		"trace" => {
 			// Arc<T> is acyclic by construction — its atomic rc is the sole owner accountant,
 			// so it must never be traced into the cycle collector (a non-atomic flag mutation
 			// there would race the atomic count). Acyclic pointees are skipped (NIM-REF AN-20).
 			if (!atomic && isCyclic) {
-				buf.items.push(makeExprStmt(makeCall(runtimeRef("msOrcTraceRef" + flavor, loc), [makeHiddenAddr(xf, loc), yf], loc), loc));
+				buf.items.push(makeExprStmt(makeCall(makeTypedIdentResolved(compilerProc(lctx.checkerCtx, "msOrcTraceRef" + flavor), null, loc), [makeHiddenAddr(xf, loc), yf], loc), loc));
 			}
 		},
 		"custody" => {
 			if (!atomic && (isCyclic || custodyReaches(heldType, lctx.cycles))) {
-				buf.items.push(makeExprStmt(makeCall(runtimeRef("msOrcTraceRef" + flavor, loc), [makeHiddenAddr(xf, loc), yf], loc), loc));
+				buf.items.push(makeExprStmt(makeCall(makeTypedIdentResolved(compilerProc(lctx.checkerCtx, "msOrcTraceRef" + flavor), null, loc), [makeHiddenAddr(xf, loc), yf], loc), loc));
 			}
 		},
 		"reach" => {
-			if (!atomic) buf.items.push(makeExprStmt(makeCall(runtimeRef("msOrcTraceRef", loc), [makeHiddenAddr(xf, loc), yf], loc), loc));
+			if (!atomic) buf.items.push(makeExprStmt(makeCall(makeTypedIdentResolved(compilerProc(lctx.checkerCtx, "msOrcTraceRef"), null, loc), [makeHiddenAddr(xf, loc), yf], loc), loc));
 		},
 		_ => {},
 	};
@@ -740,18 +740,18 @@ function refOp(hook: string, xf: Node, yf: Node, empties: boolean, heldType: Typ
 function unownedOp(hook: string, xf: Node, yf: Node, readonly: boolean, lctx: LiftCtx, buf: NodeBuf, loc: SourceLocation): void {
 	const decrefFn = readonly ? "msUnownedDecrefRo" : "msUnownedDecref";
 	match (hook) {
-		"destroy" => { genCall(decrefFn, hook, xf, yf, buf, loc); },
+		"destroy" => { genCall(decrefFn, hook, xf, yf, buf, loc, lctx); },
 		"copy" => {
-			const incref = makeTypedIdentResolved(attachedOpSym(readonly ? "msUnownedIncrefRo" : "msUnownedIncref", AttachedOp.AttachedAsgn), null, loc);
+			const incref = makeTypedIdentResolved(attachedOpProc(lctx.checkerCtx, readonly ? "msUnownedIncrefRo" : "msUnownedIncref", AttachedOp.AttachedAsgn), null, loc);
 			buf.items.push(makeExprStmt(makeCall(incref, [clonePath(yf, loc)], loc), loc));
 			const old = storeKeepingOld(xf, yf, lctx, buf, loc);
-			genCall(decrefFn, "destroy", old, old, buf, loc);
+			genCall(decrefFn, "destroy", old, old, buf, loc, lctx);
 		},
 		"sink" => {
 			const old = storeKeepingOld(xf, yf, lctx, buf, loc);
-			genCall(decrefFn, "destroy", old, old, buf, loc);
+			genCall(decrefFn, "destroy", old, old, buf, loc, lctx);
 		},
-		"wasMoved" => { genCall("msPtrWasMoved", hook, xf, yf, buf, loc); },
+		"wasMoved" => { genCall("msPtrWasMoved", hook, xf, yf, buf, loc, lctx); },
 		_ => {},
 	};
 }
@@ -814,7 +814,7 @@ function nullableDistinctOp(hook: string, held: Type, xf: Node, yf: Node, emptie
 		"destroy" => {
 			if (empties) {
 				const old = keepOld(xf, lctx, buf, loc);
-				genCall("msPtrWasMoved", "wasMoved", clonePath(xf, loc), xf, buf, loc);
+				genCall("msPtrWasMoved", "wasMoved", clonePath(xf, loc), xf, buf, loc, lctx);
 				onLiveArm("destroy", old, old, old);
 			} else {
 				onLiveArm("destroy", xf, xf, xf);
@@ -822,7 +822,7 @@ function nullableDistinctOp(hook: string, held: Type, xf: Node, yf: Node, emptie
 		},
 		"copy" => {
 			const old = keepOld(xf, lctx, buf, loc);
-			genCall("msPtrWasMoved", "wasMoved", clonePath(xf, loc), xf, buf, loc);
+			genCall("msPtrWasMoved", "wasMoved", clonePath(xf, loc), xf, buf, loc, lctx);
 			onLiveArm("copy", xf, yf, yf);
 			onLiveArm("destroy", old, old, old);
 		},
@@ -832,7 +832,7 @@ function nullableDistinctOp(hook: string, held: Type, xf: Node, yf: Node, emptie
 		},
 		"wasMoved" => {
 			onLiveArm("wasMoved", xf, xf, xf);
-			genCall("msPtrWasMoved", "wasMoved", clonePath(xf, loc), xf, buf, loc);
+			genCall("msPtrWasMoved", "wasMoved", clonePath(xf, loc), xf, buf, loc, lctx);
 		},
 		"trace" | "custody" | "reach" => { onLiveArm(hook, xf, yf, xf); },
 		_ => { throw new Error(`internal: a nullable distinct field has no '${hook}' operation`); },
@@ -855,13 +855,13 @@ function distinctOp(hook: string, d: Type, x: Node, y: Node, fieldName: string, 
 }
 
 // --- Parameterized runtime op (shared by closure, map) ---
-function runtimeOp(prefix: string, destroyName: string, copySuffix: string, wasMovedSuffix: string, traceSuffix: string, hasTrace: boolean, hook: string, xf: Node, yf: Node, buf: NodeBuf, loc: SourceLocation): void {
+function runtimeOp(prefix: string, destroyName: string, copySuffix: string, wasMovedSuffix: string, traceSuffix: string, hasTrace: boolean, hook: string, xf: Node, yf: Node, buf: NodeBuf, loc: SourceLocation, lctx: LiftCtx): void {
 	match (hook) {
-		"destroy" => { genCall(destroyName, hook, xf, yf, buf, loc); },
-		"copy" => { genCall(prefix + copySuffix, hook, xf, yf, buf, loc); },
-		"sink" => { genInlineSink(destroyName, xf, yf, buf, loc); },
-		"wasMoved" => { genCall(prefix + wasMovedSuffix, hook, xf, yf, buf, loc); },
-		"trace" | "custody" | "reach" => { if (hasTrace) genCall(prefix + traceSuffix, "trace", xf, yf, buf, loc); },
+		"destroy" => { genCall(destroyName, hook, xf, yf, buf, loc, lctx); },
+		"copy" => { genCall(prefix + copySuffix, hook, xf, yf, buf, loc, lctx); },
+		"sink" => { genInlineSink(destroyName, xf, yf, buf, loc, lctx); },
+		"wasMoved" => { genCall(prefix + wasMovedSuffix, hook, xf, yf, buf, loc, lctx); },
+		"trace" | "custody" | "reach" => { if (hasTrace) genCall(prefix + traceSuffix, "trace", xf, yf, buf, loc, lctx); },
 		_ => {},
 	};
 }
@@ -901,8 +901,8 @@ function sourceKeepsItsCell(hook: string, held: Type, lctx: LiftCtx): boolean {
 
 function releaseArrayCell(hook: string, xf: Node, yf: Node, lctx: LiftCtx, buf: NodeBuf, loc: SourceLocation): void {
 	if (!lctx.raiserBackend) return;
-	if (hook == "destroy") genCall("msArrayDestroy", "destroy", clonePath(xf, loc), clonePath(xf, loc), buf, loc);
-	else if (hook == "sink") genCall("msArrayDestroy", "destroy", clonePath(yf, loc), clonePath(yf, loc), buf, loc);
+	if (hook == "destroy") genCall("msArrayDestroy", "destroy", clonePath(xf, loc), clonePath(xf, loc), buf, loc, lctx);
+	else if (hook == "sink") genCall("msArrayDestroy", "destroy", clonePath(yf, loc), clonePath(yf, loc), buf, loc, lctx);
 }
 
 // A union of classes whose own onDestroy runs for each value it holds: its destroy goes through the union's lifted body, which calls the hook and then releases.
@@ -944,7 +944,7 @@ function fillBody(hook: string, x: Node, y: Node, fieldName: string, fieldType: 
 
 	// Primitives fall through to _ => defaultOp (isPrimitiveKind is canonical list)
 	match (fieldType.kind) {
-		TypeKind.String | TypeKind.StringLiteral => { stringOp(hook, xf, yf, fieldName, empties, buf, loc); },
+		TypeKind.String | TypeKind.StringLiteral => { stringOp(hook, xf, yf, fieldName, empties, buf, loc, lctx); },
 		TypeKind.Array => {
 			const elem = fieldType.typeReturn;
 			if (elem != null) arrayOp(hook, elem, xf, yf, lctx, buf, loc);
@@ -957,9 +957,9 @@ function fillBody(hook: string, x: Node, y: Node, fieldName: string, fieldType: 
 					genElementLoop(hook, elem, makeNumber(fieldType.typeValue as number, loc), xf, yf, lctx, buf, loc);
 				}
 			} else if (lctx.raiserBackend && hook == "copy") {
-				genCall("msArrayCopy", hook, xf, yf, buf, loc);
+				genCall("msArrayCopy", hook, xf, yf, buf, loc, lctx);
 			} else {
-				defaultOp(hook, xf, yf, buf, loc);
+				defaultOp(hook, xf, yf, buf, loc, lctx);
 			}
 			if (!sourceKeepsItsCell(hook, fieldType, lctx)) releaseArrayCell(hook, xf, yf, lctx, buf, loc);
 		},
@@ -977,11 +977,11 @@ function fillBody(hook: string, x: Node, y: Node, fieldName: string, fieldType: 
 					if (fieldTypeHasHooks(fieldType, resolvedName, hook, lctx)) {
 						namedObjOp(hook, fieldType, xf, yf, lctx, buf, loc);
 					} else {
-						defaultOp(hook, xf, yf, buf, loc);
+						defaultOp(hook, xf, yf, buf, loc, lctx);
 					}
 				}
 			} else {
-				defaultOp(hook, xf, yf, buf, loc);
+				defaultOp(hook, xf, yf, buf, loc, lctx);
 			}
 		},
 		TypeKind.Ref => {
@@ -989,7 +989,7 @@ function fillBody(hook: string, x: Node, y: Node, fieldName: string, fieldType: 
 			// Emitting decref/incref on a sibling actor field underflows its rc (spawn
 			// never increfs it) -> double-free of the shared actor's state.
 			if ((fieldType.sym != null && fieldType.sym.symbolKind == SymbolKind.Actor) || isForeignPointer(fieldType)) {
-				defaultOp(hook, xf, yf, buf, loc);
+				defaultOp(hook, xf, yf, buf, loc, lctx);
 			} else if (isUnownedRef(fieldType)) {
 				unownedOp(hook, xf, yf, isReadonlyView(fieldType), lctx, buf, loc);
 			} else {
@@ -999,20 +999,20 @@ function fillBody(hook: string, x: Node, y: Node, fieldName: string, fieldType: 
 		},
 		TypeKind.BigInt => { bigIntOp(hook, xf, yf, fieldName, empties, fieldType, lctx, buf, loc); },
 		TypeKind.Ptr => {
-			defaultOp(hook, xf, yf, buf, loc);
+			defaultOp(hook, xf, yf, buf, loc, lctx);
 		},
 		TypeKind.Unknown => {
 			refOp(hook, xf, yf, empties, fieldType, true, false, lctx, buf, loc);
 		},
 		TypeKind.Function => {
 			if (fieldType.callConv != CallingConvention.CcClosure) {
-				defaultOp(hook, xf, yf, buf, loc);
+				defaultOp(hook, xf, yf, buf, loc, lctx);
 			} else {
 				const flavor = isSendableFunction(fieldType) ? "Ro" : "";
-				if (hook == "copy") genCopyRef("msClosureCopy" + flavor, xf, yf, fieldName, buf, loc);
-				else if (hook == "sink") genCall("msClosureSink" + flavor, hook, xf, yf, buf, loc);
+				if (hook == "copy") genCopyRef("msClosureCopy" + flavor, xf, yf, fieldName, buf, loc, lctx);
+				else if (hook == "sink") genCall("msClosureSink" + flavor, hook, xf, yf, buf, loc, lctx);
 				else if (empties) takeOutThenDestroy("msClosureDestroy" + flavor, "msClosureWasMoved", xf, lctx, buf, loc);
-				else runtimeOp("msClosure", "msClosureDestroy" + flavor, "Copy" + flavor, "WasMoved", "Trace", true, hook, xf, yf, buf, loc);
+				else runtimeOp("msClosure", "msClosureDestroy" + flavor, "Copy" + flavor, "WasMoved", "Trace", true, hook, xf, yf, buf, loc, lctx);
 			}
 		},
 		TypeKind.GenericInstance => {
@@ -1036,11 +1036,11 @@ function fillBody(hook: string, x: Node, y: Node, fieldName: string, fieldType: 
 					if (fieldTypeHasHooks(unwrapped.body, unwrapped.mangledName, hook, lctx)) {
 						namedObjOp(hook, fieldType, xf, yf, lctx, buf, loc);
 					} else {
-						defaultOp(hook, xf, yf, buf, loc);
+						defaultOp(hook, xf, yf, buf, loc, lctx);
 					}
 				}
 			} else {
-				defaultOp(hook, xf, yf, buf, loc);
+				defaultOp(hook, xf, yf, buf, loc, lctx);
 			}
 		},
 		TypeKind.Union => {
@@ -1055,7 +1055,7 @@ function fillBody(hook: string, x: Node, y: Node, fieldName: string, fieldType: 
 					bigIntOp(hook, xf, yf, fieldName, empties, refInner, lctx, buf, loc);
 				} else if (refInner.kind == TypeKind.Ptr || refInner.kind == TypeKind.Cursor || refInner.kind == TypeKind.CString || isForeignPointer(refInner) || isPlainFunctionPointer(refInner)
 					|| (refInner.sym != null && refInner.sym.symbolKind == SymbolKind.Actor)) {
-					defaultOp(hook, xf, yf, buf, loc);
+					defaultOp(hook, xf, yf, buf, loc, lctx);
 				} else if (isUnownedRef(refInner)) {
 					unownedOp(hook, xf, yf, isReadonlyView(refInner), lctx, buf, loc);
 				} else {
@@ -1079,19 +1079,19 @@ function fillBody(hook: string, x: Node, y: Node, fieldName: string, fieldType: 
 			// Pure strlit union is msString-backed (see isTaggedUnion below) —
 			// same ops as a String field, never named tagged-union hooks.
 			if (isStringLike(fieldType)) {
-				stringOp(hook, xf, yf, fieldName, empties, buf, loc);
+				stringOp(hook, xf, yf, fieldName, empties, buf, loc, lctx);
 			} else if (fieldType.typeName != "") {
 				if (walksValue(hook, fieldType, lctx)) {
 					ensureHooks(fieldType.typeName, fieldType, null as unknown as Type, fieldType, false, lctx, loc);
 					if (fieldTypeHasHooks(fieldType, fieldType.typeName, hook, lctx)) {
 						namedObjOp(hook, fieldType, xf, yf, lctx, buf, loc);
 					} else {
-						defaultOp(hook, xf, yf, buf, loc);
+						defaultOp(hook, xf, yf, buf, loc, lctx);
 					}
 				}
 			} else if (isPrimitiveOnlyUnion(fieldType)) {
-				primitiveUnionOp(hook, fieldType, xf, yf, buf, loc);
-				if (empties) primitiveUnionOp("wasMoved", fieldType, clonePath(xf, loc), clonePath(xf, loc), buf, loc);
+				primitiveUnionOp(hook, fieldType, xf, yf, buf, loc, lctx);
+				if (empties) primitiveUnionOp("wasMoved", fieldType, clonePath(xf, loc), clonePath(xf, loc), buf, loc, lctx);
 			} else if (walksValue(hook, fieldType, lctx)) {
 				const anonName = ensureAnonUnionHooks(fieldType, lctx, loc);
 				if (anonName != "") namedObjOp(hook, fieldType, xf, yf, lctx, buf, loc);
@@ -1104,7 +1104,7 @@ function fillBody(hook: string, x: Node, y: Node, fieldName: string, fieldType: 
 				fillBody(hook, x, y, fieldName, fieldType.typeReturn, lctx, buf, visited, loc, tuplePosition);
 			}
 		},
-		_ => { defaultOp(hook, xf, yf, buf, loc); },
+		_ => { defaultOp(hook, xf, yf, buf, loc, lctx); },
 	};
 }
 
@@ -1141,48 +1141,48 @@ function unionTagIs(n: Node, idx: number, loc: SourceLocation): Node {
 	return makeBinary(makeMember(clonePath(n, loc), "_tag", loc), "===", makeNumber(idx, loc), loc);
 }
 
-function tagGuardedStringCall(fnName: string, hook: string, xf: Node, px: Node, py: Node, sIdx: number, buf: NodeBuf, loc: SourceLocation): void {
+function tagGuardedStringCall(fnName: string, hook: string, xf: Node, px: Node, py: Node, sIdx: number, buf: NodeBuf, loc: SourceLocation, lctx: LiftCtx): void {
 	const b = newBuf();
-	genCall(fnName, hook, px, py, b, loc);
+	genCall(fnName, hook, px, py, b, loc, lctx);
 	buf.items.push(makeIf(unionTagIs(xf, sIdx, loc), makeBlock(b.items, loc), null, loc));
 }
 
-function primitiveUnionOp(hook: string, u: Type, xf: Node, yf: Node, buf: NodeBuf, loc: SourceLocation): void {
+function primitiveUnionOp(hook: string, u: Type, xf: Node, yf: Node, buf: NodeBuf, loc: SourceLocation, lctx: LiftCtx): void {
 	const sIdx = primitiveUnionStringIdx(u);
 	if (sIdx < 0) {
-		defaultOp(hook, xf, yf, buf, loc);
+		defaultOp(hook, xf, yf, buf, loc, lctx);
 		return;
 	}
 	const vName = `v${sIdx}`;
 	const px = makeMember(clonePath(xf, loc), vName, loc);
 	const py = makeMember(clonePath(yf, loc), vName, loc);
 	if (hook == "destroy") {
-		tagGuardedStringCall("msStringDecref", "destroy", xf, px, py, sIdx, buf, loc);
+		tagGuardedStringCall("msStringDecref", "destroy", xf, px, py, sIdx, buf, loc, lctx);
 		return;
 	}
 	if (hook == "wasMoved") {
-		tagGuardedStringCall("msStringWasMoved", "wasMoved", xf, px, py, sIdx, buf, loc);
+		tagGuardedStringCall("msStringWasMoved", "wasMoved", xf, px, py, sIdx, buf, loc, lctx);
 		return;
 	}
 	if (hook == "sink") {
-		tagGuardedStringCall("msStringDecref", "destroy", xf, px, py, sIdx, buf, loc);
-		defaultOp(hook, clonePath(xf, loc), clonePath(yf, loc), buf, loc);
+		tagGuardedStringCall("msStringDecref", "destroy", xf, px, py, sIdx, buf, loc, lctx);
+		defaultOp(hook, clonePath(xf, loc), clonePath(yf, loc), buf, loc, lctx);
 		return;
 	}
 	if (hook == "copy") {
 		// dest string, src string  → msStringCopy (releases old, dups new)
 		const ssBuf = newBuf();
-		genCopyRef("msStringCopy", px, py, vName, ssBuf, loc);
+		genCopyRef("msStringCopy", px, py, vName, ssBuf, loc, lctx);
 		// dest string, src pod     → release old string, blit
 		const spBuf = newBuf();
-		genCall("msStringDecref", "destroy", clonePath(px, loc), py, spBuf, loc);
-		defaultOp("copy", clonePath(xf, loc), clonePath(yf, loc), spBuf, loc);
+		genCall("msStringDecref", "destroy", clonePath(px, loc), py, spBuf, loc, lctx);
+		defaultOp("copy", clonePath(xf, loc), clonePath(yf, loc), spBuf, loc, lctx);
 		const xStr = makeIf(unionTagIs(yf, sIdx, loc), makeBlock(ssBuf.items, loc), makeBlock(spBuf.items, loc), loc);
 		// dest pod → blit, then bump the shared string when src was active
 		const incBuf = newBuf();
-		genOpCall(attachedOpSym("msStringIncref", AttachedOp.AttachedDup), "destroy", clonePath(px, loc), py, incBuf, loc);
+		genOpCall(attachedOpProc(lctx.checkerCtx, "msStringIncref", AttachedOp.AttachedDup), "destroy", clonePath(px, loc), py, incBuf, loc);
 		const podBuf = newBuf();
-		defaultOp("copy", clonePath(xf, loc), clonePath(yf, loc), podBuf, loc);
+		defaultOp("copy", clonePath(xf, loc), clonePath(yf, loc), podBuf, loc, lctx);
 		podBuf.items.push(makeIf(unionTagIs(xf, sIdx, loc), makeBlock(incBuf.items, loc), null, loc));
 		buf.items.push(makeIf(unionTagIs(xf, sIdx, loc), makeBlock([xStr], loc), makeBlock(podBuf.items, loc), loc));
 		return;
@@ -1792,7 +1792,7 @@ function nonStructArmTest(objType: Type, x2: Node, loc: SourceLocation): Node {
 
 function copyRefArm(x1: Node, x2: Node, lctx: LiftCtx, loc: SourceLocation): Node[] {
 	const arm = newBuf();
-	const incref = makeTypedIdentResolved(attachedOpSym("msIncref", AttachedOp.AttachedAsgn), null, loc);
+	const incref = makeTypedIdentResolved(attachedOpProc(lctx.checkerCtx, "msIncref", AttachedOp.AttachedAsgn), null, loc);
 	arm.items.push(makeExprStmt(makeCall(incref, [clonePath(x2, loc)], loc), loc));
 	arm.items.push(makeExprStmt(makeAssign(clonePath(x1, loc), clonePath(x2, loc), loc), loc));
 	return arm.items;
@@ -1993,7 +1993,7 @@ function buildHook(hook: string, typeName: string, cName: string, objType: Type,
 					refOp(hook, payload, clonePath(payload, loc), false, objType, false, false, lctx, buf, loc);
 				}
 			} else if (isPrimitiveOnlyUnion(objType)) {
-				primitiveUnionOp(hook, objType, x1, x2, buf, loc);
+				primitiveUnionOp(hook, objType, x1, x2, buf, loc, lctx);
 			} else {
 				generateUnionArms(hook, cName, objType, s1, s2, lctx, buf, loc);
 			}
@@ -2048,7 +2048,7 @@ function buildHook(hook: string, typeName: string, cName: string, objType: Type,
 	if (lctx.dropOwner != null && classType != null) {
 		buf.items = deferAfterDropEdges(buf.items, s1, classType, cName + hookSuffix(hook), held, lctx, loc);
 	} else if (held != null) {
-		buf.items.push(leftNoRef(s1, held, loc));
+		buf.items.push(leftNoRef(s1, held, loc, lctx));
 	}
 
 	const suffix = hookSuffix(hook);
@@ -2107,12 +2107,12 @@ function dropEdgeCall(stmt: Node): Node | null {
 	return isRuntimeProcCall(call, "msDecrefCyclicEdge") || isRuntimeProcCall(call, "msDecrefCyclicEdgeRo") || isRuntimeProcCall(call, "msDecrefAcyclicEdge") || isRuntimeProcCall(call, "msDecrefAcyclicEdgeRo") || isRuntimeProcCall(call, "msRefArrayDropEdges") || isRuntimeProcCall(call, "msAcyclicRefArrayDropEdges") ? call : null;
 }
 
-function leftNoRef(self: Symbol, held: Node, loc: SourceLocation): Node {
-	return makeExprStmt(makeCall(runtimeRef("msDestroyLeftNoRef", loc), [makeIdentResolved(self, loc), held], loc), loc);
+function leftNoRef(self: Symbol, held: Node, loc: SourceLocation, lctx: LiftCtx): Node {
+	return makeExprStmt(makeCall(makeTypedIdentResolved(compilerProc(lctx.checkerCtx, "msDestroyLeftNoRef"), null, loc), [makeIdentResolved(self, loc), held], loc), loc);
 }
 
 function deferAfterDropEdges(items: Node[], self: Symbol, classType: Type, cName: string, held: Node | null, lctx: LiftCtx, loc: SourceLocation): Node[] {
-	const headCheck = held != null ? leftNoRef(self, held, loc) : null;
+	const headCheck = held != null ? leftNoRef(self, held, loc, lctx) : null;
 	if (headCheck != null) items.push(headCheck);
 	let edges = 0;
 	for (let i = 0; i + 1 < items.length; i += 1) if (dropEdgeCall(items[i]) != null) edges += 1;
@@ -2134,11 +2134,11 @@ function deferAfterDropEdges(items: Node[], self: Symbol, classType: Type, cName
 		const edge = i + 1 < items.length ? dropEdgeCall(items[i]) : null;
 		if (edge == null) {
 			head.push(items[i]);
-			if (resume > 0) segment.push(items[i] == headCheck ? leftNoRef(self, makeNumber(0, loc), loc) : cloneNodeKeepSem(items[i]));
+			if (resume > 0) segment.push(items[i] == headCheck ? leftNoRef(self, makeNumber(0, loc), loc, lctx) : cloneNodeKeepSem(items[i]));
 			continue;
 		}
 		resume += 1;
-		const defer = runtimeRef("msDropDefer", loc);
+		const defer = makeTypedIdentResolved(compilerProc(lctx.checkerCtx, "msDropDefer"), null, loc);
 		setFlag(defer.resolvedSym!, SymbolFlag.NeverRaises);
 		const deferred: Node[] = [
 			makeExprStmt(makeCall(defer, [makeIdentResolved(self, loc), makeIdentResolved(restSym, loc), makeNumber(resume, loc)], loc), loc),
@@ -2182,7 +2182,7 @@ function emitDup(typeName: string, cName: string, objType: Type, classType: Type
 	if (isRef) {
 		// ref types: result = src; incref(result). No =copy call — just pointer copy + refcount.
 		dupStmts.push(resultDecl);
-		dupStmts.push(makeExprStmt(makeCall(runtimeRef("msIncref", loc), [makeTypedIdentResolved(resultSym, null, loc)], loc), loc));
+		dupStmts.push(makeExprStmt(makeCall(makeTypedIdentResolved(compilerProc(lctx.checkerCtx, "msIncref"), null, loc), [makeTypedIdentResolved(resultSym, null, loc)], loc), loc));
 		dupStmts.push(makeReturn(makeTypedIdentResolved(resultSym, null, loc), loc));
 	} else {
 		// Value types: result = src; TypeName_copy(&result, &src); return result.
@@ -2476,20 +2476,20 @@ function walkShapeSink(shape: WalkShape): FieldSink {
 // Reference implementation uses compile-time `fields()` magic iterator unrolling; we do the same here
 // by iterating typeNames/typeChildren at transform time.
 
-function payloadUnionEqExpr(aField: Node, bField: Node, u: Type, loc: SourceLocation): Node {
+function payloadUnionEqExpr(aField: Node, bField: Node, u: Type, loc: SourceLocation, lctx: LiftCtx): Node {
 	let acc = makeBinary(makeMember(clonePath(aField, loc), "_tag", loc), "===", makeMember(clonePath(bField, loc), "_tag", loc), loc);
 	for (let vi = 0; vi < u.typeChildren.length; vi += 1) {
 		const vName = `v${vi}`;
-		const memberEq = unionMemberEq(makeMember(clonePath(aField, loc), vName, loc), makeMember(clonePath(bField, loc), vName, loc), u.typeChildren[vi], loc);
+		const memberEq = unionMemberEq(makeMember(clonePath(aField, loc), vName, loc), makeMember(clonePath(bField, loc), vName, loc), u.typeChildren[vi], loc, lctx);
 		const inactive = makeBinary(makeMember(clonePath(aField, loc), "_tag", loc), "!==", makeNumber(vi, loc), loc);
 		acc = makeBinary(acc, "&&", makeBinary(inactive, "||", memberEq, loc), loc);
 	}
 	return acc;
 }
 
-function unionMemberEq(aMember: Node, bMember: Node, memberType: Type, loc: SourceLocation): Node {
+function unionMemberEq(aMember: Node, bMember: Node, memberType: Type, loc: SourceLocation, lctx: LiftCtx): Node {
 	if (isStringLike(memberType)) {
-		return makeCall(runtimeRef("msStringEquals", loc), [aMember, bMember], loc);
+		return makeCall(makeTypedIdentResolved(compilerProc(lctx.checkerCtx, "msStringEquals"), null, loc), [aMember, bMember], loc);
 	}
 	return makeBinary(aMember, "===", bMember, loc);
 }
@@ -2513,7 +2513,7 @@ function ensureUnionEq(t: Type, lctx: LiftCtx, loc: SourceLocation): string {
 function generateUnionEq(typeName: string, t: Type, lctx: LiftCtx, loc: SourceLocation): void {
 	const aSym = liftSym(lctx, SymbolKind.Variable, "a", t);
 	const bSym = liftSym(lctx, SymbolKind.Variable, "b", t);
-	const same = payloadUnionEqExpr(makeTypedIdentResolved(aSym, t, loc), makeTypedIdentResolved(bSym, t, loc), t, loc);
+	const same = payloadUnionEqExpr(makeTypedIdentResolved(aSym, t, loc), makeTypedIdentResolved(bSym, t, loc), t, loc, lctx);
 	const eqFn = makeFnDecl(typeName + "Eq", [aSym, bSym], [typeName, typeName], makeBlock([makeReturn(same, loc)], loc), "", "boolean", loc);
 	setHookParamType(eqFn, 0, t);
 	setHookParamType(eqFn, 1, t);
@@ -2692,10 +2692,10 @@ function fieldOrderExpr(aField: Node, bField: Node, fieldType: Type, op: string,
 	}
 	if (lctx.jsBackend) return makeBinary(aField, op, bField, loc);
 	if (isStringLike(fieldType)) {
-		return makeBinary(makeCall(runtimeRef("msStringCompare", loc), [aField, bField], loc), op, makeNumber(0, loc), loc);
+		return makeBinary(makeCall(makeTypedIdentResolved(compilerProc(lctx.checkerCtx, "msStringCompare"), null, loc), [aField, bField], loc), op, makeNumber(0, loc), loc);
 	}
 	if (fieldType.kind == TypeKind.BigInt) {
-		return makeBinary(makeCall(runtimeRef("msBigIntCmp", loc), [aField, bField], loc), op, makeNumber(0, loc), loc);
+		return makeBinary(makeCall(makeTypedIdentResolved(compilerProc(lctx.checkerCtx, "msBigIntCmp"), null, loc), [aField, bField], loc), op, makeNumber(0, loc), loc);
 	}
 	return makeBinary(aField, op, bField, loc);
 }
