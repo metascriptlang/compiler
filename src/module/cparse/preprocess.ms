@@ -66,6 +66,7 @@ interface PPContext {
 	counter: int32;           // for __COUNTER__
 	arena: CToken[];          // owns all tokens this preprocess session creates
 	readLog: string[] | null;        // null normally; when set, every file probe/read is recorded as "<path>\t<hash>" / "<path>\t-" for the caller's dep cache
+	read: ((path: string) => string) | null; // the compile's reader, "" for an absent file; null reads the machine's files
 }
 
 // ===== Token Utilities =====
@@ -696,7 +697,7 @@ function preprocessTokens(tok: CToken, ctx: PPContext): CToken {
 // filesystem facts this preprocess depended on — including absences, which
 // flip resolution if a file later appears.
 function probeReadFile(path: string, ctx: PPContext): string {
-	const content = try readFile(path) catch "";
+	const content = ctx.read != null ? ctx.read(path) : (try readFile(path) catch "");
 	if (ctx.readLog != null) {
 		ctx.readLog.push(content != "" ? `${path}\t${hashContent(content)}` : `${path}\t-`);
 	}
@@ -1042,7 +1043,8 @@ export function preprocess(
 	target: TargetInfo,
 	includePaths: string[],
 	macroFlags: string[] = [],
-	readLog: string[] | null = null
+	readLog: string[] | null = null,
+	read: ((path: string) => string) | null = null
 ): PreprocessResult {
 	const ctx: PPContext = {
 		macros: new HashMap<string, Macro>(),
@@ -1056,6 +1058,7 @@ export function preprocess(
 		counter: 0,
 		arena: [],
 		readLog,
+		read,
 	};
 
 	initMacros(ctx, macroFlags);

@@ -400,9 +400,9 @@ export interface HeaderTranslation {
 
 // A header is a module of the declarations its own file writes, as a C translation unit sees
 // each declaration once however many headers include it.
-export function translateHeaderModule(source: string, headerPath: string = "header.h", includePaths: string[] = [], outDiags: Diagnostic[] | null = null, readLog: string[] | null = null, target: TargetInfo = null as unknown as TargetInfo, outCompleteKeys: string[] | null = null, canonical: ((path: string) => string) | null = null): HeaderTranslation {
+export function translateHeaderModule(source: string, headerPath: string = "header.h", includePaths: string[] = [], outDiags: Diagnostic[] | null = null, readLog: string[] | null = null, target: TargetInfo = null as unknown as TargetInfo, outCompleteKeys: string[] | null = null, canonical: ((path: string) => string) | null = null, read: ((path: string) => string) | null = null): HeaderTranslation {
 	const tg = target != null ? target : hostTarget();
-	const parsed = parseHeader(source, headerPath, { target: tg, includePaths, macroFlags: [], readLog });
+	const parsed = parseHeader(source, headerPath, { target: tg, includePaths, macroFlags: [], readLog, read });
 	if (outDiags != null) {
 		for (const d of parsed.diagnostics) outDiags.push(d);
 	}
@@ -900,7 +900,7 @@ test "a declaration is located where its name is written" {
 	ensureDir("/tmp/mscparse-at");
 	writeFile("/tmp/mscparse-at/common.h", "typedef int Common;\nint lastProto(void);\n");
 	const src = "#include \"common.h\"\n#define DECL(n) int n(void);\nDECL(made)\ntypedef struct { Common c; } Holder;\nenum { HOLD_A };\n";
-	const parsed = parseHeader(src, "/tmp/mscparse-at/h.h", { target: hostTarget(), includePaths: [], macroFlags: [], readLog: null });
+	const parsed = parseHeader(src, "/tmp/mscparse-at/h.h", { target: hostTarget(), includePaths: [], macroFlags: [], readLog: null, read: null });
 	const located = new HashMap<string, string>();
 	for (const o of parsed.objs) located.set(o.name, `${o.file}:${o.line}`);
 	const at = (name: string): string => located.get(name) ?? "missing";

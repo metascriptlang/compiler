@@ -18,6 +18,7 @@ export interface ParseOptions {
 	includePaths: string[];
 	macroFlags: string[];
 	readLog: string[] | null;        // null normally; records every preprocessor file probe/read for the caller's dep cache
+	read: ((path: string) => string) | null; // what an #include is read through, "" for an absent file; null reads the machine's files
 }
 
 export interface ParseOutput {
@@ -31,6 +32,7 @@ export function defaultOptions(): ParseOptions {
 		includePaths: [],
 		macroFlags: [],
 		readLog: null,
+		read: null,
 	};
 }
 
@@ -45,7 +47,7 @@ export function parseHeader(
 	const tok = tokenizeFile(source, path);
 	for (const d of tok.diagnostics) diagnostics.push(d);
 
-	const pp = preprocess(tok.head, opts.target, opts.includePaths, opts.macroFlags, opts.readLog);
+	const pp = preprocess(tok.head, opts.target, opts.includePaths, opts.macroFlags, opts.readLog, opts.read);
 	for (const d of pp.diagnostics) diagnostics.push(d);
 
 	const parsed = parseTranslationUnit(pp.head, opts.target);

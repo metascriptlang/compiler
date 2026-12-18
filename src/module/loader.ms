@@ -211,7 +211,10 @@ export function headerModuleSource(path: string, defines: DefineTable, root: str
 		const diags: Diagnostic[] = [];
 		const reads: string[] = [];
 		const completeKeys: string[] = [];
-		const translated = translateHeaderModule(raw.value, path, search, diags, reads, target, completeKeys, (spelled: string): string => canonicalModulePath(provider.system, spelled));
+		const translated = translateHeaderModule(raw.value, path, search, diags, reads, target, completeKeys, (spelled: string): string => canonicalModulePath(provider.system, spelled), (included: string): string => {
+			const got = readFile(provider.system, included);
+			return got.ok ? got.value : "";
+		});
 		entry = packHeaderEntry(completeKeys, translated, headerDirectives(path, provider) + translated.source);
 		provider.readLog = prevLog;
 		const refused = diags.find((d: Diagnostic): boolean => d.severity == DiagSeverity.Error);
