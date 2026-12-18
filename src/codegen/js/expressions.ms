@@ -19,7 +19,7 @@ import { classDeclNodeOf, enumMemberName, hasFlag, isCursorSym, SymbolFlag } fro
 import { ctorBodyPosition } from "../../checker/ctorRoutine";
 import { isExtensionRoutine, isNativePattern, routineKindFlag } from "../../checker/context";
 import { int64ToDecimal } from "../../utils/string";
-import { isRuntimeProcSym, runtimeRef } from "../../transform/util";
+import { isRuntimeProcSym, compilerProc, makeTypedIdentResolved } from "../../transform/util";
 import { spreadStructOf } from "../../transform/desugar/objectSpreadLower";
 import { unwrapRefNullUnion, isMaybeType, isStringLike, numberLiteralSet, isAwaitable, isTagCarriedUnion, typeDisplayName, hasGenericParams, runtimeClassSym, unionMemberDisplay, classParentOf, peelToRepr, jsMemberKind, peelThrough, PEEL_ALL, unwrapRef, isAtomicRef, isLockedRef } from "../../checker/types";
 import { isAssignOp, isLogicalAssignOp } from "../../ast/operators";
@@ -1024,7 +1024,7 @@ function openMemberTest(gen: JSGenerator, member: Type, union: Type, check: stri
 		emit(gen, ")");
 	}
 	emit(gen, ") ? v : ");
-	emitNode(gen, runtimeRef("msDefect", location));
+	emitNode(gen, defectRef(gen, location));
 	emit(gen, "(\"member '" + escapeJSString(unionMemberDisplay(member)) + "' is not accessible for type '" + escapeJSString(namedTypeDisplay(union)) + "' using '\" + ");
 	emitHeldMember(gen, union, location);
 	emit(gen, " + \"'\"))(");
@@ -1108,8 +1108,13 @@ function classMembers(union: Type): Symbol[] | null {
 	return classes;
 }
 
+export function defectRef(gen: JSGenerator, location: SourceLocation): Node {
+	if (gen.checker == null) throw new Error("internal: a JS generator with no checker context emits a defect call");
+	return makeTypedIdentResolved(compilerProc(gen.checker!, "msDefect"), null, location);
+}
+
 function emitDefectCall(gen: JSGenerator, message: string, location: SourceLocation): void {
-	emitNode(gen, runtimeRef("msDefect", location));
+	emitNode(gen, defectRef(gen, location));
 	emit(gen, "(" + message + ")");
 }
 
@@ -1133,7 +1138,7 @@ function openClassTest(gen: JSGenerator, cls: Symbol, member: Type, union: Type,
 	emit(gen, "((v) => (" + pass + "v instanceof ");
 	emitNode(gen, classReference(cls, location));
 	emit(gen, ") ? v : ");
-	emitNode(gen, runtimeRef("msDefect", location));
+	emitNode(gen, defectRef(gen, location));
 	emit(gen, "(v !== null && typeof v === \"object\" && !globalThis.Array.isArray(v) && v.constructor !== globalThis.Object ? \"invalid object conversion: \" + " + classDisplayName(gen) + " + \" is not " + shown + "\" : \"member '" + shown + "' is not accessible for type '" + escapeJSString(namedTypeDisplay(union)) + "' using '\" + ");
 	emitHeldMember(gen, union, location);
 	emit(gen, " + \"'\"))(");

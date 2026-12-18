@@ -3070,7 +3070,7 @@ export function cmdBuildJS(entryPath: string, outputDir: string, opts: CliOption
 			if (m.modulePath == modPath) bound = m.code;
 		}
 		const moduleId = replaceExt(moduleDisplayPath(modPath), "");
-		const result = generateJSBundleModule(transformed, modPath, opts.sourcemap, helpers, dynamicPlan);
+		const result = generateJSBundleModule(transformed, modPath, opts.sourcemap, helpers, dynamicPlan, unitCtxs[loweredAt[li]]);
 		if (hasTopLevelAwait(transformed)) {
 			anyTopLevelAwait = true;
 			if (dynamicPlan.lazy.has(modPath)) dynamicPlan.topLevelAwait.add(modPath);
@@ -8466,7 +8466,7 @@ function emitJSModuleTree(filePath: string, opts: CliOptions, isTestBuild: boole
 			const program = createNodeAt(NodeKind.Program, { programStmts: scope }, transformed.location);
 			fileIndexOf.set(file, fileKeys.length as int32);
 			fileKeys.push(file);
-			fileResults.push(generateJSModule(program, ctx.jsImportRegistry, modPath, file, layout, specs.keys, specs.vals, modExportKeys, modExportVals, modFunctionOwnerNames, isTestBuild, opts.sourcemap));
+			fileResults.push(generateJSModule(program, ctx.jsImportRegistry, modPath, file, layout, specs.keys, specs.vals, modExportKeys, modExportVals, modFunctionOwnerNames, isTestBuild, opts.sourcemap, ctx));
 			fileForced.push([name]);
 			instanceOwners.push(modPath);
 			instanceOutRels.push(layout.outRelOf.get(file)!);
@@ -8485,7 +8485,7 @@ function emitJSModuleTree(filePath: string, opts: CliOptions, isTestBuild: boole
 		}
 		const specs = importSpecsFrom(layout, mod, modPath);
 		const program = moved.length == 0 ? transformed : createNodeAt(NodeKind.Program, { programStmts: kept }, transformed.location);
-		const res = generateJSModule(program, ctx.jsImportRegistry, modPath, modPath, layout, specs.keys, specs.vals, modExportKeys, modExportVals, modFunctionOwnerNames, isTestBuild, opts.sourcemap);
+		const res = generateJSModule(program, ctx.jsImportRegistry, modPath, modPath, layout, specs.keys, specs.vals, modExportKeys, modExportVals, modFunctionOwnerNames, isTestBuild, opts.sourcemap, ctx);
 		fileIndexOf.set(modPath, fileKeys.length as int32);
 		fileKeys.push(modPath);
 		fileResults.push(res);

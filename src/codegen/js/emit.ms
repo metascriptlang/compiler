@@ -6,7 +6,7 @@
 import { Node, NodeKind, Symbol, TypeKind, BlockStmtData, VariableDeclData, ForOfStmtData, ForInStmtData, TryCatchStmtData, ArrowFunctionData, FunctionExprData, FunctionDeclData, MethodDeclData, ConstructorDeclData, ClassDeclData, IdentifierData, ObjectPatternPropData, MatchCaseData, DestructuringDeclData, ProgramData, ExportDeclData } from "../../ast/node";
 import { forEachChild, anyDescendant, Visit } from "../../ast/visitor";
 import { isScopeBoundary } from "../../ast/shape";
-import { JsImportEntry, routineKindFlag } from "../../checker/context";
+import { CheckerContext, JsImportEntry, routineKindFlag } from "../../checker/context";
 import { SourceInfo, createSourceInfo, recordSegment, internFile, internName, shiftLines } from "./sourcemap";
 import { mangleModuleName, buildModuleNameRoots } from "../c/names";
 import { DynamicModulePlan } from "../../module/graph";
@@ -91,6 +91,7 @@ export class JSGenerator {
 	dynamicPlan: DynamicModulePlan;
 	unitEnds: int32[];        // bundle mode: buf length after each top-level statement
 	unitsRunOnLoad: boolean[];
+	checker: CheckerContext | null;
 }
 
 export class JsTreeLayout {
@@ -102,14 +103,14 @@ export function createJsTreeLayout(): JsTreeLayout {
 	return { outRelOf: new HashMap<string, string>(), instanceFileOf: new HashMap<string, string>() };
 }
 
-export function createJSGenerator(): JSGenerator {
+export function createJSGenerator(checker: CheckerContext | null = null): JSGenerator {
 	return { buf: [], indentLevel: 0, jsImports: [], bundleMode: false, exportedNames: [], bundleExportLocals: [], importedNames: [], thisName: "this", staticSlots: [], helpers: createJSHelpers(),
 		multiFile: false, currentModulePath: "", currentFile: "", layout: createJsTreeLayout(), importSpecKeys: [], importSpecVals: [], modExportKeys: [], modExportVals: [], modFunctionOwnerNames: [], neededModules: [], neededNames: [], neededLocals: [], namespaceImportPaths: [], namespaceImportLocals: [], ownNamespaceAliases: new HashSet<string>(), declaredLocals: new HashSet<string>(), innerLocals: new HashSet<string>(), aliasedExports: [], moduleRequests: "", namespaceModules: [], namespaceNames: [], declaredNames: [], ownFunctions: new HashSet<Symbol>(),
 		isTestBuild: false, testNames: [], testFuncs: [],
 		smap: false, sourceFile: "", smapInfo: createSourceInfo(),
 		genLine: 0 as int32, genCol: 0 as int32,
 		pendingLine: 0 as int32, pendingCol: 0 as int32, pendingName: -1 as int32,
-		actorHandle: null, dynamicPlan: new DynamicModulePlan(), unitEnds: [], unitsRunOnLoad: [] };
+		actorHandle: null, dynamicPlan: new DynamicModulePlan(), unitEnds: [], unitsRunOnLoad: [], checker };
 }
 
 export function recordNeededImport(gen: JSGenerator, modulePath: string, name: string): string {

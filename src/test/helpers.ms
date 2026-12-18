@@ -310,7 +310,7 @@ export function compileToJS(source: string, target: TargetInfo = hostTargetInfo(
 	// Mirrors the drain compile.ms runs after the JS transform: a pass that
 	// refuses a construct reports it here instead of emitting silently-wrong JS.
 	if (hasErrors(checkerCtx)) return Result.err(collectErrors(checkerCtx.errors, "transform:"));
-	return Result.ok(generateJS(transformed, []));
+	return Result.ok(generateJS(transformed, [], checkerCtx));
 }
 
 // compileToJS with the JS prelude read from disk: a lowering that synthesizes a call to a
@@ -346,7 +346,7 @@ export function compileToJSWithStd(source: string, target: TargetInfo = hostTarg
 	scanJsCells(unit.program, checkerCtx);
 	const transformed = lowerJsUnit(unit.program, checkerCtx, graph, !danger);
 	if (hasErrors(checkerCtx)) return Result.err(collectErrors(checkerCtx.errors, "transform:"));
-	return Result.ok(generateJS(transformed, []));
+	return Result.ok(generateJS(transformed, [], checkerCtx));
 }
 
 function isIdentChar(c: string): boolean {
@@ -451,7 +451,7 @@ export function compileTestBuildToJS(source: string): CompileResult {
 	scanJsCells(unit.program, checkerCtx);
 	const transformed = lowerJsUnit(unit.program, checkerCtx, graph, true);
 	if (hasErrors(checkerCtx)) return Result.err(collectErrors(checkerCtx.errors, "transform:"));
-	const res = generateJSModule(transformed, [], modPath, modPath, createJsTreeLayout(), [], [], [], [], [], true, false);
+	const res = generateJSModule(transformed, [], modPath, modPath, createJsTreeLayout(), [], [], [], [], [], true, false, checkerCtx);
 	return Result.ok(res.code);
 }
 
@@ -859,7 +859,7 @@ function emitJSTwoPhase(graph: ModuleGraph, entryFilter: MapEntry[] | null, cano
 	for (let i = 0; i < lowered.length; i += 1) {
 		const transformed = transformProgramFinish(lowered[i].program, lowered[i].ctx);
 		if (hasErrors(unitCtxs[i])) return transformFailure(unitPaths[i], unitCtxs[i]);
-		combined = combined + generateJS(transformed, []);
+		combined = combined + generateJS(transformed, [], unitCtxs[i]);
 	}
 	return combined;
 }

@@ -8,9 +8,8 @@ import {
 	ForStmtData, ForOfStmtData, MacroInvocationData, StringLiteralData,
 	AssertStmtData, BlockStmtData, UnreachableStmtData, isEmptyBlock, Type, Symbol,
 } from "../../ast/node";
-import { runtimeRef } from "../../transform/util";
 import { emit, emitNode, emitIndent, emitNewline, JSGenerator, emitBlockInline, emitBlockOrStmt, escapeJSString, declareBinding } from "./emit";
-import { safeJsName, jsSymbolName } from "./expressions";
+import { safeJsName, jsSymbolName, defectRef } from "./expressions";
 import { emitCopyOnRead, jsDefaultValue } from "./valueCopy";
 import { expandDeclPattern } from "../../checker/decoratorHelpers";
 import { hasFlag, isCursorSym, SymbolFlag } from "../../checker/symbol";
@@ -399,7 +398,7 @@ export function emitForOfStmt(gen: JSGenerator, node: Node): void {
 export function emitUnreachableStmt(gen: JSGenerator, node: Node): void {
 	const d = node.data as UnreachableStmtData;
 	emitIndent(gen);
-	emitNode(gen, runtimeRef("msDefect", node.location));
+	emitNode(gen, defectRef(gen, node.location));
 	const text = d.unreachableMsg.length > 0 ? "unreachable: " + d.unreachableMsg : "unreachable";
 	emit(gen, `("${escapeJSString(text)}");\n`);
 }
