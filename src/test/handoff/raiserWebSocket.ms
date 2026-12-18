@@ -2,8 +2,9 @@ import { compileRaiser, runRaiser } from "../../compiler/compile";
 import { BUILD_STOPPED } from "../../compiler/io";
 import { ModuleError } from "../../module/graph";
 import { newCliOptions } from "../../compiler/options";
+import { compileHostRoutines } from "../../compiler/meta/hostTable";
 import { registerNetworkHosts, eachNetworkRoutine } from "../../raiser/hostTable";
-import { RaiserHostFn } from "../../raiser/hostRegistry";
+import { RaiserHostFn, registerHostFn, _resetHostRegistryForTests } from "../../raiser/hostRegistry";
 import { Interpreter, createInterpreter, evalModule, implementRoutine, runDueTimers, selectRoutine, callRoutine, hostString } from "../../embed/index";
 import { machineSystem } from "../../utils/system";
 import { resolveRuntimeDir } from "../../utils/path";
@@ -96,7 +97,9 @@ function raiserPrints(source: string): string {
 		opts.recoverable = true;
 		try {
 			const printed: string[] = [];
-			const ctx = runRaiser(compileRaiser(file, opts), [file], (text: string): void => { printed.push(text); }, false);
+			const routines = compileHostRoutines(null);
+			registerNetworkHosts(routines);
+			const ctx = runRaiser(compileRaiser(file, opts, null, false, false, null, routines), [file], (text: string): void => { printed.push(text); }, false, "", false, null, false, routines);
 			return ctx.lastError != "" ? ctx.lastError : printed.join("|");
 		} catch (e) {
 			if (e.message != BUILD_STOPPED) throw e;
@@ -221,7 +224,6 @@ function wakeAccept(port: int32): void {
 const EXPECTED = "open echo.v1 1 | text 0 héllo | binary 1 129,255,0,127 | close true 3 sent true true | late 6 send on Closed connection";
 
 test "a Raiser program's WebSocket echo round trip prints what the C client prints" {
-	registerNetworkHosts();
 	const listenFd = createSocket();
 	const port = bindFreePort(listenFd);
 	listen(listenFd, 8);
@@ -240,13 +242,14 @@ function sandboxed(): Interpreter {
 	return created.value;
 }
 
-test "a sandboxed interpreter refuses the WebSocket client by the name of its host routine" {
-	registerNetworkHosts();
+test "a sandboxed interpreter refuses the WebSocket client by the name of its host routine when only the process registers it" {
+	eachNetworkRoutine((name: string, routine: RaiserHostFn): void => { registerHostFn(name, routine); });
 	const refused = withProgram(ROUND_TRIP + `roundTrip("ws://127.0.0.1:9/");\n`, (file: string): string => {
 		const r = evalModule(sandboxed(), file);
 		return r.ok ? `ran: ${r.value.output}` : r.error[0].message;
 	});
-	assert refused.includes("a sandboxed interpreter cannot call host function 'std/core/websocket.connect'"), refused;
+	_resetHostRegistryForTests();
+	assert refused.includes("no host bridge for 'std/core/websocket.connect'"), refused;
 }
 
 // The embedder's loop: the C loop settles the host's promises, and each host turn runs the guest strands they woke.
@@ -404,7 +407,6 @@ async function connectOnly(url: string): Promise<string> {
 
 when (!windows) {
 	test "a Raiser program's wss echo round trip over TLS prints what the C client prints" {
-		registerNetworkHosts();
 		const dir = certificates();
 		const before = trustOnly(dir + "/ca.pem");
 		const onC = await servedOverTls(dir, async (url: string): Promise<string> => await roundTrip(url));
@@ -417,7 +419,6 @@ when (!windows) {
 	}
 
 	test "a Raiser program's wss connect refuses a certificate the trust roots do not sign, as the C client does" {
-		registerNetworkHosts();
 		const dir = certificates();
 		const started = tlsServer(dir, 0);
 		if (!started.ok) {

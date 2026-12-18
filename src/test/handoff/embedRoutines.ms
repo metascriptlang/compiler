@@ -8,7 +8,7 @@ import {
 import { compileRaiser, runRaiser } from "../../compiler/compile";
 import { HOST_PROMISE_POLL_MS } from "../../raiser/vm";
 import { newCliOptions } from "../../compiler/options";
-import { registerHostFn } from "../../raiser/hostRegistry";
+import { HostRoutines, HostCapability, createHostRoutines, storeHostIn } from "../../raiser/hostRegistry";
 import { resolveRuntimeDir } from "../../utils/path";
 import { mkdirExclusive, removeAll, writeFile } from "std/fs";
 import { tmpDir } from "std/os";
@@ -95,7 +95,7 @@ test "a sandboxed guest given no routine draws random bytes and signs with Ed255
 	removeAll(file.slice(0, file.lastIndexOf("/")));
 }
 
-test "two interpreters given the same routine name each call their own, and one given none calls the process's" {
+test "two interpreters given the same routine name each call their own, and one given none is refused the process's" {
 	implementRoutine("embedRoutines.greet", (call: HostCall, args: RaiserValue[]): RaiserValue => boxString(call, `process ${unboxInt(args[0])}`));
 	implementRoutineInPlace("embedRoutines.scaled", (call: HostCall): void => { hostReturnInt(call, hostArgInt(call, 0)); });
 	const file = guestFile();
@@ -104,11 +104,11 @@ test "two interpreters given the same routine name each call their own, and one 
 	const plain = opened(machineSystem());
 	assert evaluated(a, file) == "a 1 2\n", evaluated(a, file);
 	assert evaluated(b, file) == "b 1 3\n", evaluated(b, file);
-	assert evaluated(plain, file) == "process 1 1\n", evaluated(plain, file);
+	const refused = evaluated(plain, file);
+	assert refused.startsWith("refused: ") && refused.includes("no host bridge for 'embedRoutines.greet'"), refused;
 	for (let n: int32 = 1; n <= 3; n += 1) {
 		assert said(a, n) == `a ${n} ${n * 2}`, said(a, n);
 		assert said(b, n) == `b ${n} ${n * 3}`, said(b, n);
-		assert said(plain, n) == `process ${n} ${n}`, said(plain, n);
 	}
 	given(b, "b again", 5);
 	assert said(b, 4) == "b again 4 20", said(b, 4);
@@ -153,27 +153,28 @@ test "a guest awaits a promise its embedder's routine settles on a later host tu
 	removeAll(file.slice(0, file.lastIndexOf("/")));
 }
 
-function runPrints(source: string): string {
+function runPrints(source: string, routines: HostRoutines): string {
 	const file = guestFile(source);
 	const printed: string[] = [];
-	const ctx = runRaiser(compileRaiser(file, newCliOptions()), [file], (text: string): void => { printed.push(text); }, false);
+	const ctx = runRaiser(compileRaiser(file, newCliOptions(), null, false, false, null, routines), [file], (text: string): void => { printed.push(text); }, false, "", false, null, false, routines);
 	removeAll(file.slice(0, file.lastIndexOf("/")));
 	if (ctx.lastError != "") return `error: ${ctx.lastError}`;
 	return ctx.vm != null && ctx.vm!.unsettled ? `${printed.join("|")} (unsettled)` : printed.join("|");
 }
 
 test "a program run waits on the host's loop for the promise a routine settles there, and ends unsettled when nothing can" {
-	registerHostFn("embedRoutines.soon", (call: HostCall, args: RaiserValue[]): RaiserValue => {
+	const routines = createHostRoutines();
+	storeHostIn(routines, "embedRoutines.soon", (call: HostCall, args: RaiserValue[]): RaiserValue => {
 		const promise = hostPromise(call);
 		setTimeout((): void => { resolveHostPromise(promise, hostString("from the loop")); }, 20);
 		return hostPromiseValue(promise);
-	});
-	registerHostFn("embedRoutines.never", (call: HostCall, args: RaiserValue[]): RaiserValue => hostPromiseValue(hostPromise(call)));
+	}, HostCapability.Unsafe, false);
+	storeHostIn(routines, "embedRoutines.never", (call: HostCall, args: RaiserValue[]): RaiserValue => hostPromiseValue(hostPromise(call)), HostCapability.Unsafe, false);
 	const soon = runPrints(`extern function soon(): Promise<string> from "embedRoutines.soon";\n`
-		+ `async function main(): Promise<void> { console.log("got " + await soon()); }\nmain();\n`);
+		+ `async function main(): Promise<void> { console.log("got " + await soon()); }\nmain();\n`, routines);
 	assert soon == "got from the loop", soon;
 	const never = runPrints(`extern function never(): Promise<string> from "embedRoutines.never";\n`
-		+ `console.log("waiting");\nconsole.log("got " + await never());\n`);
+		+ `console.log("waiting");\nconsole.log("got " + await never());\n`, routines);
 	assert never == "waiting (unsettled)", never;
 }
 

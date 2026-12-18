@@ -6,7 +6,7 @@ import { encodeRaiserArtifact, loadRaiserArtifact, readRaiserArtifact, rehashedA
 import { RAISER_RUNTIME_FINGERPRINT, RAISER_RUNTIME_OS, loadOnlyClosure, closureFingerprint } from "../../raiser/fingerprint";
 import { RaiserModule } from "../../raiser/module";
 import { RaiserValue, RaiserValueKind, raiserInt } from "../../raiser/value";
-import { registerHostFn, HostCapability } from "../../raiser/hostRegistry";
+import { HostRoutines, registerHostFn, addHostRoutine, createHostRoutines, fallBackToProcessRoutines, HostCapability } from "../../raiser/hostRegistry";
 import { HostCall } from "../../raiser/vm";
 import { mkdirExclusive, removeAll, writeFile } from "std/fs";
 import { tmpDir } from "std/os";
@@ -56,8 +56,31 @@ console.log(absent(1));
 
 const TWICE = "(int32) => int32";
 
+const SPANS_SIGNATURE = "((string | null)[]) => int32";
+
+function twice(call: HostCall, args: RaiserValue[]): RaiserValue {
+	return raiserInt(args[0].intVal * 2);
+}
+
+function spans(call: HostCall, args: RaiserValue[]): RaiserValue {
+	return raiserInt(2);
+}
+
+// What a loading runtime registers process-wide: a loaded program's table reads it.
 function registerTwice(signature: string): void {
-	registerHostFn("test.twice", (call: HostCall, args: RaiserValue[]): RaiserValue => raiserInt(args[0].intVal * 2), HostCapability.Pure, signature);
+	registerHostFn("test.twice", twice, HostCapability.Pure, signature);
+}
+
+// A compile reads only its own table, so the routines these programs call are put there.
+function compiling(): HostRoutines {
+	const routines = createHostRoutines();
+	addHostRoutine(routines, "test.twice", twice, TWICE);
+	addHostRoutine(routines, "test.spans", spans, SPANS_SIGNATURE);
+	return routines;
+}
+
+function runtimeTable(): HostRoutines {
+	return fallBackToProcessRoutines(createHostRoutines());
 }
 
 function project(main: string): string {
@@ -68,15 +91,15 @@ function project(main: string): string {
 }
 
 function saved(dir: string): uint8[] {
-	const built = compileRaiserChunks(`${dir}/main.ms`, newCliOptions(), createBuildSession(true));
+	const built = compileRaiserChunks(`${dir}/main.ms`, newCliOptions(), createBuildSession(true, compiling()));
 	return encodeRaiserArtifact(built.set, RAISER_RUNTIME_FINGERPRINT, RAISER_RUNTIME_OS, "");
 }
 
-function printed(mod: RaiserModule): string {
+function printed(mod: RaiserModule, routines: HostRoutines): string {
 	let out = "";
 	const ctx = runRaiser(mod, ["main"], (text: string): void => {
 		out = out + text + "\n";
-	});
+	}, true, "", false, null, false, routines);
 	if (ctx.lastError != "") out = out + `error: ${ctx.lastError}\n`;
 	return out;
 }
@@ -88,19 +111,21 @@ function sameBytes(a: uint8[], b: uint8[]): boolean {
 }
 
 function refusal(bytes: uint8[], fingerprint: string = RAISER_RUNTIME_FINGERPRINT): string {
-	const loaded = loadRaiserArtifact(bytes, fingerprint, RAISER_RUNTIME_OS, null);
-	return loaded.ok ? "" : loaded.error.message;
+	const read = loadRaiserArtifact(bytes, fingerprint, RAISER_RUNTIME_OS, runtimeTable());
+	return read.ok ? "" : read.error.message;
 }
 
 test "a saved program loads back and prints what the direct compile prints" {
 	registerTwice(TWICE);
 	const dir = project(MAIN);
 	try {
-		const direct = printed(compileRaiser(`${dir}/main.ms`, newCliOptions()));
-		const loaded = loadRaiserArtifact(saved(dir), RAISER_RUNTIME_FINGERPRINT, RAISER_RUNTIME_OS, null);
-		assert loaded.ok, loaded.ok ? "" : loaded.error.message;
-		const back = printed(loaded.value);
-		assert back == direct, `direct:\n${direct}loaded:\n${back}`;
+		const routines = compiling();
+		const direct = printed(compileRaiser(`${dir}/main.ms`, newCliOptions(), null, false, false, null, routines), routines);
+		const runtime = runtimeTable();
+		const back = loadRaiserArtifact(saved(dir), RAISER_RUNTIME_FINGERPRINT, RAISER_RUNTIME_OS, runtime);
+		assert back.ok, back.ok ? "" : back.error.message;
+		const again = printed(back.value, runtime);
+		assert again == direct, `direct:\n${direct}loaded:\n${again}`;
 		assert direct.includes("42") && direct.includes("3 55296"), direct;
 	} finally {
 		removeAll(dir);
@@ -114,7 +139,7 @@ test "the bytes are the same from two fresh compiles, and saving what loaded giv
 		const first = saved(dir);
 		const second = saved(dir);
 		assert sameBytes(first, second);
-		const read = readRaiserArtifact(first, RAISER_RUNTIME_FINGERPRINT, RAISER_RUNTIME_OS, null);
+		const read = readRaiserArtifact(first, RAISER_RUNTIME_FINGERPRINT, RAISER_RUNTIME_OS, runtimeTable());
 		assert read.ok, read.ok ? "" : read.error.message;
 		assert sameBytes(encodeRaiserArtifact(read.value, RAISER_RUNTIME_FINGERPRINT, RAISER_RUNTIME_OS, ""), first);
 	} finally {
@@ -152,7 +177,7 @@ console.log(spans(["a", null]));
 `;
 
 test "a host routine whose parameter is an array of a union loads with the signature written as TypeScript spells it" {
-	registerHostFn("test.spans", (call: HostCall, args: RaiserValue[]): RaiserValue => raiserInt(2), HostCapability.Pure, "((string | null)[]) => int32");
+	registerHostFn("test.spans", spans, HostCapability.Pure, SPANS_SIGNATURE);
 	const dir = project(SPANS);
 	try {
 		assert refusal(saved(dir)) == "", refusal(saved(dir));
@@ -166,7 +191,7 @@ test "every checked operand out of its range is refused at load" {
 	const dir = project(MAIN);
 	try {
 		const bytes = saved(dir);
-		const read = readRaiserArtifact(bytes, RAISER_RUNTIME_FINGERPRINT, RAISER_RUNTIME_OS, null);
+		const read = readRaiserArtifact(bytes, RAISER_RUNTIME_FINGERPRINT, RAISER_RUNTIME_OS, runtimeTable());
 		assert read.ok;
 		const set: RaiserChunkSet = read.value;
 		const all = set.chunks.slice(0);

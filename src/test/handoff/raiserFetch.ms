@@ -2,8 +2,9 @@ import { compileRaiser, runRaiser } from "../../compiler/compile";
 import { BUILD_STOPPED } from "../../compiler/io";
 import { ModuleError } from "../../module/graph";
 import { newCliOptions } from "../../compiler/options";
+import { compileHostRoutines } from "../../compiler/meta/hostTable";
 import { registerNetworkHosts, stdFetchRequest, eachNetworkRoutine } from "../../raiser/hostTable";
-import { _resetHostRegistryForTests, RaiserHostFn } from "../../raiser/hostRegistry";
+import { _resetHostRegistryForTests, registerHostFn, RaiserHostFn } from "../../raiser/hostRegistry";
 import { Interpreter, createInterpreter, evalModule, implementRoutine, runDueTimers, selectRoutine, callRoutine, hostString } from "../../embed/index";
 import { machineSystem } from "../../utils/system";
 import { resolveRuntimeDir } from "../../utils/path";
@@ -56,7 +57,9 @@ function raiserPrints(source: string): string {
 		opts.recoverable = true;
 		try {
 			const printed: string[] = [];
-			const ctx = runRaiser(compileRaiser(file, opts), [file], (text: string): void => { printed.push(text); }, false);
+			const routines = compileHostRoutines(null);
+			registerNetworkHosts(routines);
+			const ctx = runRaiser(compileRaiser(file, opts, null, false, false, null, routines), [file], (text: string): void => { printed.push(text); }, false, "", false, null, false, routines);
 			return ctx.lastError != "" ? ctx.lastError : printed.join("|");
 		} catch (e) {
 			if (e.message != BUILD_STOPPED) throw e;
@@ -112,7 +115,6 @@ async function answered(listenFd: int32, port: int32, client: () => string, head
 }
 
 test "a Raiser program's fetch sends its options and reads a localhost 200 response as the C fetch does" {
-	registerNetworkHosts();
 	const listenFd = createSocket();
 	const port = bindFreePort(listenFd);
 	listen(listenFd, 8);
@@ -137,7 +139,6 @@ function readText(reply: Result<HttpResponse, HttpError>): string {
 }
 
 test "a Raiser program reads a response with text() and parses a URL with the fetch module's parser, as C does" {
-	registerNetworkHosts();
 	const listenFd = createSocket();
 	const port = bindFreePort(listenFd);
 	listen(listenFd, 8);
@@ -167,7 +168,6 @@ function sent(url: string): string {
 }
 
 test "a Raiser program's fetchSync reads a response with text() from std/http/client and sends std/http/headers, as C does" {
-	registerNetworkHosts();
 	const listenFd = createSocket();
 	const port = bindFreePort(listenFd);
 	listen(listenFd, 8);
@@ -185,7 +185,6 @@ test "a Raiser program importing std/http/client's socket client is refused by t
 }
 
 test "a Raiser program's fetch to a port nobody listens on returns the C fetch's ConnectionFailed error" {
-	registerNetworkHosts();
 	const boundFd = createSocket();
 	const port = bindFreePort(boundFd);
 	const url = `http://127.0.0.1:${port}/`;
@@ -207,16 +206,15 @@ function guestError(system: boolean): string {
 	});
 }
 
-test "a sandboxed interpreter refuses fetch by the name of its host routine" {
-	registerNetworkHosts();
+test "a sandboxed interpreter refuses fetch by the name of its host routine when only the process registers it" {
+	eachNetworkRoutine((name: string, routine: RaiserHostFn): void => { registerHostFn(name, routine); });
 	const refused = guestError(true);
-	assert refused.includes("a sandboxed interpreter cannot call host function 'std/core/fetch.request'"), refused;
+	_resetHostRegistryForTests();
+	assert refused.includes("no host bridge for 'std/core/fetch.request'"), refused;
 }
 
 test "an interpreter whose host registers no network refuses fetch by the routine it lacks" {
-	_resetHostRegistryForTests();
 	const refused = guestError(false);
-	registerNetworkHosts();
 	assert refused.includes("no host bridge for 'std/core/fetch.request'"), refused;
 }
 
@@ -234,7 +232,6 @@ function sandboxed(): Interpreter {
 }
 
 test "an embedder's fetch routine serves its own interpreter's guest, and an interpreter it was not given is refused by its name" {
-	_resetHostRegistryForTests();
 	const listenFd = createSocket();
 	const port = bindFreePort(listenFd);
 	listen(listenFd, 8);
@@ -246,7 +243,6 @@ test "an embedder's fetch routine serves its own interpreter's guest, and an int
 	const fetched = await answered(listenFd, port, (): string => sandboxedGuest(source, networked));
 	const after = sandboxedGuest(source, sandboxed());
 	close(listenFd);
-	registerNetworkHosts();
 	assert fetched == "200 OK heard POST /probe?q=1 HTTP/1.1 x-sent: yes content-length: 4", fetched;
 	assert before.includes("'std/core/fetch.request'"), before;
 	assert after.includes("'std/core/fetch.request'"), after;

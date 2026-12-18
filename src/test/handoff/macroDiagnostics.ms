@@ -8,7 +8,8 @@ import { Type } from "../../ast/node";
 import { mkdir, ensureDir, readFile, writeFile, remove, removeAll, exists, fileSize, modifiedTime, changeStamp } from "std/fs";
 import { join } from "std/fs/path";
 import { cwd } from "std/process";
-import { registerHostFn, HostCapability, RaiserHostFn } from "../../raiser/hostRegistry";
+import { storeHostIn, createHostRoutines, HostCapability, RaiserHostFn } from "../../raiser/hostRegistry";
+import { createCheckSession } from "../../checker/orchestrator";
 import { RaiserValue } from "../../raiser/value";
 import { HostCall } from "../../raiser/vm";
 import { createDefineTable } from "../../compiler/defines";
@@ -482,8 +483,9 @@ test "macro exception operands: only error values and strings enter catch" {
 
 test "macro diagnostics: an exception the compiler raises under expansion is an error at the macro call" {
 	const forced: RaiserHostFn = (call: HostCall, args: RaiserValue[]): RaiserValue => { throw new Error("internal: forced under expansion"); };
-	registerHostFn("macroDiagnosticsForcedThrow", forced, HostCapability.Pure);
-	const result = compileToCWithStd('import { Node } from "std/meta";\nextern function macroDiagnosticsForcedThrow(): void;\nmacro forcing(n: Node): Node { macroDiagnosticsForcedThrow(); return n; }\nconst value = forcing(1);');
+	const routines = createHostRoutines();
+	storeHostIn(routines, "macroDiagnosticsForcedThrow", forced, HostCapability.Pure, false);
+	const result = compileToCWithStd('import { Node } from "std/meta";\nextern function macroDiagnosticsForcedThrow(): void;\nmacro forcing(n: Node): Node { macroDiagnosticsForcedThrow(); return n; }\nconst value = forcing(1);', createCheckSession(false, routines));
 	assert !result.ok;
 	assert result.error.contains("Macro 'forcing' stopped the compiler: internal: forced under expansion"), result.error;
 }

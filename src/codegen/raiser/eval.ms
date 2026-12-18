@@ -29,8 +29,8 @@ import { RaiserInstruction, raiserABC, RaiserOpcode, RaiserRegClass, getSignedAx
 import { disasmFunc, opName } from "../../raiser/disasm";
 import { RaiserContext, createContext, load, execute } from "../../raiser/context";
 import { ModuleGraph, createModuleGraph } from "../../module/graph";
-import { RaiserVM, HostCall, execModule, execLoop, createVM, vmReleaseHeaps, vmDumpStack, registerInPlaceHostFn, hostArgInt, hostArgFloat, hostReturnInt, hostReturnFloat, hostReturnNull } from "../../raiser/vm";
-import { registerHostFn, HostCapability, HostRoutines } from "../../raiser/hostRegistry";
+import { RaiserVM, HostCall, execModule, execLoop, createVM, vmReleaseHeaps, vmDumpStack, storeInPlaceHostIn, hostArgInt, hostArgFloat, hostReturnInt, hostReturnFloat, hostReturnNull } from "../../raiser/vm";
+import { storeHostIn, HostCapability, HostRoutines } from "../../raiser/hostRegistry";
 import { RaiserModule, RaiserFunction, createRaiserModule, createRaiserFunction, makeTestModule } from "../../raiser/module";
 import { RaiserFuncMap, createFuncMap, isRoutineSym, constructorKey, takeRaiserCompileErrors, queueRaiserCompileError } from "./context";
 import { ctorBodiesOf, isCtorSignature } from "../../checker/ctorRoutine";
@@ -1394,8 +1394,7 @@ function guardFailModule(checkerCtx: CheckerContext, lifted: LiftedOpsState, rou
 }
 
 // Full pipeline — returns the VM so heap state is inspectable.
-function evalVM(code: string, queued: CheckerError[] = []): RaiserVM {
-	const routines = compileHostRoutines(null);
+function evalVM(code: string, queued: CheckerError[] = [], routines: HostRoutines = compileHostRoutines(null)): RaiserVM {
 	return execModule(compileLowered(code, routines, queued), routines, false);
 }
 
@@ -3861,8 +3860,8 @@ function countNamed(f: RaiserFunction, name: string): number {
 }
 
 // The code of routine `name`, kept a routine: a call to it from the probe would otherwise be inlined and leave nothing to read.
-function gapFunc(code: string, name: string): RaiserFunction {
-	const mod = compileLowered(code.replace(`function ${name}(`, `@noinline function ${name}(`), compileHostRoutines(null));
+function gapFunc(code: string, name: string, routines: HostRoutines = compileHostRoutines(null)): RaiserFunction {
+	const mod = compileLowered(code.replace(`function ${name}(`, `@noinline function ${name}(`), routines);
 	let names = "";
 	for (const f of mod.functions) {
 		if (f.name == name) return f;
@@ -4522,35 +4521,37 @@ const NULLABLE_HOST = "extern function probeInt(x: int64): int64 | null from \"t
 	+ " function pickFloat(x: float64): float64 { const r = probeFloat(x); return r == null ? -100.25 : r; }"
 	+ " console.log(`${pick(4)} ${pick(-3)} ${pick(0)} ${pickFloat(3.0)} ${pickFloat(-2.0)}`);";
 
-function registerNullableHosts(inPlace: boolean): void {
+function nullableHosts(inPlace: boolean): HostRoutines {
+	const routines = compileHostRoutines(null);
 	if (inPlace) {
-		registerInPlaceHostFn("test.nullInt", (call: HostCall): void => {
+		storeInPlaceHostIn(routines, "test.nullInt", (call: HostCall): void => {
 			const n = hostArgInt(call, 0);
 			if (n < 0) hostReturnNull(call);
 			else hostReturnInt(call, n * 2 + 1);
-		}, HostCapability.Pure);
-		registerInPlaceHostFn("test.nullFloat", (call: HostCall): void => {
+		}, HostCapability.Pure, false);
+		storeInPlaceHostIn(routines, "test.nullFloat", (call: HostCall): void => {
 			const x = hostArgFloat(call, 0);
 			if (x < 0.0) hostReturnNull(call);
 			else hostReturnFloat(call, x * 0.5);
-		}, HostCapability.Pure);
+		}, HostCapability.Pure, false);
 	} else {
-		registerHostFn("test.nullInt", (call: HostCall, args: RaiserValue[]): RaiserValue => args[0].intVal < 0 ? raiserNil() : raiserInt(args[0].intVal * 2 + 1), HostCapability.Pure);
-		registerHostFn("test.nullFloat", (call: HostCall, args: RaiserValue[]): RaiserValue => args[0].floatVal < 0.0 ? raiserNil() : raiserFloat(args[0].floatVal * 0.5), HostCapability.Pure);
+		storeHostIn(routines, "test.nullInt", (call: HostCall, args: RaiserValue[]): RaiserValue => args[0].intVal < 0 ? raiserNil() : raiserInt(args[0].intVal * 2 + 1), HostCapability.Pure, false);
+		storeHostIn(routines, "test.nullFloat", (call: HostCall, args: RaiserValue[]): RaiserValue => args[0].floatVal < 0.0 ? raiserNil() : raiserFloat(args[0].floatVal * 0.5), HostCapability.Pure, false);
 	}
+	return routines;
 }
 
 test "engine: an in-place host call returning int64 | null or float64 | null writes its block in place, with no box after the call" {
-	registerNullableHosts(true);
+	const routines = nullableHosts(true);
 	for (const name of ["pick", "pickFloat"]) {
-		const f = gapFunc(NULLABLE_HOST, name);
+		const f = gapFunc(NULLABLE_HOST, name, routines);
 		const text = disasmFunc(f);
 		let dyn = 0; // the one Dyn register left is the nil register the function's unreachable implicit return reads
 		for (const cls of f.regClasses) if (cls == RaiserRegClass.Dyn) dyn += 1;
 		assert countNamed(f, "CallHost") == 1 && countNamed(f, "Box") == 0 && countNamed(f, "Unbox") == 0 && dyn <= 1 && !text.includes("LoadConst D"), text;
 		assert text.includes("result block words 2"), text;
 	}
-	const vm = evalVM(NULLABLE_HOST);
+	const vm = evalVM(NULLABLE_HOST, [], routines);
 	assert vm.error == "", vm.error;
 	assert vm.output == "9 -1 1 1.5 -100.25\n", vm.output;
 }
@@ -4588,18 +4589,16 @@ test "engine: a local struct with a string that a closure captures keeps its cel
 }
 
 test "engine: a boxed host function returning int64 | null or float64 | null fills the same block" {
-	registerNullableHosts(false);
-	const vm = evalVM(NULLABLE_HOST);
+	const vm = evalVM(NULLABLE_HOST, [], nullableHosts(false));
 	assert vm.error == "", vm.error;
 	assert vm.output == "9 -1 1 1.5 -100.25\n", vm.output;
 }
 
 test "engine: a host result of int64 | null stored in an array or passed on as a value keeps both cases" {
-	registerNullableHosts(true);
 	const vm = evalVM("extern function probeInt(x: int64): int64 | null from \"test.nullInt\";"
 		+ " function show(v: int64 | null): string { return v == null ? 'null' : `${v}`; }"
 		+ " const all: (int64 | null)[] = [probeInt(1), probeInt(-1), probeInt(5)];"
-		+ " console.log(`${show(all[0])} ${show(all[1])} ${show(all[2])} ${show(probeInt(-9))} ${show(probeInt(2))}`);");
+		+ " console.log(`${show(all[0])} ${show(all[1])} ${show(all[2])} ${show(probeInt(-9))} ${show(probeInt(2))}`);", [], nullableHosts(true));
 	assert vm.error == "", vm.error;
 	assert vm.output == "3 null 11 null 5\n", vm.output;
 }
