@@ -350,6 +350,33 @@ if (platform != "windows") {
 		"the candidate is built first|build and fmt run in one build|the candidate is the gate's subject|GREEN", seen.join("|"));
 }
 
+const FAKE_SPLIT_BUILDER = `#!/bin/bash
+lanes=""
+for a in "$@"; do case "$a" in -Dlanes=*) lanes="\${a#-Dlanes=}";; esac; done
+dir="$PWD/out/fake/$lanes"
+mkdir -p "$dir"
+if [ "$lanes" = candidate ]; then cp "$0" "$dir/candidate"; echo "Built lanes → $dir"; exit 0; fi
+if [ "$lanes" = build,cache,fmt ]; then
+	printf 'FAIL cache: broke\\n\\nSECS=1\\nRC=3\\nEND\\n'
+	echo "error: lane cache: cache exited with 3"
+	printf '+- lane build success\\n+- lane fmt success\\n+- lane cache failure\\n'
+	exit 1
+fi
+case ",$lanes," in *,fmt,*) echo "error: the fmt node fails when it is built again"; exit 1;; esac
+for lane in \${lanes//,/ }; do printf 'ran %s\\n\\nSECS=1\\nRC=0\\nEND\\n' "$lane" >"$dir/$lane.log"; done
+echo "Built lanes → $dir"
+`;
+if (platform != "windows") {
+	const split = `${root}/split`;
+	put(`${split}/msc`, FAKE_SPLIT_BUILDER);
+	const ran = execFileCapture(shell, ["-c", `chmod +x msc && git init -q -b main . && ${commit} --allow-empty -m base && HOME=${root}/home GATE_QUEUE=0 GATE_PAR=2 GATE_TRIAGE=0 GATE_WAIT_MAX=-1 ${tool} run --lanes=build,fmt,cache`], split);
+	const said = ran.ok ? ran.value : `${ran.error.output}${ran.error.errorOutput}exit ${ran.error.exitCode}`;
+	const lines = said.split("\n").filter((line: string): boolean => line.startsWith("gate: build ") || line.startsWith("gate: fmt ") || line.startsWith("gate: cache "));
+	const red = (lane: string): string => lines.find((line: string): boolean => line.startsWith(`gate: ${lane} `) && line.includes(" red · "))?.includes(" · 0 red") ? `${lane} green` : `${lane} red`;
+	record("a red lane and a lane whose green nodes fail to build again leave the other lanes' results intact",
+		"build green|fmt red|cache red", [red("build"), red("fmt"), red("cache")].join("|"));
+}
+
 function inCheckout(program: string, args: string[]): string[] {
 	const r = execFileCapture(program == "bash" ? shell : program, args, cwd());
 	return (r.ok ? r.value : `${r.error.output}${r.error.errorOutput}exit ${r.error.exitCode}`).split("\n");

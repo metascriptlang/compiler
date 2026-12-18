@@ -96,6 +96,11 @@ export function failureTail(output: string, count: number): string {
 	return shown.length == 0 ? "" : `${shown.join("\n")}\n`;
 }
 
+interface GreenLogs {
+	logs: NodeLog[];
+	note: string;
+}
+
 export interface NodeLog {
 	name: string;
 	text: string;
@@ -671,19 +676,19 @@ function driven(top: string, asked: Asked, choice: Choice): number {
 		let programs = "";
 		const graphArgsOf = (nodes: string[]): string[] => oneGraphArgs(todo, nodes, laneRun(programs), roomMib, slots, treePeaksHere(ram));
 		const lanesJob = (nodes: string[]): Job => ({ name: "lanes", program: builder, args: graphArgsOf(nodes), cwd: top, environment: variables, limitSecs: laneJobLimitSecs(laneLimit * todo.length) });
-		const greenLogs = (first: Ended): { logs: NodeLog[]; note: string } => {
-			const green = laneNodesIn(first.output, ["success", "reused"]);
+		const greenLogs = (lane: string, first: Ended): GreenLogs => {
+			const green = laneNodesIn(first.output, ["success", "reused"]).filter((node: string): boolean => node == lane || node.startsWith(`${lane}.`));
 			if (green.length == 0) return { logs: [], note: "" };
 			const again = call(builder, graphArgsOf(green), top);
 			const dir = builtDirectory(again.text);
-			if (again.code != 0 || dir == null || !isDir(dir)) return { logs: [], note: `graph: the second build of the green nodes failed: ${tail(again.text, 3).trim()}\n` };
+			if (again.code != 0 || dir == null || !isDir(dir)) return { logs: [], note: `${failureTail(again.text, 20)}graph: the second build of lane ${lane}'s green nodes failed\n` };
 			const logs: NodeLog[] = [];
 			const names = readDirNames(dir);
 			for (const name of names.ok ? names.value : []) if (name.endsWith(".log")) logs.push({ name: name.substring(0, name.length - 4), text: read(`${dir}/${name}`) ?? "" });
 			const ran = laneNodesIn(again.text, ["success"]);
 			return { logs, note: ran.length == 0 ? "" : `graph: the second build of the green nodes ran ${ran.join(", ")} again: stored by no earlier build\n` };
 		};
-		const outcome = (lane: string, e: Ended, green: { logs: NodeLog[]; note: string } | null): LaneLog => {
+		const outcome = (lane: string, e: Ended, green: GreenLogs | null): LaneLog => {
 			if (e.code == TIMED_OUT) return { text: tail(e.output, 40), rc: 124 };
 			if (e.code != 0) {
 				const logs = green == null ? [] : green.logs;
@@ -692,7 +697,7 @@ function driven(top: string, asked: Asked, choice: Choice): number {
 				const unfinished = laneNodesOutside(e.output, ["success", "reused"]).filter((node: string): boolean => node == lane || node.startsWith(`${lane}.`));
 				const passed = laneLog(lane, logs.map((log: NodeLog): string => `${log.name}.log`), (name: string): string | null => logs.find((log: NodeLog): boolean => `${log.name}.log` == name)?.text ?? null);
 				if (unfinished.length == 0 && passed.rc == 0) return passed;
-				return { text: `${failureTail(e.output, 40)}graph: the build of lane ${lane} failed${unfinished.length > 0 ? ` (${unfinished.join(", ")} did not pass)` : ""}\n`, rc: 1 };
+				return { text: `${green == null ? failureTail(e.output, 40) : green.note}graph: the build of lane ${lane} failed${unfinished.length > 0 ? ` (${unfinished.join(", ")} did not pass)` : ""}\n`, rc: 1 };
 			}
 			const dir = builtDirectory(e.output);
 			if (dir == null || !isDir(dir)) return { text: `${failureTail(e.output, 40)}graph: the build of lane ${lane} named no log directory\n`, rc: 1 };
@@ -825,9 +830,14 @@ function driven(top: string, asked: Asked, choice: Choice): number {
 			}
 			recordLanePeaks(ram, e.output);
 			if (windows) for (const [node, kb] of lanePeaksKb(e.output)) if (!measuresOnlyItsScope(node, programs)) recordTreePeak(ram, node, kb);
-			const green = e.code != 0 && e.code != TIMED_OUT ? greenLogs(e) : null;
+			const greens = new Map<string, GreenLogs>();
+			const greenOf = (lane: string): GreenLogs | null => {
+				if (e.code == 0 || e.code == TIMED_OUT) return null;
+				if (!greens.has(lane)) greens.set(lane, greenLogs(lane, e));
+				return greens.get(lane)!;
+			};
 			for (const part of rerun ?? parts) {
-				const made = outcome(part.node, e, green);
+				const made = outcome(part.node, e, greenOf(part.lane == "suite" ? "suite" : "tests"));
 				const shardWord = part.job.shard == "-" ? "" : ` --tests-shard=${part.job.shard}`;
 				partText.set(part.file, `gate: test job=${part.file}${part.lane == "tests" ? ` --tests-in-dir${shardWord}` : suiteSkip != "" ? ` --tests-skip-from=${suiteSkip}` : " "} node=${part.node}\n${made.text}${made.rc == 137 || made.rc == 143 ? `(exit ${made.rc})\n` : ""}`);
 				partCode.set(part.file, made.rc);
@@ -837,7 +847,7 @@ function driven(top: string, asked: Asked, choice: Choice): number {
 			if (rerun != null) return;
 			for (const held of state.values()) {
 				if (held.done || held.lane == "suite" || held.lane == "tests") continue;
-				const made = outcome(held.lane, e, green);
+				const made = outcome(held.lane, e, greenOf(held.lane));
 				held.text = made.text;
 				held.rc = made.rc;
 				held.secs = seconds(phaseStart);
