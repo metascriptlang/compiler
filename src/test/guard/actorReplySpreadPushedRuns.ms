@@ -2,7 +2,7 @@
 //
 // INVARIANT (ULTRALOCK V2): a spread of scalars is a copy, so a local built by pushing spreads (bare, in a
 //   struct literal, from a loop over the actor's rows) is a local nothing else keeps and crosses as a reply.
-//   Pushing the state itself, with no spread, stays refused: actorReplyStateRejects.ms (`pushedState`).
+//   Pushing the state itself, with no spread, crosses too: actorReplyCopiesRun.ms (`pushedState`).
 //
 // RED MEANS: the sole-owner check treats a pushed spread as not fresh again. Old output: "the reply of
 //   'pushedSpread' may cross to the caller while the actor still reaches it — 'out' is not the sole owner —
