@@ -77,3 +77,24 @@ test "hostRoutinesOffThread: a spawn thunk may register the bigint kernels, whos
 		+ "console.log(`${n}`);\n");
 	assert found.length == 0, found.join("\n");
 }
+
+function namesMetaHandleTable(found: string[]): string[] {
+	return found.filter((m: string): boolean => m.indexOf("_boundSyms") >= 0 || m.indexOf("_boundTypes") >= 0 || m.indexOf("_bakedSyms") >= 0 || m.indexOf("_bakedTypes") >= 0);
+}
+
+const readsHandles = "import { createArrayHeap, createStructHeap, heapAllocObject } from \"./raiser/value\";\n"
+	+ "import { boundSymOfObject, boundTypeOfObject } from \"./compiler/meta/bridge\";\n"
+	+ "function unbound(): int64 {\n"
+	+ "\tconst objHeap = createStructHeap();\n"
+	+ "\tconst arrHeap = createArrayHeap();\n"
+	+ "\tconst h = heapAllocObject(objHeap);\n"
+	+ "\treturn boundSymOfObject(arrHeap, objHeap, h) == null && boundTypeOfObject(arrHeap, objHeap, h) == null ? 1 : 0;\n"
+	+ "}\n"
+	+ "const n = await spawn((): int64 => unbound());\n"
+	+ "console.log(`${n}`);\n";
+
+test "hostRoutinesOffThread: a spawn thunk may read the bound symbol and type of a macro node, whose handles live in the table its heap holds" {
+	const found = diagnostics(readsHandles);
+	const named = namesMetaHandleTable(found);
+	assert named.length == 0, named.join("\n");
+}
