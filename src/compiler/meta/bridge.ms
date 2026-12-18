@@ -759,7 +759,8 @@ export function registerBakedSym(h: MetaHandles, sym: Symbol): number {
 export function boundSymAt(h: MetaHandles, index: int32): Symbol | null {
 	if (index >= BAKED_HANDLE_BASE) {
 		const baked = index - BAKED_HANDLE_BASE;
-		return baked < h.bakedSyms.length ? h.bakedSyms[baked] : null;
+		if (baked >= h.bakedSyms.length) throw new Error(`internal: baked symbol handle ${baked} is not in this compile's bindSym table (${h.bakedSyms.length} baked): the macro was baked under another compile's registry`);
+		return h.bakedSyms[baked];
 	}
 	if (index < 0 || index >= h.boundSyms.length) return null;
 	return h.boundSyms[index];
@@ -796,7 +797,8 @@ export function boundHandleCount(h: MetaHandles): int32 {
 export function boundTypeAt(h: MetaHandles, index: int32): Type | null {
 	if (index >= BAKED_HANDLE_BASE) {
 		const baked = index - BAKED_HANDLE_BASE;
-		return baked < h.bakedTypes.length ? h.bakedTypes[baked] : null;
+		if (baked >= h.bakedTypes.length) throw new Error(`internal: baked type handle ${baked} is not in this compile's bindSym table (${h.bakedTypes.length} baked): the macro was baked under another compile's registry`);
+		return h.bakedTypes[baked];
 	}
 	if (index < 0 || index >= h.boundTypes.length) return null;
 	return h.boundTypes[index];
