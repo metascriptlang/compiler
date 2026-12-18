@@ -133,7 +133,7 @@ export function laneNodesIn(output: string, states: string[]): string[] {
 
 const TREE_PEAK_AWK = `function keyOf(cmd,   at, head, n, w, i, out) {
 	at = index(cmd, " env -u FORCE_COLOR")
-	if (index(cmd, "bash -c ") == 1 && at > 0) {
+	if (cmd ~ /^[^ ]*bash -c / && at > 0) {
 		head = substr(cmd, 1, at - 1)
 		n = split(head, w, " ")
 		return n >= 2 ? w[n - 1] : ""
@@ -156,11 +156,11 @@ BEGIN {
 			if (n < 4) continue
 			p = f[1]; parent[p] = f[2]; rss[p] = f[3]
 			c = line; sub(/^ *[0-9]+ +[0-9]+ +[0-9]+ +/, "", c); cmd[p] = c
-			if (engine == "" && index(c, match_) > 0 && index(c, "awk") != 1) engine = p
+			if (engine == "" && index(c, match_) > 0 && c ~ / lanes$/) engine = p
 		}
 		close(ps)
-		if (engine == "") { if (seen || ++idle > 60) break; system("sleep 2"); continue }
-		seen = 1
+		if (engine == "") { if (++idle > (seen ? 2 : 7)) break; system("sleep 2"); continue }
+		seen = 1; idle = 0
 		delete sum
 		for (p in rss) {
 			q = p; child = ""
