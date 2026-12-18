@@ -4485,8 +4485,8 @@ function compileMemberExpr(s: RaiserCompState, node: Node): int32 {
 }
 
 function isRecordOperand(node: Node): boolean {
-	const t = peelToStructOrUnion(node.nodeType);
-	return t != null && t.kind == TypeKind.Struct;
+	const t = peelToStructOrUnion(skipModifier(node.nodeType));
+	return t != null && bodyOf(t).kind == TypeKind.Struct;
 }
 
 function memberCallSym(call: Node): Symbol | null {
