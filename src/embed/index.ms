@@ -20,7 +20,7 @@ import { RaiserModule } from "../raiser/module";
 import { RaiserContext } from "../raiser/context";
 import { RaiserValue, RaiserValueKind, rcIncref, rcDecref } from "../raiser/value";
 import { RaiserHostFn, RaiserHostValue, RaiserPrintSink, boxVoid, unboxString, copyToHost, copyToVm, returnToVm } from "../raiser/marshal";
-import { HostCapability, HostRoutines, declareHostRoutine, registerHostFn, routeHostFnThroughSystem, raiseFromHost, createHostRoutines, addHostRoutine } from "../raiser/hostRegistry";
+import { HostCapability, HostRoutines, declareHostRoutine, registerHostFn, routeHostFnThroughSystem, raiseFromHost, createHostRoutines, addHostRoutine, fallBackToProcessRoutines } from "../raiser/hostRegistry";
 import { RaiserVM, HostCall, RaiserInPlaceHostFn, registerInPlaceHostFn, addInPlaceHostRoutine, vmCallHeld, vmDumpStack, vmReleaseRun, vmRunDueTimers, vmRunReadyWork, vmNextTimerDelayMs, vmNextTimerDueMs, vmDropPendingWork } from "../raiser/vm";
 import { liveCellBlocks } from "../raiser/memory";
 import { canonicalRootDir, resolveRuntimeDir } from "../utils/path";
@@ -434,7 +434,7 @@ function startedRun(loaded: LoadedRun): Result<RaiserContext, LoadError> {
 }
 
 function unloadedInterpreter(system: System | null, given: HostRoutine[]): Interpreter {
-	const routines = runtimeHostRoutines(system);
+	const routines = fallBackToProcessRoutines(runtimeHostRoutines(system));
 	const made = hearingStderr({ opts: raiserOptions(system), session: createBuildSession(true, routines), run: null, output: [], system, routines, artifact: null, registry: null, hearing: { sink: null }, inputs: [], savers: new HashMap<string, Interpreter>() });
 	for (const r of given) implementRoutine(made, r.name, r.routine, r.signature);
 	return made;
@@ -659,7 +659,7 @@ export function declareRoutine(interp: Interpreter, name: string, signature: str
 	declareHostRoutine(interp.routines, name, signature);
 }
 
-// Deprecated: process-wide, and read by every compile. Use `implementRoutine(interp, …)` where the program runs and `declareRoutine` where it compiles.
+// Deprecated: process-wide, and read only by loaded programs; a compile sees a routine only when its interpreter has it, so declare it there with `declareRoutine`. Use `implementRoutine(interp, …)` where the program runs.
 export function implementRoutine(nativeName: string, impl: RaiserHostFn, signature: string = ""): void {
 	registerHostFn(nativeName, raisingFromHost(impl), HostCapability.Unsafe, signature);
 	routeHostFnThroughSystem(nativeName);
@@ -669,7 +669,7 @@ export function implementRoutine(interp: Interpreter, nativeName: string, impl: 
 	addHostRoutine(interp.routines, nativeName, raisingFromHost(impl), signature);
 }
 
-// Deprecated: process-wide, as the overload of implementRoutine without an interpreter.
+// Deprecated: process-wide and read only by loaded programs, as the overload of implementRoutine without an interpreter.
 export function implementRoutineInPlace(nativeName: string, impl: RaiserInPlaceHostFn, signature: string = ""): void {
 	registerInPlaceHostFn(nativeName, raisingInPlace(impl), HostCapability.Unsafe, signature);
 	routeHostFnThroughSystem(nativeName);
@@ -917,8 +917,7 @@ test "a package no search path holds is a diagnostic, and a search path that doe
 	removeAll(dir);
 }
 
-function evaluatedInterpreter(path: string): Interpreter {
-	const interp = testInterpreter();
+function evaluatedInterpreter(path: string, interp: Interpreter = testInterpreter()): Interpreter {
 	const r = evalModule(interp, path);
 	if (!r.ok) throw new Error(r.error[0].message);
 	return interp;
@@ -1292,14 +1291,15 @@ test "callRoutine returns a runtime error of the routine and the host keeps call
 }
 
 test "a script calls a function the host implements" {
+	const interp = testInterpreter();
 	const seen: number[] = [];
-	implementRoutine("embedTest.record", (call: HostCall, args: RaiserValue[]): RaiserValue => {
+	implementRoutine(interp, "embedTest.record", (call: HostCall, args: RaiserValue[]): RaiserValue => {
 		seen.push(unboxInt(args[0]));
 		return boxVoid();
 	});
 	const dir = scratchDir();
 	writeFile(`${dir}/main.ms`, `extern function record(n: int32): void from "embedTest.record";\nrecord(1);\nexport function tick(n: int32): void { record(n * 10); }\n`);
-	const interp = evaluatedInterpreter(`${dir}/main.ms`);
+	evaluatedInterpreter(`${dir}/main.ms`, interp);
 	const r = callRoutine(interp, routineOf(interp, "tick"), [hostValue(boxInt(4))]);
 	assert r.ok;
 	assert seen.length == 2;
@@ -1309,8 +1309,9 @@ test "a script calls a function the host implements" {
 }
 
 test "a host call, a ref argument and a host call nested in one audit no heap, keep the module's state and leave its heap as they found it" {
+	const interp = testInterpreter();
 	const nested: Interpreter[] = [];
-	implementRoutine("embedTest.reenter", (call: HostCall, args: RaiserValue[]): RaiserValue => {
+	implementRoutine(interp, "embedTest.reenter", (call: HostCall, args: RaiserValue[]): RaiserValue => {
 		const inner = callRoutine(nested[0], routineOf(nested[0], "size"), [hostString(unboxValue(call, args[0]).text())]);
 		if (!inner.ok) throw new Error(inner.error);
 		return boxInt(unboxInt(inner.value.root) * 10);
@@ -1325,7 +1326,7 @@ test "a host call, a ref argument and a host call nested in one audit no heap, k
 		+ `export function size(s: string): int32 { return s.length; }\n`
 		+ `extern function reenter(s: string): int32 from "embedTest.reenter";\n`
 		+ `export function outer(s: string): int32 { return reenter(s) + cells.length; }\n`);
-	const interp = evaluatedInterpreter(`${dir}/main.ms`);
+	evaluatedInterpreter(`${dir}/main.ms`, interp);
 	nested.push(interp);
 	const vm = interp.run!.vm!;
 	const audits = vm.ledgerAudits;
@@ -1349,12 +1350,13 @@ test "a host call, a ref argument and a host call nested in one audit no heap, k
 }
 
 test "a host routine that throws raises into the script's catch" {
-	implementRoutine("embedTest.fail", (call: HostCall, args: RaiserValue[]): RaiserValue => {
+	const interp = testInterpreter();
+	implementRoutine(interp, "embedTest.fail", (call: HostCall, args: RaiserValue[]): RaiserValue => {
 		throw new Error("host refused");
 	});
 	const dir = scratchDir();
 	writeFile(`${dir}/main.ms`, `extern function fail(): void from "embedTest.fail";\nexport function guarded(): string { try { fail(); } catch (e) { return "caught: " + e.message; } return "missed"; }\n`);
-	const interp = evaluatedInterpreter(`${dir}/main.ms`);
+	evaluatedInterpreter(`${dir}/main.ms`, interp);
 	const r = callRoutine(interp, routineOf(interp, "guarded"), []);
 	assert r.ok, r.ok ? "" : r.error;
 	if (r.ok) assert r.value.text() == "caught: host refused";
@@ -1362,13 +1364,14 @@ test "a host routine that throws raises into the script's catch" {
 }
 
 test "an in-place host routine reads int, float, bool and string arguments where the VM keeps them and writes its result there" {
-	implementRoutineInPlace("embedTest.mix", (call: HostCall): void => {
+	const interp = testInterpreter();
+	implementRoutineInPlace(interp, "embedTest.mix", (call: HostCall): void => {
 		hostReturnString(call, `${hostArgInt(call, 0)} ${hostArgFloat(call, 1)} ${hostArgBool(call, 2)} ${hostArgString(call, 3)} ${hostArgCount(call)}`);
 	});
-	implementRoutineInPlace("embedTest.scale", (call: HostCall): void => {
+	implementRoutineInPlace(interp, "embedTest.scale", (call: HostCall): void => {
 		hostReturnFloat(call, hostArgFloat(call, 0) * (hostArgInt(call, 1) as number));
 	});
-	implementRoutineInPlace("embedTest.odd", (call: HostCall): void => {
+	implementRoutineInPlace(interp, "embedTest.odd", (call: HostCall): void => {
 		hostReturnBool(call, hostArgInt(call, 0) % 2 == 1);
 	});
 	const dir = scratchDir();
@@ -1376,33 +1379,35 @@ test "an in-place host routine reads int, float, bool and string arguments where
 		+ `extern function scale(x: number, k: int32): number from "embedTest.scale";\n`
 		+ `extern function odd(n: int32): boolean from "embedTest.odd";\n`
 		+ `export function run(n: int32): string { return mix(n * 2, scale(1.5, n), odd(n), "s" + n.toString()); }\n`);
-	const interp = evaluatedInterpreter(`${dir}/main.ms`);
+	evaluatedInterpreter(`${dir}/main.ms`, interp);
 	assert routineValue(interp, "run", [hostValue(boxInt(3))]).text() == "6 4.5 true s3 4";
 	assert routineValue(interp, "run", [hostValue(boxInt(4))]).text() == "8 6 false s4 4";
 	removeAll(dir);
 }
 
 test "an in-place host routine that throws raises into the script's catch, and the next call runs" {
-	implementRoutineInPlace("embedTest.failInPlace", (call: HostCall): void => {
+	const interp = testInterpreter();
+	implementRoutineInPlace(interp, "embedTest.failInPlace", (call: HostCall): void => {
 		if (hostArgInt(call, 0) < 0) throw new Error(`in-place refused ${hostArgInt(call, 0)}`);
 		hostReturnInt(call, hostArgInt(call, 0) + 1);
 	});
 	const dir = scratchDir();
 	writeFile(`${dir}/main.ms`, `extern function step(n: int32): int32 from "embedTest.failInPlace";\n`
 		+ `export function guarded(n: int32): string { try { return "got " + step(n).toString(); } catch (e) { return "caught: " + e.message; } }\n`);
-	const interp = evaluatedInterpreter(`${dir}/main.ms`);
+	evaluatedInterpreter(`${dir}/main.ms`, interp);
 	assert routineValue(interp, "guarded", [hostValue(boxInt(-2))]).text() == "caught: in-place refused -2";
 	assert routineValue(interp, "guarded", [hostValue(boxInt(6))]).text() == "got 7";
 	removeAll(dir);
 }
 
 test "a host routine's throw, uncaught two script frames deep, comes back as Result.err and the host keeps calling" {
-	implementRoutine("embedTest.failDeep", (call: HostCall, args: RaiserValue[]): RaiserValue => {
+	const interp = testInterpreter();
+	implementRoutine(interp, "embedTest.failDeep", (call: HostCall, args: RaiserValue[]): RaiserValue => {
 		throw new Error("deep refusal");
 	});
 	const dir = scratchDir();
 	writeFile(`${dir}/main.ms`, `extern function failDeep(): void from "embedTest.failDeep";\nfunction inner(): void { failDeep(); }\nfunction outer(): void { inner(); }\nexport function run(): void { outer(); }\nexport function ok(): int32 { return 7; }\n`);
-	const interp = evaluatedInterpreter(`${dir}/main.ms`);
+	evaluatedInterpreter(`${dir}/main.ms`, interp);
 	const bad = callRoutine(interp, routineOf(interp, "run"), []);
 	assert !bad.ok;
 	if (!bad.ok) assert bad.error.includes("deep refusal"), bad.error;
@@ -1411,7 +1416,8 @@ test "a host routine's throw, uncaught two script frames deep, comes back as Res
 }
 
 test "an uncaught throw of the script, of a host routine or of a module's error leaves the heap as it found it" {
-	implementRoutine("embedTest.refuse", (call: HostCall, args: RaiserValue[]): RaiserValue => {
+	const interp = testInterpreter();
+	implementRoutine(interp, "embedTest.refuse", (call: HostCall, args: RaiserValue[]): RaiserValue => {
 		throw new Error("host refusal");
 	});
 	const dir = scratchDir();
@@ -1421,7 +1427,7 @@ test "an uncaught throw of the script, of a host routine or of a module's error 
 		+ `export function scriptThrow(): void { throw new Error("script refusal"); }\n`
 		+ `export function sharedThrow(): void { throw shared; }\n`
 		+ `export function sharedMessage(): string { return shared.message; }\n`);
-	const interp = evaluatedInterpreter(`${dir}/main.ms`);
+	evaluatedInterpreter(`${dir}/main.ms`, interp);
 	const vm = interp.run!.vm!;
 	let objects = 0;
 	let cells = 0;
@@ -1644,8 +1650,6 @@ test "a save that meets an internal error says its session was replaced, and the
 }
 
 test "a sandboxed guest calls the routines its embedder implements" {
-	implementRoutine("embedTest.sandboxPing", (call: HostCall, args: RaiserValue[]): RaiserValue => boxInt(unboxInt(args[0]) + 1));
-	implementRoutineInPlace("embedTest.sandboxPong", (call: HostCall): void => { hostReturnInt(call, hostArgInt(call, 0) * 2); });
 	const files = new Map<string, string>();
 	files.set("/virtual/app/main.ms", `extern function ping(n: int32): int32 from "embedTest.sandboxPing";\n`
 		+ `extern function pong(n: int32): int32 from "embedTest.sandboxPong";\n`
@@ -1653,6 +1657,8 @@ test "a sandboxed guest calls the routines its embedder implements" {
 	const created = createInterpreter(resolveRuntimeDir(), [], memorySystem(files, "/home/guest"));
 	if (!created.ok) throw new Error(created.error);
 	const interp = created.value;
+	implementRoutine(interp, "embedTest.sandboxPing", (call: HostCall, args: RaiserValue[]): RaiserValue => boxInt(unboxInt(args[0]) + 1));
+	implementRoutineInPlace(interp, "embedTest.sandboxPong", (call: HostCall): void => { hostReturnInt(call, hostArgInt(call, 0) * 2); });
 	const r = evalModule(interp, "/virtual/app/main.ms");
 	assert r.ok, r.ok ? "" : r.error[0].message;
 	assert intCall(interp, routineOf(interp, "both"), [hostValue(boxInt(20))]) == 61;
@@ -1692,7 +1698,8 @@ test "outside a host routine a host passes a string it built" {
 }
 
 test "a host routine receives a nested struct with a nullable field and returns a struct" {
-	implementRoutine("embedTest.decorate", (call: HostCall, args: RaiserValue[]): RaiserValue => {
+	const interp = testInterpreter();
+	implementRoutine(interp, "embedTest.decorate", (call: HostCall, args: RaiserValue[]): RaiserValue => {
 		const d = unboxValue(call, args[0]);
 		const color = d.field("style").field("color");
 		const shown = color.root.kind == RaiserValueKind.Nil ? "none" : color.text();
@@ -1704,7 +1711,7 @@ test "a host routine receives a nested struct with a nullable field and returns 
 		+ `{ accepted: boolean; echo: string } from "embedTest.decorate";\n`
 		+ `export function paint(row: int32, color: string | null): string {\n`
 		+ `\tconst r = decorate({ row, style: { bold: row > 1, color } });\n\treturn \`\${r.accepted} \${r.echo}\`;\n}\n`);
-	const interp = evaluatedInterpreter(`${dir}/main.ms`);
+	evaluatedInterpreter(`${dir}/main.ms`, interp);
 	const teal = routineValue(interp, "paint", [hostValue(boxInt(3)), hostString("teal")]);
 	assert teal.text() == "true 3 true teal";
 	const plain = routineValue(interp, "paint", [hostValue(boxInt(1)), hostValue(boxVoid())]);
@@ -1713,7 +1720,8 @@ test "a host routine receives a nested struct with a nullable field and returns 
 }
 
 test "a guest reads and writes a nullable scalar field of a struct the host built" {
-	implementRoutine("embedTest.counted", (call: HostCall, args: RaiserValue[]): RaiserValue => {
+	const interp = testInterpreter();
+	implementRoutine(interp, "embedTest.counted", (call: HostCall, args: RaiserValue[]): RaiserValue => {
 		return boxValue(call, hostObject(["count", "none"], [hostValue(boxInt(0)), hostValue(boxVoid())]));
 	});
 	const dir = scratchDir();
@@ -1721,7 +1729,7 @@ test "a guest reads and writes a nullable scalar field of a struct the host buil
 		+ `function text(n: int32 | null): string { return n == null ? "null" : \`\${n}\`; }\n`
 		+ `export function read(): string { const r = counted(); return \`\${text(r.count)} \${text(r.none)}\`; }\n`
 		+ `export function written(): string { const r = counted(); r.none = 7; r.count = null; return \`\${text(r.count)} \${text(r.none)}\`; }\n`);
-	const interp = evaluatedInterpreter(`${dir}/main.ms`);
+	evaluatedInterpreter(`${dir}/main.ms`, interp);
 	const read = callRoutine(interp, routineOf(interp, "read"), []);
 	assert read.ok && read.value.text() == "0 null", read.ok ? read.value.text() : read.error;
 	const written = callRoutine(interp, routineOf(interp, "written"), []);
@@ -1821,6 +1829,21 @@ test "an overlay module pass that resolves to no module, or names no macro, is a
 	removeAll(dir);
 }
 
+test "a compile is refused a routine registered only process-wide, by its name, and compiles it once its interpreter declares it" {
+	implementRoutine("embedTest.processOnly", (call: HostCall, args: RaiserValue[]): RaiserValue => boxInt(unboxInt(args[0]) + 1), "(int32) => int32");
+	const dir = scratchDir();
+	writeFile(`${dir}/main.ms`, `extern function next(n: int32): int32 from "embedTest.processOnly";\nexport function after(n: int32): int32 { return next(n); }\n`);
+	const unseen = saveProgram(testInterpreter(), `${dir}/main.ms`);
+	assert !unseen.ok && unseen.error[0].message.includes("no host bridge for 'embedTest.processOnly'"), unseen.ok ? "saved" : unseen.error[0].message;
+	const evaluated = evalModule(testInterpreter(), `${dir}/main.ms`);
+	assert !evaluated.ok && evaluated.error[0].message.includes("no host bridge for 'embedTest.processOnly'"), evaluated.ok ? "evaluated" : evaluated.error[0].message;
+	const compiler = testInterpreter();
+	declareRoutine(compiler, "embedTest.processOnly", "(int32) => int32");
+	const saved = saveProgram(compiler, `${dir}/main.ms`);
+	assert saved.ok, saved.ok ? "" : saved.error[0].message;
+	removeAll(dir);
+}
+
 test "a saved program loads without its sources, runs its module bodies and serves its routines" {
 	const twice = (call: HostCall, args: RaiserValue[]): RaiserValue => boxInt(unboxInt(args[0]) * 2);
 	implementRoutine("embedTest.savedTwice", twice, "(int32) => int32");
@@ -1828,7 +1851,9 @@ test "a saved program loads without its sources, runs its module bodies and serv
 	writeFile(`${dir}/main.ms`, `extern function twice(n: int32): int32 from "embedTest.savedTwice";\n`
 		+ `console.log(\`loaded \${twice(3)}\`);\n`
 		+ `export function four(n: int32): int32 { return twice(twice(n)); }\n`);
-	const saved = saveProgram(testInterpreter(), `${dir}/main.ms`);
+	const compiler = testInterpreter();
+	declareRoutine(compiler, "embedTest.savedTwice", "(int32) => int32");
+	const saved = saveProgram(compiler, `${dir}/main.ms`);
 	assert saved.ok, saved.ok ? "" : saved.error[0].message;
 	removeAll(dir);
 	const loaded = loadProgram(saved.value);

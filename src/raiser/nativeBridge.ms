@@ -1,5 +1,6 @@
-import { HostCall, registerInPlaceHostFn, hostArgInt, hostArgFloat, hostArgString, hostReturnInt, hostReturnFloat } from "./vm";
+import { HostCall, storeInPlaceHostIn, hostArgInt, hostArgFloat, hostArgString, hostReturnInt, hostReturnFloat } from "./vm";
 import { imageOpen, imageSymbol, imageFailure } from "std/hcr/image";
+import { HostCapability, HostRoutines } from "./hostRegistry";
 
 @include("runtime/raiser/bridge.h")
 extern function msRaiserBridgeF64(bits: int64): float64;
@@ -43,7 +44,7 @@ function signatureRefusal(name: string, sig: string): string | null {
 	return null;
 }
 
-function registerBridge(name: string, sig: string, fn: Ptr<void>): void {
+function registerBridge(routines: HostRoutines, name: string, sig: string, fn: Ptr<void>): void {
 	const params = classesOf(sig.slice(0, sig.length - 2));
 	const result = sig.charCodeAt(sig.length - 1) as int32;
 	const n = params.length;
@@ -51,7 +52,7 @@ function registerBridge(name: string, sig: string, fn: Ptr<void>): void {
 	for (let i: int32 = 0; i < n; i += 1) argWords.push(0);
 	const outWord: int64[] = [0];
 	const native = fn as BridgeCall;
-	registerInPlaceHostFn(name, (call: HostCall): void => {
+	storeInPlaceHostIn(routines, name, (call: HostCall): void => {
 		const args = (argWords as Span<int64>) as Ptr<int64>;
 		const out = (outWord as Span<int64>) as Ptr<int64>;
 		const held: string[] = [];
@@ -68,24 +69,24 @@ function registerBridge(name: string, sig: string, fn: Ptr<void>): void {
 		const word = out[0];
 		if (result == CLASS_INT) hostReturnInt(call, word);
 		else if (result == CLASS_FLOAT) hostReturnFloat(call, msRaiserBridgeF64(word));
-	});
+	}, HostCapability.Unsafe, false);
 }
 
-export function registerBridgeTable(table: Ptr<void>): string | null {
+export function registerBridgeTable(table: Ptr<void>, routines: HostRoutines): string | null {
 	const rows = table as Ptr<MsRaiserBridge>;
 	const count = bridgeCount(rows);
 	for (let i: int64 = 0; i < count; i += 1) {
 		const refusal = signatureRefusal(rows[i].name as string, rows[i].sig as string);
 		if (refusal != null) return refusal;
 	}
-	for (let i: int64 = 0; i < count; i += 1) registerBridge(rows[i].name as string, rows[i].sig as string, rows[i].fn);
+	for (let i: int64 = 0; i < count; i += 1) registerBridge(routines, rows[i].name as string, rows[i].sig as string, rows[i].fn);
 	return null;
 }
 
-export function loadBridgeLibrary(path: string): string | null {
+export function loadBridgeLibrary(path: string, routines: HostRoutines): string | null {
 	const handle = imageOpen(path);
 	if (handle == null) return `cannot load the native bridges of the program from ${path}: ${imageFailure()}`;
 	const table = imageSymbol(handle, BRIDGE_TABLE_SYMBOL);
 	if (table == null) return `${path} exports no '${BRIDGE_TABLE_SYMBOL}' table`;
-	return registerBridgeTable(table);
+	return registerBridgeTable(table, routines);
 }

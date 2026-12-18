@@ -5,8 +5,9 @@
 // bridges are registered into it, with the slots those bridges keep between
 // calls, and an embedder adds its routines to its interpreter's table.
 // The process registry below holds only what `registerHostFn` and the
-// deprecated process-wide `implementRoutine` overloads put there; a table
-// lookup falls back to it until those overloads go.
+// deprecated process-wide `implementRoutine` overloads put there; only a loaded
+// program's table falls back to it, until those overloads go. A compile reads
+// its own table alone.
 //
 import { RaiserValue, raiserNil } from "./value";
 import { Atomic } from "std/atomic";
@@ -86,6 +87,7 @@ export interface HostRoutines {
 	runtimeLoaded: boolean;  // registerRuntimeHosts filled it
 	loopLimit: int64;        // --max-vm-iterations of the compile this table serves; 0 leaves the VM's own budget
 	unrecordedCalls: int32;  // compile-time host calls whose input no build records
+	processFallback: Map<string, HostEntry> | null;  // the process registry a loaded program's table reads after its own; null on a compile's
 }
 
 let _routineStamps = Atomic.create<int32>(0);
@@ -95,7 +97,13 @@ function nextRoutineStamp(): int32 {
 }
 
 export function createHostRoutines(system: System | null = null): HostRoutines {
-	return { entries: new Map<string, HostEntry>(), stamp: nextRoutineStamp(), slots: createHostSlots(system), runtimeLoaded: false, loopLimit: 0, unrecordedCalls: 0 };
+	return { entries: new Map<string, HostEntry>(), stamp: nextRoutineStamp(), slots: createHostSlots(system), runtimeLoaded: false, loopLimit: 0, unrecordedCalls: 0, processFallback: null };
+}
+
+// A loaded program's table, which still serves routines the deprecated process-wide overloads registered.
+export function fallBackToProcessRoutines(routines: HostRoutines): HostRoutines {
+	routines.processFallback = _registry.entries;
+	return routines;
 }
 
 export function hostRoutinesSystem(routines: HostRoutines | null): System | null {
@@ -199,14 +207,17 @@ function inPlaceNamed(entries: Map<string, HostEntry>, id: int32): string {
 }
 
 export function inPlaceHostName(routines: HostRoutines | null, id: int32): string {
-	const own = routines != null ? inPlaceNamed(routines.entries, id) : "";
-	return own != "" ? own : inPlaceNamed(_registry.entries, id);
+	if (routines == null) return "";
+	const own = inPlaceNamed(routines.entries, id);
+	const fallback = routines.processFallback;
+	return own != "" || fallback == null ? own : inPlaceNamed(fallback, id);
 }
 
 export function lookupHostIn(routines: HostRoutines | null, name: string): HostEntry | null {
-	if (routines != null && routines.entries.has(name)) return routines.entries.get(name)!;
-	if (!_registry.entries.has(name)) return null;
-	return _registry.entries.get(name)!;
+	if (routines == null) return null;
+	if (routines.entries.has(name)) return routines.entries.get(name)!;
+	const fallback = routines.processFallback;
+	return fallback != null && fallback.has(name) ? fallback.get(name)! : null;
 }
 
 const UNRECORDED_PURE_HOSTS: readonly string[] = ["msMetaGetImpl", "msBuildOption", "msBuildGlob", "msBuildMscExe", "msBuildSystemIntegration"];
@@ -278,13 +289,40 @@ function testCall(): HostCall {
 	return createVM(createRaiserModule("host", [], -1), null);
 }
 
+function loaded(): HostRoutines {
+	return fallBackToProcessRoutines(createHostRoutines());
+}
+
+test "a compile's table reads only its own routines, and a loaded program's also those registered process-wide" {
+	_resetHostRegistryForTests();
+	registerHostFn("processOnly", (call: HostCall, args: RaiserValue[]): RaiserValue => raiserInt(1));
+	const compiling = createHostRoutines();
+	assert lookupHostIn(compiling, "processOnly") == null;
+	assert lookupHostIn(null, "processOnly") == null;
+	assert lookupHostIn(loaded(), "processOnly") != null;
+	declareHostRoutine(compiling, "processOnly", "");
+	assert lookupHostIn(compiling, "processOnly")!.declared;
+	_resetHostRegistryForTests();
+}
+
+test "an in-place routine is named from the table that reads it" {
+	_resetHostRegistryForTests();
+	registerHostFn("placed", (call: HostCall, args: RaiserValue[]): RaiserValue => raiserNil());
+	const routines = loaded();
+	const entry = lookupHostIn(routines, "placed")!;
+	placeHostEntryInPlace(entry, (call: HostCall): void => {});
+	assert inPlaceHostName(routines, entry.inPlace) == "placed";
+	assert inPlaceHostName(createHostRoutines(), entry.inPlace) == "";
+	_resetHostRegistryForTests();
+}
+
 test "register and lookup host fn" {
 	_resetHostRegistryForTests();
 	const echoFn: RaiserHostFn = (call: HostCall, args: RaiserValue[]): RaiserValue => {
 		return args[0];
 	};
 	registerHostFn("echo", echoFn);
-	const entry = lookupHostIn(null, "echo");
+	const entry = lookupHostIn(loaded(), "echo");
 	assert entry != null;
 	const call = testCall();
 	const result = entry!.fn(call, [raiserConstString(call.mod, "hello")]);
@@ -304,7 +342,7 @@ test "each table counts the compile-time host calls with no recorded input that 
 
 test "lookup missing returns null" {
 	_resetHostRegistryForTests();
-	assert lookupHostIn(null, "nonexistent") == null;
+	assert lookupHostIn(loaded(), "nonexistent") == null;
 }
 
 test "registry size tracks entries" {
@@ -324,16 +362,16 @@ test "re-registration overwrites" {
 	registerHostFn("dup", fnA);
 	registerHostFn("dup", fnB);
 	assert hostRegistrySize() == 1;
-	const first = lookupHostIn(null, "dup")!;
+	const first = lookupHostIn(loaded(), "dup")!;
 	registerHostFn("dup", fnA);
 	assert first.fn(testCall(), []).intVal == 1;
-	assert lookupHostIn(null, "dup")!.fn(testCall(), []).intVal == 1;
+	assert lookupHostIn(loaded(), "dup")!.fn(testCall(), []).intVal == 1;
 	registerHostFn("dup", fnB);
 	assert first.fn(testCall(), []).intVal == 2;
 	assert first.live;
 	_resetHostRegistryForTests();
 	assert !first.live;
-	assert lookupHostIn(null, "dup") == null;
+	assert lookupHostIn(loaded(), "dup") == null;
 }
 
 test "restricted host access allows only classified pure and file-read hosts" {
@@ -342,9 +380,9 @@ test "restricted host access allows only classified pure and file-read hosts" {
 	registerHostFn("unsafe", fn);
 	registerHostFn("pure", fn, HostCapability.Pure);
 	registerHostFn("read", fn, HostCapability.FileRead);
-	assert !hostEntryAllowedInRestrictedMode(lookupHostIn(null, "unsafe")!);
-	assert hostEntryAllowedInRestrictedMode(lookupHostIn(null, "pure")!);
-	assert hostEntryAllowedInRestrictedMode(lookupHostIn(null, "read")!);
-	assert lookupHostIn(null, "missing") == null;
+	assert !hostEntryAllowedInRestrictedMode(lookupHostIn(loaded(), "unsafe")!);
+	assert hostEntryAllowedInRestrictedMode(lookupHostIn(loaded(), "pure")!);
+	assert hostEntryAllowedInRestrictedMode(lookupHostIn(loaded(), "read")!);
+	assert lookupHostIn(loaded(), "missing") == null;
 }
 

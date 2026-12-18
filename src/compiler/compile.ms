@@ -9442,7 +9442,7 @@ export function compileRaiser(filePath: string, opts: CliOptions, session: Build
 		else printDiag(`${e.fatal ? red("raiser error") : yellow("raiser warning")}: ${e.message} at ${e.line}:${e.column}`);
 	}
 	if (refused > 0) stopBuild(opts);
-	if (demands.length > 0) loadNativeBridges(demands, unitPaths, unitCtxs, opts);
+	if (demands.length > 0) loadNativeBridges(demands, unitPaths, unitCtxs, opts, units.routines);
 	return raiserMod!;
 }
 
@@ -9510,7 +9510,7 @@ function quotedFlag(flag: string): string {
 	return `'${flag}'`;
 }
 
-function loadNativeBridges(demands: Symbol[], unitPaths: string[], unitCtxs: CheckerContext[], opts: CliOptions): void {
+function loadNativeBridges(demands: Symbol[], unitPaths: string[], unitCtxs: CheckerContext[], opts: CliOptions, routines: HostRoutines): void {
 	resolveCC(opts, stampMemoRoot());
 	requirePreparedToolchain(opts);
 	const root = runtimeRootOf(opts);
@@ -9574,7 +9574,7 @@ function loadNativeBridges(demands: Symbol[], unitPaths: string[], unitCtxs: Che
 			stopBuild(opts);
 		}
 	}
-	const refusal = loadBridgeLibrary(lib);
+	const refusal = loadBridgeLibrary(lib, routines);
 	if (refusal != null) {
 		printDiag(`${red("raiser error")}: ${refusal}`);
 		stopBuild(opts);
@@ -9631,8 +9631,8 @@ function raiserSelfCommand(opts: CliOptions, filePath: string, commandSpec: stri
 
 export function cmdRunRaiser(filePath: string, opts: CliOptions, argv0: string = "", commandSpec: string = ""): void {
 	const t0 = performance.now();
-	registerNetworkHosts();
 	const routines = compileHostRoutines(opts.system);
+	registerNetworkHosts(routines);
 	const raiserMod = compileRaiser(filePath, opts, null, false, true, null, routines);
 	if (opts.showTime) printTiming("compiled", t0);
 

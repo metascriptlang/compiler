@@ -33,7 +33,7 @@ import {
 } from "./vm";
 import { copyBytes } from "./memory";
 import {
-	RaiserHostFn, HostCapability, HostRoutines, HostSlots, CompileTimeObserver, addRuntimeHost, registerHostFn, routeHostIn, createHostRoutines, raiseFromHost,
+	RaiserHostFn, HostCapability, HostRoutines, HostSlots, CompileTimeObserver, addRuntimeHost, storeHostIn, routeHostIn, createHostRoutines, raiseFromHost,
 } from "./hostRegistry";
 import {
 	unboxString, unboxInt, unboxFloat, unboxBool,
@@ -571,9 +571,10 @@ export function eachNetworkRoutine(give: (name: string, routine: RaiserHostFn) =
 	give("std/core/websocket.closeSync", _stdWsCloseSync);
 }
 
-// Not a runtime host: a build's macros and an embedder's guests reach the network only through a host that registers it, as `msc run` does.
-export function registerNetworkHosts(): void {
-	eachNetworkRoutine((name: string, routine: RaiserHostFn): void => { registerHostFn(name, routine); });
+// Not a runtime host: a build's macros and an embedder's guests reach the network only through a host that puts it in
+// their table, as `msc run` does.
+export function registerNetworkHosts(routines: HostRoutines): void {
+	eachNetworkRoutine((name: string, routine: RaiserHostFn): void => { storeHostIn(routines, name, routine, HostCapability.Unsafe, false); });
 }
 
 // --- File system bridges ---
