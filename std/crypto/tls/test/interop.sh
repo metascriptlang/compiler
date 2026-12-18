@@ -85,8 +85,9 @@ case_ expired localhost ca "err expired" -- -tls1_3 $(c expired)
 case_ client-only-eku localhost ca "err KeyUsageMismatch" -- -tls1_3 $(c client)
 case_ path-length localhost ca "err PathLengthExceeded" -- -tls1_2 $(c deep) -cert_chain $D/deepChain.pem
 sleep 1
-TLS_INTEROP_DIR=$D TLS_INTEROP_CASES="$CASES" "$B" test std/crypto/tls/interopLiveTest.ms --tests-in-dir 2>&1 \
-  | grep -E "^interop|Tests|✓|✗|FAIL|assert|rror" | grep -v "^\s*|" | cut -c1-200
+TLS_INTEROP_DIR=$D TLS_INTEROP_CASES="$CASES" "$B" test std/crypto/tls/interopLiveTest.ms --tests-in-dir > $D/test.out 2>&1
+rc=$?
+grep -E "^interop|Tests|✓|✗|FAIL|assert|rror" $D/test.out | grep -v "^\s*|" | cut -c1-200
 kill $PIDS 2>/dev/null
 for f in $D/*.log; do grep -qiE "error|unknown option" $f && { echo "-- server $(basename $f .log):"; head -3 $f; }; done
-exit 0
+exit $rc
