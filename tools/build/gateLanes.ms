@@ -1,10 +1,11 @@
 import { Arg, LazyPath, mscExe, option, systemCommand } from "std/build";
-import { JOINED_TIER, memberFilter, ownNode, roomOverTheMeasuredPeak, TestJob, testJobs, testNode, tierArgs } from "../gate/lanes";
+import { JOINED_TIER, memberFilter, ownNode, TestJob, testJobs, testNode, tierArgs } from "../gate/lanes";
 import { bootstrapCommand, msc, nextGeneration, stage2 } from "./compiler";
 import {
 	addLaneFile,
 	addLaneLog,
 	candidate,
+	declaredRoom,
 	lane,
 	laneLimit,
 	laneNode,
@@ -64,7 +65,7 @@ export function addGateLanes(): void {
 		if (made != null) return made;
 		const link = systemCommand(testCommand(candidate, [job.file, "--tests-in-dir", "--tests-no-exec"]), {
 			env: withCandidateLibDir({ MSC: candidate }), inputs: sources, description: `the test binary of ${job.file}`, expectExitCode: 0,
-			timeout: (laneLimit + 60) * 1000, maxRss: roomOverTheMeasuredPeak("tests"),
+			timeout: (laneLimit + 60) * 1000, maxRss: declaredRoom(`${testNode(job.file, "-")}.link`),
 		});
 		const check = inProcessTierCheck(job.file);
 		if (check != null) link.addFileInput(check);

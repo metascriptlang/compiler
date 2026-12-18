@@ -102,10 +102,45 @@ export function testNode(file: string, shard: string): string {
 	return `tests.${name}${shard == "-" ? "" : cut < 0 ? shard : shard.substring(0, cut)}`;
 }
 
-const testsLaneMeasuredPeak = 8811 * 1024 * 1024;
-const suiteLaneMeasuredPeak = 8296 * 1024 * 1024;
-export function roomOverTheMeasuredPeak(lane: string): number {
-	return lane == "suite" ? Math.ceil(suiteLaneMeasuredPeak * 1.15) : lane == "tests" || lane == "own" ? Math.ceil(testsLaneMeasuredPeak * 1.15) : 0;
+interface TreePeak {
+	node: string;
+	mib: number;
+}
+// a node's whole process tree, not the engine's MaxRSS (its largest process), which reads low for a node that compiles in
+// parallel: sampled each second on rtx over real gates (nodeTreePeak.py)
+const TREE_PEAKS_SAMPLED_ON_RTX_2026_12_18: TreePeak[] = [
+	{ node: "suite", mib: 10868 }, { node: "own", mib: 16140 }, { node: "tests.core", mib: 10292 }, { node: "tests.lang", mib: 13317 },
+	{ node: "tests.c", mib: 3930 }, { node: "tests.cSlow", mib: 2326 }, { node: "tests.handoff", mib: 3582 },
+	{ node: "tests.c.link", mib: 9080 }, { node: "tests.cSlow.link", mib: 8659 }, { node: "tests.handoff.link", mib: 9837 },
+	{ node: "guard", mib: 3428 }, { node: "hcr", mib: 3800 }, { node: "fmt", mib: 3323 }, { node: "ownGuard", mib: 2429 },
+	{ node: "boundary.nativeBuildBoundary", mib: 3434 }, { node: "boundary.projectConfigCommands", mib: 6256 },
+	{ node: "boundary.preludePackKey", mib: 800 }, { node: "boundary.packageGitDeps", mib: 388 },
+	{ node: "wasmmix", mib: 12292 }, { node: "build", mib: 7119 }, { node: "compiler", mib: 9754 },
+];
+const TREE_PEAKS_NOT_YET_SAMPLED_FROM_CGROUP_OR_LARGEST_OF_KIND: TreePeak[] = [
+	{ node: "corpus", mib: 23654 }, { node: "san", mib: 37478 }, { node: "tsan", mib: 37478 }, { node: "toolchain", mib: 37478 },
+	{ node: "solana", mib: 17510 }, { node: "main", mib: 16140 }, { node: "tests", mib: 13317 },
+	{ node: "cache", mib: 2048 }, { node: "crypto", mib: 2048 }, { node: "lsp", mib: 2048 }, { node: "tools", mib: 1024 },
+];
+
+function peakOf(table: TreePeak[], node: string): number | null {
+	return table.find((row: TreePeak): boolean => row.node == node)?.mib ?? null;
+}
+
+function treePeakMib(node: string): number {
+	let end = node.length;
+	while (end > 0 && node.charCodeAt(end - 1) >= 48 && node.charCodeAt(end - 1) <= 57) end--;
+	const wholeShardedTier = SHARDED_TIERS.some((tier: ShardedTier): boolean => testNode(tier.file, "-") == node);
+	const named = wholeShardedTier ? `${node}.link` : node.startsWith("tests.") ? node.substring(0, end) : node;
+	for (const key of [named, node, node.split(".")[0]]) {
+		const mib = peakOf(TREE_PEAKS_SAMPLED_ON_RTX_2026_12_18, key) ?? peakOf(TREE_PEAKS_NOT_YET_SAMPLED_FROM_CGROUP_OR_LARGEST_OF_KIND, key);
+		if (mib != null) return mib;
+	}
+	throw new Error(`gate node '${node}' has no measured tree peak: sample it (nodeTreePeak.py) and add its row`);
+}
+
+export function roomOverTheMeasuredPeak(node: string): number {
+	return Math.ceil(treePeakMib(node) * 1024 * 1024 * 1.15);
 }
 
 export function ownNode(file: string): string {
@@ -454,4 +489,17 @@ test "a part killed at its time limit is not run again as one killed for memory"
 	assert killedForMemory(143, "");
 	assert !killedForMemory(137, "ok\n\nTIMEOUT after 5400s, process tree killed\n\nSECS=5400\nRC=137\nEND\n");
 	assert !killedForMemory(1, "FAIL a\n");
+}
+
+test "a node declares its own measured tree peak, a shard its tier's run, a whole sharded tier its link, and an unmeasured node is refused" {
+	const mib = (node: string): number => Math.round(roomOverTheMeasuredPeak(node) / 1024 / 1024 / 1.15);
+	assert mib("tests.c11") == 3930 && mib("tests.handoff0") == 3582 && mib("tests.c") == 9080 && mib("tests.c.link") == 9080;
+	assert mib("guard.17") == 3428 && mib("boundary.preludePackKey") == 800 && mib("own.src_test_a_ms") == 16140 && mib("tests.jsCore") == 13317;
+	let refused = "";
+	try {
+		roomOverTheMeasuredPeak("nosuchlane");
+	} catch (e) {
+		refused = e.message;
+	}
+	assert refused.includes("'nosuchlane' has no measured tree peak");
 }

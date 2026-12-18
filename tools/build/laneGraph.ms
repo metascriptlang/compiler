@@ -16,6 +16,11 @@ export const laneLimit = positiveOption(
 	"seconds a gate lane may run before it is killed",
 	5400,
 );
+const gateRoomMib = option("gateRoomMib", "the MiB the gate's build may hold at once (its --maxrss); a node measured above it declares all of it and so runs alone; unbounded when 0", 0);
+export function declaredRoom(node: string): number {
+	const measured = roomOverTheMeasuredPeak(node);
+	return gateRoomMib > 0 ? Math.min(measured, gateRoomMib * 1024 * 1024) : measured;
+}
 export const laneRun = option(
 	"laneRun",
 	"the run a rerun belongs to, in its key; a gate lane node has no run name, because a red one fails and is never stored",
@@ -90,6 +95,7 @@ export function addLaneLog(name: string, node: Command): LazyPath {
 function boundedBy(
 	exitsWithLane: boolean,
 	lane: string,
+	node: string,
 	description: string,
 	command: Arg[],
 	env: Record<string, Arg>,
@@ -100,7 +106,7 @@ function boundedBy(
 	if (!exitsWithLane && laneRun != "") colour.push(`LANE_RUN=${laneRun}`);
 	const argv: Arg[] = ["bash", "-c", exitsWithLane ? exitsWithItsLane : withTrailer, lane, `${limit}`, "env", "-u", "FORCE_COLOR"];
 	return systemCommand(argv.concat(colour).concat(command), {
-		env: withCandidateLibDir(env), inputs, description, timeout: (limit + 60) * 1000, maxRss: roomOverTheMeasuredPeak(lane),
+		env: withCandidateLibDir(env), inputs, description, timeout: (limit + 60) * 1000, maxRss: declaredRoom(node),
 	});
 }
 
@@ -112,7 +118,7 @@ export function bounded(
 	inputs: LazyPath[],
 	limit: float64 = laneLimit,
 ): Command {
-	return boundedBy(false, lane, description, command, env, inputs, limit);
+	return boundedBy(false, lane, lane, description, command, env, inputs, limit);
 }
 
 const RUN_FILE_ENDINGS = [".sh", ".ms", ".mjs"];
@@ -136,7 +142,7 @@ export function laneNode(
 ): Command {
 	const undeclared = fileItRunsUndeclared(command, inputs);
 	if (undeclared != null) throw new Error(`lane ${name} runs ${undeclared}, which its inputs do not name: an edit to it would reuse a stored green`);
-	const node = boundedBy(true, laneGroup(name), `lane ${name}`, command, env, inputs, laneLimit);
+	const node = boundedBy(true, laneGroup(name), name, `lane ${name}`, command, env, inputs, laneLimit);
 	addLaneLog(name, node);
 	return node;
 }

@@ -65,15 +65,11 @@ export interface OwnBuild {
 	roomKb: number | null;
 }
 
-function group(node: string): string {
-	return node.split(".")[0];
-}
-
 export function ownBudgetKb(nodes: string[], roomKb: number): number {
 	let largest: number = 0;
 	let together: number = 0;
 	for (const node of nodes) {
-		const kb = Math.ceil(roomOverTheMeasuredPeak(group(node)) / 1024);
+		const kb = Math.ceil(roomOverTheMeasuredPeak(node) / 1024);
 		largest = Math.max(largest, kb);
 		together += kb;
 	}
@@ -236,19 +232,19 @@ test "the own checks run as one build of the nodes the gate lanes already are, e
 	assert ownArgs(own, { subject: "/c/msc", suiteSkip: "/t/out/own/suite.skip", limitSecs: 900, roomKb: null }).join(" ")
 		== "build --colors=off -Dlanes=suite,own.src_test_c_viewArgs_ms,own.src_test_run_ms,corpus,san,ownGuard -DlaneLimit=900 -DtestMode=release -Dsubject=/c/msc -DsuiteSkip=/t/out/own/suite.skip -DownTests=src/test/c/viewArgs.ms,src/test/run.ms -DcorpusOnly=alpha,beta -DownGuards=moveOnce --summary=all lanes";
 	const guardOnly: Own = { inSuite: [], alone: [], corpus: [], guards: ["a", "b"] };
-	assert ownArgs(guardOnly, { subject: "", suiteSkip: "/unused", limitSecs: 60, roomKb: 5000000 }).join(" ") == "build --colors=off -Dlanes=ownGuard -DlaneLimit=60 -DtestMode=release -DownGuards=a,b --summary=all lanes";
+	assert ownArgs(guardOnly, { subject: "", suiteSkip: "/unused", limitSecs: 60, roomKb: 5000000 }).join(" ") == `build --colors=off -Dlanes=ownGuard -DlaneLimit=60 -DtestMode=release -DownGuards=a,b --maxrss=${Math.ceil(roomOverTheMeasuredPeak("ownGuard") / 1024)}Ki --summary=all lanes`;
 	assert ownNodes({ inSuite: [], alone: [], corpus: [], guards: [] }).length == 0;
 }
 
 test "the build may hold what the host has room for, at least its largest node and at most all of them at once" {
 	const nodes = ["suite", "own.a", "own.b", "corpus"];
-	const suite = Math.ceil(roomOverTheMeasuredPeak("suite") / 1024);
-	const tier = Math.ceil(roomOverTheMeasuredPeak("tests") / 1024);
-	assert ownBudgetKb(nodes, 0) == Math.max(suite, tier) && ownBudgetKb(nodes, -5) == Math.max(suite, tier);
-	assert ownBudgetKb(nodes, suite + tier + 7) == suite + tier + 7;
-	assert ownBudgetKb(nodes, 900000000) == suite + 2 * tier;
-	assert ownBudgetKb(["corpus", "ownGuard"], 900000000) == 0;
-	assert ownArgs({ inSuite: [], alone: ["src/test/a.ms"], corpus: [], guards: [] }, { subject: "", suiteSkip: "", limitSecs: 900, roomKb: 1 }).includes(`--maxrss=${tier}Ki`);
+	const kb = (node: string): number => Math.ceil(roomOverTheMeasuredPeak(node) / 1024);
+	const largest = Math.max(kb("suite"), kb("own.a"), kb("corpus"));
+	const all = kb("suite") + kb("own.a") + kb("own.b") + kb("corpus");
+	assert ownBudgetKb(nodes, 0) == largest && ownBudgetKb(nodes, -5) == largest;
+	assert ownBudgetKb(nodes, largest + 7) == largest + 7;
+	assert ownBudgetKb(nodes, 900000000) == all;
+	assert ownArgs({ inSuite: [], alone: ["src/test/a.ms"], corpus: [], guards: [] }, { subject: "", suiteSkip: "", limitSecs: 900, roomKb: 1 }).includes(`--maxrss=${kb("own.a")}Ki`);
 }
 
 test "each node's line is its exit code and last line, read from the lane directory or from the build that failed" {
