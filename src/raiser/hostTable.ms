@@ -52,7 +52,8 @@ import {
 	ensureDir, removeAll, copyFile, cwd, getEnv, execPath,
 } from "../utils/system";
 import { writeFileBytes, writeFileExclusive, copyFileExclusive, chmod, mkdirExclusive, readLines, writeLines } from "std/fs";
-import { platform, arch, pid as ownPid, env as machineEnv, envPairs, argv, execFile, execFileResult } from "std/process";
+import { platform, arch, pid as ownPid, env as machineEnv, envPairs, execFile, execFileResult } from "std/process";
+import { argvList } from "std/process/host";
 import { readLine, readBytes, writeStdout, writeStderr, stdinHasData, stdinDisableBuffering } from "std/io";
 import { utf8String, findBytesFrom, byteEqAt, asciiWords } from "std/core/string/bytes";
 import { wellFormedPrefix } from "std/core/string/utf8Repair";
@@ -793,7 +794,7 @@ function _bridgeMsProcessArgv(call: HostCall, args: RaiserValue[]): RaiserValue 
 			heapArrayPush(heap, h, heapAllocStoredString(heap, a));
 		}
 	} else {
-		for (const a of argv) {
+		for (const a of argvList()) {
 			heapArrayPush(heap, h, heapAllocStoredString(heap, a));
 		}
 	}
