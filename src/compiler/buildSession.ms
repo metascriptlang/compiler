@@ -22,7 +22,7 @@ import { buildModuleNameRoots, rootedModuleKey } from "../codegen/c/names";
 import { ContractClaim } from "../analyzer/writeEffects";
 import { sameType } from "../checker/compat";
 import { hasSymbolKey, symbolKey, swapHeldSymbols } from "../checker/symbol";
-import { CheckerContext, CheckerError } from "../checker/context";
+import { CheckerContext, CheckerError, contextHold } from "../checker/context";
 import { RaiserChunk } from "../raiser/chunk";
 import { HeldBody } from "../raiser/artifact";
 import { RaiserFunctionNote, ChunkDeclRows } from "../codegen/raiser/chunks";
@@ -183,10 +183,22 @@ export function heldCounts(session: BuildSession): int32[] {
 	};
 	reach(session.lowering);
 	for (const held of session.raiserVariants.values()) for (const memo of held) reach(memo.arena);
-	const counts: int32[] = [session.arena.symbols.length as int32, session.arena.types.types.length as int32, 0, 0];
+	const checks = new HashSet<CompileArena>();
+	const reachCheck = (gen: CompileArena | null): void => {
+		if (gen == null || gens.has(gen) || checks.has(gen)) return;
+		checks.add(gen);
+		for (const read of gen.reads) reachCheck(read);
+	};
+	const db = session.check.db;
+	if (db != null) for (const ctx of db.contexts.values()) reachCheck(contextHold(ctx));
+	const counts: int32[] = [session.arena.symbols.length as int32, session.arena.types.types.length as int32, 0, 0, 0, 0];
 	for (const gen of gens) {
 		counts[2] += gen.symbols.length as int32;
 		counts[3] += gen.types.types.length as int32;
+	}
+	for (const gen of checks) {
+		counts[4] += gen.symbols.length as int32;
+		counts[5] += gen.types.types.length as int32;
 	}
 	return counts;
 }

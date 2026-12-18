@@ -1235,7 +1235,7 @@ test "each build session holds the symbols and types its compiles make, so none 
 	writeFile(`${dir}/main.ms`, `import { Box } from "./shapes";\nconst b = new Box<string>();\nb.add(1);\n`);
 	const failed = testInterpreter();
 	assert !evalModule(failed, `${dir}/main.ms`).ok;
-	assert failed.session.arena.symbols.length > 0;
+	assert heldCounts(failed.session)[4] > 0;
 	writeFile(`${dir}/main.ms`, `import { Box } from "./shapes";\nconst b = new Box<int32>();\nb.add(2);\nconsole.log(b.items[0]);\n`);
 	assert outputOf(failed, `${dir}/main.ms`) == "2\n";
 	assert outputOf(testInterpreter(), `${dir}/main.ms`) == "2\n";
@@ -1998,14 +1998,18 @@ test "a kept interpreter saves an edited entry as a fresh interpreter does, addi
 	const entry = `${dir}/main.ms`;
 	writeFile(entry, editedEntry(0));
 	const interp = testInterpreter();
+	const symbolsHeld = (): int32 => {
+		const counts = heldCounts(interp.session);
+		return counts[0] + counts[2] + counts[4];
+	};
 	assert saveProgram(interp, entry).ok;
-	const program = interp.session.arena.symbols.length;
+	const program = symbolsHeld();
 	writeFile(entry, editedEntry(1));
 	assert saveProgram(interp, entry).ok;
-	const afterOne = interp.session.arena.symbols.length;
+	const afterOne = symbolsHeld();
 	writeFile(entry, editedEntry(2));
 	const kept = saveProgram(interp, entry);
-	const perEdit = interp.session.arena.symbols.length - afterOne;
+	const perEdit = symbolsHeld() - afterOne;
 	const fresh = saveProgram(testInterpreter(), entry);
 	removeAll(dir);
 	assert kept.ok && fresh.ok;
