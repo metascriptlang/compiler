@@ -20,7 +20,7 @@ import { resolveRuntimeDir, compilerExe } from "../utils/path";
 import { localCacheDir, localCacheDirOf, globalCacheRoot, stampMemoRoot } from "../utils/cachePaths";
 import { collectStaleEntries, collectStaleFlatEntries, markUsed, nowSeconds, copyTmp, publishRows, checkedRowPayload } from "../utils/stampDirs";
 import { ensureDir, atomicWriteFile, atomicCopyFile, renameReplace, stopBuild } from "./io";
-import { CliOptions, BuildCacheState } from "./options";
+import { CliOptions, BuildCacheState, FileHashes } from "./options";
 import { stepStoreRoot, storedOutput, storeScratch, storePublish, collectStepStore } from "./build/store";
 import { getCompilerName, compilerInvocation, objectCompileKey, objectCompileArgsKey, objectCompileArgs, objectSearchDirs, buildPch, installedBundleClang, prefixMapsByToken } from "./cc";
 import { hashContent, hashBytesContent, collectFilesSorted } from "../utils/contentHash";
@@ -42,8 +42,6 @@ function hashFileContent(path: string): string {
 	if (!bytes.ok) return `${hashContent("")}:0`;
 	return `${hashBytesContent(bytes.value)}:${bytes.value.length}`;
 }
-
-const _hashByStamp = new HashMap<string, string>();
 
 const SETTLED_SECONDS = 2;
 
@@ -74,16 +72,16 @@ export function buildStartMark(cacheDir: string): number {
 	return mark > 0 ? mark : EVERY_FILE_CHANGED;
 }
 
-export function hashFile(path: string): string {
+export function hashFile(hashes: FileHashes, path: string): string {
 	const stamp = changeStamp(path);
 	if (stamp == "") return hashFileContent(path);
-	const known = _hashByStamp.get(path);
+	const known = hashes.byStamp.get(path);
 	const prefix = `${stamp}|`;
 	if (known != null && known.startsWith(prefix)) return known.substring(prefix.length, known.length);
 	const hash = hashFileContent(path);
 	if (settled(path)) {
-		_hashByStamp.set(path, `${prefix}${hash}`);
-		_hashMemoWrites += 1;
+		hashes.byStamp.set(path, `${prefix}${hash}`);
+		hashes.writes += 1;
 	}
 	return hash;
 }
@@ -99,9 +97,6 @@ export function hashFile(path: string): string {
 // generated C is byte-identical. vendor/ is a real compile input: runtime TUs
 // include vendor headers (zip/inflate/deflate → miniz.h) and std modules
 // @compile vendor .c directly.
-let _toolchainStamp = "";
-let _objectStamp = "";
-let _compilerStamp = "";
 
 // Content-hash every file under one support tree into the stamp accumulator.
 // Keys are prefixed with the tree name so runtime/x.h and vendor/x.h can never
@@ -117,7 +112,6 @@ function collectTreeFiles(dir: string, prefix: string, paths: string[], names: s
 }
 
 const HASH_MEMO_MAGIC = "MSHM1";
-let _hashMemoWrites = 0;
 
 function hashMemoPath(subject: string, kind: string): string {
 	const root = stampMemoRoot();
@@ -141,71 +135,74 @@ function writeSealed(path: string, body: string[]): void {
 	atomicWriteFile(path, `${HASH_MEMO_MAGIC}\n${text}\n${hashContent(text)}`);
 }
 
-function loadHashMemo(path: string): void {
+function loadHashMemo(hashes: FileHashes, path: string): void {
 	for (const line of readSealed(path)) {
 		const tab = line.indexOf("\t");
 		if (tab <= 0) continue;
 		const file = line.substring(0, tab);
-		if (_hashByStamp.get(file) == null) _hashByStamp.set(file, line.substring(tab + 1, line.length));
+		if (hashes.byStamp.get(file) == null) hashes.byStamp.set(file, line.substring(tab + 1, line.length));
 	}
 }
 
-function saveHashMemo(path: string, files: string[]): void {
+function saveHashMemo(hashes: FileHashes, path: string, files: string[]): void {
 	const body: string[] = [];
 	for (const file of files) {
-		const known = _hashByStamp.get(file);
+		const known = hashes.byStamp.get(file);
 		if (known != null) body.push(`${file}\t${known}`);
 	}
 	writeSealed(path, body);
 }
 
 // The file hashes remembered for `subject` by change stamp; the returned count goes back to saveFileHashes.
-export function loadFileHashes(subject: string): number {
-	loadHashMemo(hashMemoPath(subject, "files"));
-	return _hashMemoWrites;
+export function loadFileHashes(hashes: FileHashes, subject: string): number {
+	loadHashMemo(hashes, hashMemoPath(subject, "files"));
+	return hashes.writes;
 }
 
-export function saveFileHashes(subject: string, files: string[], writesAtLoad: number): void {
-	if (_hashMemoWrites != writesAtLoad) saveHashMemo(hashMemoPath(subject, "files"), files);
+export function saveFileHashes(hashes: FileHashes, subject: string, files: string[], writesAtLoad: number): void {
+	if (hashes.writes != writesAtLoad) saveHashMemo(hashes, hashMemoPath(subject, "files"), files);
 }
 
-// Memoized; initCache computes it once on the main thread so parallel compile
-// workers only ever read the settled value.
-export function compilerStamp(): string {
-	if (_compilerStamp != "") return _compilerStamp;
+export function compilerStampOf(hashes: FileHashes): string {
 	const exe = compilerExe;
 	const memo = hashMemoPath(exe, "exe");
-	loadHashMemo(memo);
-	const writes = _hashMemoWrites;
-	_compilerStamp = hashFile(exe);
-	if (_hashMemoWrites != writes) saveHashMemo(memo, [exe]);
-	return _compilerStamp;
+	loadHashMemo(hashes, memo);
+	const writes = hashes.writes;
+	const stamp = hashFile(hashes, exe);
+	if (hashes.writes != writes) saveHashMemo(hashes, memo, [exe]);
+	return stamp;
 }
 
-export function toolchainStamp(): string {
-	if (_toolchainStamp != "") return _toolchainStamp;
-	_toolchainStamp = hashContent(`${compilerStamp()}\n${objectStamp()}`);
-	return _toolchainStamp;
+// Computed once per build state; initCache computes the toolchain stamp on the main thread
+// so parallel compile workers only ever read the settled value.
+export function compilerStamp(state: BuildCacheState): string {
+	if (state.compilerStamp == "") state.compilerStamp = compilerStampOf(state.fileHashes);
+	return state.compilerStamp;
 }
 
-export function objectStamp(): string {
-	if (_objectStamp == "") _objectStamp = supportTreesStamp(resolveRuntimeDir());
-	return _objectStamp;
+export function toolchainStamp(state: BuildCacheState): string {
+	if (state.toolchainStamp == "") state.toolchainStamp = hashContent(`${compilerStamp(state)}\n${objectStamp(state)}`);
+	return state.toolchainStamp;
 }
 
-export function supportTreesStamp(root: string): string {
+export function objectStamp(state: BuildCacheState): string {
+	if (state.objectStamp == "") state.objectStamp = supportTreesStamp(state.fileHashes, resolveRuntimeDir());
+	return state.objectStamp;
+}
+
+export function supportTreesStamp(hashes: FileHashes, root: string): string {
 	if (root == "") return hashContent("");
-	return treesStamp(root, [join(root, "runtime"), join(root, "vendor")], ["runtime/", "vendor/"]);
+	return treesStamp(hashes, root, [join(root, "runtime"), join(root, "vendor")], ["runtime/", "vendor/"]);
 }
 
 // Content stamp of the std tree the prelude pack is built from, remembered by the files'
 // change stamps exactly as the support trees are.
-export function stdTreeStamp(stdPath: string): string {
+export function stdTreeStamp(hashes: FileHashes, stdPath: string): string {
 	if (stdPath == "") return hashContent("");
-	return treesStamp(`std:${stdPath}`, [stdPath], ["std/"]);
+	return treesStamp(hashes, `std:${stdPath}`, [stdPath], ["std/"]);
 }
 
-function treesStamp(subject: string, dirs: string[], prefixes: string[]): string {
+function treesStamp(hashes: FileHashes, subject: string, dirs: string[], prefixes: string[]): string {
 	const paths: string[] = [];
 	const names: string[] = [];
 	for (let t: int32 = 0; t < dirs.length; t += 1) collectTreeFiles(dirs[t], prefixes[t], paths, names);
@@ -223,17 +220,17 @@ function treesStamp(subject: string, dirs: string[], prefixes: string[]): string
 	const sum = readSealed(sumPath);
 	if (stamped && sum.length == 2 && sum[0] == listing) return sum[1];
 	const memo = hashMemoPath(subject, "files");
-	loadHashMemo(memo);
-	const writes = _hashMemoWrites;
+	loadHashMemo(hashes, memo);
+	const writes = hashes.writes;
 	const parts: string[] = [""];
 	let remembered = stamped;
 	for (let i: int32 = 0; i < paths.length; i += 1) {
-		parts.push(`${names[i]}:${hashFile(paths[i])}`);
-		const known = _hashByStamp.get(paths[i]);
+		parts.push(`${names[i]}:${hashFile(hashes, paths[i])}`);
+		const known = hashes.byStamp.get(paths[i]);
 		if (known == null || !known.startsWith(`${stamps[i]}|`)) remembered = false;
 	}
 	const stamp = hashContent(parts.join("\n"));
-	if (_hashMemoWrites != writes) saveHashMemo(memo, paths);
+	if (hashes.writes != writes) saveHashMemo(hashes, memo, paths);
 	if (remembered) writeSealed(sumPath, [listing, stamp]);
 	return stamp;
 }
@@ -251,7 +248,7 @@ export function initCache(opts: CliOptions, trimRoots: string[] = []): void {
 	opts.cacheState = state;
 	resetHeaderPresence();
 	state.startMark = buildStartMark(state.cacheDir);
-	toolchainStamp();
+	toolchainStamp(state);
 }
 
 export function cacheDir(state: Readonly<BuildCacheState>): string {
@@ -406,7 +403,7 @@ function parseDependencyFile(path: string): string[] {
 	return result;
 }
 
-export function writePchManifest(depFile: string, manifest: string): boolean {
+export function writePchManifest(hashes: FileHashes, depFile: string, manifest: string): boolean {
 	const tokens = parseDependencyFile(depFile);
 	let first = 0;
 	while (first < tokens.length && !tokens[first].endsWith(":")) first += 1;
@@ -414,19 +411,19 @@ export function writePchManifest(depFile: string, manifest: string): boolean {
 	let body = "";
 	for (let i = first + 1; i < tokens.length; i += 1) {
 		const path = isAbsolute(tokens[i]) ? tokens[i] : join(cwd(), tokens[i]);
-		body = body + `${path}\t${hashFile(path)}\n`;
+		body = body + `${path}\t${hashFile(hashes, path)}\n`;
 	}
 	if (body == "") return false;
 	return atomicWriteFile(manifest, body);
 }
 
-export function pchManifestCurrent(manifest: string): boolean {
+export function pchManifestCurrent(hashes: FileHashes, manifest: string): boolean {
 	const body = try readFile(manifest) catch "";
 	if (body == "") return false;
 	for (const line of body.split("\n")) {
 		if (line == "") continue;
 		const tab = line.indexOf("\t", 0);
-		if (tab <= 0 || hashFile(line.slice(0, tab)) != line.slice(tab + 1, line.length)) return false;
+		if (tab <= 0 || hashFile(hashes, line.slice(0, tab)) != line.slice(tab + 1, line.length)) return false;
 	}
 	return true;
 }
@@ -563,12 +560,12 @@ function readSourceIdentity(path: string): string {
 
 export function computeFingerprint(state: BuildCacheState, srcPath: string, compileCmd: string): string {
 	registerNativeProjectDep(state, srcPath);
-	let result = `${sourceIdentity(srcPath)}:${compileCmd}:${VERSION}:${platform}:${objectStamp()}`;
+	let result = `${sourceIdentity(srcPath)}:${compileCmd}:${VERSION}:${platform}:${objectStamp(state)}`;
 	const deps = nativeDependencyPaths(state, srcPath, compileCmd);
 	if (deps.length == 0) return result + `:dependencies-unresolved:${srcPath}`;
 	for (const path of deps) {
 		registerNativeProjectDep(state, path);
-		result = result + `:${path}=${hashFile(path)}`;
+		result = result + `:${path}=${hashFile(state.fileHashes, path)}`;
 	}
 	return `${result}:${trackedQueryPresence(state, nativeDepFile(state, srcPath, compileCmd))}`;
 }
@@ -583,7 +580,7 @@ export function publishNativeObject(state: BuildCacheState, srcPath: string, com
 		if (changedSinceBuild(path, startMark)) settled = false;
 	}
 	const settledFp = settled ? computeFingerprint(state, srcPath, compileCmd) : fp;
-	const resolvedFp = presenceTrusted(settledFp) ? settledFp : `${settledFp}:${hashFile(oFile)}`;
+	const resolvedFp = presenceTrusted(settledFp) ? settledFp : `${settledFp}:${hashFile(state.fileHashes, oFile)}`;
 	if (resolvedFp == fp) {
 		writeCompileCache(oFile, fp);
 		return Result.ok(oFile);
@@ -663,7 +660,7 @@ function ccContentIdentity(ccOption: number, ccBinary: string): string {
 		args.push("--version");
 		const r = execFileCapture(path, args);
 		const version = r.ok ? r.value : r.error.errorOutput;
-		identity = hashContent(`${name}:${hashFile(path)}:${version}`);
+		identity = hashContent(`${name}:${hashFileContent(path)}:${version}`);
 		if (memo != "" && settled(path)) {
 			ensureDir(`${root}/cc`);
 			atomicWriteFile(memo, identity);
@@ -708,8 +705,8 @@ export function objectStoreKey(source: string, ccOption: number, ccBinary: strin
 	return hashContent(`${STORE_FORMAT}\n${platform}\n${source}\n${ccContentIdentity(ccOption, ccBinary)}\n${args}\n${implicitSearchKey(ccOption, ccBinary, isCpp, mode, extraFlags)}`);
 }
 
-export function nativeStoreSource(srcPath: string): string {
-	return `${stemPath(absoluteSlashed(srcPath))}\n${hashFile(srcPath)}`;
+export function nativeStoreSource(hashes: FileHashes, srcPath: string): string {
+	return `${stemPath(absoluteSlashed(srcPath))}\n${hashFile(hashes, srcPath)}`;
 }
 
 export function moduleStoreSource(cCode: string): string {
@@ -1089,8 +1086,8 @@ interface QueryRecord {
 
 const _queriesByHash = new HashMap<string, HeaderQueries>();
 
-function queriesIn(path: string): HeaderQueries | null {
-	const hash = hashFile(path);
+function queriesIn(hashes: FileHashes, path: string): HeaderQueries | null {
+	const hash = hashFile(hashes, path);
 	const known = _queriesByHash.get(hash);
 	if (known != null) return known;
 	const text = readFile(path);
@@ -1115,7 +1112,7 @@ function namedFromDir(name: string): boolean {
 		|| name.endsWith("/.") || name.endsWith("/..");
 }
 
-function queryRecord(sources: string[], spelledDeps: string[], search: HeaderSearch, includers: string[]): QueryRecord {
+function queryRecord(hashes: FileHashes, sources: string[], spelledDeps: string[], search: HeaderSearch, includers: string[]): QueryRecord {
 	const own = sources.map((path) => absoluteSlashed(path));
 	const deps = spelledDeps.map((path) => absoluteSlashed(path)).filter((path) => !own.includes(path));
 	const dirs = searchedDirs(search.dirs, includers, deps);
@@ -1125,7 +1122,7 @@ function queryRecord(sources: string[], spelledDeps: string[], search: HeaderSea
 	for (const path of sources) scanned.push(path);
 	for (const path of deps) scanned.push(path);
 	for (const path of scanned) {
-		const queries = queriesIn(path);
+		const queries = queriesIn(hashes, path);
 		if (queries == null || queries.macroForm) {
 			bounded = false;
 			continue;
@@ -1207,7 +1204,7 @@ function writeQueryRecord(depFile: string, record: QueryRecord, settled: boolean
 }
 
 function recordQueries(state: BuildCacheState, depFile: string, sources: string[], deps: string[], search: HeaderSearch, includers: string[], startMark: number): boolean {
-	const record = queryRecord(sources, deps, search, includers);
+	const record = queryRecord(state.fileHashes, sources, deps, search, includers);
 	const settled = !record.bounded || newestCandidate(record) < startMark;
 	writeQueryRecord(depFile, record, settled);
 	trackQueryRecord(state, depFile);
@@ -1347,7 +1344,7 @@ struct StoreManifest {
 	queries: QueryRecord;
 }
 
-function storeManifest(startMark: number, dependencyFile: string, source: string, search: HeaderSearch, includers: string[]): string {
+function storeManifest(state: BuildCacheState, dependencyFile: string, source: string, search: HeaderSearch, includers: string[]): string {
 	const own = absoluteSlashed(source);
 	const deps: string[] = [];
 	const seen = new HashSet<string>();
@@ -1357,8 +1354,8 @@ function storeManifest(startMark: number, dependencyFile: string, source: string
 		seen.add(path);
 		deps.push(path);
 	}
-	const record = queryRecord([own], deps, search, includers);
-	if (!record.bounded || newestCandidate(record) >= startMark) return "";
+	const record = queryRecord(state.fileHashes, [own], deps, search, includers);
+	if (!record.bounded || newestCandidate(record) >= state.startMark) return "";
 	const searched = searchedDirs(search.dirs, includers, deps);
 	let text = `${STORE_FORMAT}\n`;
 	for (const rel of record.rels) text = `${text}r\t${rel}\n`;
@@ -1367,8 +1364,8 @@ function storeManifest(startMark: number, dependencyFile: string, source: string
 	}
 	for (const path of record.paths) text = `${text}a\t${path}\n`;
 	for (const path of deps) {
-		if (changedSinceBuild(path, startMark)) return "";
-		text = `${text}d\t${path}\t${hashFile(path)}\n`;
+		if (changedSinceBuild(path, state.startMark)) return "";
+		text = `${text}d\t${path}\t${hashFile(state.fileHashes, path)}\n`;
 	}
 	return tokensOfRoots(`${text}${presenceText(record, [])}`);
 }
@@ -1389,7 +1386,7 @@ function swapFieldPrefix(text: string, from: string, to: string): string {
 	return text.replaceAll(`\t${from}/`, `\t${to}/`).replaceAll(`\t${from}\t`, `\t${to}\t`).replaceAll(`\t${from}\n`, `\t${to}\n`);
 }
 
-function readStoreManifest(text: string, argDirs: string[], includers: string[]): StoreManifest | null {
+function readStoreManifest(hashes: FileHashes, text: string, argDirs: string[], includers: string[]): StoreManifest | null {
 	const lines = text.split("\n");
 	if (lines[0] != STORE_FORMAT) return null;
 	const rels: string[] = [];
@@ -1421,7 +1418,7 @@ function readStoreManifest(text: string, argDirs: string[], includers: string[])
 				digest = fields[1];
 			},
 			"d" => {
-				if (hashFile(fields[1]) != fields[2]) return null;
+				if (hashFile(hashes, fields[1]) != fields[2]) return null;
 				deps.push(fields[1]);
 			},
 			_ => {
@@ -1438,7 +1435,7 @@ function readStoreManifest(text: string, argDirs: string[], includers: string[])
 	return { digest, deps, queries };
 }
 
-function storeHit(key: string, search: HeaderSearch, includers: string[]): StoreHit | null {
+function storeHit(hashes: FileHashes, key: string, search: HeaderSearch, includers: string[]): StoreHit | null {
 	const root = storeRoot();
 	if (root == "" || key == "" || !search.complete) return null;
 	const dir = `${root}/${key}`;
@@ -1452,7 +1449,7 @@ function storeHit(key: string, search: HeaderSearch, includers: string[]): Store
 			objectMiss("store manifest does not match its seal");
 			continue;
 		}
-		const manifest = readStoreManifest(rootsOfTokens(text), search.dirs, includers);
+		const manifest = readStoreManifest(hashes, rootsOfTokens(text), search.dirs, includers);
 		if (manifest != null) {
 			markUsed(`${dir}/${entry}`, nowSeconds());
 			return { object, digest: manifest.digest, deps: manifest.deps, queries: manifest.queries };
@@ -1484,7 +1481,7 @@ function writeDependencyFile(path: string, deps: string[]): void {
 }
 
 export function restoreNativeObject(state: BuildCacheState, srcPath: string, compileCmd: string, key: string, search: HeaderSearch): string {
-	const hit = storeHit(key, search, [dirname(srcPath)]);
+	const hit = storeHit(state.fileHashes, key, search, [dirname(srcPath)]);
 	if (hit == null) return "";
 	const deps: string[] = [srcPath];
 	for (const dep of hit.deps) deps.push(dep);
@@ -1498,7 +1495,7 @@ export function restoreNativeObject(state: BuildCacheState, srcPath: string, com
 }
 
 export function restoreModuleObject(state: BuildCacheState, modPath: string, baseFp: string, key: string, search: HeaderSearch): string {
-	const hit = storeHit(key, search, []);
+	const hit = storeHit(state.fileHashes, key, search, []);
 	if (hit == null) return "";
 	writeDependencyFile(moduleDepFile(state, modPath, baseFp), hit.deps);
 	writeQueryRecord(moduleDepFile(state, modPath, baseFp), hit.queries, true);
@@ -1510,10 +1507,10 @@ export function restoreModuleObject(state: BuildCacheState, modPath: string, bas
 	return oFile;
 }
 
-export function publishToStore(startMark: number, key: string, oFile: string, dependencyFile: string, source: string, search: HeaderSearch, includers: string[]): void {
+export function publishToStore(state: BuildCacheState, key: string, oFile: string, dependencyFile: string, source: string, search: HeaderSearch, includers: string[]): void {
 	const root = storeRoot();
 	if (root == "" || key == "") return;
-	const manifest = storeManifest(startMark, dependencyFile, source, search, includers);
+	const manifest = storeManifest(state, dependencyFile, source, search, includers);
 	if (manifest == "") return;
 	const dir = `${root}/${key}`;
 	const stem = hashContent(manifest);
@@ -1640,10 +1637,10 @@ export function compilerIdentity(name: string, path: string, size: number, modif
 	return hashContent(`${name}:${path}:${size}:${modified}:${version}`);
 }
 
-function buildCmdFingerprint(ccOption: number, ccBinary: string, mode: number, compileFlags: string): string {
+function buildCmdFingerprint(state: BuildCacheState, ccOption: number, ccBinary: string, mode: number, compileFlags: string): string {
 	const c = implicitSearchKey(ccOption, ccBinary, false, mode, compileFlags);
 	const cpp = implicitSearchKey(ccOption, ccBinary, true, mode, compileFlags);
-	return `${getCompilerHash(ccOption, ccBinary)}:${mode}:${compileFlags}:${toolchainStamp()}:${c}:${cpp}`;
+	return `${getCompilerHash(ccOption, ccBinary)}:${mode}:${compileFlags}:${toolchainStamp(state)}:${c}:${cpp}`;
 }
 
 // Prefix constants for cache line parsing — avoids magic offset numbers.
@@ -1792,14 +1789,14 @@ function readProjectRecord(cacheFile: string, outputFile: string, command: strin
 	return { inputs: storedInputs, deps: storedDeps };
 }
 
-export function projectDependencyCurrent(entry: string): boolean {
+export function projectDependencyCurrent(hashes: FileHashes, entry: string): boolean {
 	const path = storedDepPath(entry);
 	if (path.startsWith(ENV_ENTRY)) return entry == envEntry(path.slice(ENV_ENTRY.length, path.length));
 	if (path.startsWith(QUERY_ENTRY)) {
 		const presence = queryPresence(path.slice(QUERY_ENTRY.length, path.length));
 		return presenceTrusted(presence) && entry == `${path}=${presence}`;
 	}
-	return path != "" && entry == `${path}=${hashFile(path)}`;
+	return path != "" && entry == `${path}=${hashFile(hashes, path)}`;
 }
 
 export function queryRecordFile(entry: string): string {
@@ -1848,7 +1845,7 @@ function writeDepFile(
 }
 
 export function writeProjectDepFile(state: BuildCacheState, depFile: string, outputFile: string, ccOption: number, ccBinary: string, mode: number, flags: string): void {
-	const command = buildCmdFingerprint(ccOption, ccBinary, mode, flags);
+	const command = buildCmdFingerprint(state, ccOption, ccBinary, mode, flags);
 	const record = readProjectRecord(projectCacheFile(state, outputFile, command), outputFile, command);
 	const inputs: string[] = [];
 	const records: string[] = [];
@@ -1881,11 +1878,11 @@ export function projectRecordCurrent(
 	flags: string
 ): boolean {
 	if (state.forceRebuild) return false;
-	const command = buildCmdFingerprint(ccOption, ccBinary, mode, flags);
+	const command = buildCmdFingerprint(state, ccOption, ccBinary, mode, flags);
 	const record = readProjectRecord(projectCacheFile(state, outputFile, command), outputFile, command);
 	if (record == null || record.deps.length == 0) return false;
 	for (const entry of record.deps) {
-		if (!projectDependencyCurrent(entry)) return false;
+		if (!projectDependencyCurrent(state.fileHashes, entry)) return false;
 	}
 	return true;
 }
@@ -1902,12 +1899,12 @@ export function projectCacheChanged(
 	mode: number,
 	flags: string
 ): boolean {
-	const currentCmd = buildCmdFingerprint(ccOption, ccBinary, mode, flags);
+	const currentCmd = buildCmdFingerprint(state, ccOption, ccBinary, mode, flags);
 	const inputs = objectListKey(depPaths);
 	const cacheFile = projectCacheFile(state, outputFile, currentCmd);
 	state.lookupRecord = cacheFile;
 	state.lookupHashes = [];
-	for (const path of depPaths) state.lookupHashes.push(hashFile(path));
+	for (const path of depPaths) state.lookupHashes.push(hashFile(state.fileHashes, path));
 	if (state.forceRebuild) return true;
 	const record = readProjectRecord(cacheFile, outputFile, currentCmd);
 	if (record == null) return true;
@@ -1922,7 +1919,7 @@ export function projectCacheChanged(
 		di = di + 1;
 	}
 	while (di < storedDeps.length) {
-		if (!projectDependencyCurrent(storedDeps[di])) return true;
+		if (!projectDependencyCurrent(state.fileHashes, storedDeps[di])) return true;
 		di = di + 1;
 	}
 
@@ -1946,7 +1943,7 @@ export function writeProjectCache(
 	sidecars: string[] = []
 ): void {
 	if (!exists(outputFile)) return;
-	const command = buildCmdFingerprint(ccOption, ccBinary, mode, flags);
+	const command = buildCmdFingerprint(state, ccOption, ccBinary, mode, flags);
 	const inputs = objectListKey(depPaths);
 	const record = projectCacheFile(state, outputFile, command);
 	if (state.processRan) return dropStaleRecord(record);
@@ -1954,7 +1951,7 @@ export function writeProjectCache(
 	let dependencies = "";
 	for (let i = 0; i < depPaths.length; i++) {
 		const path = depPaths[i];
-		const hash = hashFile(path);
+		const hash = hashFile(state.fileHashes, path);
 		if (state.lookupRecord == record && (i >= state.lookupHashes.length || hash != state.lookupHashes[i])) return dropStaleRecord(record);
 		if (state.startMark > 0 && changedSinceBuild(path, state.startMark)) return dropStaleRecord(record);
 		if (seen.has(path)) continue;
@@ -1966,7 +1963,7 @@ export function writeProjectCache(
 		const changed = readOnlyAbsent(state, path) || state.absentLinkInputs.has(path) ? exists(path) : changedSinceBuild(path, state.startMark);
 		if (state.startMark > 0 && changed) return dropStaleRecord(record);
 		seen.add(path);
-		dependencies = dependencies + `${PRE_DEP}${path}=${hashFile(path)}\n`;
+		dependencies = dependencies + `${PRE_DEP}${path}=${hashFile(state.fileHashes, path)}\n`;
 	}
 	for (const depFile of state.queryRecordDeps) {
 		const presence = queryPresence(depFile);
@@ -2082,7 +2079,7 @@ test "project records reject changed outputs, dependencies and corrupt metadata 
 		assert !projectCacheChanged(state, [depB], outB, 0, "", 0, "-O0");
 		writeFile(depA, "entry-a");
 		assert !projectCacheChanged(state, [depA], outA, 0, "", 0, "-O0");
-		const record = projectCacheFile(state, outA, buildCmdFingerprint(0, "", 0, "-O0"));
+		const record = projectCacheFile(state, outA, buildCmdFingerprint(state, 0, "", 0, "-O0"));
 		writeFile(record, "corrupt");
 		assert projectCacheChanged(state, [depA], outA, 0, "", 0, "-O0");
 		assert !projectCacheChanged(state, [depB], outB, 0, "", 0, "-O0");
@@ -2122,12 +2119,12 @@ export function stableCFile(state: BuildCacheState, modPath: string): string {
 }// Module compile fingerprint. Exported so the parallel compile path can
 // precompute it at gather time instead of holding every module's C text
 // alive until the post-join fingerprint write.
-export function moduleCompileFp(cCode: string, compileCmd: string): string {
-	return moduleCompileFpOf(hashContent(cCode), compileCmd);
+export function moduleCompileFp(state: BuildCacheState, cCode: string, compileCmd: string): string {
+	return moduleCompileFpOf(state, hashContent(cCode), compileCmd);
 }
 
-export function moduleCompileFpOf(textHash: string, compileCmd: string): string {
-	return `${textHash}:${compileCmd}:${objectStamp()}`;
+export function moduleCompileFpOf(state: BuildCacheState, textHash: string, compileCmd: string): string {
+	return `${textHash}:${compileCmd}:${objectStamp(state)}`;
 }
 
 export function moduleDepFile(state: BuildCacheState, modPath: string, baseFp: string): string {
@@ -2148,7 +2145,7 @@ export function moduleObjectFp(state: BuildCacheState, modPath: string, baseFp: 
 	let result = baseFp;
 	for (const path of moduleHeaderPaths(state, modPath, baseFp)) {
 		registerNativeProjectDep(state, path);
-		result = `${result}:${path}=${hashFile(path)}`;
+		result = `${result}:${path}=${hashFile(state.fileHashes, path)}`;
 	}
 	return `${result}:${trackedQueryPresence(state, moduleDepFile(state, modPath, baseFp))}`;
 }
@@ -2184,8 +2181,8 @@ function moduleVersionRecord(state: BuildCacheState, stem: string): string {
 	return `${cacheDir(state)}/${stem}.versions`;
 }
 
-function moduleConfigKey(baseFp: string): string {
-	const stamp = `:${objectStamp()}`;
+function moduleConfigKey(state: BuildCacheState, baseFp: string): string {
+	const stamp = `:${objectStamp(state)}`;
 	const end = baseFp.endsWith(stamp) ? baseFp.length - stamp.length : baseFp.length;
 	return fpKey(baseFp.slice(baseFp.indexOf(":", 0) + 1, end));
 }
@@ -2256,7 +2253,7 @@ export function settleModuleVersion(state: BuildCacheState, modPath: string, bas
 	if (modPath == "") return;
 	const stem = cacheStem(modPath);
 	const record = moduleVersionRecord(state, stem);
-	const config = moduleConfigKey(baseFp);
+	const config = moduleConfigKey(state, baseFp);
 	const depName = basename(moduleDepFile(state, modPath, baseFp));
 	const keep = versionFileNames(moduleDepFile(state, modPath, baseFp), objects);
 	const cutoff = now - LIVE_VERSION_SECONDS;
@@ -2348,7 +2345,7 @@ export function writeCSource(state: BuildCacheState, modPath: string, fp: string
 // writing it on failure causes future runs to false-claim cache hit and try
 // to link a partial/empty .o.
 export function writeCompileFingerprint(state: BuildCacheState, modPath: string, cCode: string, compileCmd: string): void {
-	writeCompileFingerprintFp(state, modPath, moduleCompileFp(cCode, compileCmd));
+	writeCompileFingerprintFp(state, modPath, moduleCompileFp(state, cCode, compileCmd));
 }
 
 // Precomputed-fp variant for the parallel compile path (fp from moduleCompileFp).
@@ -2400,14 +2397,14 @@ function objectListKey(oFiles: string[]): string {
 	return hashContent(identity);
 }
 
-function imageObjectsKey(oFiles: string[]): string {
+function imageObjectsKey(hashes: FileHashes, oFiles: string[]): string {
 	let identity = "";
-	for (const path of oFiles) identity = `${identity}${hashFile(path)}\n`;
+	for (const path of oFiles) identity = `${identity}${hashFile(hashes, path)}\n`;
 	return hashContent(identity);
 }
 
-function linkObjectsKey(oFiles: string[], image: string): string {
-	return image == "" ? objectListKey(oFiles) : imageObjectsKey(oFiles);
+function linkObjectsKey(hashes: FileHashes, oFiles: string[], image: string): string {
+	return image == "" ? objectListKey(oFiles) : imageObjectsKey(hashes, oFiles);
 }
 
 function libraryFileNames(name: string, targetOs: string): string[] {
@@ -2466,9 +2463,9 @@ export function registerLinkedFiles(state: BuildCacheState, linkFlags: string, t
 	return files;
 }
 
-function externalInputKey(paths: string[]): string {
+function externalInputKey(hashes: FileHashes, paths: string[]): string {
 	let identity = "";
-	for (const path of paths) identity = `${identity}${path.length}:${path}:${hashFile(path)}`;
+	for (const path of paths) identity = `${identity}${path.length}:${path}:${hashFile(hashes, path)}`;
 	return hashContent(identity);
 }
 
@@ -2503,8 +2500,8 @@ export function isLinkCached(state: BuildCacheState, oFiles: string[], externalI
 
 	if (storedCmd != linkFlags) return false;
 	if (storedToolchain != linkToolchainKey(ccOption, ccBinary)) return false;
-	if (storedOFiles != linkObjectsKey(oFiles, image)) return false;
-	if (storedInputs != externalInputKey(externalInputs)) return false;
+	if (storedOFiles != linkObjectsKey(state.fileHashes, oFiles, image)) return false;
+	if (storedInputs != externalInputKey(state.fileHashes, externalInputs)) return false;
 	if (!outputMatches(storedOutputHash, outputFile)) return false;
 	settleOutputLine(cFile, lines, storedOutputHash, outputFile);
 	return true;
@@ -2514,8 +2511,8 @@ export function isLinkCached(state: BuildCacheState, oFiles: string[], externalI
 export function writeLinkCache(state: BuildCacheState, oFiles: string[], externalInputs: string[], linkFlags: string, outputFile: string, ccOption: number, ccBinary: string, image: string = "", sidecars: string[] = []): void {
 	let content = `${PRE_LINKCMD}${linkFlags}\n`;
 	content = content + `${PRE_TOOLCHAIN}${linkToolchainKey(ccOption, ccBinary)}\n`;
-	content = content + `${PRE_OFILES}${linkObjectsKey(oFiles, image)}\n`;
-	content = content + `${PRE_LINKINPUTS}${externalInputKey(externalInputs)}\n`;
+	content = content + `${PRE_OFILES}${linkObjectsKey(state.fileHashes, oFiles, image)}\n`;
+	content = content + `${PRE_LINKINPUTS}${externalInputKey(state.fileHashes, externalInputs)}\n`;
 	content = content + `${PRE_OUTHASH}${outputIdentity(outputFile, sidecars)}\n`;
 	atomicWriteFile(linkCacheFile(state, image), content);
 }
@@ -2554,26 +2551,26 @@ test "an archive named in the link flags at a path with a space keys the link by
 	const archive = `${dir}/lib native.a`;
 	const flags = `-O0 "${archive}"`;
 	assert writeFile(archive, "seven").ok;
-	const seven = linkStoreKey([], flags, 0, "", 0, platform, "console", "app");
+	const seven = linkStoreKey(new FileHashes(), [], flags, 0, "", 0, platform, "console", "app");
 	assert writeFile(archive, "eight").ok;
-	const eight = linkStoreKey([], flags, 0, "", 0, platform, "console", "app");
+	const eight = linkStoreKey(new FileHashes(), [], flags, 0, "", 0, platform, "console", "app");
 	removeAll(dir);
 	assert seven != "" && seven != eight, seven;
-	assert linkStoreKey([], `-O0 "${archive}`, 0, "", 0, platform, "console", "app") == "";
+	assert linkStoreKey(new FileHashes(), [], `-O0 "${archive}`, 0, "", 0, platform, "console", "app") == "";
 }
 
 test "a link key names the output, which a Mach-O signature and a Windows PDB path carry" {
-	assert linkStoreKey([], "-O0", 0, "", 0, platform, "console", "out/one") != linkStoreKey([], "-O0", 0, "", 0, platform, "console", "out/two");
-	assert linkStoreKey([], "-O0", 0, "", 0, platform, "console", "a/app") == linkStoreKey([], "-O0", 0, "", 0, platform, "console", "b/app");
+	assert linkStoreKey(new FileHashes(), [], "-O0", 0, "", 0, platform, "console", "out/one") != linkStoreKey(new FileHashes(), [], "-O0", 0, "", 0, platform, "console", "out/two");
+	assert linkStoreKey(new FileHashes(), [], "-O0", 0, "", 0, platform, "console", "a/app") == linkStoreKey(new FileHashes(), [], "-O0", 0, "", 0, platform, "console", "b/app");
 }
 
 /** "" when the flags do not parse as the link parses them: such a link is not stored. */
-export function linkStoreKey(oFiles: string[], linkFlags: string, ccOption: number, ccBinary: string, mode: number, targetOs: string, appMode: string, outBinary: string): string {
+export function linkStoreKey(hashes: FileHashes, oFiles: string[], linkFlags: string, ccOption: number, ccBinary: string, mode: number, targetOs: string, appMode: string, outBinary: string): string {
 	const tokens = splitCcFlags(linkFlags);
 	if (!tokens.ok) return "";
 	let key = `link2\n${platform}\n${targetOs}\n${mode}\n${appMode}\n${basename(outBinary)}\n${linkToolchainKey(ccOption, ccBinary)}\n${linkFlagsKey(tokens.value)}\n`;
-	for (const path of oFiles) key = `${key}${hashFile(path)}\n`;
-	for (const path of linkedFilesOf(tokens.value, targetOs)) key = `${key}${path}:${hashFile(path)}\n`;
+	for (const path of oFiles) key = `${key}${hashFile(hashes, path)}\n`;
+	for (const path of linkedFilesOf(tokens.value, targetOs)) key = `${key}${path}:${hashFile(hashes, path)}\n`;
 	return key;
 }
 
@@ -2628,14 +2625,14 @@ export function publishLinked(key: string, outBinary: string): void {
 const HEADER_ENTRY_MAGIC = "MSHM1";
 
 // Global when available, else the local cache dir (exotic environments).
-function headersCacheDir(localDir: string): string {
+function headersCacheDir(localDir: string, stamp: string): string {
 	const root = globalCacheRoot();
-	if (root != "") return `${root}/headers/${toolchainStamp()}`;
+	if (root != "") return `${root}/headers/${stamp}`;
 	return `${localDir}/headers`;
 }
 
-export function headerModuleKey(source: string, headerPath: string, target: string): string {
-	return hashContent(`${VERSION}:${platform}:${target}:${resolveRuntimeDir()}:${headerPath}\n${source}\n${toolchainStamp()}`);
+export function headerModuleKey(source: string, headerPath: string, target: string, stamp: string): string {
+	return hashContent(`${VERSION}:${platform}:${target}:${resolveRuntimeDir()}:${headerPath}\n${source}\n${stamp}`);
 }
 
 function depUnderStampedTrees(path: string): boolean {
@@ -2661,9 +2658,9 @@ function verifyHeaderDep(dep: string): boolean {
 //   "MSHM1\n<dep>\n...\n--\n<output>"
 // ok("") on a miss, disabled, or any dep that no longer verifies; err names an entry whose seal
 // or framing does not hold. A miss never deletes the entry — concurrent readers first.
-export function lookupHeaderModule(localDir: string, key: string): Result<string, string> {
+export function lookupHeaderModule(localDir: string, stamp: string, key: string): Result<string, string> {
 	if (env.get("MSC_NO_HEADER_CACHE") != "") return Result.ok("");
-	const path = `${headersCacheDir(localDir)}/${key}.hi`;
+	const path = `${headersCacheDir(localDir, stamp)}/${key}.hi`;
 	if (!exists(path)) return Result.ok("");
 	const body = checkedRowPayload(try readFile(path) catch "");
 	if (body == null) return Result.err("header record does not match its seal");
@@ -2682,9 +2679,9 @@ export function lookupHeaderModule(localDir: string, key: string): Result<string
 	return Result.ok(body.slice(pos, body.length));
 }
 
-export function storeHeaderModule(localDir: string, key: string, deps: string[], output: string): void {
+export function storeHeaderModule(localDir: string, stamp: string, key: string, deps: string[], output: string): void {
 	if (env.get("MSC_NO_HEADER_CACHE") != "") return;
-	publishRows(`${headersCacheDir(localDir)}/${key}.hi`, `${HEADER_ENTRY_MAGIC}\n${deps.join("\n")}\n--\n${output}`);
+	publishRows(`${headersCacheDir(localDir, stamp)}/${key}.hi`, `${HEADER_ENTRY_MAGIC}\n${deps.join("\n")}\n--\n${output}`);
 }
 
 
@@ -2707,7 +2704,7 @@ test "bug6: writeCSource alone does not produce a cache hit" {
 	// Split form: source written before compile, but no fingerprint until cc OK.
 	// isCCodeCached must stay false so the next run still attempts to compile.
 	const modPath = "test/bug6/probe_source_only.ms";
-	const fp = moduleCompileFp("int main(){return 0;}", "cc -O0");
+	const fp = moduleCompileFp(state, "int main(){return 0;}", "cc -O0");
 	bug6_clearArtifacts(state, modPath, fp);
 	writeCSource(state, modPath, fp, "int main(){return 0;}");
 	assert exists(stableCFileFp(state, modPath, fp));
@@ -2717,35 +2714,38 @@ test "bug6: writeCSource alone does not produce a cache hit" {
 }
 
 test "object fingerprints fold in the support trees and never the msc binary" {
-	const objects = objectStamp();
+	const state = new BuildCacheState();
+	const objects = objectStamp(state);
 	assert objects.length > 0;
-	assert objects != toolchainStamp();
-	assert moduleCompileFp("int main(){}", "cc -O2").indexOf(objects, 0) >= 0;
-	assert moduleCompileFp("int main(){}", "cc -O2").indexOf(toolchainStamp(), 0) < 0;
-	assert toolchainStamp() == toolchainStamp();
+	assert objects != toolchainStamp(state);
+	assert moduleCompileFp(state, "int main(){}", "cc -O2").indexOf(objects, 0) >= 0;
+	assert moduleCompileFp(state, "int main(){}", "cc -O2").indexOf(toolchainStamp(state), 0) < 0;
+	assert toolchainStamp(state) == toolchainStamp(new BuildCacheState());
 }
 
 test "a file rewritten to the same size at once hashes to its new content" {
 	const base = env.get("TEMP") != "" ? env.get("TEMP") : "/tmp";
 	const path = `${base}/msc-hash-stamp-${performance.now()}.txt`;
 	writeFile(path, "first content");
-	const before = hashFile(path);
-	assert hashFile(path) == before;
+	const hashes = new FileHashes();
+	const before = hashFile(hashes, path);
+	assert hashFile(hashes, path) == before;
 	writeFile(path, "other content");
-	assert hashFile(path) != before;
-	assert hashFile(path) == hashFileContent(path);
+	assert hashFile(hashes, path) != before;
+	assert hashFile(hashes, path) == hashFileContent(path);
 	remove(path);
-	assert hashFile(path) == "absent";
+	assert hashFile(hashes, path) == "absent";
 }
 
 test "a file written within the settle window is not remembered by its change stamp" {
 	const base = env.get("TEMP") != "" ? env.get("TEMP") : "/tmp";
 	const path = `${base}/msc-settle-${performance.now()}.d`;
 	writeFile(path, "native: a.h\n");
-	hashFile(path);
+	const hashes = new FileHashes();
+	hashFile(hashes, path);
 	dependencyPathsIn(path);
 	sourceIdentity(path);
-	assert _hashByStamp.get(path) == null;
+	assert hashes.byStamp.get(path) == null;
 	assert _dependenciesByStamp.get(path) == null;
 	assert _sourceIdentityByStamp.get(path) == null;
 	remove(path);
@@ -2768,13 +2768,13 @@ test "a file rewritten and backdated is not remembered while its change time is 
 	const base = env.get("TEMP") != "" ? env.get("TEMP") : "/tmp";
 	const path = `${base}/msc-backdated-${performance.now()}.txt`;
 	assert backdated(path, "first content");
-	const writes = _hashMemoWrites;
-	hashFile(path);
-	assert _hashMemoWrites == writes;
-	assert _hashByStamp.get(path) == null;
+	const hashes = new FileHashes();
+	hashFile(hashes, path);
+	assert hashes.writes == 0;
+	assert hashes.byStamp.get(path) == null;
 	ageChange(path);
-	hashFile(path);
-	assert _hashMemoWrites == writes + 1;
+	hashFile(hashes, path);
+	assert hashes.writes == 1;
 	remove(path);
 }
 
@@ -2802,7 +2802,7 @@ test "a backdated dependency keeps the header manifest and the project record fr
 		assert writeFile(depFile, `native: ${header}\n`).ok;
 		assert writeFile(out, "output").ok;
 		state.startMark = nowSeconds() - 100;
-		assert storeManifest(state.startMark, depFile, `${dir}/entry.c`, { dirs: [], frameworks: [], complete: true }, []) == "";
+		assert storeManifest(state, depFile, `${dir}/entry.c`, { dirs: [], frameworks: [], complete: true }, []) == "";
 		writeProjectCache(state, [dep], out, 0, "", 0, "-O0");
 		assert projectCacheChanged(state, [dep], out, 0, "", 0, "-O0");
 		state.startMark = 0;
@@ -2899,8 +2899,9 @@ test "global collection removes a std unit unused for a day, whatever its format
 test "a settled file is remembered by its change stamp" {
 	const path = join(resolveRuntimeDir(), "runtime/core/system.h");
 	assert settled(path);
-	hashFile(path);
-	assert _hashByStamp.get(path) != null;
+	const hashes = new FileHashes();
+	hashFile(hashes, path);
+	assert hashes.byStamp.get(path) != null;
 }
 
 test "a dependency file rewritten to the same size at once lists its new paths" {
@@ -3060,13 +3061,14 @@ test "a runtime or vendor file edit moves the support-tree stamp" {
 	ensureDir(`${root}/vendor/lib`);
 	writeFile(`${root}/runtime/core.h`, "#define A 1\n");
 	writeFile(`${root}/vendor/lib/x.h`, "#define B 1\n");
-	const first = supportTreesStamp(root);
-	assert supportTreesStamp(root) == first;
+	const hashes = new FileHashes();
+	const first = supportTreesStamp(hashes, root);
+	assert supportTreesStamp(hashes, root) == first;
 	writeFile(`${root}/vendor/lib/x.h`, "#define B 2\n");
-	const vendorEdit = supportTreesStamp(root);
+	const vendorEdit = supportTreesStamp(hashes, root);
 	assert vendorEdit != first;
 	writeFile(`${root}/runtime/core.h`, "#define A 2\n");
-	assert supportTreesStamp(root) != vendorEdit;
+	assert supportTreesStamp(hashes, root) != vendorEdit;
 	removeAll(root);
 }
 
@@ -3089,8 +3091,7 @@ function settledSupportTree(tag: string): string {
 }
 
 function freshProcessStamp(root: string): string {
-	_hashByStamp.clear();
-	return supportTreesStamp(root);
+	return supportTreesStamp(new FileHashes(), root);
 }
 
 function forgetSupportMemo(root: string): void {
@@ -3100,10 +3101,9 @@ function forgetSupportMemo(root: string): void {
 }
 
 function uncachedStamp(root: string): string {
-	_hashByStamp.clear();
 	const saved = env.get("MSC_NO_GLOBAL_CACHE");
 	env.set("MSC_NO_GLOBAL_CACHE", "1");
-	const stamp = supportTreesStamp(root);
+	const stamp = supportTreesStamp(new FileHashes(), root);
 	env.set("MSC_NO_GLOBAL_CACHE", saved);
 	return stamp;
 }
@@ -3127,20 +3127,16 @@ test "a std-tree stamp is served from disk to the next process and moves on a sa
 	if (globalCacheRoot() == "") return;
 	const dir = `${settledSupportTree("std")}/vendor`;
 	const subject = `std:${dir}`;
-	_hashByStamp.clear();
-	const first = stdTreeStamp(dir);
+	const first = stdTreeStamp(new FileHashes(), dir);
 	assert readSealed(hashMemoPath(subject, "sum")).length == 2;
 	assert readSealed(hashMemoPath(subject, "files")).length == 1;
-	_hashByStamp.clear();
-	assert stdTreeStamp(dir) == first;
+	assert stdTreeStamp(new FileHashes(), dir) == first;
 	writeFile(`${dir}/lib/x.h`, "#define B 2\n");
-	_hashByStamp.clear();
-	const edited = stdTreeStamp(dir);
+	const edited = stdTreeStamp(new FileHashes(), dir);
 	assert edited != first;
 	remove(hashMemoPath(subject, "sum"));
 	remove(hashMemoPath(subject, "files"));
-	_hashByStamp.clear();
-	assert stdTreeStamp(dir) == edited;
+	assert stdTreeStamp(new FileHashes(), dir) == edited;
 	remove(hashMemoPath(subject, "sum"));
 	remove(hashMemoPath(subject, "files"));
 	removeAll(dir);
@@ -3178,7 +3174,7 @@ test "bug6: writeCompileFingerprint after writeCSource produces a cache hit" {
 	const modPath = "test/bug6/probe_happy.ms";
 	const cCode = "int main(){return 0;}";
 	const cmd = "cc -O0";
-	const fp = moduleCompileFp(cCode, cmd);
+	const fp = moduleCompileFp(state, cCode, cmd);
 	bug6_clearArtifacts(state, modPath, fp);
 	writeCSource(state, modPath, fp, cCode);
 	// Simulate the .o that compileCFile would have produced.
@@ -3201,7 +3197,7 @@ test "bug6: invalidateCompileCache drops the .cfp and keeps the .o" {
 	// process's failure delete an object a CONCURRENT build had just
 	// published, and that build's link then died with FileNotFound.
 	const modPath = "test/bug6/probe_invalidate.ms";
-	const fp = moduleCompileFp("int x;", "cc -O0");
+	const fp = moduleCompileFp(state, "int x;", "cc -O0");
 	bug6_clearArtifacts(state, modPath, fp);
 	writeFile(stableOFileFp(state, modPath, fp), "");
 	writeFile(stableOFileFp(state, modPath, fp) + ".cfp", "stale_fp:cc -O0");
@@ -3219,7 +3215,7 @@ test "writeCSource writes an absent .c and heals a corrupted one" {
 	const state = testCacheState();
 	const modPath = "test/bug6/probe_csource_heal.ms";
 	const cCode = "int main(){return 0;}";
-	const fp = moduleCompileFp(cCode, "cc -O0");
+	const fp = moduleCompileFp(state, cCode, "cc -O0");
 	bug6_clearArtifacts(state, modPath, fp);
 	// Absent: written.
 	writeCSource(state, modPath, fp, cCode);
@@ -3243,7 +3239,7 @@ test "bug6: failed-compile sequence yields no cache hit on retry" {
 	const modPath = "test/bug6/probe_fail_seq.ms";
 	const cCode = "broken c source";
 	const cmd = "cc -O0";
-	const fp = moduleCompileFp(cCode, cmd);
+	const fp = moduleCompileFp(state, cCode, cmd);
 	bug6_clearArtifacts(state, modPath, fp);
 	writeCSource(state, modPath, fp, cCode);
 	// (compileCFile would fail here — skip writeCompileFingerprint)
@@ -3258,8 +3254,8 @@ test "distinct fingerprints get distinct physical objects" {
 	// drc link pick up an orc object (undefined symbols). fp-keyed paths
 	// must give each fingerprint its own file.
 	const modPath = "test/bug6/probe_two_configs.ms";
-	const fpA = moduleCompileFp("int main(){}", "cc -O0");
-	const fpB = moduleCompileFp("int main(){}", "cc -O2");
+	const fpA = moduleCompileFp(state, "int main(){}", "cc -O0");
+	const fpB = moduleCompileFp(state, "int main(){}", "cc -O2");
 	assert stableOFileFp(state, modPath, fpA) != stableOFileFp(state, modPath, fpB);
 	assert stableCFileFp(state, modPath, fpA) != stableCFileFp(state, modPath, fpB);
 	bug6_clearArtifacts(state, modPath, fpA);
@@ -3271,7 +3267,7 @@ test "long source paths keep bounded distinct cache names" {
 	const sharedTail = "/src/test/corpus/programs/deeplyNested/sharedModule.ms";
 	const pathA = "C:/Users/example/worktrees/one/very/long/project/root" + sharedTail;
 	const pathB = "D:/Users/example/worktrees/two/very/long/project/root" + sharedTail;
-	const fp = moduleCompileFp("int main(){}", "cc -O0");
+	const fp = moduleCompileFp(state, "int main(){}", "cc -O0");
 	const cA = stableCFileFp(state, pathA, fp);
 	const cB = stableCFileFp(state, pathB, fp);
 	const dA = nativeDepFile(state, pathA, "cc -O0");
@@ -3288,7 +3284,7 @@ test "cache miss keeps the stale object in place (no remove-on-miss)" {
 	// build may be linking through it right now. The old remove-on-miss raced
 	// links into FileNotFound under parallel builds sharing one cache dir.
 	const modPath = "test/bug6/probe_keep.ms";
-	const fp = moduleCompileFp("int main(){}", "cc -O0");
+	const fp = moduleCompileFp(state, "int main(){}", "cc -O0");
 	bug6_clearArtifacts(state, modPath, fp);
 	writeFile(stableOFileFp(state, modPath, fp), "old-object");
 	writeFile(stableOFileFp(state, modPath, fp) + ".cfp", "stale-fp");
@@ -3322,9 +3318,10 @@ test "atomicWriteFile replaces existing content and leaves no tmp siblings" {
 // tests. Fixtures are real files under /tmp (same convention as bug043).
 
 const mshcDir = "/tmp/mshc-" + String(Math.floor(Math.random() * 1000000000));
+const mshcStamp = "header-cache-test";
 
 function heldHeader(key: string): string {
-	const r = lookupHeaderModule(mshcDir, key);
+	const r = lookupHeaderModule(mshcDir, mshcStamp, key);
 	return r.ok ? r.value : `refused: ${r.error}`;
 }
 
@@ -3333,8 +3330,8 @@ test "header cache: store → hit, dep content change → miss, restore → hit"
 	const hpath = mshcDir + "/hcx.h";
 	const orig = "extern int hcx(void);\n";
 	writeFile(hpath, orig);
-	const key = headerModuleKey("extern int hcx(void);", mshcDir + "/hcx.h", "linux-x86_64");
-	storeHeaderModule(mshcDir, key, [`${hpath}\t${hashContent(orig)}`], "OUT-1");
+	const key = headerModuleKey("extern int hcx(void);", mshcDir + "/hcx.h", "linux-x86_64", mshcStamp);
+	storeHeaderModule(mshcDir, mshcStamp, key, [`${hpath}\t${hashContent(orig)}`], "OUT-1");
 	assert heldHeader(key) == "OUT-1";
 	writeFile(hpath, "extern int hcx2(void);\n");
 	assert heldHeader(key) == "";
@@ -3345,8 +3342,8 @@ test "header cache: store → hit, dep content change → miss, restore → hit"
 test "header cache: absent dep stays valid until the file appears" {
 	const gone = mshcDir + "/gone.h";
 	if (exists(gone)) remove(gone);
-	const key = headerModuleKey("extern int m(void);", mshcDir + "/gone.h", "linux-x86_64");
-	storeHeaderModule(mshcDir, key, [`${gone}\t-`], "OUT-2");
+	const key = headerModuleKey("extern int m(void);", mshcDir + "/gone.h", "linux-x86_64", mshcStamp);
+	storeHeaderModule(mshcDir, mshcStamp, key, [`${gone}\t-`], "OUT-2");
 	assert heldHeader(key) == "OUT-2";
 	writeFile(gone, "int x;\n");
 	assert heldHeader(key) == "";
@@ -3354,38 +3351,38 @@ test "header cache: absent dep stays valid until the file appears" {
 }
 
 test "header cache: deps under runtime//vendor/ skip disk re-verification" {
-	const key = headerModuleKey("extern int r(void);", mshcDir + "/r.h", "linux-x86_64");
+	const key = headerModuleKey("extern int r(void);", mshcDir + "/r.h", "linux-x86_64", mshcStamp);
 	const stampedPath = `${resolveRuntimeDir()}/runtime/definitely-not-here.h`;
-	storeHeaderModule(mshcDir, key, [`${stampedPath}\tdeadbeef`], "OUT-3");
+	storeHeaderModule(mshcDir, mshcStamp, key, [`${stampedPath}\tdeadbeef`], "OUT-3");
 	assert heldHeader(key) == "OUT-3";
 }
 
 test "header cache: malformed dep line is a miss, empty dep list is a hit" {
-	const keyA = headerModuleKey("extern int x1(void);", mshcDir + "/x1.h", "linux-x86_64");
-	storeHeaderModule(mshcDir, keyA, ["nodep-newline"], "OUT-4");
+	const keyA = headerModuleKey("extern int x1(void);", mshcDir + "/x1.h", "linux-x86_64", mshcStamp);
+	storeHeaderModule(mshcDir, mshcStamp, keyA, ["nodep-newline"], "OUT-4");
 	assert heldHeader(keyA) == "";
-	const keyB = headerModuleKey("extern int x2(void);", mshcDir + "/x2.h", "linux-x86_64");
-	storeHeaderModule(mshcDir, keyB, [], "OUT-5");
+	const keyB = headerModuleKey("extern int x2(void);", mshcDir + "/x2.h", "linux-x86_64", mshcStamp);
+	storeHeaderModule(mshcDir, mshcStamp, keyB, [], "OUT-5");
 	assert heldHeader(keyB) == "OUT-5";
 }
 
 test "header cache: a translation for one build target is not a hit for another" {
 	const src = "extern int t(void);";
-	const linux = headerModuleKey(src, mshcDir + "/t.h", "linux-x86_64");
-	const windows = headerModuleKey(src, mshcDir + "/t.h", "windows-x86_64");
+	const linux = headerModuleKey(src, mshcDir + "/t.h", "linux-x86_64", mshcStamp);
+	const windows = headerModuleKey(src, mshcDir + "/t.h", "windows-x86_64", mshcStamp);
 	assert linux != windows;
-	storeHeaderModule(mshcDir, linux, [], "OUT-LINUX");
+	storeHeaderModule(mshcDir, mshcStamp, linux, [], "OUT-LINUX");
 	assert heldHeader(windows) == "";
 }
 
 test "header cache: MSC_NO_HEADER_CACHE disables both directions" {
-	const key = headerModuleKey("extern int k(void);", mshcDir + "/k.h", "linux-x86_64");
-	storeHeaderModule(mshcDir, key, [], "OUT-6");
+	const key = headerModuleKey("extern int k(void);", mshcDir + "/k.h", "linux-x86_64", mshcStamp);
+	storeHeaderModule(mshcDir, mshcStamp, key, [], "OUT-6");
 	assert heldHeader(key) == "OUT-6";
 	env.set("MSC_NO_HEADER_CACHE", "1");
 	try {
 		assert heldHeader(key) == "";
-		storeHeaderModule(mshcDir, key, [], "OUT-7");
+		storeHeaderModule(mshcDir, mshcStamp, key, [], "OUT-7");
 	} finally {
 		env.delete("MSC_NO_HEADER_CACHE");
 	}
@@ -3393,15 +3390,15 @@ test "header cache: MSC_NO_HEADER_CACHE disables both directions" {
 }
 
 test "header cache: an output changed under an intact seal line is refused by name, and its rewrite hits" {
-	const key = headerModuleKey("extern int s(void);", mshcDir + "/s.h", "linux-x86_64");
-	storeHeaderModule(mshcDir, key, [], "OUT-SEALED");
-	const path = `${headersCacheDir(mshcDir)}/${key}.hi`;
+	const key = headerModuleKey("extern int s(void);", mshcDir + "/s.h", "linux-x86_64", mshcStamp);
+	storeHeaderModule(mshcDir, mshcStamp, key, [], "OUT-SEALED");
+	const path = `${headersCacheDir(mshcDir, mshcStamp)}/${key}.hi`;
 	const sealed = try readFile(path) catch "";
 	writeFile(path, sealed.replace("OUT-SEALED", "OUT-SEALEE"));
 	assert heldHeader(key) == "refused: header record does not match its seal";
 	writeFile(path, "MSHM1\n\n--\nOUT-UNSEALED");
 	assert heldHeader(key) == "refused: header record does not match its seal";
-	storeHeaderModule(mshcDir, key, [], "OUT-SEALED");
+	storeHeaderModule(mshcDir, mshcStamp, key, [], "OUT-SEALED");
 	assert heldHeader(key) == "OUT-SEALED";
 }
 
@@ -3450,11 +3447,12 @@ test "a precompiled header goes stale when a header it includes changes in place
 	writeFile(`${dir}/rt.h`, "#ifndef RT_H\n#define RT_H\n#include \"inner.h\"\nstatic inline int rtValue(void) { return INNER_VALUE; }\n#endif\n");
 	writeFile(`${dir}/prefix.h`, "#include \"rt.h\"\n");
 	assert buildPch(`${dir}/prefix.h`, `${dir}/prefix.pch`, `${dir}/prefix.pch.d`, `-iquote${dir}`, 0, option, compiler);
-	assert writePchManifest(`${dir}/prefix.pch.d`, `${dir}/prefix.pch.deps`);
-	assert pchManifestCurrent(`${dir}/prefix.pch.deps`);
+	const hashes = new FileHashes();
+	assert writePchManifest(hashes, `${dir}/prefix.pch.d`, `${dir}/prefix.pch.deps`);
+	assert pchManifestCurrent(hashes, `${dir}/prefix.pch.deps`);
 	writeFile(`${dir}/inner.h`, inner("42"));
-	assert !pchManifestCurrent(`${dir}/prefix.pch.deps`);
-	assert !pchManifestCurrent(`${dir}/absent.pch.deps`);
+	assert !pchManifestCurrent(hashes, `${dir}/prefix.pch.deps`);
+	assert !pchManifestCurrent(hashes, `${dir}/absent.pch.deps`);
 }
 
 const SAMPLE_SEARCH = [
@@ -3508,9 +3506,9 @@ test "a source or dependency that cannot be read leaves the header query record 
 	ensureDir(`${dir}/dep.h`);
 	writeFile(`${dir}/entry.c`, "int a;\n");
 	const search: HeaderSearch = { dirs: [], frameworks: [], complete: true };
-	assert queryRecord([`${dir}/entry.c`], [], search, []).bounded;
-	assert !queryRecord([`${dir}/gone.c`], [], search, []).bounded;
-	assert !queryRecord([`${dir}/entry.c`], [`${dir}/dep.h`], search, []).bounded;
+	assert queryRecord(new FileHashes(), [`${dir}/entry.c`], [], search, []).bounded;
+	assert !queryRecord(new FileHashes(), [`${dir}/gone.c`], [], search, []).bounded;
+	assert !queryRecord(new FileHashes(), [`${dir}/entry.c`], [`${dir}/dep.h`], search, []).bounded;
 }
 
 test "a source its compiler lists among its dependencies records the header queries a store manifest records" {
@@ -3518,8 +3516,8 @@ test "a source its compiler lists among its dependencies records the header quer
 	ensureDir(`${dir}/sub`);
 	writeFile(`${dir}/sub/entry.c`, "int a;\n");
 	const search: HeaderSearch = { dirs: [dir], frameworks: [`${dir}/fw`], complete: true };
-	const listed = queryRecord([`${dir}/sub/entry.c`], [`${dir}/sub/entry.c`], search, [`${dir}/sub`]);
-	const manifest = queryRecord([`${dir}/sub/entry.c`], [], search, [`${dir}/sub`]);
+	const listed = queryRecord(new FileHashes(), [`${dir}/sub/entry.c`], [`${dir}/sub/entry.c`], search, [`${dir}/sub`]);
+	const manifest = queryRecord(new FileHashes(), [`${dir}/sub/entry.c`], [], search, [`${dir}/sub`]);
 	assert listed.rels.join("\n") == manifest.rels.join("\n");
 	assert listed.paths.join("\n") == manifest.paths.join("\n");
 }
@@ -3543,15 +3541,15 @@ test "a superseded version used inside the live window stays beside the new one"
 	const state = testCacheState();
 	const modPath = `test/settle/live${performance.now()}.ms`;
 	const stem = cacheStem(modPath);
-	const first = moduleCompileFp("int a;", "cc -O0");
-	const second = moduleCompileFp("int b;", "cc -O0");
+	const first = moduleCompileFp(state, "int a;", "cc -O0");
+	const second = moduleCompileFp(state, "int b;", "cc -O0");
 	const v1 = versionFixture(state, modPath, first, `${first}:objects`);
 	settleModuleVersion(state, modPath, first, [v1[3]]);
 	const v2 = versionFixture(state, modPath, second, `${second}:objects`);
 	settleModuleVersion(state, modPath, second, [v2[3]]);
 	for (const file of v1) assert exists(file);
 	for (const file of v2) assert exists(file);
-	const third = moduleCompileFp("int d;", "cc -O0");
+	const third = moduleCompileFp(state, "int d;", "cc -O0");
 	const v3 = versionFixture(state, modPath, third, `${third}:objects`);
 	settleModuleVersion(state, modPath, third, [v3[3]], nowSeconds() + PAST_LIVE_WINDOW);
 	for (const file of v1) assert !exists(file);
@@ -3565,9 +3563,9 @@ test "a version unused past the live window goes with nothing but its own files"
 	const state = testCacheState();
 	const modPath = `test/settle/probe${performance.now()}.ms`;
 	const stem = cacheStem(modPath);
-	const first = moduleCompileFp("int a;", "cc -O0");
-	const second = moduleCompileFp("int b;", "cc -O0");
-	const other = moduleCompileFp("int c;", "cc -O2");
+	const first = moduleCompileFp(state, "int a;", "cc -O0");
+	const second = moduleCompileFp(state, "int b;", "cc -O0");
+	const other = moduleCompileFp(state, "int c;", "cc -O2");
 	const v1 = versionFixture(state, modPath, first, `${first}:objects`);
 	const bystander = `${cacheDir(state)}/${stem}.notakey.o`;
 	const sibling = `${cacheDir(state)}/${stem}2.${fpKey(first)}.o`;
@@ -3593,7 +3591,7 @@ test "an object of the same version keeps while it was used inside the window an
 	const state = testCacheState();
 	const modPath = `test/settle/objects${performance.now()}.ms`;
 	const stem = cacheStem(modPath);
-	const base = moduleCompileFp("int a;", "cc -O0");
+	const base = moduleCompileFp(state, "int a;", "cc -O0");
 	const v1 = versionFixture(state, modPath, base, `${base}:headers-one`);
 	const v2 = versionFixture(state, modPath, base, `${base}:headers-two`);
 	settleModuleVersion(state, modPath, base, [v1[3]]);
@@ -3613,9 +3611,9 @@ test "a cache hit refreshes its version so the publish of another version keeps 
 	if (platform == "windows") return;
 	const modPath = `test/settle/hit${performance.now()}.ms`;
 	const stem = cacheStem(modPath);
-	const used = moduleCompileFp("int a;", "cc -O0");
-	const idle = moduleCompileFp("int b;", "cc -O0");
-	const next = moduleCompileFp("int c;", "cc -O0");
+	const used = moduleCompileFp(state, "int a;", "cc -O0");
+	const idle = moduleCompileFp(state, "int b;", "cc -O0");
+	const next = moduleCompileFp(state, "int c;", "cc -O0");
 	const usedObjectFp = `${used}:objects`;
 	const v1 = versionFixture(state, modPath, used, usedObjectFp);
 	const v2 = versionFixture(state, modPath, idle, `${idle}:objects`);
@@ -3640,8 +3638,8 @@ test "a removed version leaves the C source every config shares by its content" 
 	const stem = cacheStem(modPath);
 	const c = stableCFileFp(state, modPath, moduleStoreSource("int a;"));
 	writeFile(c, "int a;");
-	const debug = moduleCompileFp("int a;", "cc -O0");
-	const next = moduleCompileFp("int c;", "cc -O0");
+	const debug = moduleCompileFp(state, "int a;", "cc -O0");
+	const next = moduleCompileFp(state, "int c;", "cc -O0");
 	const v1 = versionFixture(state, modPath, debug, `${debug}:objects`);
 	settleModuleVersion(state, modPath, debug, [v1[3]]);
 	const v2 = versionFixture(state, modPath, next, `${next}:objects`);
@@ -3650,7 +3648,7 @@ test "a removed version leaves the C source every config shares by its content" 
 	assert exists(c);
 	removeFixture([moduleVersionRecord(state, stem)]);
 	state.cacheListing = null;
-	const later = moduleCompileFp("int d;", "cc -O0");
+	const later = moduleCompileFp(state, "int d;", "cc -O0");
 	const v3 = versionFixture(state, modPath, later, `${later}:objects`);
 	settleModuleVersion(state, modPath, later, [v3[3]], nowSeconds() + PAST_LIVE_WINDOW);
 	for (const file of v2) assert !exists(file);
@@ -3662,8 +3660,8 @@ test "the first version recorded for a module also removes the versions an older
 	const state = testCacheState();
 	const modPath = `test/settle/legacy${performance.now()}.ms`;
 	const stem = cacheStem(modPath);
-	const old = moduleCompileFp("int a;", "cc -O0");
-	const current = moduleCompileFp("int b;", "cc -O0");
+	const old = moduleCompileFp(state, "int a;", "cc -O0");
+	const current = moduleCompileFp(state, "int b;", "cc -O0");
 	const legacy = versionFixture(state, modPath, old, `${old}:objects`);
 	const live = versionFixture(state, modPath, current, `${current}:objects`);
 	const bystander = `${cacheDir(state)}/${stem}.link.cache`;
@@ -3744,11 +3742,11 @@ test "compile node validation notices a header appearing in a previously absent 
 	defer removeAll(dir);
 	const entry = headerValidationEntry(dir);
 	resetHeaderPresence();
-	assert projectDependencyCurrent(entry);
+	assert projectDependencyCurrent(new FileHashes(), entry);
 	ensureDir(`${dir}/inc`);
 	assert writeFile(`${dir}/inc/late.h`, "int late;\n").ok;
 	resetHeaderPresence();
-	assert !projectDependencyCurrent(entry);
+	assert !projectDependencyCurrent(new FileHashes(), entry);
 }
 
 test "compile node validation notices a header disappearing from an existing directory" {
@@ -3758,10 +3756,10 @@ test "compile node validation notices a header disappearing from an existing dir
 	assert writeFile(`${dir}/inc/late.h`, "int late;\n").ok;
 	const entry = headerValidationEntry(dir);
 	resetHeaderPresence();
-	assert projectDependencyCurrent(entry);
+	assert projectDependencyCurrent(new FileHashes(), entry);
 	assert remove(`${dir}/inc/late.h`).ok;
 	resetHeaderPresence();
-	assert !projectDependencyCurrent(entry);
+	assert !projectDependencyCurrent(new FileHashes(), entry);
 }
 
 test "a second identical warm run rewrites no presence memo, even when a walked directory changed inside the settle window" {

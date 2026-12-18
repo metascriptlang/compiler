@@ -10,7 +10,8 @@ import { hashContent } from "../../utils/contentHash";
 import { createFileSystemProvider, registerHeaderCache, loadModule, useImportRecords, importRecordReport } from "../../module/loader";
 import { createModuleGraph, ModuleGraph, findModule } from "../../module/graph";
 import { createDefaultConfig, Backend } from "../../module/resolver";
-import { headerModuleKey, lookupHeaderModule, storeHeaderModule } from "../../compiler/cache";
+import { headerModuleKey, lookupHeaderModule, storeHeaderModule, toolchainStamp } from "../../compiler/cache";
+import { BuildCacheState } from "../../compiler/options";
 import { flowsEnable, timesRecorded } from "../../compiler/flows";
 import { DefineTable, createDefineTable, initDefines, applyDefineSwitch } from "../../compiler/defines";
 
@@ -46,6 +47,7 @@ function load(dir: string, records: boolean, defines: DefineTable = createDefine
 	const out = new Load();
 	const provider = createFileSystemProvider();
 	provider.cacheDir = localCacheDir();
+	provider.toolchainStamp = toolchainStamp(new BuildCacheState());
 	useImportRecords(provider, records, config);
 	flowsEnable(true);
 	loadModule(out.graph, join(dir, "m0.ms"), provider, config, 1);

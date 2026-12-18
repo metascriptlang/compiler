@@ -116,7 +116,7 @@ import { DepsSection, defaultDepsSection, loadBuildConfig, targetMemoryMode } fr
 import { evaluateComptimeBlocks } from "./meta/comptime";
 import { expandMacros } from "./meta/expand";
 import { compileHostRoutines, loadCompileHosts, closeHostChildren, compileTimeObserver } from "./meta/hostTable";
-import { CliOptions, BuildCacheState, Target, CC_PREPARED, MODE_DANGER, MODE_RELEASE, MODE_DEBUG } from "./options";
+import { CliOptions, BuildCacheState, FileHashes, Target, CC_PREPARED, MODE_DANGER, MODE_RELEASE, MODE_DEBUG } from "./options";
 import { emitDeclarations, DeclarationModule } from "./declarations";
 import { callsWasmWrapper, wasmFunctionNames, wasmFunctionOf, withoutWasmFunctions } from "./wasmBoundary/placement";
 import { InitUnit, ThunkLine, applyInitThunks, callInitThunks, decodeThunks, encodeThunks, getterName, keepLineOf, lineOf, movesToWasm, planInitThunks, thunkSource } from "./wasmBoundary/initOnce";
@@ -139,7 +139,7 @@ import { compileC, compileCFile, trimRootList, withoutPreprocessorArgs, objectCo
 import { defineIdentity, definedValue, createDefineTable, initDefines, applyDefineSwitch, isDefined, isOptionDefine } from "./defines";
 import { resolveCC, requirePreparedToolchain } from "./toolchain";
 import { linkFlags as globalLinkFlags, linkObjects as globalLinkObjects } from "../utils/linkState";
-import { initCache, registerLinkedFiles, buildStartMark, stableOFileFp, fullCompileCmd, isCompileCached, objectStoreKey, nativeStoreSource, moduleStoreSource, restoreNativeObject, restoreModuleObject, publishToStore, computeFingerprint, publishNativeObject, nativeDepFile, registerNativeDependencies, projectCacheChanged, projectRecordCurrent, writeProjectCache, emccSidecars, writeProjectDepFile, writeBuildDepFile, stableCFileFp, isCCodeCached, objectMissSummary, writeCSource, writeCompileFingerprintFp, moduleCompileFp, moduleCompileFpOf, moduleStoreSourceOf, moduleObjectFp, moduleDepFile, publishModuleObject, headerSearch, invalidateCompileCache, isLinkCached, writeLinkCache, linkStoreKey, restoreLinked, publishLinked, cacheDir, compileCacheDir, headerModuleKey, lookupHeaderModule, storeHeaderModule, toolchainStamp, compilerStamp, objectStamp, stdTreeStamp, writePchManifest, pchManifestCurrent, setToolchainHeaderRoot } from "./cache";
+import { initCache, registerLinkedFiles, buildStartMark, stableOFileFp, fullCompileCmd, isCompileCached, objectStoreKey, nativeStoreSource, moduleStoreSource, restoreNativeObject, restoreModuleObject, publishToStore, computeFingerprint, publishNativeObject, nativeDepFile, registerNativeDependencies, projectCacheChanged, projectRecordCurrent, writeProjectCache, emccSidecars, writeProjectDepFile, writeBuildDepFile, stableCFileFp, isCCodeCached, objectMissSummary, writeCSource, writeCompileFingerprintFp, moduleCompileFp, moduleCompileFpOf, moduleStoreSourceOf, moduleObjectFp, moduleDepFile, publishModuleObject, headerSearch, invalidateCompileCache, isLinkCached, writeLinkCache, linkStoreKey, restoreLinked, publishLinked, cacheDir, compileCacheDir, headerModuleKey, lookupHeaderModule, storeHeaderModule, toolchainStamp, compilerStamp, compilerStampOf, objectStamp, stdTreeStamp, writePchManifest, pchManifestCurrent, setToolchainHeaderRoot } from "./cache";
 import { stampMemoRoot } from "../utils/cachePaths";
 import { writeTmp } from "../utils/stampDirs";
 import { hashContent } from "../utils/contentHash";
@@ -156,8 +156,8 @@ import { VERSION } from "./usage";
 // checker/context → module/graph layering; callbacks pattern). Registered at
 // module load so every later build engages it without an init-order hazard.
 registerHeaderCache(headerModuleKey, lookupHeaderModule, storeHeaderModule);
-registerPreludeStampFn(compilerStamp, stdTreeStamp);
-registerStdUnitStamps(compilerStamp);
+registerPreludeStampFn((): string => compilerStampOf(new FileHashes()), (stdPath: string): string => stdTreeStamp(new FileHashes(), stdPath));
+registerStdUnitStamps((): string => compilerStampOf(new FileHashes()));
 
 // ===== Build Helpers =====
 
@@ -712,6 +712,7 @@ function loadAndCheckGraph(entryPath: string, config: ResolverConfig, opts: CliO
 	installModuleNameRoots(config.stdPath, moduleNameProjectRoot(opts.system, entryPath, opts.projectRoot));
 	const provider = createFileSystemProvider(opts.system);
 	provider.cacheDir = compileCacheDir(opts);
+	provider.toolchainStamp = toolchainStamp(opts.cacheState);
 	if (opts.wasmHalf) appendWasmPlan(provider, opts);
 
 	// Load preludes FIRST so they end up at the start of graph.loadOrder.
@@ -2074,7 +2075,7 @@ function processCompileDirectives(opts: CliOptions, directives: string, moduleDi
 						oFiles.push(oFile);
 						memoHits.push({ source: fullPath, dependencyFile, oFile });
 					} else {
-						const storeKey = objectStoreKey(nativeStoreSource(fullPath), ccOption, ccBinary, isCppFile(fullPath), mode, fileFlags);
+						const storeKey = objectStoreKey(nativeStoreSource(opts.cacheState.fileHashes, fullPath), ccOption, ccBinary, isCppFile(fullPath), mode, fileFlags);
 						const stored = storeKey == "" ? "" : restoreNativeObject(opts.cacheState, fullPath, probeKey, storeKey, headerSearch(opts.cacheState, ccOption, ccBinary, isCppFile(fullPath), mode, fileFlags));
 						if (stored != "") {
 							if (verbose) verboseLog(`  @compile ${fullPath} → ${stored} ${dim("(stored)")}`);
@@ -2153,7 +2154,7 @@ function processCompileDirectives(opts: CliOptions, directives: string, moduleDi
 		const dirs = headerSearch(opts.cacheState, ccOption, ccBinary, isCppFile(j.fullPath), mode, j.fileFlags);
 		const published = publishNativeObject(opts.cacheState, j.fullPath, compileCmd, j.oFile, j.fp, startMark, dirs);
 		if (published.ok) {
-			publishToStore(opts.cacheState.startMark, j.storeKey, published.value, j.dependencyFile, j.fullPath, dirs, [dirname(j.fullPath)]);
+			publishToStore(opts.cacheState, j.storeKey, published.value, j.dependencyFile, j.fullPath, dirs, [dirname(j.fullPath)]);
 			oFiles[j.slot] = published.value;
 		} else {
 			printError(`@compile ${j.fullPath}: ${published.error}`);
@@ -2185,22 +2186,22 @@ interface ModuleCompileJob {
 // printed by the worker), join in input order on the main thread.
 const PLANNED_COMPILE_JOBS = 4;
 
-function pchFiles(state: Readonly<BuildCacheState>, cFile: string, flags: string, mode: number, ccOption: number, ccBinary: string): string[] {
+function pchFiles(state: BuildCacheState, cFile: string, flags: string, mode: number, ccOption: number, ccBinary: string): string[] {
 	const text = readFile(cFile);
 	if (!text.ok) return [];
 	const prefix = includePrefix(text.value);
 	if (prefix == "") return [];
-	const key = hashContent(`${prefix}\n${fullCompileCmd(ccOption, mode, flags, ccBinary)}\n${objectStamp()}`);
+	const key = hashContent(`${prefix}\n${fullCompileCmd(ccOption, mode, flags, ccBinary)}\n${objectStamp(state)}`);
 	return [prefix, `${cacheDir(state)}/pch/${key}.h`, `${cacheDir(state)}/pch/${key}.pch`];
 }
 
-function currentPch(files: string[]): boolean {
-	return files.length == 3 && exists(files[2]) && pchManifestCurrent(`${files[2]}.deps`);
+function currentPch(state: BuildCacheState, files: string[]): boolean {
+	return files.length == 3 && exists(files[2]) && pchManifestCurrent(state.fileHashes, `${files[2]}.deps`);
 }
 
-function existingPch(state: Readonly<BuildCacheState>, cFile: string, flags: string, mode: number, ccOption: number, ccBinary: string): string {
+function existingPch(state: BuildCacheState, cFile: string, flags: string, mode: number, ccOption: number, ccBinary: string): string {
 	const files = pchFiles(state, cFile, flags, mode, ccOption, ccBinary);
-	return currentPch(files) ? files[2] : "";
+	return currentPch(state, files) ? files[2] : "";
 }
 
 test "a prepared compile's precompiled header is keyed by its mode, its flags and its compiler, so none can load another's" {
@@ -2231,7 +2232,7 @@ interface HcrWarmLink {
 let _hcrWarmJobs: ModuleCompileJob[] = [];
 let _hcrWarmLinks: HcrWarmLink[] = [];
 
-function warmHcrSession(opts: Readonly<CliOptions>): void {
+function warmHcrSession(opts: CliOptions): void {
 	for (const j of _hcrWarmJobs) compilePlanFor(j.cFile, j.depFile != "", j.flags, opts.mode, opts.ccCompiler, opts.ccBinary);
 	ensurePchs(opts.cacheState, _hcrWarmJobs, opts.mode, opts.ccCompiler, opts.ccBinary);
 	for (const link of _hcrWarmLinks) warmLinkPlan(link.image, link.flags, opts.ccCompiler, opts.ccBinary, opts.targetOs);
@@ -2239,17 +2240,17 @@ function warmHcrSession(opts: Readonly<CliOptions>): void {
 	_hcrWarmLinks = [];
 }
 
-function ensurePchs(state: Readonly<BuildCacheState>, jobs: ModuleCompileJob[], mode: number, ccOption: number, ccBinary: string): void {
+function ensurePchs(state: BuildCacheState, jobs: ModuleCompileJob[], mode: number, ccOption: number, ccBinary: string): void {
 	if (!buildsPch(ccOption, ccBinary, mode)) return;
 	for (const j of jobs) {
 		if (j.modPath == "") continue;
 		const files = pchFiles(state, j.cFile, j.flags, mode, ccOption, ccBinary);
-		if (files.length != 3 || currentPch(files)) continue;
+		if (files.length != 3 || currentPch(state, files)) continue;
 		ensureDir(dirname(files[1]));
 		if (!atomicWriteFile(files[1], files[0])) continue;
 		const depFile = writeTmp(`${files[2]}.d`, "");
 		if (depFile == "") continue;
-		if (buildPch(files[1], files[2], depFile, j.flags, mode, ccOption, ccBinary)) writePchManifest(depFile, `${files[2]}.deps`);
+		if (buildPch(files[1], files[2], depFile, j.flags, mode, ccOption, ccBinary)) writePchManifest(state.fileHashes, depFile, `${files[2]}.deps`);
 		remove(depFile);
 	}
 }
@@ -2259,7 +2260,7 @@ function unresolvedCompile(e: Readonly<ProcessError>): number {
 	return e.exitCode != 0 ? e.exitCode as number : -1;
 }
 
-function dispatchCompileJobs(state: Readonly<BuildCacheState>, jobs: ModuleCompileJob[], mode: number, ccOption: number, ccBinary: string, usePlans: boolean): number[] {
+function dispatchCompileJobs(state: BuildCacheState, jobs: ModuleCompileJob[], mode: number, ccOption: number, ccBinary: string, usePlans: boolean): number[] {
 	const futures: Promise<number>[] = [];
 	for (const j of jobs) {
 		const parts = objectCompileArgs(ccOption, ccBinary, isCppFile(j.cFile), mode, j.flags);
@@ -3410,7 +3411,7 @@ function buildHcrCandidateAbi(
 	const deps = depRoots(opts.system, opts.projectRoot != "" ? opts.projectRoot : root);
 	const cpu = opts.targetInfo.cpu != "" ? opts.targetInfo.cpu : "host";
 	const targetKey = `${opts.targetOs}:${cpu}:${opts.targetInfo.ptrSize}:${opts.targetInfo.floatSize}`;
-	const toolchainKey = `${VERSION}:${toolchainStamp()}:${getCompilerName(opts.ccCompiler, opts.ccBinary)}:${hashContent(compileFlags)}`;
+	const toolchainKey = `${VERSION}:${toolchainStamp(opts.cacheState)}:${getCompilerName(opts.ccCompiler, opts.ccBinary)}:${hashContent(compileFlags)}`;
 	const candidate: HcrModuleAbi[] = [];
 	const modulePaths: string[] = [];
 	const imageOwners = new HashMap<string, string>();
@@ -3462,7 +3463,7 @@ function buildHcrCandidateAbi(
 
 function pushDispatcherJob(cJobs: ModuleCompileJob[], oSlots: string[][], key: string, source: string, flags: string, opts: CliOptions): void {
 	dumpForVerify(opts, key, source);
-	const fp = moduleCompileFp(source, fullCompileCmd(opts.ccCompiler, opts.mode, flags, opts.ccBinary));
+	const fp = moduleCompileFp(opts.cacheState, source, fullCompileCmd(opts.ccCompiler, opts.mode, flags, opts.ccBinary));
 	if (isCCodeCached(opts.cacheState, key, fp)) {
 		oSlots.push([stableOFileFp(opts.cacheState, key, fp)]);
 		return;
@@ -5504,7 +5505,7 @@ resetLiftedOps();
 	const oracleUnitKey = (cm: { program: Node, ctx: CheckerContext, modPath: string, source: string }, closure: HashSet<string>): string => lowerDigest(unitKeyTextOf(cm, closure));
 	if (unitsMode == "rw") {
 		const fPlan = flowStart();
-		rw = rwOpen(loweredUnitsDir(), loweredConfigText(opts), compilerStamp());
+		rw = rwOpen(loweredUnitsDir(), loweredConfigText(opts), compilerStamp(opts.cacheState));
 		recordLowerTurns(true);
 		const fps = new HashMap<string, string>();
 		const ifs = new HashMap<string, string>();
@@ -6357,7 +6358,7 @@ resetLiftedOps();
 		flowStop("b.aUnits.keys", fAKeys);
 		const fAWrite = flowStart();
 		if (reuse != null) writeAnalysedUnions(loweredUnitsDir(), reuse);
-		const aLine = writeLoweredAUnits(loweredUnitsDir(), aMods, loweredConfigText(opts), compilerStamp(), freshHomes, reuse, rw == null ? null : rw.reg, reuse != null && loweredAReuseOn());
+		const aLine = writeLoweredAUnits(loweredUnitsDir(), aMods, loweredConfigText(opts), compilerStamp(opts.cacheState), freshHomes, reuse, rw == null ? null : rw.reg, reuse != null && loweredAReuseOn());
 		flowStop("b.aUnits.write", fAWrite);
 		if (opts.showTime) console.log(`    ${aLine}`);
 		if (reuse != null) {
@@ -6742,7 +6743,7 @@ resetLiftedOps();
 			standOnUnit(probe, path, open.u.objs.syms, open.u.objs.types);
 		}
 		flowStop("emitted.probe.index", fIndex);
-		const answers = probeEmittedRecords(loweredUnitsDir(), probeMods, probe, loweredConfigText(opts), compilerStamp(), reuseEmits);
+		const answers = probeEmittedRecords(loweredUnitsDir(), probeMods, probe, loweredConfigText(opts), compilerStamp(opts.cacheState), reuseEmits);
 		if (greenCountOn()) noteGreenTrees("emittedProbe", reuse!, probe.treesWalked);
 		if (emittedProbeOn()) for (const line of answers.lines) console.log(line);
 		const fTake = flowStart();
@@ -6752,7 +6753,7 @@ resetLiftedOps();
 			if (record == null) continue;
 			if (!opts.emitC && icVerifyDump == "") {
 				const modFlags = moduleFlagsOf(m.modPath, sideFlagsOf(m.modPath));
-				const baseFp = moduleCompileFpOf(record.textHash, fullCompileCmd(opts.ccCompiler, opts.mode, modFlags, opts.ccBinary));
+				const baseFp = moduleCompileFpOf(opts.cacheState, record.textHash, fullCompileCmd(opts.ccCompiler, opts.mode, modFlags, opts.ccBinary));
 				const modFp = moduleObjectFp(opts.cacheState, m.modPath, baseFp);
 				let object = isCCodeCached(opts.cacheState, m.modPath, modFp) ? stableOFileFp(opts.cacheState, m.modPath, modFp) : "";
 				if (object == "") {
@@ -6765,7 +6766,7 @@ resetLiftedOps();
 					continue;
 				}
 			}
-			const why = takeEmittedText(loweredUnitsDir(), m, loweredConfigText(opts), compilerStamp(), record);
+			const why = takeEmittedText(loweredUnitsDir(), m, loweredConfigText(opts), compilerStamp(opts.cacheState), record);
 			if (why != "") {
 				answers.misses.set(why, (answers.misses.get(why) ?? 0) + 1);
 				continue;
@@ -6976,7 +6977,7 @@ resetLiftedOps();
 			eMods.push(m);
 		}
 		const fRecords = flowStart();
-		const eLine = writeEmittedRecords(loweredUnitsDir(), eMods, loweredConfigText(opts), compilerStamp());
+		const eLine = writeEmittedRecords(loweredUnitsDir(), eMods, loweredConfigText(opts), compilerStamp(opts.cacheState));
 		flowStop("c.records", fRecords);
 		if (opts.showTime) console.log(`    ${eLine}`);
 	}
@@ -7043,7 +7044,7 @@ resetLiftedOps();
 			const compileCmd = fullCompileCmd(opts.ccCompiler, opts.mode, modFlags, opts.ccBinary);
 			const emitMemo = session.keep ? session.emitMemos.get(p.modPath) : null;
 			const reuseFp = emitMemo != null && reusedEmits.has(p.modPath) && emitMemo.compileCmd == compileCmd;
-			const baseFp = reuseFp ? emitMemo!.baseFp : moduleCompileFp(cCode, compileCmd);
+			const baseFp = reuseFp ? emitMemo!.baseFp : moduleCompileFp(opts.cacheState, cCode, compileCmd);
 			if (emitMemo != null && !reuseFp && emitMemo.program == p.program) {
 				emitMemo.compileCmd = compileCmd;
 				emitMemo.baseFp = baseFp;
@@ -7208,7 +7209,7 @@ resetLiftedOps();
 			const published = cj.fp != "" ? publishModuleObject(opts.cacheState, cj.modPath, cj.baseFp, cj.cFile, cj.oFile, cj.fp, dirs) : cj.oFile;
 			if (cj.cacheKey != "") writeCompileFingerprintFp(opts.cacheState, cj.cacheKey, cj.baseFp);
 			if (cj.storeKey != "" && !driverPlansOn()) {
-				publishToStore(opts.cacheState.startMark, cj.storeKey, published, cj.depFile, cj.cFile, dirs, []);
+				publishToStore(opts.cacheState, cj.storeKey, published, cj.depFile, cj.cFile, dirs, []);
 			}
 			oSlots[cj.slot] = [published];
 		} else if (cj.modPath == "") {
@@ -7290,7 +7291,7 @@ resetLiftedOps();
 
 	if (opts.verbose) verboseLog("linking → " + outBinary);
 	const linkedAs = opts.appMode == "staticlib" ? "staticlib-localised" : opts.appMode;
-	const storeKey = linkStorable(opts, outBinary, hcrBuildAbi != null) ? linkStoreKey(oFiles, linkFlags, opts.ccCompiler, opts.ccBinary, opts.mode, opts.targetOs, linkedAs, outBinary) : "";
+	const storeKey = linkStorable(opts, outBinary, hcrBuildAbi != null) ? linkStoreKey(opts.cacheState.fileHashes, oFiles, linkFlags, opts.ccCompiler, opts.ccBinary, opts.mode, opts.targetOs, linkedAs, outBinary) : "";
 	const restored = storeKey != "" && restoreLinked(opts.cacheState, storeKey, outBinary);
 	if (restored) {
 		if (opts.verbose) verboseLog("  restored the linked image from the store");
@@ -7590,7 +7591,7 @@ resetLiftedOps();
 		const upFlag = userProjectFlag(opts.system, p.modPath, opts.projectRoot, resolveRuntimeDir());
 		if (upFlag != "") testModFlags = appendFlag(testModFlags, upFlag);
 		const compileCmd = fullCompileCmd(opts.ccCompiler, opts.mode, testModFlags, opts.ccBinary);
-		const baseFp = moduleCompileFp(cCode, compileCmd);
+		const baseFp = moduleCompileFp(opts.cacheState, cCode, compileCmd);
 		const modFp = moduleObjectFp(opts.cacheState, p.modPath, baseFp);
 		const oFile = stableOFileFp(opts.cacheState, p.modPath, modFp);
 

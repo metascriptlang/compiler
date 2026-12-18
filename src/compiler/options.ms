@@ -50,6 +50,11 @@ export const MODE_RELEASE = 1;
 export const MODE_DANGER = 2;
 export const CC_PREPARED = 3;
 
+export class FileHashes {
+	byStamp: HashMap<string, string> = new HashMap<string, string>();
+	writes: int32 = 0;
+}
+
 export class BuildCacheState {
 	cacheDir: string = "";
 	cacheListing: string[] | null = null;
@@ -66,6 +71,10 @@ export class BuildCacheState {
 	absentLinkInputs: HashSet<string> = new HashSet<string>();
 	lookupRecord: string = "";
 	lookupHashes: string[] = [];
+	fileHashes: FileHashes = new FileHashes();
+	compilerStamp: string = "";
+	objectStamp: string = "";
+	toolchainStamp: string = "";
 }
 
 export interface CliOptions {

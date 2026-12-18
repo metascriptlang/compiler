@@ -7,7 +7,8 @@ import { createDefineTable } from "../../compiler/defines";
 import { hashContent } from "../../utils/contentHash";
 import { headerModuleSource, createFileSystemProvider, registerHeaderCache } from "../../module/loader";
 import { HeaderFacts } from "../../module/cimport/emit";
-import { headerModuleKey, lookupHeaderModule, storeHeaderModule } from "../../compiler/cache";
+import { headerModuleKey, lookupHeaderModule, storeHeaderModule, toolchainStamp } from "../../compiler/cache";
+import { BuildCacheState } from "../../compiler/options";
 import { preludePackStamp } from "../../checker/preludePack";
 import { resolveRuntimeDir } from "../../utils/path";
 import { localCacheDir } from "../../utils/cachePaths";
@@ -66,10 +67,12 @@ function headerHitsOfTwoLoads(path: string, between: () => void): int32 {
 	registerHeaderCache(headerModuleKey, lookupHeaderModule, storeHeaderModule);
 	const first = createFileSystemProvider();
 	first.cacheDir = localCacheDir();
+	first.toolchainStamp = toolchainStamp(new BuildCacheState());
 	headerModuleSource(path, createDefineTable(), resolveRuntimeDir(), first, null, new HeaderFacts(), []);
 	between();
 	const again = createFileSystemProvider();
 	again.cacheDir = localCacheDir();
+	again.toolchainStamp = first.toolchainStamp;
 	headerModuleSource(path, createDefineTable(), resolveRuntimeDir(), again, null, new HeaderFacts(), []);
 	return again.headers.hits;
 }

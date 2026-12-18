@@ -1,5 +1,5 @@
 import { BuildGraph, GraphNode, GraphConfigValue, GraphPath, GraphArg, GraphCheck, GraphEnv, ArgKind, LINKAGE_DYNAMIC, nodeById, sourcePath } from "./configure";
-import { CliOptions, buildCpu } from "../options";
+import { CliOptions, FileHashes, buildCpu } from "../options";
 import { windowsOutputPath, targetBinarySuffix } from "../compile";
 import {
 	hashFile, loadFileHashes, saveFileHashes, buildStartMark, compileCacheDir, changedSinceBuild,
@@ -68,6 +68,7 @@ export interface Execution {
 	seed: int32;   // nonzero: start ready nodes in an order shuffled by this seed
 	hashed: string[];
 	hashedDirs: string[];
+	fileHashes: FileHashes;
 	maxRss: number;
 	claimedRss: number;
 	baseNames: HashMap<int32, string>;
@@ -86,7 +87,7 @@ function bytes(n: number): string {
 }
 
 export function newExecution(graph: BuildGraph, opts: CliOptions, projectRoot: string, dryRun: boolean, passArgs: string[], target: int32, jobs: int32): Execution {
-	return { graph, opts, projectRoot, outputs: new HashMap<int32, string>(), digests: new HashMap<int32, string>(), dryRun, ran: [], reused: [], deferred: false, fromStore: new HashSet<int32>(), results: new HashMap<int32, NodeResult>(), succeeded: 0, failures: 0, skipped: 0, passArgs, target, jobs, seed: opts.graphSeed, hashed: [], hashedDirs: [], maxRss: buildMaxRss(opts), claimedRss: 0, baseNames: new HashMap<int32, string>(), pkgConfigNames: null, commandKeys: new HashMap<int32, string>() };
+	return { graph, opts, projectRoot, outputs: new HashMap<int32, string>(), digests: new HashMap<int32, string>(), dryRun, ran: [], reused: [], deferred: false, fromStore: new HashSet<int32>(), results: new HashMap<int32, NodeResult>(), succeeded: 0, failures: 0, skipped: 0, passArgs, target, jobs, seed: opts.graphSeed, hashed: [], hashedDirs: [], fileHashes: new FileHashes(), maxRss: buildMaxRss(opts), claimedRss: 0, baseNames: new HashMap<int32, string>(), pkgConfigNames: null, commandKeys: new HashMap<int32, string>() };
 }
 
 function shuffle(plan: GraphNode[], seed: int32): void {
@@ -361,24 +362,24 @@ function pathOf(x: Execution, p: GraphPath): string {
 	return out;
 }
 
-function treeHash(path: string, hashed: string[], dirs: string[]): string {
+function treeHash(hashes: FileHashes, path: string, hashed: string[], dirs: string[]): string {
 	if (!exists(path)) return "absent";
 	if (!isDir(path)) {
 		hashed.push(path);
-		return `f:${hashFile(path)}`;
+		return `f:${hashFile(hashes, path)}`;
 	}
 	dirs.push(path);
 	const names = readDir(path).map((e: string): string => e.endsWith("/") ? e.slice(0, e.length - 1) : e).sort();
 	let acc = "";
-	for (const name of names) acc = `${acc}${name}\n${treeHash(join(path, name), hashed, dirs)}\n`;
+	for (const name of names) acc = `${acc}${name}\n${treeHash(hashes, join(path, name), hashed, dirs)}\n`;
 	return `d:${hashContent(acc)}`;
 }
 
 let damagedOutputs = 0;
 
-function storedStep(n: GraphNode, store: string, key: string, hashOf: ((path: string) => string) | null = null): string {
+function storedStep(x: Execution, n: GraphNode, store: string, key: string, hashOf: ((path: string) => string) | null = null): string {
 	const known = storedOutput(store, key, hashOf);
-	if (known == "" || treeHash(known, [], []).slice(2) == basename(known)) return known;
+	if (known == "" || treeHash(x.fileHashes, known, [], []).slice(2) == basename(known)) return known;
 	damagedOutputs += 1;
 	removeAll(known);
 	removeAll(`${known}.u`);
@@ -412,13 +413,13 @@ function inputHash(x: Execution, p: GraphPath): string {
 		return `${p.producer}:${p.sub}:${d ?? ""}`;
 	}
 	const path = sourcePath(p);
-	return `${keyPath(x, path)}\n${treeHash(path, x.hashed, x.hashedDirs)}`;
+	return `${keyPath(x, path)}\n${treeHash(x.fileHashes, path, x.hashed, x.hashedDirs)}`;
 }
 
-function toolIdentity(program: string): string {
+function toolIdentity(x: Execution, program: string): string {
 	const found = isAbsolute(program) ? program : findOnPath(program);
 	if (found == "" || !exists(found)) throw new Error(`systemCommand: the program '${program}' is not on PATH`);
-	return `${found}\n${hashFile(found)}`;
+	return `${found}\n${hashFile(x.fileHashes, found)}`;
 }
 
 function modeFlag(optimize: int32): string {
@@ -631,7 +632,7 @@ function runCompile(x: Execution, n: GraphNode, staticLib: boolean): Job | null 
 		return null;
 	}
 	const libRoot = runtimeDirFor(compiler, x.projectRoot);
-	let key = `${STORE_FORMAT}\ncompile3\n${platform}\n${n.argv.some(isTrimpath) ? "" : x.projectRoot}\n${n.compiler >= 0 ? x.digests.get(n.compiler)! : hashFile(compilerExe)}\n${keyPath(x, entry)}\n${n.name}\nlib:${underProject(x, libRoot) ? keyPath(x, libRoot) : "outside"}\n`;
+	let key = `${STORE_FORMAT}\ncompile3\n${platform}\n${n.argv.some(isTrimpath) ? "" : x.projectRoot}\n${n.compiler >= 0 ? x.digests.get(n.compiler)! : hashFile(x.fileHashes, compilerExe)}\n${keyPath(x, entry)}\n${n.name}\nlib:${underProject(x, libRoot) ? keyPath(x, libRoot) : "outside"}\n`;
 	for (const flag of args.slice(3, args.length)) key = `${key}${linked.includes(flag) ? "" : flag}\n`;
 	for (const libId of n.link) key = `${key}link:${x.digests.get(libId)!}\n`;
 	const lock = claimStepKey(store, key);
@@ -656,17 +657,17 @@ function runCompile(x: Execution, n: GraphNode, staticLib: boolean): Job | null 
 // The rest of runCompile, run while this builder holds the key: a second builder of the key waits, then reuses.
 function compileHolding(x: Execution, n: GraphNode, args: string[], store: string, key: string, entry: string, file: string, installed: string, importLib: string, linked: string[], compiler: string, libRoot: string, release: () => void): Job | null {
 	resetHeaderPresence();
-	const known = storedStep(n, store, key, (path: string): string => {
+	const known = storedStep(x, n, store, key, (path: string): string => {
 		if (path.startsWith(PROJECT_DEP_COMMENT)) {
 			const entry = path.slice(PROJECT_DEP_COMMENT.length);
-			if (!projectDependencyCurrent(entry)) return "stale";
+			if (!projectDependencyCurrent(x.fileHashes, entry)) return "stale";
 			const record = queryRecordFile(entry);
 			if (record != "") markUsed(record, nowSeconds());
 			return "current";
 		}
 		const rooted = rootedPath(x, path, libRoot);
 		x.hashed.push(rooted);
-		return hashFile(rooted);
+		return hashFile(x.fileHashes, rooted);
 	});
 	if (known != "") {
 		handOut(x, n, join(known, file), installed, importLib);
@@ -712,12 +713,12 @@ function finishCompile(x: Execution, n: GraphNode, j: Job, store: string, key: s
 	for (const line of lines) {
 		if (!line.startsWith(PROJECT_DEP_COMMENT)) continue;
 		const entry = line.slice(PROJECT_DEP_COMMENT.length);
-		if (!projectDependencyCurrent(entry)) return kept();
+		if (!projectDependencyCurrent(x.fileHashes, entry)) return kept();
 		const portable = queryEntryKeptIn(entry, storeQueries(store));
 		if (portable == "") return kept();
 		read.push(`${PROJECT_DEP_COMMENT}${portable}\tcurrent`);
 	}
-	const placed = storePublish(store, key, tmp, treeHash(tmp, [], []).slice(2), read);
+	const placed = storePublish(store, key, tmp, treeHash(x.fileHashes, tmp, [], []).slice(2), read);
 	if (placed == "") throw new Error(`${label(n)}: cannot place its output in ${store}/o`);
 	handOut(x, n, join(placed, file), installed, importLib);
 }
@@ -725,7 +726,7 @@ function finishCompile(x: Execution, n: GraphNode, j: Job, store: string, key: s
 // A compile node's consumers are handed its stored output, which no later build replaces; the invocation's target is
 // installed at its place under out/ and handed that place, so `msc build <node>` and `msc run <node>` keep their result
 function handOut(x: Execution, n: GraphNode, stored: string, installed: string, importLib: string): void {
-	if (!x.dryRun) x.digests.set(n.id, hashFile(stored));
+	if (!x.dryRun) x.digests.set(n.id, hashFile(x.fileHashes, stored));
 	if (n.id != x.target) {
 		x.outputs.set(n.id, stored);
 		return;
@@ -733,7 +734,7 @@ function handOut(x: Execution, n: GraphNode, stored: string, installed: string, 
 	const placed = importLib == "" ? [[stored, installed]] : [[stored, installed], [join(dirname(stored), importLib), join(dirname(installed), importLib)]];
 	for (const pair of placed) {
 		if (x.dryRun) console.log(`install ${pair[0]} -> ${pair[1]}`);
-		else if (!installTree(pair[0], pair[1])) throw new Error(`${label(n)}: cannot install ${pair[0]} at ${pair[1]}`);
+		else if (!installTree(x.fileHashes, pair[0], pair[1])) throw new Error(`${label(n)}: cannot install ${pair[0]} at ${pair[1]}`);
 	}
 	x.outputs.set(n.id, installed);
 }
@@ -764,7 +765,7 @@ function readSetUnchangedSinceStart(x: Execution, j: Job, depFiles: string[], cw
 			if (input.startsWith(`${own}/`)) continue;
 			x.hashed.push(input);
 			if (changedSinceBuild(input, j.startMark)) return null;
-			read.push(`${readPath(x, input, libRoot)}\t${hashFile(input)}`);
+			read.push(`${readPath(x, input, libRoot)}\t${hashFile(x.fileHashes, input)}`);
 		}
 	}
 	return read;
@@ -778,7 +779,7 @@ function writesOutput(n: GraphNode): boolean {
 // and each computation hashes the node's source trees into the build's watch list.
 function commandKey(x: Execution, n: GraphNode, extra: string[], live: boolean, variables: Record<string, string> | null, useEnvLauncher: boolean): string {
 	const program = n.argv[0];
-	let key = `${STORE_FORMAT}\ncommand\n${platform}\n${program.kind == ArgKind.Text ? toolIdentity(program.text) : "artifact"}\n`;
+	let key = `${STORE_FORMAT}\ncommand\n${platform}\n${program.kind == ArgKind.Text ? toolIdentity(x, program.text) : "artifact"}\n`;
 	for (const a of n.argv) key = `${key}${a.kind}:${a.text}:${a.path == null ? "" : inputHash(x, a.path)}\n`;
 	for (const a of extra) key = `${key}arg:${a}\n`;
 	if (n.cwd != null) key = `${key}cwd:${keyPath(x, pathOf(x, n.cwd))}\n`;
@@ -830,9 +831,9 @@ function runCommand(x: Execution, n: GraphNode): Job | null {
 
 // The rest of runCommand, run while this builder holds a storable command's key: a second builder of the key waits, then reuses.
 function commandHolding(x: Execution, n: GraphNode, key: string, store: string, live: boolean, extra: string[], variables: Record<string, string> | null, useEnvLauncher: boolean, release: () => void): Job | null {
-	const known = n.sideEffects || live ? "" : storedStep(n, store, key, (path: string): string => {
+	const known = n.sideEffects || live ? "" : storedStep(x, n, store, key, (path: string): string => {
 		x.hashed.push(rootedPath(x, path));
-		return hashFile(rootedPath(x, path));
+		return hashFile(x.fileHashes, rootedPath(x, path));
 	});
 	if (known != "") {
 		x.outputs.set(n.id, known);
@@ -930,10 +931,10 @@ function finishCommand(x: Execution, n: GraphNode, j: Job, key: string, store: s
 	const read = readSetUnchangedSinceStart(x, j, depFiles, dir, tmp);
 	if (read == null) {
 		x.outputs.set(n.id, tmp);
-		x.digests.set(n.id, `ran:${n.id}:${treeHash(tmp, [], []).slice(2)}`);
+		x.digests.set(n.id, `ran:${n.id}:${treeHash(x.fileHashes, tmp, [], []).slice(2)}`);
 		return;
 	}
-	const digest = treeHash(tmp, [], []).slice(2);
+	const digest = treeHash(x.fileHashes, tmp, [], []).slice(2);
 	const placed = storePublish(store, key, tmp, digest, read);
 	if (placed == "") throw new Error(`${label(n)}: cannot place its output in ${store}/o`);
 	x.outputs.set(n.id, placed);
@@ -944,7 +945,7 @@ function runWriteFiles(x: Execution, n: GraphNode): void {
 	let key = `${STORE_FORMAT}\nwriteFiles\n`;
 	for (const f of n.files) key = `${key}${f.sub}\t${f.from == null ? hashContent(f.bytes) : inputHash(x, f.from!)}\n`;
 	const store = storeDir(x);
-	const known = storedStep(n, store, key);
+	const known = storedStep(x, n, store, key);
 	if (known != "") {
 		x.outputs.set(n.id, known);
 		x.digests.set(n.id, basename(known));
@@ -967,7 +968,7 @@ function runWriteFiles(x: Execution, n: GraphNode): void {
 			throw new Error(`${label(n)}: cannot write ${f.sub}`);
 		}
 	}
-	const digest = treeHash(tmp, [], []).slice(2);
+	const digest = treeHash(x.fileHashes, tmp, [], []).slice(2);
 	const placed = storePublish(store, key, tmp, digest);
 	if (placed == "") throw new Error(`${label(n)}: cannot place its output in ${store}/o`);
 	x.outputs.set(n.id, placed);
@@ -1277,7 +1278,7 @@ function runConfigHeader(x: Execution, n: GraphNode): void {
 	}
 	const text = renderConfigHeader(x, n);
 	const key = `${STORE_FORMAT}\nconfigHeader\n${n.dest}\n${hashContent(text)}\n`;
-	const known = storedStep(n, store, key);
+	const known = storedStep(x, n, store, key);
 	if (known != "") {
 		x.outputs.set(n.id, known);
 		x.digests.set(n.id, basename(known));
@@ -1291,7 +1292,7 @@ function runConfigHeader(x: Execution, n: GraphNode): void {
 		removeAll(tmp);
 		throw new Error(`${label(n)}: cannot write ${n.dest}`);
 	}
-	const digest = treeHash(tmp, [], []).slice(2);
+	const digest = treeHash(x.fileHashes, tmp, [], []).slice(2);
 	const placed = storePublish(store, key, tmp, digest);
 	if (placed == "") throw new Error(`${label(n)}: cannot place its output in ${store}/o`);
 	x.outputs.set(n.id, placed);
@@ -1321,9 +1322,9 @@ function runObjCopy(x: Execution, n: GraphNode): void {
 		return;
 	}
 	const tool = objcopyTool(n);
-	let key = `${STORE_FORMAT}\nobjCopy\n${platform}\n${toolIdentity(tool)}\n${name}\n${n.separateDebug}\n${inputHash(x, n.from!)}\n`;
+	let key = `${STORE_FORMAT}\nobjCopy\n${platform}\n${toolIdentity(x, tool)}\n${name}\n${n.separateDebug}\n${inputHash(x, n.from!)}\n`;
 	for (const a of n.argv) key = `${key}${a.kind}:${a.text}:${a.path == null ? "" : inputHash(x, a.path)}\n`;
-	const known = storedStep(n, store, key);
+	const known = storedStep(x, n, store, key);
 	if (known != "") {
 		x.outputs.set(n.id, known);
 		x.digests.set(n.id, basename(known));
@@ -1346,7 +1347,7 @@ function runObjCopy(x: Execution, n: GraphNode): void {
 		args.push(`--add-gnu-debuglink=${debug}`);
 	}
 	run(args.concat([input, join(tmp, name)]));
-	const digest = treeHash(tmp, [], []).slice(2);
+	const digest = treeHash(x.fileHashes, tmp, [], []).slice(2);
 	const placed = storePublish(store, key, tmp, digest);
 	if (placed == "") throw new Error(`${label(n)}: cannot place its output in ${store}/o`);
 	x.outputs.set(n.id, placed);
@@ -1363,7 +1364,7 @@ function updateSources(x: Execution, n: GraphNode): void {
 			continue;
 		}
 		const from = f.from == null ? "" : pathOf(x, f.from!);
-		const same = exists(dest) && (from == "" ? (try readFile(dest) catch "") == f.bytes : hashFile(dest) == hashFile(from));
+		const same = exists(dest) && (from == "" ? (try readFile(dest) catch "") == f.bytes : hashFile(x.fileHashes, dest) == hashFile(x.fileHashes, from));
 		if (same) continue;
 		ensureDir(dirname(dest));
 		const written = from == "" ? atomicWriteFile(dest, f.bytes) : atomicCopyFile(from, dest);
@@ -1378,7 +1379,7 @@ function runLibrary(x: Execution, n: GraphNode): Job | null {
 		const path = pathOf(x, n.from);
 		if (!x.dryRun && !exists(path)) throw new Error(`${label(n)}: library({ from }) names ${path}, which its producer did not write`);
 		x.outputs.set(n.id, path);
-		x.digests.set(n.id, x.dryRun ? `dry:${n.id}` : hashFile(path));
+		x.digests.set(n.id, x.dryRun ? `dry:${n.id}` : hashFile(x.fileHashes, path));
 		return null;
 	}
 	return runCompile(x, n, true);
@@ -1390,16 +1391,16 @@ function installPrefix(x: Execution): string {
 	return isAbsolute(given) ? given : join(x.projectRoot, given);
 }
 
-function installTree(from: string, dest: string): boolean {
+function installTree(hashes: FileHashes, from: string, dest: string): boolean {
 	if (!isDir(from)) {
-		if (exists(dest) && !isDir(dest) && hashFile(dest) == hashFile(from)) return true;
+		if (exists(dest) && !isDir(dest) && hashFile(hashes, dest) == hashFile(hashes, from)) return true;
 		ensureDir(dirname(dest));
 		return atomicCopyFile(from, dest);
 	}
 	ensureDir(dest);
 	for (const e of readDir(from)) {
 		const name = e.endsWith("/") ? e.slice(0, e.length - 1) : e;
-		if (!installTree(join(from, name), join(dest, name))) return false;
+		if (!installTree(hashes, join(from, name), join(dest, name))) return false;
 	}
 	return true;
 }
@@ -1424,7 +1425,7 @@ function installNode(x: Execution, n: GraphNode): void {
 		if (x.dryRun) console.log(`install ${sources[i]} -> ${dests[i]}`);
 		else if (sources[i] != dests[i]) {
 			if (!exists(sources[i])) throw new Error(`${label(n)}: cannot install ${sources[i]}, which does not exist`);
-			if (!installTree(sources[i], dests[i])) throw new Error(`${label(n)}: cannot install ${sources[i]} at ${dests[i]}`);
+			if (!installTree(x.fileHashes, sources[i], dests[i])) throw new Error(`${label(n)}: cannot install ${sources[i]} at ${dests[i]}`);
 		}
 	}
 }
@@ -1583,11 +1584,11 @@ function settle(j: Job): string {
 
 export function executeNode(x: Execution, id: int32): string {
 	const subject = `graph:${x.projectRoot}`;
-	const writes = loadFileHashes(subject);
+	const writes = loadFileHashes(x.fileHashes, subject);
 	try {
 		return executePlan(x, id);
 	} finally {
-		saveFileHashes(subject, x.hashed, writes);
+		saveFileHashes(x.fileHashes, subject, x.hashed, writes);
 	}
 }
 

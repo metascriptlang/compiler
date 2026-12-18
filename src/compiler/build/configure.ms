@@ -1,6 +1,6 @@
 import { compileRaiser, runRaiser } from "../compile";
 import { BUILD_STOPPED } from "../io";
-import { CliOptions, Target, newCliOptions, seedOptionDefines } from "../options";
+import { CliOptions, FileHashes, Target, newCliOptions, seedOptionDefines } from "../options";
 import { ModuleError } from "../../module/graph";
 import { RaiserModule } from "../../raiser/module";
 import { loadRaiserArtifact } from "../../raiser/artifact";
@@ -586,10 +586,11 @@ function savedConfigurer(buildFile: string, raiser: CliOptions, loaded: string[]
 	const parsed = parseJson(try readFile(files.record) catch "");
 	if (!parsed.ok) return null;
 	const s: SavedConfigurer = jsonValueToStruct(parsed.value, null as SavedConfigurer | null);
-	if (s.format != CONFIGURE_FORMAT || s.compiler != compilerStamp() || s.defines != defineIdentity(raiser.defines)) return null;
-	if (s.sources.length != s.hashes.length || hashFile(files.artifact) != s.artifact) return null;
+	const hashes = raiser.cacheState.fileHashes;
+	if (s.format != CONFIGURE_FORMAT || s.compiler != compilerStamp(raiser.cacheState) || s.defines != defineIdentity(raiser.defines)) return null;
+	if (s.sources.length != s.hashes.length || hashFile(hashes, files.artifact) != s.artifact) return null;
 	for (let i = 0; i < s.sources.length; i += 1) {
-		if (hashFile(s.sources[i]) != s.hashes[i]) return null;
+		if (hashFile(hashes, s.sources[i]) != s.hashes[i]) return null;
 	}
 	const bytes = readFileBytes(files.artifact);
 	if (!bytes.ok) return null;
@@ -608,8 +609,8 @@ function saveConfigurer(buildFile: string, raiser: CliOptions, loaded: string[],
 	if (!writeFileBytes(staged, bytes).ok) return;
 	if (!rename(staged, files.artifact).ok) return;
 	const s: SavedConfigurer = {
-		format: CONFIGURE_FORMAT, compiler: compilerStamp(), defines: defineIdentity(raiser.defines),
-		sources: loaded, hashes: loaded.map((p: string): string => hashFile(p)), artifact: hashFile(files.artifact),
+		format: CONFIGURE_FORMAT, compiler: compilerStamp(raiser.cacheState), defines: defineIdentity(raiser.defines),
+		sources: loaded, hashes: loaded.map((p: string): string => hashFile(raiser.cacheState.fileHashes, p)), artifact: hashFile(raiser.cacheState.fileHashes, files.artifact),
 	};
 	atomicWriteFile(files.record, jsonStringify(s));
 }
@@ -685,7 +686,7 @@ function systemFlagsGiven(opts: CliOptions): HashMap<string, string> {
 function configureKey(opts: CliOptions): string {
 	const given = optionsGiven(opts);
 	const names = given.keys().toArray().sort();
-	let key = `${CONFIGURE_FORMAT}\n${compilerStamp()}\n`;
+	let key = `${CONFIGURE_FORMAT}\n${compilerStamp(opts.cacheState)}\n`;
 	for (const name of names) key = `${key}-D${name}=${given.get(name)!}\n`;
 	const libs = systemLibsGiven(opts);
 	for (const name of libs.keys().toArray().sort()) key = `${key}-fsys:${name}=${libs.get(name)!}\n`;
@@ -696,7 +697,7 @@ function cacheFile(buildFile: string, key: string): string {
 	return join(dirname(buildFile), `out/.configure/${hashContent(key).slice(0, 16)}.json`);
 }
 
-function cachedGraph(buildFile: string, key: string): BuildGraph | null {
+function cachedGraph(hashes: FileHashes, buildFile: string, key: string): BuildGraph | null {
 	const file = cacheFile(buildFile, key);
 	if (!exists(file)) return null;
 	const parsed = parseJson(try readFile(file) catch "");
@@ -704,7 +705,7 @@ function cachedGraph(buildFile: string, key: string): BuildGraph | null {
 	const c: CachedGraph = jsonValueToStruct(parsed.value, null as CachedGraph | null);
 	if (c.format != CONFIGURE_FORMAT || c.key != key || c.sources.length != c.hashes.length) return null;
 	for (let i = 0; i < c.sources.length; i += 1) {
-		if (hashFile(c.sources[i]) != c.hashes[i]) return null;
+		if (hashFile(hashes, c.sources[i]) != c.hashes[i]) return null;
 	}
 	if (c.exe != "" && c.exe != compilerExe) return null;
 	for (const g of c.globs) {
@@ -714,9 +715,9 @@ function cachedGraph(buildFile: string, key: string): BuildGraph | null {
 	return { buildFile, nodes: c.nodes, exportNames: c.exportNames, exportIds: c.exportIds, defaultId: c.defaultId, options: c.options, systemLibraries: c.systemLibraries, run: null, steps: new HashMap<int32, RaiserHostValue>() };
 }
 
-function saveGraph(g: BuildGraph, key: string, loaded: string[]): void {
+function saveGraph(hashes: FileHashes, g: BuildGraph, key: string, loaded: string[]): void {
 	const c: CachedGraph = {
-		format: CONFIGURE_FORMAT, key, sources: loaded, hashes: loaded.map((p: string): string => hashFile(p)), globs: globsListed, exe: exeRead ? compilerExe : "",
+		format: CONFIGURE_FORMAT, key, sources: loaded, hashes: loaded.map((p: string): string => hashFile(hashes, p)), globs: globsListed, exe: exeRead ? compilerExe : "",
 		nodes: g.nodes, exportNames: g.exportNames, exportIds: g.exportIds, defaultId: g.defaultId, options: g.options, systemLibraries: g.systemLibraries,
 	};
 	ensureDir(dirname(cacheFile(g.buildFile, key)));
@@ -727,10 +728,10 @@ function saveGraph(g: BuildGraph, key: string, loaded: string[]): void {
 // otherwise a fresh configure, cached unless build.ms read a file (the key would not know which).
 export function configureCached(buildFile: string, opts: CliOptions): Result<BuildGraph, ConfigureProblem[]> {
 	const key = configureKey(opts);
-	const cached = cachedGraph(buildFile, key);
+	const cached = cachedGraph(opts.cacheState.fileHashes, buildFile, key);
 	if (cached != null) return Result.ok(cached);
 	const loaded: string[] = [];
 	const fresh = configure(buildFile, opts, loaded);
-	if (fresh.ok && fresh.value.run!.vm!.restrictedReads == 0) saveGraph(fresh.value, key, loaded);
+	if (fresh.ok && fresh.value.run!.vm!.restrictedReads == 0) saveGraph(opts.cacheState.fileHashes, fresh.value, key, loaded);
 	return fresh;
 }
