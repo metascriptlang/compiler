@@ -59,3 +59,21 @@ test "hostRoutinesOffThread: a spawn thunk may note a host call in a table of it
 		+ "console.log(`${n}`);\n");
 	assert found.length == 0, found.join("\n");
 }
+
+test "hostRoutinesOffThread: a spawn thunk building the runtime host table reads no module-level argv: the argv bridge reads the process argv" {
+	const found = diagnostics(readInTask(`import { runtimeHostRoutines } from "./raiser/hostTable";`, "runtimeHostRoutines().stamp as int64"));
+	assert found.filter((m: string): boolean => m.indexOf("_bridgeMsProcessArgv") >= 0).length == 0, found.join("\n");
+}
+
+test "hostRoutinesOffThread: a spawn thunk may register the bigint kernels, whose bridges are built from Sendable operations" {
+	const found = diagnostics("import { createHostRoutines } from \"./raiser/hostRegistry\";\n"
+		+ "import { registerBigIntKernels } from \"./raiser/bigintHost\";\n"
+		+ "function registered(): int32 {\n"
+		+ "\tconst r = createHostRoutines();\n"
+		+ "\tregisterBigIntKernels(r);\n"
+		+ "\treturn r.entries.size as int32;\n"
+		+ "}\n"
+		+ "const n = await spawn(() => registered());\n"
+		+ "console.log(`${n}`);\n");
+	assert found.length == 0, found.join("\n");
+}
