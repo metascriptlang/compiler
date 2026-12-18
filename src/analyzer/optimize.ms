@@ -16,10 +16,10 @@ import {
 } from "../ast/node";
 import { forEachChild } from "../ast/visitor";
 import { hasFlag, setFlag, SymbolFlag } from "../checker/symbol";
-import { makeIdentResolved, makeBlock, makeExprStmt, makeCall, makeAssign, makeTypedIdentResolved, attachedOpSym, generatedProcSym, makeHiddenAddr } from "../transform/util";
+import { makeIdentResolved, makeBlock, makeExprStmt, makeCall, makeAssign, makeTypedIdentResolved, attachedOpProc, generatedProc, makeHiddenAddr } from "../transform/util";
 import { testLoc, testFnRef } from "./inject";
 import { testVarSym } from "./scope";
-import { bindCStd } from "../transform/testUtil";
+import { makeCtx } from "../transform/testUtil";
 
 
 // ===== Pending wasMoved statements =====
@@ -242,17 +242,15 @@ export function optimizeDrc(program: Node): Node {
 // ===== Tests =====
 
 function makeWmCall(v: Symbol): Node {
-	bindCStd();
 	const loc = testLoc();
 	return makeExprStmt(
-		makeCall(makeTypedIdentResolved(attachedOpSym("msStringWasMoved", AttachedOp.AttachedWasMoved), null, loc), [makeIdentResolved(v, loc)], loc), loc);
+		makeCall(makeTypedIdentResolved(attachedOpProc(makeCtx().checkerCtx, "msStringWasMoved", AttachedOp.AttachedWasMoved), null, loc), [makeIdentResolved(v, loc)], loc), loc);
 }
 
 function makeDestroyCallForTest(v: Symbol): Node {
-	bindCStd();
 	const loc = testLoc();
 	return makeExprStmt(
-		makeCall(makeTypedIdentResolved(attachedOpSym("msStringDecref", AttachedOp.AttachedDestructor), null, loc), [makeIdentResolved(v, loc)], loc), loc);
+		makeCall(makeTypedIdentResolved(attachedOpProc(makeCtx().checkerCtx, "msStringDecref", AttachedOp.AttachedDestructor), null, loc), [makeIdentResolved(v, loc)], loc), loc);
 }
 
 function makeOtherStmt(): Node {
@@ -325,9 +323,10 @@ test "extracts var from wasMoved call" {
 test "a wasMoved on the address of a variable pairs with a destroy on the same address" {
 	const loc = testLoc();
 	const x = testVarSym("x");
-	const wasMoved = generatedProcSym("RWasMoved");
+	const cc = makeCtx().checkerCtx;
+	const wasMoved = generatedProc(cc, "RWasMoved");
 	setFlag(wasMoved, SymbolFlag.WasMovedOp);
-	const destroy = generatedProcSym("RDestroy");
+	const destroy = generatedProc(cc, "RDestroy");
 	setFlag(destroy, SymbolFlag.DestroyOp);
 	const wm = makeExprStmt(makeCall(makeTypedIdentResolved(wasMoved, null, loc), [makeHiddenAddr(makeIdentResolved(x, loc), loc)], loc), loc);
 	const ds = makeExprStmt(makeCall(makeTypedIdentResolved(destroy, null, loc), [makeHiddenAddr(makeIdentResolved(x, loc), loc)], loc), loc);

@@ -10,7 +10,7 @@ import { forEachChild } from "../ast/visitor";
 import { isAssignOp } from "../ast/operators";
 import { isScopeBoundary } from "../ast/shape";
 import { RoutineFlag, SymbolFlag, findOverloadImpl, hasFlag, makeSymbol, parentClassSymOf, routineFlagSet, setFlag } from "../checker/symbol";
-import { CheckerContext, DispatchRegistry, addOnce, createDispatchRegistry, LIFECYCLE_HOOK_NAMES, dispatchEntryFor, routineSuspends, dispatchOverridesFor, extReceiverSym, findAllExtensionsByName, lifecycleHookOp, nominalTypeSym, instantiationOf } from "../checker/context";
+import { CheckerContext, DispatchRegistry, addOnce, createContext, createDispatchRegistry, LIFECYCLE_HOOK_NAMES, dispatchEntryFor, routineSuspends, dispatchOverridesFor, extReceiverSym, findAllExtensionsByName, lifecycleHookOp, nominalTypeSym, instantiationOf } from "../checker/context";
 import { calledRoutine, calledRoutineType, isViewCall, returnsView, routineBody as declaredBody, receiverOf, viewCallSources } from "../checker/effects";
 import { lookupInstanceHook, pickBodyCtx } from "../checker/instantiate";
 import { isMutatingArrayMethod } from "../checker/paramMutationAnalysis";
@@ -22,7 +22,7 @@ import { returnsBorrow } from "../codegen/c/types";
 import { makeNumber, makeString } from "../checker/literalNodes";
 import { isClassOrArrayRef, genericParamsOf, instantiateGenericBody, isAwaitable, typeDisplayName, boundElement, declaredFieldType, isViewType, peelTransparentInstance, skipModifier, isUncountedElement, isSinkTypeForParam, isStructType, isUnownedRef, unownedElementOf, unwrapRefNullUnion, withoutUnowned, heldBeyond, opensToHeld, classDistance, enterSpeculation, leaveSpeculation, createArray, createFunction, createGenericParam, createSizedArray, createUnion, int32Type, nullType, isReadonlyView, isSendableFunction, stringType, withoutReadonlyView } from "../checker/types";
 import { isAssignable, sameType } from "../checker/compat";
-import { generatedRef, isRuntimeProcSym, makeAssign, makeBlock, makeCall, makeCallResolved, makeExprStmt, makeFnDecl, makeIdentResolved, makeHiddenStdConv, makeMember, makeReturn, makeArrayAccess } from "../transform/util";
+import { generatedProc, isRuntimeProcSym, makeTypedIdentResolved, makeAssign, makeBlock, makeCall, makeCallResolved, makeExprStmt, makeFnDecl, makeIdentResolved, makeHiddenStdConv, makeMember, makeReturn, makeArrayAccess } from "../transform/util";
 import { cloneTargetIfPure } from "../transform/place";
 import { isOpenClass } from "../transform/cycles";
 import { spanSources, viewFieldValue } from "../transform/lowering/spanLower";
@@ -4300,12 +4300,16 @@ function writeProbe(): WriteEffects {
 	return { tables: createWriteSummaries(createRoutineDecls(), [], createDispatchRegistry()), checker: null, unit: "", rcOf: (t: Type | null): RcInfo => noRcInfo(), aliasMemo: new HashMap<Type, HashMap<Type, int32>>() };
 }
 
+function generatedCallee(name: string, loc: SourceLocation): Node {
+	return makeTypedIdentResolved(generatedProc(createContext(), name), null, loc);
+}
+
 function localOf(name: string, t: Type, loc: SourceLocation): Node {
 	return makeIdentResolved(makeSymbol(name, SymbolKind.Variable, t, false), loc);
 }
 
 function elementRead(loc: SourceLocation): Node {
-	return makeCall(generatedRef("msArrayAccess", loc), [localOf("arr", createArray(stringType()), loc), makeNumber(0, loc)], loc);
+	return makeCall(generatedCallee("msArrayAccess", loc), [localOf("arr", createArray(stringType()), loc), makeNumber(0, loc)], loc);
 }
 
 test "an element read through a generated access macro writes nothing" {
@@ -4323,7 +4327,7 @@ test "a store through a generated access macro writes the elements" {
 test "a union projection through a generated macro writes nothing" {
 	const w = writeProbe();
 	const loc = makeLoc(0, 0);
-	const read = makeCall(generatedRef("msVariantAccessVal", loc), [localOf("u", int32Type(), loc), makeNumber(0, loc), makeString("a", loc), makeString("a|b", loc)], loc);
+	const read = makeCall(generatedCallee("msVariantAccessVal", loc), [localOf("u", int32Type(), loc), makeNumber(0, loc), makeString("a", loc), makeString("a|b", loc)], loc);
 	assert !mayWrite(w, read, [ELEMENT_SLOT, fieldSlot("a")], null);
 }
 
@@ -4331,7 +4335,7 @@ test "a generated macro handed a function value may write anything" {
 	const w = writeProbe();
 	const loc = makeLoc(0, 0);
 	const callback = localOf("cb", createFunction([], [], int32Type()), loc);
-	assert mayWrite(w, makeCall(generatedRef("msSpanAccess", loc), [callback, makeNumber(0, loc)], loc), [fieldSlot("a")], null);
+	assert mayWrite(w, makeCall(generatedCallee("msSpanAccess", loc), [callback, makeNumber(0, loc)], loc), [fieldSlot("a")], null);
 }
 
 test "a store through a generated access macro writes only elements of its array's type" {
@@ -4353,7 +4357,7 @@ test "a store into elements of a type matches a union slot only through a member
 }
 
 function storesIntoSizedArray(holder: Symbol, loc: SourceLocation): Node[] {
-	const lowered = makeCall(generatedRef("msSizedArrayAccessUnchecked", loc), [makeIdentResolved(holder, loc), makeNumber(0, loc), makeNumber(1, loc)], loc);
+	const lowered = makeCall(generatedCallee("msSizedArrayAccessUnchecked", loc), [makeIdentResolved(holder, loc), makeNumber(0, loc), makeNumber(1, loc)], loc);
 	return [makeAssign(lowered, makeNumber(0, loc), loc), makeAssign(makeArrayAccess(makeIdentResolved(holder, loc), makeNumber(0, loc), loc), makeNumber(0, loc), loc)];
 }
 
@@ -4379,10 +4383,10 @@ test "a view call's result is reached through the lowered accessor its callee re
 	const loc = makeLoc(0, 0);
 	const arrType = createArray(createArray(int32Type()));
 	const keep: Node[] = [];
-	const element = loweredViewCall(keep, (xs: Node, at: SourceLocation): Node => makeCall(generatedRef("msRefArrayAccess", at), [xs, makeNumber(0, at)], at), arrType, loc);
+	const element = loweredViewCall(keep, (xs: Node, at: SourceLocation): Node => makeCall(generatedCallee("msRefArrayAccess", at), [xs, makeNumber(0, at)], at), arrType, loc);
 	const elementSlots = (viewReturnSlots(w, element) ?? ["unknown"]).join(",");
 	assert elementSlots == heldSlot(w, ELEMENT_SLOT, arrType), elementSlots;
-	const variant = loweredViewCall(keep, (u: Node, at: SourceLocation): Node => makeCall(generatedRef("msVariantAccess", at), [u, makeNumber(0, at), makeString("a", at), makeString("a|b", at)], at), arrType, loc);
+	const variant = loweredViewCall(keep, (u: Node, at: SourceLocation): Node => makeCall(generatedCallee("msVariantAccess", at), [u, makeNumber(0, at), makeString("a", at), makeString("a|b", at)], at), arrType, loc);
 	const variantSlots = (viewReturnSlots(w, variant) ?? ["unknown"]).join(",");
 	assert variantSlots == "", variantSlots;
 }

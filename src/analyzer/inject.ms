@@ -27,7 +27,7 @@ import { lookupSymbol, hasFlag, setFlag, isCursorSym, SymbolFlag, makeSymbol, Ro
 import { freshTempSym, reportTransformError, keepOutOfTree, transformInstantiation } from "../transform/context";
 import {
 	makeIdentResolved, makeTypedIdentResolved, makeBlock, makeExprStmt, makeCall, makeVarDecl,
-	makeReturn, makeAssign, makeTryFinally, makeNull, makeMember, makeConditional, makeHiddenAddr, makeHiddenDeref, makeIf, makeFnDecl, runtimeRef, makeCallResolved, makeBool, isRuntimeProcCall, isRuntimeProcSym,
+	makeReturn, makeAssign, makeTryFinally, makeNull, makeMember, makeConditional, makeHiddenAddr, makeHiddenDeref, makeIf, makeFnDecl, compilerProcRef, makeCallResolved, makeBool, isRuntimeProcCall, isRuntimeProcSym,
 } from "../transform/util";
 import { RcInfo, RcKind, isFreshExpr, noRcInfo, raiserCellFieldCounted } from "./classify";
 import {
@@ -55,7 +55,7 @@ import { isLastReadCfgNodeCached, clearCfgCache, createCfgCache } from "./cfg";
 import { checkSource, checkProgram } from "../checker/checkPass";
 import { parseSource } from "../parser/statements/validation";
 import { liftDestructors, sinkRunsUserOnMove, userHookOf } from "../transform/lowering/destructorLifting";
-import { checkedCtx, bindCStd } from "../transform/testUtil";
+import { checkedCtx, makeCtx } from "../transform/testUtil";
 import { createDefineTable } from "../compiler/defines";
 
 // ===== DRC Modes (standard ProcessMode parity) =====
@@ -581,7 +581,7 @@ function processCall(node: Node, dctx: DrcContext, mode: DrcMode): Node {
 		return passCopyToSink(node, dctx, mode == DrcMode.SinkArg);
 	}
 	if (!borrows) return node;
-	const noted = makeCall(runtimeRef("msActorLendFuture", node.location), [node], node.location);
+	const noted = makeCall(compilerProcRef(dctx.ctx, "msActorLendFuture", node.location), [node], node.location);
 	noted.nodeType = node.nodeType;
 	return noted;
 }
@@ -646,7 +646,7 @@ function keptWindowOf(view: Node, dctx: DrcContext, call: Node): Node | null {
 	data.nodeType = createPtr(elem);
 	const len = makeMember(makeIdentResolved(live, loc), "len", loc);
 	len.nodeType = createPrimitive(TypeKind.Int64);
-	addPre(dctx, makeExprStmt(makeCall(runtimeRef("msArrayCopyWindow", loc), [makeIdentResolved(kept, loc), data, len], loc), loc));
+	addPre(dctx, makeExprStmt(makeCall(compilerProcRef(dctx.ctx, "msArrayCopyWindow", loc), [makeIdentResolved(kept, loc), data, len], loc), loc));
 	registerVar(dctx, classifyRc(array, dctx), false, kept);
 	return arraySpanLiteral(makeIdentResolved(kept, loc), elem, view.nodeType!, loc, dctx.ctx);
 }
@@ -969,7 +969,7 @@ function passCopyToSink(srcExpr: Node, dctx: DrcContext, viaDup: boolean = false
 		tmpDecl.resolvedSym = tmpSym;
 		addPre(dctx, tmpDecl);
 		if (rcInfo.copyFn != null) {
-			addPre(dctx, makeCopyAfterInit(tmpSym, rcInfo, loc, null));
+			addPre(dctx, makeCopyAfterInit(tmpSym, rcInfo, loc, null, dctx));
 		}
 	}
 
@@ -1586,7 +1586,7 @@ function makeWasMovedCall(sym: Symbol, rcInfo: RcInfo, loc: SourceLocation): Nod
 }
 
 // Reference parity: =copy(&dest, src) for Named and String types; unary incref for Ref/Closure.
-function makeCopyAfterInit(destSym: Symbol, rcInfo: RcInfo, loc: SourceLocation, srcSym: Symbol | null): Node {
+function makeCopyAfterInit(destSym: Symbol, rcInfo: RcInfo, loc: SourceLocation, srcSym: Symbol | null, dctx: DrcContext): Node {
 	const copySym = rcInfo.copyFn;
 	if (copySym == null) return makeExprStmt(makeNull(loc), loc);
 	// 2-arg copy: Named types and String (=copy(&dest, src))
@@ -1598,7 +1598,7 @@ function makeCopyAfterInit(destSym: Symbol, rcInfo: RcInfo, loc: SourceLocation,
 		if (srcSym == null && rcInfo.rcKind == RcKind.String) {
 			const dupInPlace = copySym.name == "msBigIntCopy" ? "msBigIntIncref" : "msStringIncref";
 			return makeExprStmt(
-				makeCall(runtimeRef(dupInPlace, loc), [makeIdentResolved(destSym, loc)], loc), loc);
+				makeCall(compilerProcRef(dctx.ctx, dupInPlace, loc), [makeIdentResolved(destSym, loc)], loc), loc);
 		}
 		// dest: pointer unless runtime macro (seqLike + empty typeName)
 		const destRef = makeIdentResolved(destSym, loc);
@@ -1775,7 +1775,7 @@ function genCopy(stmt: Node, dest: Node, destSym: Symbol | null, rhs: Node, rcIn
 	if (rcInfo.copyFn != null) {
 		if ((flags & MOC_IS_DECL) != 0) {
 			if (destSym != null) {
-				return makeBlock([stmt, makeCopyAfterInit(destSym, rcInfo, loc, null)], loc);
+				return makeBlock([stmt, makeCopyAfterInit(destSym, rcInfo, loc, null, dctx)], loc);
 			}
 			if ((flags & MOC_IS_FIELD) != 0) {
 				const increfCall = makeExprStmt(makeCall(makeTypedIdentResolved(rcInfo.copyFn, null, loc), [cloneNodeKeepSem(dest)], loc), loc);
@@ -3137,7 +3137,7 @@ function emitReturnWithIncref(arg: Node, dctx: DrcContext, loc: SourceLocation):
 	const tmpDecl = makeVarDecl(retSym.name, arg, DeclKind.Const, loc);
 	tmpDecl.resolvedSym = retSym;
 	const rc = sinkClassify(arg.nodeType, dctx);
-	const increfRef = rc.copyFn != null ? makeTypedIdentResolved(rc.copyFn, null, loc) : runtimeRef("msIncref", loc);
+	const increfRef = rc.copyFn != null ? makeTypedIdentResolved(rc.copyFn, null, loc) : compilerProcRef(dctx.ctx, "msIncref", loc);
 	const incref = makeExprStmt(
 		makeCall(increfRef, [makeIdentResolved(retSym, loc)], loc), loc);
 	const retStmt = makeReturn(makeIdentResolved(retSym, loc), loc);
@@ -3841,8 +3841,7 @@ test "number type needs no cleanup" {
 
 test "callCanThrow false for ms-prefixed runtime calls" {
 	const loc = testLoc();
-	bindCStd();
-	const call = makeCall(runtimeRef("msStringDecref", loc), [], loc);
+	const call = makeCall(compilerProcRef(makeCtx(), "msStringDecref", loc), [], loc);
 	assert !callCanThrow(call);
 }
 
@@ -3885,16 +3884,14 @@ test "setNeedsTryIfRaises finds a user call in an if condition" {
 
 test "setNeedsTryIfRaises finds a user call passed to a runtime call" {
 	const loc = testLoc();
-	bindCStd();
 	const inner = makeCall(testFnRef("parseExpr", loc), [], loc);
-	const outer = makeCall(runtimeRef("msStringDecref", loc), [inner], loc);
+	const outer = makeCall(compilerProcRef(makeCtx(), "msStringDecref", loc), [inner], loc);
 	assert scanSetsNeedsTry(makeExprStmt(outer, loc));
 }
 
 test "setNeedsTryIfRaises leaves scopes alone for a runtime-only statement" {
 	const loc = testLoc();
-	bindCStd();
-	const stmt = makeExprStmt(makeCall(runtimeRef("msStringDecref", loc), [], loc), loc);
+	const stmt = makeExprStmt(makeCall(compilerProcRef(makeCtx(), "msStringDecref", loc), [], loc), loc);
 	assert !scanSetsNeedsTry(stmt);
 }
 

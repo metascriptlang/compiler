@@ -15,7 +15,7 @@ import { CfgCache, createCfgCache } from "./cfg";
 import { LocalDefs, WriteEffects, WriteSummaries, createRoutineDecls, createWriteSummaries } from "./writeEffects";
 import { TransformContext } from "../transform/context";
 import { makeCtx } from "../transform/testUtil";
-import { makeExprStmt, makeNull, attachedOpSym } from "../transform/util";
+import { makeExprStmt, makeNull, attachedOpProc } from "../transform/util";
 import { createArray, stringType } from "../checker/types";
 
 // ===== Variable Info =====
@@ -379,12 +379,13 @@ function testDrcCtx(): DrcContext {
 }
 
 export function testStringRc(): RcInfo {
+	const cc = makeCtx().checkerCtx;
 	return {
 		rcKind: RcKind.String, typeName: "", needsCleanup: true,
-		destroyFn: attachedOpSym("msStringDecref", AttachedOp.AttachedDestructor),
-		copyFn: attachedOpSym("msStringCopy", AttachedOp.AttachedAsgn),
-		wasMovedFn: attachedOpSym("msStringWasMoved", AttachedOp.AttachedWasMoved),
-		sinkFn: attachedOpSym("msStringSink", AttachedOp.AttachedSink),
+		destroyFn: attachedOpProc(cc, "msStringDecref", AttachedOp.AttachedDestructor),
+		copyFn: attachedOpProc(cc, "msStringCopy", AttachedOp.AttachedAsgn),
+		wasMovedFn: attachedOpProc(cc, "msStringWasMoved", AttachedOp.AttachedWasMoved),
+		sinkFn: attachedOpProc(cc, "msStringSink", AttachedOp.AttachedSink),
 	};
 }
 
@@ -395,7 +396,7 @@ export function testVarSym(name: string): Symbol {
 function testMinimalRc(): RcInfo {
 	return {
 		rcKind: RcKind.String, typeName: "", needsCleanup: true,
-		destroyFn: attachedOpSym("msStringDecref", AttachedOp.AttachedDestructor),
+		destroyFn: attachedOpProc(makeCtx().checkerCtx, "msStringDecref", AttachedOp.AttachedDestructor),
 		copyFn: null,
 		wasMovedFn: null,
 		sinkFn: null,

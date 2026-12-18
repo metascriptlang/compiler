@@ -874,7 +874,7 @@ function positionalMember(obj: Node, position: number, loc: SourceLocation): Nod
 }
 
 function valueCellOp(hook: string, xf: Node, yf: Node, empties: boolean, lctx: LiftCtx, buf: NodeBuf, loc: SourceLocation): void {
-	const cell = structCellInfo();
+	const cell = structCellInfo(lctx.checkerCtx);
 	match (hook) {
 		"destroy" => {
 			if (!empties) {
