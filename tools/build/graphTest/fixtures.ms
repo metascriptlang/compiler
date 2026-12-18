@@ -94,6 +94,8 @@ lane("slow", ["bash", "-c", 'echo ran >> ran.slow; sleep 30', "${THIS_RUN}"], {}
 lane("mix.a", ["bash", "-c", 'echo ran >> ran.mixa; echo out a', "${THIS_RUN}"], {}, []);
 lane("mix.b", ["bash", "-c", 'echo ran >> ran.mixb; echo out b; exit 4', "${THIS_RUN}"], {}, []);
 lane("mix.c", ["bash", "-c", 'echo ran >> ran.mixc; echo out c', "${THIS_RUN}"], {}, []);
+lane("early.a", ["bash", "-c", 'echo a >> ran.early; exit 5', "${THIS_RUN}"], {}, []);
+lane("early.b", ["bash", "-c", 'echo b >> ran.early', "${THIS_RUN}"], {}, []);
 lane("script", ["bash", "tools/x.sh"], {}, []);
 lane("scriptNamed", ["bash", "tools/x.sh"], {}, [path("tools/x.sh")]);
 lane("scriptUnderADirectory", ["bash", "tools/x.sh"], {}, [path("tools")]);
@@ -136,6 +138,16 @@ test "a red lane node fails its build and reruns, the green one beside it is reu
 		return body.ok ? body.value : null;
 	});
 	assert kept.rc == 0 && kept.text.trim() == "fine", kept.text;
+}
+
+test "with one job, a node that starts after another failed still runs, as no failure stops a build starting what does not depend on it" {
+	const dir = prepareLanes("keep going");
+	defer removeAll(dir);
+	const first = build(["--summary=all", "-j1", "-Dlanes=early", "lanes"], dir);
+	assert !first.ok, "a lane that exits 5 was stored as a success";
+	const order = readFile(`${dir}/ran.early`);
+	assert order.ok && order.value == "a\nb\n", order.ok ? order.value : "early.a never ran";
+	assert laneNodesIn(diagnostic(first.error), ["success"]).join(",") == "early.b", diagnostic(first.error);
 }
 
 test "a lane that runs a file its inputs do not name is refused, and one that names the file or its directory runs" {
