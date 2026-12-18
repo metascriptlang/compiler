@@ -11,7 +11,8 @@ import {
 import { resolve } from "std/fs/path";
 import { cwd, env, execFileCapture, pid, ProcessError } from "std/process";
 import { failedBuildLog, failedLaneLogs, laneNodesIn, NodeLog } from "../../gate/drive";
-import { builtDirectory, CORE_TIERS, fullTier, laneLog, SLOW_TIERS, TIERS } from "../../gate/lanes";
+import { builtDirectory, CORE_TIERS, fullTier, laneLog, LaneRun, oneGraphArgs, SLOW_TIERS, TIERS } from "../../gate/lanes";
+import { LANE_ORDER } from "../../gate/select";
 import { needsCandidate, SPAWNS_A_COMPILER, TIER_SUBJECTS, TierSubject } from "../tierSubjects";
 import { build, COMPILER, diagnostic, dryRun, FAKE_TIER_COMPILER, prepareTiers, TIER_FIXTURE_GRAPH } from "../graphTestKit";
 
@@ -108,4 +109,13 @@ test "the build lane compiles two generations and leaves the third to its check"
 	);
 	assert compiles.length == 2, ran.value;
 	assert !ran.value.includes("out/gen3"), ran.value;
+}
+
+test "every option a gate passes is declared whatever lanes are chosen, so one lane's second build takes the whole gate's options" {
+	const r: LaneRun = { subject: COMPILER, limitSecs: 60, par: 2, guardShards: 2, hcrShards: 2, testShards: 2, raiser: true, only: "010-nullable", release: true, solanaReplays: false, hcrIcOracle: false, suiteSkip: "tools/gate/suiteSlow.txt", fmtRoots: "src/index.ms", joined: "src/test/c/core.ms" };
+	for (const lane of ["lsp", "fmt"]) {
+		const args = oneGraphArgs(LANE_ORDER, [lane], r, 4096, 2, "suite:100");
+		const ran = build(["--dry-run"].concat(args.slice(1)), cwd());
+		assert ran.ok, `-Dlanes=${lane}: ${ran.ok ? "" : diagnostic(ran.error)}`;
+	}
 }

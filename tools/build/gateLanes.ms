@@ -103,12 +103,12 @@ export function addGateLanes(): void {
 			HCR_IC_ORACLE: `${hcrIcOracle}`,
 		});
 	}
+	const fmtRoots = option("fmtRoots", "the comma-separated .ms files the fmt lane formats, as a land gives when no formatter path changed; every root when unset", "");
 	if (wanted("fmt")) {
 		const runner = laneNode(
 			"fmt.runner",
 			[candidate, "build", "src/test/fmt/run.ms"],
 		);
-		const fmtRoots = option("fmtRoots", "the comma-separated .ms files the fmt lane formats, as a land gives when no formatter path changed; every root when unset", "");
 		lane("fmt", [runner.addPrefixedOutputFileArg("--output=", "fmtRunner")], fmtRoots == "" ? {} : { MSFMT_ROOTS: fmtRoots });
 	}
 	lane("lsp", raiser.concat(["src/test/lsp/run.ms"]), testEnvironment);
