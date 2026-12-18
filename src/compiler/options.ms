@@ -77,6 +77,14 @@ export class BuildCacheState {
 	toolchainStamp: string = "";
 }
 
+export class DiagnosticSink {
+	eventsPath: string = "";
+	eventDiagnostics: string[] = [];
+	verifyCollecting: boolean = false;
+	verifyDiagnostics: string[] = [];
+	verifyFile: string = "";
+}
+
 export interface CliOptions {
 	command: string;
 	inputFile: string;
@@ -175,6 +183,7 @@ export interface CliOptions {
 	resolve: ResolveSection;   // build.ms resolve section of projectRoot, set by applyProjectConfig
 	project: ProjectConfig;    // build.ms globalImports and module passes of projectRoot, with a host's overlay, set by applyProjectConfig
 	structuredErrorHook: ((file: string, e: ModuleError) => void) | null;  // a host that takes each diagnostic instead of the printed report
+	diagnostics: DiagnosticSink; // where a watch session's events and an incremental verify collect each reported diagnostic, set by their driver
 	recoverable: boolean;      // a stop throws BUILD_STOPPED to the host instead of exiting the process
 	system: System | null;     // the file system and environment the compile reads: an embedder's sandbox, or null for the machine
 	runtimeRoot: string;       // the directory holding the std and runtime the compile reads: an embedder's, or "" for this msc's own (resolveRuntimeDir)
@@ -326,6 +335,7 @@ export function newCliOptions(): CliOptions {
 		resolve: defaultResolveSection(),
 		project: newProjectConfig(),
 		structuredErrorHook: null,
+		diagnostics: new DiagnosticSink(),
 		recoverable: false,
 		system: null,
 		runtimeRoot: "",

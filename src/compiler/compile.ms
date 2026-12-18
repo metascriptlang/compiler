@@ -116,7 +116,7 @@ import { DepsSection, defaultDepsSection, loadBuildConfig, targetMemoryMode } fr
 import { evaluateComptimeBlocks } from "./meta/comptime";
 import { expandMacros } from "./meta/expand";
 import { compileHostRoutines, loadCompileHosts, closeHostChildren, compileTimeObserver } from "./meta/hostTable";
-import { CliOptions, BuildCacheState, FileHashes, Target, CC_PREPARED, MODE_DANGER, MODE_RELEASE, MODE_DEBUG } from "./options";
+import { CliOptions, BuildCacheState, DiagnosticSink, FileHashes, Target, CC_PREPARED, MODE_DANGER, MODE_RELEASE, MODE_DEBUG } from "./options";
 import { emitDeclarations, DeclarationModule } from "./declarations";
 import { callsWasmWrapper, wasmFunctionNames, wasmFunctionOf, withoutWasmFunctions } from "./wasmBoundary/placement";
 import { InitUnit, ThunkLine, applyInitThunks, callInitThunks, decodeThunks, encodeThunks, getterName, keepLineOf, lineOf, movesToWasm, planInitThunks, thunkSource } from "./wasmBoundary/initOnce";
@@ -339,7 +339,7 @@ export function buildResolverConfig(
 	if (conflicts != null) {
 		for (const problem of found) conflicts.push(problem);
 	} else if (found.length > 0) {
-		for (const problem of found) printError(problem);
+		for (const problem of found) printError(opts, problem);
 		stopBuild(opts);
 	}
 	let ri = 0;
@@ -357,7 +357,7 @@ function reportGraphErrors(opts: CliOptions, graph: ModuleGraph): void {
 	for (const err of graph.errors) {
 		if (hook != null) hook("", { message: err, line: 0, column: 0, severity: ErrorSeverity.Error });
 		else {
-			recordDiagnostic(diagnosticJson("", 0, 0, "error", `graph error: ${err}`));
+			recordDiagnostic(opts.diagnostics, diagnosticJson("", 0, 0, "error", `graph error: ${err}`));
 			printDiag(red("graph error: ") + err);
 		}
 	}
@@ -370,7 +370,7 @@ function reportGraphErrors(opts: CliOptions, graph: ModuleGraph): void {
 		if (dep.importLine > 0) {
 			circMsg = circMsg + ` (line ${dep.importLine})`;
 		}
-		recordDiagnostic(diagnosticJson("", 0, 0, "warning", circMsg));
+		recordDiagnostic(opts.diagnostics, diagnosticJson("", 0, 0, "warning", circMsg));
 		printDiag(yellow("warning: ") + circMsg);
 	}
 }
@@ -384,9 +384,6 @@ function getSourceLine(source: string, lineNum: number): string {
 function printDiag(line: string): void {
 	writeToolchainLine(line);
 }
-
-let eventsPath = "";
-let eventDiagnostics: string[] = [];
 
 function jsonText(s: string): string {
 	return stringify(jsonString(s));
@@ -412,14 +409,14 @@ function appendEvent(path: string, name: string, commaFields: string): boolean {
 	return appendFile(path, line).ok;
 }
 
-function emitEventTo(path: string, name: string, commaFields: string): void {
+function emitEventTo(opts: CliOptions, path: string, name: string, commaFields: string): void {
 	if (appendEvent(path, name, commaFields)) return;
-	printError(`cannot write the event to '${path}'`);
+	printError(opts, `cannot write the event to '${path}'`);
 	exit(1);
 }
 
-function emitEvent(name: string, commaFields: string): void {
-	emitEventTo(eventsPath, name, commaFields);
+function emitEvent(opts: CliOptions, name: string, commaFields: string): void {
+	emitEventTo(opts, opts.diagnostics.eventsPath, name, commaFields);
 }
 
 function plainText(s: string): string {
@@ -438,36 +435,32 @@ function plainText(s: string): string {
 	return out;
 }
 
-let icVerifyCollecting = false;
-let icVerifyDiagnostics: string[] = [];
-let icVerifyDiagnosticsFile = "";
-
-function recordDiagnostic(json: string): void {
-	if (eventsPath != "") eventDiagnostics.push(json);
-	if (icVerifyCollecting) icVerifyDiagnostics.push(json);
-	if (icVerifyDiagnosticsFile != "" && !appendFile(icVerifyDiagnosticsFile, `${json}\n`).ok) {
-		printDiag(`error: incremental verify cannot write the diagnostic to '${icVerifyDiagnosticsFile}'`);
+function recordDiagnostic(sink: DiagnosticSink, json: string): void {
+	if (sink.eventsPath != "") sink.eventDiagnostics.push(json);
+	if (sink.verifyCollecting) sink.verifyDiagnostics.push(json);
+	if (sink.verifyFile != "" && !appendFile(sink.verifyFile, `${json}\n`).ok) {
+		printDiag(`error: incremental verify cannot write the diagnostic to '${sink.verifyFile}'`);
 		exit(1);
 	}
 }
 
-function recordError(message: string): void {
-	recordDiagnostic(diagnosticJson("", 0, 0, "error", plainText(message)));
+function recordError(opts: CliOptions, message: string): void {
+	recordDiagnostic(opts.diagnostics, diagnosticJson("", 0, 0, "error", plainText(message)));
 }
 
-function printError(message: string): void {
-	recordError(message);
+function printError(opts: CliOptions, message: string): void {
+	recordError(opts, message);
 	printDiag(`${error("error")}: ${message}`);
 }
 
-function printErrorOut(message: string): void {
-	recordError(message);
+function printErrorOut(opts: CliOptions, message: string): void {
+	recordError(opts, message);
 	console.log(`${error("error")}: ${message}`);
 }
 
 // Render a single structured error in Rust-style format
 function renderModuleError(opts: CliOptions, modPath: string, source: string, e: ModuleError): void {
-	recordDiagnostic(diagnosticJson(modPath, e.line, e.column, e.severity == ErrorSeverity.Warning ? "warning" : "error", e.message));
+	recordDiagnostic(opts.diagnostics, diagnosticJson(modPath, e.line, e.column, e.severity == ErrorSeverity.Warning ? "warning" : "error", e.message));
 	const hook = opts.structuredErrorHook;
 	if (hook != null) {
 		hook(modPath, e);
@@ -651,7 +644,7 @@ function readWasmPlan(opts: CliOptions): WasmPlan {
 	if (opts.wasmInits == "") return { thunks: "", appends: [], creates: [] };
 	const text = readFile(opts.wasmInits);
 	if (!text.ok) {
-		printError(`internal: cannot read ${opts.wasmInits}: ${text.error.message}`);
+		printError(opts, `internal: cannot read ${opts.wasmInits}: ${text.error.message}`);
 		throw new Error(BUILD_STOPPED);
 	}
 	return splitPlan(text.value);
@@ -660,35 +653,35 @@ function readWasmPlan(opts: CliOptions): WasmPlan {
 function readInitThunks(opts: CliOptions): ThunkLine[] {
 	const lines = decodeThunks(readWasmPlan(opts).thunks);
 	if (!lines.ok) {
-		printError(lines.error);
+		printError(opts, lines.error);
 		throw new Error(BUILD_STOPPED);
 	}
 	return lines.value;
 }
 
-function appendToModule(provider: SourceProvider, modulePath: string, text: string): void {
+function appendToModule(opts: CliOptions, provider: SourceProvider, modulePath: string, text: string): void {
 	const source = provideSource(provider, modulePath);
 	if (!source.ok) {
-		printError(`internal: the wasm half cannot read '${modulePath}': ${source.error}`);
+		printError(opts, `internal: the wasm half cannot read '${modulePath}': ${source.error}`);
 		throw new Error(BUILD_STOPPED);
 	}
 	provider.sources.set(modulePath, source.value + text);
 }
 
-function createWasmPlanModule(provider: SourceProvider, modulePath: string): void {
+function createWasmPlanModule(opts: CliOptions, provider: SourceProvider, modulePath: string): void {
 	if (provideSource(provider, modulePath).ok) {
-		printError(`internal: the wasm half was told to create '${modulePath}', which already exists`);
+		printError(opts, `internal: the wasm half was told to create '${modulePath}', which already exists`);
 		throw new Error(BUILD_STOPPED);
 	}
 	provider.sources.set(modulePath, "");
 }
 
 function appendWasmPlan(provider: SourceProvider, opts: CliOptions): void {
-	for (const path of readWasmPlan(opts).creates) createWasmPlanModule(provider, path);
+	for (const path of readWasmPlan(opts).creates) createWasmPlanModule(opts, provider, path);
 	for (const line of readInitThunks(opts)) {
-		if (!line.keep) appendToModule(provider, line.modulePath, thunkSource(line));
+		if (!line.keep) appendToModule(opts, provider, line.modulePath, thunkSource(line));
 	}
-	for (const a of readWasmPlan(opts).appends) appendToModule(provider, a.modulePath, `\n${a.source}\n`);
+	for (const a of readWasmPlan(opts).appends) appendToModule(opts, provider, a.modulePath, `\n${a.source}\n`);
 }
 
 function testRunnerPath(system: Readonly<System> | null, stdPath: string): string {
@@ -783,7 +776,7 @@ function loadAndCheckGraph(entryPath: string, config: ResolverConfig, opts: CliO
 		}
 	}
 	if (graphErrors > 0) {
-		if (opts.structuredErrorHook == null) printError(`${graphErrors} type error(s) found, stopping before codegen`);
+		if (opts.structuredErrorHook == null) printError(opts, `${graphErrors} type error(s) found, stopping before codegen`);
 		stopBuild(opts);
 	}
 	flowStop("graph.errors", fErrors);
@@ -1768,7 +1761,7 @@ interface CBuildState {
 function flagArgsOrExit(opts: CliOptions, flags: string): string[] {
 	const parsed = splitCcFlags(flags);
 	if (parsed.ok) return parsed.value;
-	printError(`${parsed.error}`);
+	printError(opts, `${parsed.error}`);
 	stopBuild(opts);
 	return [];
 }
@@ -1996,7 +1989,7 @@ function resolveCompileSource(opts: CliOptions, cPath: string, moduleDir: string
 	}
 	fullPath = normalize(fullPath);
 	if (!exists(fullPath)) {
-		printError(`@compile cannot find: ${fullPath}`);
+		printError(opts, `@compile cannot find: ${fullPath}`);
 		stopBuild(opts);
 	}
 	return canonicalModulePath(opts.system, fullPath);
@@ -2144,7 +2137,7 @@ function processCompileDirectives(opts: CliOptions, directives: string, moduleDi
 		const code = exitCodes[ci];
 		if (code != 0) {
 
-			printError(`@compile failed for ${j.fullPath} ${dim(`(exit ${code})`)}`);
+			printError(opts, `@compile failed for ${j.fullPath} ${dim(`(exit ${code})`)}`);
 			stopBuild(opts);
 		}
 		const compileCmd = fullCompileCmd(ccOption, mode, j.fileFlags, ccBinary, isCppFile(j.fullPath));
@@ -2155,7 +2148,7 @@ function processCompileDirectives(opts: CliOptions, directives: string, moduleDi
 			publishToStore(opts.cacheState, j.storeKey, published.value, j.dependencyFile, j.fullPath, dirs, [dirname(j.fullPath)]);
 			oFiles[j.slot] = published.value;
 		} else {
-			printError(`@compile ${j.fullPath}: ${published.error}`);
+			printError(opts, `@compile ${j.fullPath}: ${published.error}`);
 			stopBuild(opts);
 		}
 		ci = ci + 1;
@@ -2466,13 +2459,13 @@ function checkedDeclarationSourceRoot(entries: string[], opts: CliOptions): stri
 	if (opts.declarationSourceRoot == "") return "";
 	const root = canonicalModulePath(opts.system, opts.declarationSourceRoot);
 	if (!isDir(root)) {
-		printError(`--declaration-source-root must be an existing directory: ${root}`);
+		printError(opts, `--declaration-source-root must be an existing directory: ${root}`);
 		stopBuild(opts);
 	}
 	for (const path of entries) {
 		if (!path.startsWith(root.endsWith("/") ? root : `${root}/`)
 			|| (!path.endsWith(".ms") && !path.endsWith(".jms"))) {
-			printError(`source declaration entry ${path} must be under ${root} and end in .ms or .jms`);
+			printError(opts, `source declaration entry ${path} must be under ${root} and end in .ms or .jms`);
 			stopBuild(opts);
 		}
 	}
@@ -2483,14 +2476,14 @@ function reserveJsTreeOutput(opts: CliOptions, taken: HashMap<string, string>, p
 	const key = path.toLowerCase();
 	const previous = taken.get(key) ?? taken.get(`${key}/`);
 	if (previous != null) {
-		printError(`output collision: ${previous} and ${path}`);
+		printError(opts, `output collision: ${previous} and ${path}`);
 		stopBuild(opts);
 	}
 	let parent = dirname(key);
 	while (parent != "." && parent != "" && parent != "/") {
 		const file = taken.get(parent);
 		if (file != null) {
-			printError(`output collision: ${file} and ${path}`);
+			printError(opts, `output collision: ${file} and ${path}`);
 			stopBuild(opts);
 		}
 		taken.set(`${parent}/`, path);
@@ -2556,7 +2549,7 @@ function publishJsDeclarations(opts: CliOptions, root: string, files: JsDeclarat
 		const path = join(root, file.outRel);
 		ensureDir(dirname(path));
 		if (!atomicWriteFile(path, file.text)) {
-			printError(`cannot publish declaration ${path}`);
+			printError(opts, `cannot publish declaration ${path}`);
 			stopBuild(opts);
 		}
 	}
@@ -2848,7 +2841,7 @@ function placeWasmModules(
 	const plan = encodeThunks(thunks) + encodeCreates(jsCallCreates(jsCalls.calls, jsObjects.found, jsCalls.stubs)) + encodeAppends(jsCallAppends(jsCalls.calls, callsModule, jsObjects.found, jsCalls.stubs));
 	const built = buildWasmHalf(entry.source, entry.exportedFunctions, entry.runtimeMethods, entry.jsLibrary, plan, entry.jsCalls, outStem, opts);
 	if (!built.ok) {
-		printError(built.error);
+		printError(opts, built.error);
 		stopBuild(opts);
 	}
 	const symOf = (f: BoundaryFunction): Symbol => {
@@ -3197,7 +3190,7 @@ function hcrSharedNativeDirectives(modules: ProcessedModule[], includePaths: Has
 				const config = appendFlag(entry.slice(tab + 1, entry.length), userProjectFlag(opts.system, source, opts.projectRoot, root));
 				const previous = flags.get(shared);
 				if (previous != null && previous != config) {
-					printError(`HCR shared native source '${shared}' has conflicting @compile flags`);
+					printError(opts, `HCR shared native source '${shared}' has conflicting @compile flags`);
 					stopBuild(opts);
 				}
 				flags.set(shared, config);
@@ -3533,7 +3526,7 @@ function linkHcrImage(objects: string[], coreInput: string, externalInputs: stri
 	}
 	const linked = linkObjects(inputs, image, flags, opts.mode, opts.ccCompiler, opts.ccBinary, opts.targetOs);
 	if (!linked.ok) {
-		recordError(`link failed for HCR image ${image} (exit ${linked.error.exitCode})`);
+		recordError(opts, `link failed for HCR image ${image} (exit ${linked.error.exitCode})`);
 		console.log(`${error("error")}: link failed for HCR image ${image} ${dim(`(exit ${linked.error.exitCode})`)}`);
 		if (linked.error.errorOutput != "") console.log(linked.error.errorOutput);
 		throw new Error(BUILD_STOPPED);
@@ -3597,7 +3590,7 @@ function linkHcrImages(
 		coreFlags = appendFlag(coreFlags, quoteCcArg(`-Wl,-install_name,@rpath/${basename(core)}`));
 		imageFlags = appendFlag(imageFlags, "-Wl,-rpath,@loader_path");
 	} else {
-		printErrorOut(`--hcr has no per-module image adapter for target '${opts.targetOs}'`);
+		printErrorOut(opts, `--hcr has no per-module image adapter for target '${opts.targetOs}'`);
 		throw new Error(BUILD_STOPPED);
 	}
 
@@ -3616,12 +3609,12 @@ function linkHcrImages(
 	for (let i = 0; i < hcrModulePaths.length; i += 1) {
 		const moduleId = hcrModules[i].moduleId;
 		if (moduleId == "core") {
-			printErrorOut(`HCR module id 'core' collides with the core image name; rename the module`);
+			printErrorOut(opts, `HCR module id 'core' collides with the core image name; rename the module`);
 			throw new Error(BUILD_STOPPED);
 		}
 		const j = jobPaths.indexOf(hcrModulePaths[i]);
 		if (j < 0) {
-			printErrorOut(`internal: HCR module '${hcrModulePaths[i]}' was not emitted`);
+			printErrorOut(opts, `internal: HCR module '${hcrModulePaths[i]}' was not emitted`);
 			throw new Error(BUILD_STOPPED);
 		}
 		const objects: string[] = [];
@@ -3676,10 +3669,10 @@ function compileTimeModules(paths: string[], stdPath: string): string[] {
 	return modules;
 }
 
-function refuseRuntimeCompileTimeReach(aliveSet: Readonly<AliveSet>): void {
+function refuseRuntimeCompileTimeReach(opts: CliOptions, aliveSet: Readonly<AliveSet>): void {
 	if (aliveSet.compileTimeReaches.length == 0) return;
 	for (const chain of aliveSet.compileTimeReaches) {
-		printError(`runtime code calls a function that exists only while macros expand: ${chain}; call it from a macro or a @comptime function`);
+		printError(opts, `runtime code calls a function that exists only while macros expand: ${chain}; call it from a macro or a @comptime function`);
 	}
 	throw new Error(BUILD_STOPPED);
 }
@@ -3870,7 +3863,7 @@ function keptCUse(opts: CliOptions, kept: KeptCUse, name: string, strict: boolea
 	if (owner != null) {
 		if (raiserOnlyStd(owner, kept.stdPath)) {
 			if (!strict) return;
-			printError(`${kept.root} is compiled into the --hcr core image and reaches '${name}', which ${owner} defines; that module only runs while macros expand and cannot be in the core image`);
+			printError(opts, `${kept.root} is compiled into the --hcr core image and reaches '${name}', which ${owner} defines; that module only runs while macros expand and cannot be in the core image`);
 			stopBuild(opts);
 		}
 		if (!kept.owners.includes(owner)) kept.owners.push(owner);
@@ -4047,7 +4040,7 @@ function hcrRootFunctions(registry: ExportRegistry, modulePaths: string[], cc: C
 	return roots;
 }
 
-function refuseCoreCallsIntoImageOps(unit: ProcessedModule, imagePaths: string[], aliveSet: Readonly<AliveSet>): void {
+function refuseCoreCallsIntoImageOps(opts: CliOptions, unit: ProcessedModule, imagePaths: string[], aliveSet: Readonly<AliveSet>): void {
 	for (const stmt of (unit.program.data as ProgramData).programStmts) {
 		const op = stmt.kind == NodeKind.FunctionDecl ? stmt.resolvedSym : null;
 		if (op == null) continue;
@@ -4055,7 +4048,7 @@ function refuseCoreCallsIntoImageOps(unit: ProcessedModule, imagePaths: string[]
 		if (users == null) continue;
 		for (const user of users) {
 			if (imagePaths.includes(user)) continue;
-			printError(`internal: HCR core module '${user}' calls '${op.name}', which module '${unit.modPath}' generates in its reloadable image`);
+			printError(opts, `internal: HCR core module '${user}' calls '${op.name}', which module '${unit.modPath}' generates in its reloadable image`);
 			throw new Error(BUILD_STOPPED);
 		}
 	}
@@ -4097,7 +4090,7 @@ function bindHcrUnits(opts: CliOptions, graph: ModuleGraph, modules: HcrIndirect
 		for (const name of module.typeInfos) {
 			const claimed = facts.hcrTypeInfoOwners.readonlyGet(name);
 			if (claimed != null && claimed != module.moduleId) {
-				printError(`internal: HCR TypeInfo '${name}' is owned by both '${claimed}' and '${module.moduleId}'`);
+				printError(opts, `internal: HCR TypeInfo '${name}' is owned by both '${claimed}' and '${module.moduleId}'`);
 				throw new Error(BUILD_STOPPED);
 			}
 			facts.hcrTypeInfoOwners.set(name, module.moduleId);
@@ -4108,7 +4101,7 @@ function bindHcrUnits(opts: CliOptions, graph: ModuleGraph, modules: HcrIndirect
 	for (const module of modules) {
 		for (const unit of processed) {
 			if (unit.modPath != module.modulePath) continue;
-			refuseCoreCallsIntoImageOps(unit, imagePaths, aliveSet);
+			refuseCoreCallsIntoImageOps(opts, unit, imagePaths, aliveSet);
 			for (const fn of hcrFunctions(unit.program, aliveSet, unit.modPath, facts)) {
 				if (!owners.has(fn.symbol) || fn.sourcePath == unit.modPath) owners.set(fn.symbol, module.moduleId);
 			}
@@ -4200,7 +4193,7 @@ function hcrPathChanged(paths: string[], path: string): boolean {
 let hcrRestartReason = "";
 let hcrBundleLoaded = true;
 
-function publishHcrBuildAbi(state: HcrBuildAbi, changedPaths: string[]): void {
+function publishHcrBuildAbi(opts: CliOptions, state: HcrBuildAbi, changedPaths: string[]): void {
 	const decisions: HcrReloadDecision[] = [];
 	if (state.hadCurrent && hcrBundleLoaded) {
 		for (const current of state.current) {
@@ -4231,17 +4224,17 @@ function publishHcrBuildAbi(state: HcrBuildAbi, changedPaths: string[]): void {
 
 	const encoded = serializeHcrAbiBundle(state.candidate);
 	if (!encoded.ok) {
-		printError(`cannot serialize HCR ABI bundle: ${encoded.error}`);
+		printError(opts, `cannot serialize HCR ABI bundle: ${encoded.error}`);
 		throw new Error(BUILD_STOPPED);
 	}
 	if (!atomicWriteFile(state.bundlePath, encoded.value)) {
-		printError(`cannot publish HCR ABI bundle '${state.bundlePath}'`);
+		printError(opts, `cannot publish HCR ABI bundle '${state.bundlePath}'`);
 		throw new Error(BUILD_STOPPED);
 	}
 	for (const decision of decisions) {
 		console.log(hcrReloadDiagnostic(decision));
 		const kind = decision.kind == HcrReloadKind.RestartRequired ? "restartRequired" : "pending";
-		emitEvent("reload", `,"source":"build","kind":"${kind}","modules":${jsonTexts([decision.subject])},"reason":${jsonText(hcrReloadDiagnostic(decision))}`);
+		emitEvent(opts, "reload", `,"source":"build","kind":"${kind}","modules":${jsonTexts([decision.subject])},"reason":${jsonText(hcrReloadDiagnostic(decision))}`);
 		if (decision.kind == HcrReloadKind.RestartRequired) hcrRestartReason = hcrReloadDiagnostic(decision);
 	}
 	printDiag(`${green("  Wrote")} ${bold(state.bundlePath)}`);
@@ -4311,8 +4304,8 @@ export function cmdBuildC(entryPath: string, opts: CliOptions): void {
 	if (verify) {
 		emptyDir(warmDir);
 		icVerifyWarmDir = warmDir;
-		icVerifyDiagnostics = [];
-		icVerifyCollecting = true;
+		opts.diagnostics.verifyDiagnostics = [];
+		opts.diagnostics.verifyCollecting = true;
 		opts.recoverable = true;
 	}
 	let status = BuildStatus.Built;
@@ -4321,34 +4314,34 @@ export function cmdBuildC(entryPath: string, opts: CliOptions): void {
 		status = buildC(entryPath, opts, session);
 	} catch (e) {
 		if (e.message != BUILD_STOPPED) {
-			printError(`internal: the build threw '${e.message}'`);
+			printError(opts, `internal: the build threw '${e.message}'`);
 			exit(1);
 		}
 		stopped = true;
 	}
 	icVerifyWarmDir = "";
-	icVerifyCollecting = false;
+	opts.diagnostics.verifyCollecting = false;
 	opts.recoverable = false;
 	if (!stopped && status == BuildStatus.Stale) {
-		printError(`internal: a fresh build session reported stale state (${session.staleReason})`);
+		printError(opts, `internal: a fresh build session reported stale state (${session.staleReason})`);
 		exit(1);
 	}
-	if (verify) verifyOneShot(warmDir, stopped, status, verifyRoot, opts.extraArgs.length as int32);
+	if (verify) verifyOneShot(opts, warmDir, stopped, status, verifyRoot);
 	if (stopped) exit(1);
 }
 
-function verifyOneShot(warmDir: string, stopped: boolean, status: BuildStatus, verifyRoot: string, extraArgCount: int32): void {
+function verifyOneShot(opts: CliOptions, warmDir: string, stopped: boolean, status: BuildStatus, verifyRoot: string): void {
 	if (!stopped && status == BuildStatus.UpToDate) {
-		printError("incremental verify: the build was up to date, so it emitted nothing to compare with a cold build; rebuild with --force");
+		printError(opts, "incremental verify: the build was up to date, so it emitted nothing to compare with a cold build; rebuild with --force");
 		exit(1);
 	}
-	const problems = verifyAgainstCold(warmDir, icVerifyDiagnostics, stopped, `${verifyRoot}/oneshot-cold`, `${verifyRoot}/oneshot-cache`, extraArgCount);
+	const problems = verifyAgainstCold(warmDir, opts.diagnostics.verifyDiagnostics, stopped, `${verifyRoot}/oneshot-cold`, `${verifyRoot}/oneshot-cache`, opts.extraArgs.length as int32);
 	if (problems.length > 0) {
-		for (const problem of problems) printError(`internal: incremental verify: ${problem}`);
+		for (const problem of problems) printError(opts, `internal: incremental verify: ${problem}`);
 		exit(1);
 	}
-	if (stopped) console.log(`verify: ${icVerifyDiagnostics.length} diagnostics equal a failed cold build`);
-	else console.log(`verify: ${readDir(warmDir).length} C units and ${icVerifyDiagnostics.length} diagnostics equal a cold build`);
+	if (stopped) console.log(`verify: ${opts.diagnostics.verifyDiagnostics.length} diagnostics equal a failed cold build`);
+	else console.log(`verify: ${readDir(warmDir).length} C units and ${opts.diagnostics.verifyDiagnostics.length} diagnostics equal a cold build`);
 }
 
 function emitDirOf(opts: CliOptions): string {
@@ -4517,10 +4510,10 @@ function waitForSourceChange(feed: WatchFeed, stopped: () => boolean): boolean {
 	}
 }
 
-function readReplay(path: string): string[][] {
+function readReplay(opts: CliOptions, path: string): string[][] {
 	const text = readFile(path);
 	if (!text.ok) {
-		printError(`cannot read --watch-replay file '${path}'`);
+		printError(opts, `cannot read --watch-replay file '${path}'`);
 		exit(1);
 	}
 	const steps: string[][] = [];
@@ -4529,7 +4522,7 @@ function readReplay(path: string): string[][] {
 		if (line == "") continue;
 		const parts = line.split(" ").filter((part: string): boolean => part != "");
 		if (parts.length % 2 != 0) {
-			printError(`--watch-replay line '${line}' must be '<source> <target>', 'env NAME=VALUE' or 'define NAME=VALUE' pairs`);
+			printError(opts, `--watch-replay line '${line}' must be '<source> <target>', 'env NAME=VALUE' or 'define NAME=VALUE' pairs`);
 			exit(1);
 		}
 		steps.push(parts);
@@ -4537,10 +4530,10 @@ function readReplay(path: string): string[][] {
 	return steps;
 }
 
-function copyForReplay(from: string, to: string): void {
+function copyForReplay(opts: CliOptions, from: string, to: string): void {
 	const text = readFile(from);
 	if (!text.ok || !writeFile(to, text.value).ok) {
-		printError(`--watch-replay cannot copy '${from}' to '${to}'`);
+		printError(opts, `--watch-replay cannot copy '${from}' to '${to}'`);
 		exit(1);
 	}
 }
@@ -4606,6 +4599,7 @@ function reloadChangedManifests(run: WatchRun): Result<boolean, string> {
 	run.manifests = now;
 	for (const define of run.replayDefines) applyDefineSwitch(opts.defines, define);
 	opts.recoverable = true;
+	opts.diagnostics = run.opts.diagnostics;
 	run.opts = opts;
 	run.session = watchSession();
 	const feed = run.feed;
@@ -4624,10 +4618,10 @@ function reloadChangedManifests(run: WatchRun): Result<boolean, string> {
 
 function openWatch(entryPath: string, opts: CliOptions, reload: WatchOptions, entryArg: string): WatchRun {
 	if (!opts.isHcr) {
-		printError(`--watch needs --hcr: warm rebuilds are verified against cold builds only for HCR module images`);
+		printError(opts, `--watch needs --hcr: warm rebuilds are verified against cold builds only for HCR module images`);
 		exit(1);
 	}
-	const replay: string[][] = opts.watchReplay != "" ? readReplay(opts.watchReplay) : [];
+	const replay: string[][] = opts.watchReplay != "" ? readReplay(opts, opts.watchReplay) : [];
 	let feed: WatchFeed | null = null;
 	if (opts.watchReplay == "") {
 		const roots = watchedRoots(opts, entryPath);
@@ -4636,7 +4630,7 @@ function openWatch(entryPath: string, opts: CliOptions, reload: WatchOptions, en
 		for (const dir of roots) {
 			const failed = dir == root ? watchProjectRoot(opened, dir, opts.mode) : addFeedWatch(opened, dir, true, "");
 			if (failed != "") {
-				printError(failed);
+				printError(opts, failed);
 				exit(1);
 			}
 			console.log(`watch: watching ${dir}`);
@@ -4665,20 +4659,20 @@ function restoreEnv(name: string, prev: string): void {
 }
 
 // A module read from its stored unit and then found not to stand cannot be analysed any more, because the process tables hold what its unit replayed. The build runs again in a new process of this compiler with analysed reuse off, as `verifyAgainstCold` runs a cold one, and ends with that run's output and exit code. A kept session has no process to give up and stops by name.
-function rebuildWithoutAnalysedReuse(unstood: string[], kept: boolean): void {
+function rebuildWithoutAnalysedReuse(opts: CliOptions, unstood: string[], kept: boolean): void {
 	if (kept) throw new Error(`internal: ${unstood[0]} was read from its stored unit and then found not to stand; a kept session cannot rebuild without analysed reuse`);
 	console.log(`analysed reuse: ${unstood.length} late misses after their stored unit was applied (${unstood[0]}); rebuilding without analysed reuse`);
 	const prev = withEnv("MSC_LOWER_A_REUSE", "0");
 	const prevProbe = withEnv("MSC_LOWER_A_PROBE_VERIFY", null);
-	runAgainAndExit("rebuild without analysed reuse");
+	runAgainAndExit(opts, "rebuild without analysed reuse");
 	restoreEnv("MSC_LOWER_A_REUSE", prev);
 	restoreEnv("MSC_LOWER_A_PROBE_VERIFY", prevProbe);
 }
 
-function runAgainAndExit(what: string): void {
+function runAgainAndExit(opts: CliOptions, what: string): void {
 	const again = execFileResult(compilerExe, argv.slice(1), cwd());
 	if (!again.started || !again.pipeOk || again.signal != 0) {
-		printError(`the ${what} did not run to an exit (${compilerExe} ${argv.slice(1).join(" ")}):\n${again.output}${again.errorOutput}`);
+		printError(opts, `the ${what} did not run to an exit (${compilerExe} ${argv.slice(1).join(" ")}):\n${again.output}${again.errorOutput}`);
 		exit(1);
 	}
 	writeStdout(again.output);
@@ -4687,13 +4681,13 @@ function runAgainAndExit(what: string): void {
 }
 
 // The node rows of a stored unit are read when a tree of the unit is decoded, and one that fails then cannot be a miss of that module any more, because the tables of this process hold what the units around it replayed. The build runs again, once, in a new process that reads every node file when it probes the unit: there the bad file is a counted miss of the module, the module is transformed or analysed again and its unit and node file are written again. A kept session cannot start again, and a build that is already reading node rows at plan time has no late miss to answer.
-function rebuildWithEagerNodes(modPath: string, why: string, kept: boolean): void {
+function rebuildWithEagerNodes(opts: CliOptions, modPath: string, why: string, kept: boolean): void {
 	if (kept) throw new Error(`internal: the node rows of ${modPath} failed (${why}) when its tree was wanted; a kept session cannot start the build again`);
 	if (nodesRestarted() == 1 || env.get("MSC_LOWER_NODES_EAGER") == "1") throw new Error(`internal: the node rows of ${modPath} failed (${why}) in a build that reads node rows at plan time`);
 	console.log(`lowered units: the node rows of ${modPath} fail when its tree is wanted (${why}); building again with node rows read at plan time`);
 	env.set("MSC_LOWER_NODES_EAGER", "1");
 	env.set("MSC_LOWER_NODES_RESTARTED", "1");
-	runAgainAndExit("build again with node rows read at plan time");
+	runAgainAndExit(opts, "build again with node rows read at plan time");
 }
 
 function verifyAgainstCold(warmDir: string, warmDiagnostics: string[], warmFailed: boolean, coldDir: string, cacheDir: string, extraArgCount: int32): string[] {
@@ -4772,15 +4766,16 @@ function watchBuild(run: WatchRun): boolean {
 		emptyDir(warmDir);
 		icVerifyWarmDir = warmDir;
 	}
-	eventDiagnostics = [];
-	icVerifyDiagnostics = [];
-	icVerifyCollecting = run.verify;
-	emitEvent("build.start", `,"build":${run.step},"changed":${jsonTexts(run.changed)}`);
+	const sink = opts.diagnostics;
+	sink.eventDiagnostics = [];
+	sink.verifyDiagnostics = [];
+	sink.verifyCollecting = run.verify;
+	emitEvent(opts, "build.start", `,"build":${run.step},"changed":${jsonTexts(run.changed)}`);
 	let status = BuildStatus.Built;
 	let stopped = false;
 	let internal = "";
 	if (!reloaded.ok) {
-		printError(reloaded.error);
+		printError(opts, reloaded.error);
 		stopped = true;
 	} else {
 		try {
@@ -4795,8 +4790,8 @@ function watchBuild(run: WatchRun): boolean {
 		console.log(`watch: rebuilding from scratch: ${run.session.staleReason}`);
 		run.session = watchSession();
 		if (run.verify) emptyDir(warmDir);
-		eventDiagnostics = [];
-		icVerifyDiagnostics = [];
+		sink.eventDiagnostics = [];
+		sink.verifyDiagnostics = [];
 		try {
 			status = buildC(run.entryPath, opts, run.session);
 		} catch (e) {
@@ -4807,39 +4802,39 @@ function watchBuild(run: WatchRun): boolean {
 	}
 	if (stopped) label = "failed";
 	icVerifyWarmDir = "";
-	icVerifyCollecting = false;
+	sink.verifyCollecting = false;
 	if (internal != "") {
-		printError(`internal: the build threw '${internal}'`);
+		printError(opts, `internal: the build threw '${internal}'`);
 		run.session = watchSession();
 		label = "failed";
 	}
-	const diagnostics = eventDiagnostics.slice(0, eventDiagnostics.length);
+	const diagnostics = sink.eventDiagnostics.slice(0, sink.eventDiagnostics.length);
 	if (run.verify && internal == "") {
 		const verified = label == "up-to-date" ? run.verifiedDir : warmDir;
-		const problems = verifyAgainstCold(verified, icVerifyDiagnostics, stopped, `${verifyRoot}/cold${run.step}`, `${verifyRoot}/cache${run.step}`, opts.extraArgs.length as int32);
+		const problems = verifyAgainstCold(verified, sink.verifyDiagnostics, stopped, `${verifyRoot}/cold${run.step}`, `${verifyRoot}/cache${run.step}`, opts.extraArgs.length as int32);
 		if (problems.length > 0) {
 			for (const problem of problems) {
 				console.log(`watch: verify build ${run.step} differs: ${problem.split("\n")[0]}`);
-				printError(`internal: incremental verify, build ${run.step}: ${problem}`);
+				printError(opts, `internal: incremental verify, build ${run.step}: ${problem}`);
 			}
 			run.session = watchSession();
 			label = "failed";
 		} else if (stopped) {
-			console.log(`watch: verify build ${run.step}: ${icVerifyDiagnostics.length} diagnostics equal a failed cold build`);
+			console.log(`watch: verify build ${run.step}: ${sink.verifyDiagnostics.length} diagnostics equal a failed cold build`);
 		} else {
 			run.verifiedDir = verified;
-			console.log(`watch: verify build ${run.step}: ${readDir(verified).length} C units and ${icVerifyDiagnostics.length} diagnostics equal a cold build`);
+			console.log(`watch: verify build ${run.step}: ${readDir(verified).length} C units and ${sink.verifyDiagnostics.length} diagnostics equal a cold build`);
 		}
 	}
 	const session = run.session;
 	const elapsed = Math.round(performance.now() - t0);
 	console.log(`watch: build ${run.step} ${label} in ${elapsed} ms (checked ${session.check.rechecked.size}/${session.moduleCount}, lowered ${session.loweredCount})`);
-	if (label == "failed") emitEvent("build.failed", `,"build":${run.step},"ms":${elapsed},"diagnostics":[${eventDiagnostics.join(",")}]`);
+	if (label == "failed") emitEvent(opts, "build.failed", `,"build":${run.step},"ms":${elapsed},"diagnostics":[${sink.eventDiagnostics.join(",")}]`);
 	else {
 		const rechecked: string[] = [];
 		for (const path of session.check.rechecked) rechecked.push(path);
 		rechecked.sort();
-		emitEvent("build.done", `,"build":${run.step},"ms":${elapsed},"checked":${session.check.rechecked.size},"lowered":${session.loweredCount},"rechecked":${jsonTexts(rechecked)},"diagnostics":[${diagnostics.join(",")}]`);
+		emitEvent(opts, "build.done", `,"build":${run.step},"ms":${elapsed},"checked":${session.check.rechecked.size},"lowered":${session.loweredCount},"rechecked":${jsonTexts(rechecked)},"diagnostics":[${diagnostics.join(",")}]`);
 	}
 	run.step = run.step + 1;
 	return label != "failed";
@@ -4854,7 +4849,7 @@ function watchNext(run: WatchRun, stopped: () => boolean): boolean {
 			if (pairs[i] == "env") {
 				const at = pairs[i + 1].indexOf("=");
 				if (at <= 0) {
-					printError(`--watch-replay pair 'env ${pairs[i + 1]}' must be 'env NAME=VALUE'`);
+					printError(run.opts, `--watch-replay pair 'env ${pairs[i + 1]}' must be 'env NAME=VALUE'`);
 					exit(1);
 				}
 				env.set(pairs[i + 1].slice(0, at), pairs[i + 1].slice(at + 1, pairs[i + 1].length));
@@ -4862,7 +4857,7 @@ function watchNext(run: WatchRun, stopped: () => boolean): boolean {
 				applyDefineSwitch(run.opts.defines, `--define=${pairs[i + 1]}`);
 				run.replayDefines.push(`--define=${pairs[i + 1]}`);
 			} else {
-				copyForReplay(pairs[i], pairs[i + 1]);
+				copyForReplay(run.opts, pairs[i], pairs[i + 1]);
 				run.changed.push(pairs[i + 1]);
 			}
 		}
@@ -4874,9 +4869,9 @@ function watchNext(run: WatchRun, stopped: () => boolean): boolean {
 }
 
 function openEvents(opts: CliOptions): void {
-	eventsPath = opts.eventsPath;
-	if (eventsPath != "" && eventsPath != "-" && !writeFile(eventsPath, "").ok) {
-		printError(`cannot create the events file '${eventsPath}'`);
+	opts.diagnostics.eventsPath = opts.eventsPath;
+	if (opts.eventsPath != "" && opts.eventsPath != "-" && !writeFile(opts.eventsPath, "").ok) {
+		printError(opts, `cannot create the events file '${opts.eventsPath}'`);
 		exit(1);
 	}
 }
@@ -5001,12 +4996,12 @@ function runHost(host: string, dir: string, stem: string, ctl: Locked<HostCtl>, 
 	return finishHost(ctl, code);
 }
 
-function buildHcrHost(dir: string): string {
+function buildHcrHost(opts: CliOptions, dir: string): string {
 	const source = `${resolveRuntimeDir()}/std/hcr/host.cms`;
 	const host = `${dir}/host${exeSuffix()}`;
 	const built = execFileCapture(compilerExe, ["build", source, `--output=${host}`]);
 	if (!built.ok) {
-		printError(`cannot build the HCR host from ${source}`);
+		printError(opts, `cannot build the HCR host from ${source}`);
 		printDiag(built.error.errorOutput != "" ? built.error.errorOutput : built.error.message);
 		exit(1);
 	}
@@ -5019,7 +5014,7 @@ function hcrHostMissesEngine(graph: ModuleGraph, stdPath: string): boolean {
 
 export function cmdRunHcr(entryPath: string, opts: CliOptions, reload: WatchOptions, entryArg: string): void {
 	if (opts.watchReplay != "") {
-		printError(`msc run --hcr watches the sources itself; --watch-replay belongs to msc build`);
+		printError(opts, `msc run --hcr watches the sources itself; --watch-replay belongs to msc build`);
 		exit(1);
 	}
 	const dir = "out/hcr";
@@ -5027,7 +5022,7 @@ export function cmdRunHcr(entryPath: string, opts: CliOptions, reload: WatchOpti
 	ensureDir(dir);
 	opts.outputPath = `${dir}/${stem}${soSuffix()}`;
 	opts.hcrHost = true;
-	const host = buildHcrHost(dir);
+	const host = buildHcrHost(opts, dir);
 	openEvents(opts);
 	const events = opts.eventsPath;
 	const hcrReload = (): Result<CliOptions, string> => {
@@ -5040,7 +5035,7 @@ export function cmdRunHcr(entryPath: string, opts: CliOptions, reload: WatchOpti
 	hcrBundleLoaded = false;
 	while (!watchBuild(run)) {
 		if (!watchNext(run, (): boolean => false)) {
-			emitEvent("exit", `,"code":1`);
+			emitEvent(opts, "exit", `,"code":1`);
 			exit(1);
 		}
 	}
@@ -5108,7 +5103,7 @@ export function cmdRunHcr(entryPath: string, opts: CliOptions, reload: WatchOpti
 	}
 	const hostCode = await running;
 	const code: int32 = tailVerdicts(tail, events, errorLabel) && !relayFailed[0] ? hostCode : 1;
-	emitEvent("exit", `,"code":${code}`);
+	emitEvent(opts, "exit", `,"code":${code}`);
 	exit(code);
 }
 
@@ -5150,7 +5145,7 @@ function buildCPhases(entryPath: string, opts: CliOptions, session: BuildSession
 	entryPath = canonicalModulePath(opts.system, entryPath);
 	emitOnlyMode = opts.emitC;
 	icVerifyDump = icVerifyWarmDir != "" ? icVerifyWarmDir : env.get("MSC_IC_VERIFY_DUMP");
-	icVerifyDiagnosticsFile = session.keep ? "" : env.get("MSC_IC_VERIFY_DIAGNOSTICS");
+	opts.diagnostics.verifyFile = session.keep ? "" : env.get("MSC_IC_VERIFY_DIAGNOSTICS");
 	initCache(opts, trimRootList(opts));
 	observeCompileTime(session.check.routines, compileTimeObserver(opts.cacheState));
 	resetCompiledOFiles();
@@ -5180,7 +5175,7 @@ function buildCPhases(entryPath: string, opts: CliOptions, session: BuildSession
 		if (opts.ccBinary == "") {
 			const sbfClang = resolveBpfClang(opts);
 			if (sbfClang == "") {
-				printError(`--os=solana requires a clang with the ${bold("sbf")} target registered`);
+				printError(opts, `--os=solana requires a clang with the ${bold("sbf")} target registered`);
 				console.log(`  System clang carries ${bold("bpf")}/${bold("bpfel")} (Linux kernel BPF) — a different ABI, not this.`);
 				console.log(`  Install Anza platform-tools (${bold("cargo build-sbf")} fetches it to ~/.cache/solana),`);
 				console.log(`  or point at one: ${bold("MSC_SBF_CLANG=/path/to/platform-tools/llvm/bin/clang")}`);
@@ -5189,12 +5184,12 @@ function buildCPhases(entryPath: string, opts: CliOptions, session: BuildSession
 			opts.ccBinary = sbfClang;
 		}
 		if (resolveSbfLinker(opts) == "") {
-			printError(`--os=solana requires ${bold("ld.lld")} beside the SBF clang`);
+			printError(opts, `--os=solana requires ${bold("ld.lld")} beside the SBF clang`);
 			console.log(`  Expected it in the same platform-tools ${bold("llvm/bin")} directory.`);
 			throw new Error(BUILD_STOPPED);
 		}
 		if (resolveSbfObjcopy(opts) == "") {
-			printError(`--os=solana requires ${bold("llvm-objcopy")} beside the SBF clang`);
+			printError(opts, `--os=solana requires ${bold("llvm-objcopy")} beside the SBF clang`);
 			console.log(`  Expected it in the same platform-tools ${bold("llvm/bin")} directory.`);
 			throw new Error(BUILD_STOPPED);
 		}
@@ -5255,7 +5250,7 @@ resetLiftedOps();
 	applyGcMode(opts, checkedGraph.preludeCtx);
 	session.moduleCount = graph.loadOrder.length as int32;
 	if (opts.hcrHost && hcrHostMissesEngine(graph, config.stdPath)) {
-		printError(`${basename(entryPath)} never imports std/hcr, so nothing calls reload() and an edit would never reach the running program; import { reload } from "std/hcr" and call reload() once per pass of the main loop`);
+		printError(opts, `${basename(entryPath)} never imports std/hcr, so nothing calls reload() and an edit would never reach the running program; import { reload } from "std/hcr" and call reload() once per pass of the main loop`);
 		stopBuild(opts);
 	}
 
@@ -5275,7 +5270,7 @@ resetLiftedOps();
 	if (opts.isHcr && !opts.emitC) {
 		const prepared = prepareHcrBuildAbi(graph, checkedGraph.registry, entryPath, outBinary, opts, allFlags0, config.stdPath, hcrCore);
 		if (!prepared.ok) {
-			printError(`${prepared.error}`);
+			printError(opts, `${prepared.error}`);
 			throw new Error(BUILD_STOPPED);
 		}
 		hcrBuildAbi = prepared.value;
@@ -5287,12 +5282,12 @@ resetLiftedOps();
 			? Result.ok({ candidate: hcrBuildAbi.candidate, modulePaths: hcrBuildAbi.modulePaths })
 			: buildHcrCandidateAbi(graph, checkedGraph.registry, entryPath, opts, allFlags0, config.stdPath, hcrCore);
 		if (!abi.ok) {
-			printError(`${abi.error}`);
+			printError(opts, `${abi.error}`);
 			throw new Error(BUILD_STOPPED);
 		}
 		const indirect = hcrIndirectModules(abi.value);
 		if (!indirect.ok) {
-			printError(`${indirect.error}`);
+			printError(opts, `${indirect.error}`);
 			throw new Error(BUILD_STOPPED);
 		}
 		hcrModules = indirect.value;
@@ -5354,7 +5349,7 @@ resetLiftedOps();
 	for (const modPath of graph.loadOrder) {
 		const mod = findModule(graph, modPath);
 		if (mod == null) {
-			printError(`internal: module '${modPath}' is in loadOrder but missing from the graph — its code will be skipped`);
+			printError(opts, `internal: module '${modPath}' is in loadOrder but missing from the graph — its code will be skipped`);
 			continue;
 		}
 		// The graph-checker phase (loadAndCheckGraph → checkModuleGraph) already
@@ -5378,7 +5373,7 @@ resetLiftedOps();
 			if (cm.modPath == entryPath || isWasmGlueModule(graph, cm.modPath) || !isOutsideResolvedStd(cm.ctx, cm.modPath)) continue;
 			const applied = applyInitThunks(cm.program, cm.modPath, lines);
 			if (!applied.ok) {
-				printError(applied.error);
+				printError(opts, applied.error);
 				throw new Error(BUILD_STOPPED);
 			}
 			for (const sym of applied.value) {
@@ -5457,7 +5452,7 @@ resetLiftedOps();
 	const staged: { at: int32, job: A2Job, tree: Node }[] = [];
 	const unitsMode = loweredUnitsMode();
 	if (unitsMode != "" && (session.keep || opts.isHcr)) throw new Error("internal: MSC_LOWER_UNITS does not support --watch or --hcr");
-	onNodeSectionMiss((modPath: string, why: string): void => rebuildWithEagerNodes(modPath, why, session.keep || opts.isHcr));
+	onNodeSectionMiss((modPath: string, why: string): void => rebuildWithEagerNodes(opts, modPath, why, session.keep || opts.isHcr));
 	const aMode = session.keep || opts.isHcr ? "" : loweredAMode();
 	recordProducedReads(aMode != "");
 	recordSeenReads(loweredAProbeOn());
@@ -6186,7 +6181,7 @@ resetLiftedOps();
 	// Gate: stop before codegen if any type errors (standard compiler parity).
 	// All three reference compilers NEVER proceed to codegen with type errors.
 	if (totalCheckerErrors > 0) {
-		printError(`${totalCheckerErrors} type error(s) found, stopping before codegen`);
+		printError(opts, `${totalCheckerErrors} type error(s) found, stopping before codegen`);
 		throw new Error(BUILD_STOPPED);
 	}
 	if (opts.targetOs == "solana" && !isDefined(opts.defines, "testBuild")) {
@@ -6370,7 +6365,7 @@ resetLiftedOps();
 		if (opts.showTime) console.log(`    ${aLine}`);
 		if (reuse != null) {
 			const unstood = finishAnalysedReuse(reuse, loweredAProbeVerifyOn(), loweredAReuseOn() && !loweredAProbeVerifyOn());
-			if (unstood.length > 0) rebuildWithoutAnalysedReuse(unstood, session.keep);
+			if (unstood.length > 0) rebuildWithoutAnalysedReuse(opts, unstood, session.keep);
 			if (opts.showTime) console.log(`    ${reuseLine(reuse, staged.length as int32)}`);
 			if (loweredAReuseOn() && opts.showTime) console.log(`    analysed-reuse units read: ${reuse.loaded.size} of ${reuse.candidates.length} candidates, tree files read: ${reuse.treeFilesRead}, row files read: ${reuse.rowFilesRead}`);
 			if (loweredAProbeVerifyOn() && opts.showTime) console.log(`    analysed-reused verified: ${reuse.verified} of ${reuse.green.size} green modules analysed to the tree their stored unit holds, ${reuse.readVerified} of them read from the unit as that same tree`);
@@ -6478,10 +6473,10 @@ resetLiftedOps();
 		for (const demand of aliveSet.typeInfos) if (reuse!.loaded.has(demand.owner)) noteGreen("green.alive.typeInfo", 1);
 	}
 	if (reuse != null && loweredAReuseOn() && opts.showTime) console.log(`    analysed-reuse reach rows: extracted for ${reachRowModulesExtracted()} of ${checkedMods.length} modules, raise rows collected for ${raiseRowUnitsCollected(graph.dispatchRegistry)}`);
-	refuseRuntimeCompileTimeReach(aliveSet);
+	refuseRuntimeCompileTimeReach(opts, aliveSet);
 	for (const sym of uninitialized) {
 		if (!aliveSetHasDecl(aliveSet, sym, sym.name)) continue;
-		printError(`internal: the wasm half left module variable '${sym.name}' of ${sym.modulePath} uninitialized because no code it keeps names it, yet wasm-placed code reaches it`);
+		printError(opts, `internal: the wasm half left module variable '${sym.name}' of ${sym.modulePath} uninitialized because no code it keeps names it, yet wasm-placed code reaches it`);
 		throw new Error(BUILD_STOPPED);
 	}
 	// Release DCE input arrays - no longer needed after alive set computed.
@@ -6547,7 +6542,7 @@ resetLiftedOps();
 		for (const oFile of preludeObjs) oFiles.push(oFile);
 	}
 	if (hcrImages && opts.compileEntries.length > 0) {
-		printError("--compile= cannot place a C source in an --hcr image; name it with @compile in the module that calls it");
+		printError(opts, "--compile= cannot place a C source in an --hcr image; name it with @compile in the module that calls it");
 		throw new Error(BUILD_STOPPED);
 	}
 	for (const oFile of compileNamedSources(opts, dirname(entryPath), includePaths, allFlags)) oFiles.push(oFile);
@@ -6949,11 +6944,11 @@ resetLiftedOps();
 		if (!result.completed) continue;
 		const modPath = emissionJobs[eri].modPath;
 		if (result.failure != "") {
-			printError(`${modPath}: ${result.failure}`);
+			printError(opts, `${modPath}: ${result.failure}`);
 			emissionFailed = true;
 		}
 		for (const diagnostic of result.output.errors) {
-			printError(`${modPath}: ${diagnostic.message}`);
+			printError(opts, `${modPath}: ${diagnostic.message}`);
 			emissionFailed = true;
 		}
 	}
@@ -7177,7 +7172,7 @@ resetLiftedOps();
 		for (const mp of hcrModulePaths) {
 			const output = moduleOutputFor(moduleOutputs, mp);
 			if (output == null) {
-				printErrorOut(`internal: HCR module '${mp}' produced no C output`);
+				printErrorOut(opts, `internal: HCR module '${mp}' produced no C output`);
 				throw new Error(BUILD_STOPPED);
 			}
 			pushDispatcherJob(cJobs, oSlots, `_hcrimage_${mangleModuleName(buildModuleNameRoots(), mp)}`, genHcrImageDispatcher(output, mp == entryPath, dynamicPlan), imageFlags, opts);
@@ -7220,11 +7215,11 @@ resetLiftedOps();
 			}
 			oSlots[cj.slot] = [published];
 		} else if (cj.modPath == "") {
-			printError(`compile failed for dispatcher ${dim(`(exit ${code})`)}`);
+			printError(opts, `compile failed for dispatcher ${dim(`(exit ${code})`)}`);
 			throw new Error(BUILD_STOPPED);
 		} else {
 			invalidateCompileCache(opts.cacheState, cj.modPath, cj.fp);
-			printError(`compile failed for ${cj.modPath} ${dim(`(exit ${code})`)}`);
+			printError(opts, `compile failed for ${cj.modPath} ${dim(`(exit ${code})`)}`);
 			moduleCompileFailed = true;
 		}
 		cji = cji + 1;
@@ -7241,7 +7236,7 @@ resetLiftedOps();
 		for (const job of emissionJobs) jobPaths.push(job.modPath);
 		const tLink = performance.now();
 		const relinkedPaths = linkHcrImages(oSlots, moduleSlots, jobPaths, hcrCoreSlot, hcrImageSlots, hcrModulePaths, hcrModules, entryPath, outBinary, allFlags, coreBaseFlags, opts);
-		if (hcrBuildAbi != null) publishHcrBuildAbi(hcrBuildAbi, relinkedPaths);
+		if (hcrBuildAbi != null) publishHcrBuildAbi(opts, hcrBuildAbi, relinkedPaths);
 		writeProjectCache(opts.cacheState, projectDeps, outBinary, opts.ccCompiler, opts.ccBinary, opts.mode, buildIdentityFlags, outputSidecars(opts, outBinary));
 		if (opts.depFile != "") writeProjectDepFile(opts.cacheState, opts.depFile, outBinary, opts.ccCompiler, opts.ccBinary, opts.mode, buildIdentityFlags);
 		if (session.keep && cJobs.length <= PLANNED_COMPILE_JOBS) ensurePchs(opts.cacheState, cJobs, opts.mode, opts.ccCompiler, opts.ccBinary);
@@ -7269,7 +7264,7 @@ resetLiftedOps();
 			ensureDir(depsDir);
 			writeDepsFile(opts, graph, entryPath, depsDir);
 		}
-		if (hcrBuildAbi != null) publishHcrBuildAbi(hcrBuildAbi, recompiledModulePaths);
+		if (hcrBuildAbi != null) publishHcrBuildAbi(opts, hcrBuildAbi, recompiledModulePaths);
 		writeProjectCache(opts.cacheState, projectDeps, outBinary, opts.ccCompiler, opts.ccBinary, opts.mode, buildIdentityFlags, outputSidecars(opts, outBinary));
 		if (opts.depFile != "") writeProjectDepFile(opts.cacheState, opts.depFile, outBinary, opts.ccCompiler, opts.ccBinary, opts.mode, buildIdentityFlags);
 		printDiag(success(`Built ${compiled} module(s) → ${bold(outBinary)}`) + dim(" (link cached)"));
@@ -7307,13 +7302,13 @@ resetLiftedOps();
 		const tag = `MsL${opts.mainPrefix != "" ? opts.mainPrefix : mangleModuleName(buildModuleNameRoots(), entryPath)}_`;
 		const localised = localiseStaticObjects(oFiles, stageDir, tag, opts.mainPrefix, opts.targetOs, opts.cpuTarget);
 		if (!localised.ok) {
-			printError(localised.error);
+			printError(opts, localised.error);
 			throw new Error(BUILD_STOPPED);
 		}
 		const arRes = archiveStatic(localised.value, outBinary, opts.ccCompiler, opts.ccBinary);
 		if (localised.value != oFiles) removeAll(stageDir);
 		if (!arRes.ok) {
-			printError(`ar failed ${dim(`(exit ${arRes.error.exitCode})`)}`);
+			printError(opts, `ar failed ${dim(`(exit ${arRes.error.exitCode})`)}`);
 			if (arRes.error.errorOutput != "") printDiag(arRes.error.errorOutput);
 			throw new Error(BUILD_STOPPED);
 		}
@@ -7327,7 +7322,7 @@ resetLiftedOps();
 			const retryCodes = dispatchCompileJobs(opts.cacheState, retryJobs, opts.mode, opts.ccCompiler, opts.ccBinary, true);
 			for (const code of retryCodes) {
 				if (code != 0) {
-					printError(`compile failed for dispatcher ${dim(`(exit ${code})`)}`);
+					printError(opts, `compile failed for dispatcher ${dim(`(exit ${code})`)}`);
 					throw new Error(BUILD_STOPPED);
 				}
 			}
@@ -7337,19 +7332,19 @@ resetLiftedOps();
 			linkRes = linkSolana(opts, oFiles, outBinary, opts.ccBinary, opts.lto, opts.mode, opts.strip);
 		}
 		if (!linkRes.ok) {
-			printError(`SBF link failed ${dim(`(exit ${linkRes.error.exitCode})`)}`);
+			printError(opts, `SBF link failed ${dim(`(exit ${linkRes.error.exitCode})`)}`);
 			if (linkRes.error.errorOutput != "") printDiag(linkRes.error.errorOutput);
 			throw new Error(BUILD_STOPPED);
 		}
 	} else {
 		const linkRes = linkObjects(oFiles, outBinary, linkFlags, opts.mode, opts.ccCompiler, opts.ccBinary, opts.targetOs);
 		if (!linkRes.ok) {
-			printError(`link failed ${dim(`(exit ${linkRes.error.exitCode})`)}`);
+			printError(opts, `link failed ${dim(`(exit ${linkRes.error.exitCode})`)}`);
 			if (linkRes.error.errorOutput != "") printDiag(linkRes.error.errorOutput);
 			throw new Error(BUILD_STOPPED);
 		}
 	}
-	if (hcrBuildAbi != null) publishHcrBuildAbi(hcrBuildAbi, recompiledModulePaths);
+	if (hcrBuildAbi != null) publishHcrBuildAbi(opts, hcrBuildAbi, recompiledModulePaths);
 	if (storeKey != "" && !restored) publishLinked(storeKey, outBinary);
 
 	// Persist link cache after successful link
@@ -7527,7 +7522,7 @@ resetLiftedOps();
 	inferRaises(transformedPrograms, graph.dispatchRegistry);
 	const aliveSet = computeAliveSet(transformedPrograms, transformedPaths, filePath, true, graph, [], [], [], false, false,
 		compileTimeModules(transformedPaths, config.stdPath));
-	refuseRuntimeCompileTimeReach(aliveSet);
+	refuseRuntimeCompileTimeReach(opts, aliveSet);
 
 	// Compile prelude @compile directives — unconditional (reference-aligned: all @compile are always built)
 	if (checkedGraph.preludeCtx != null && checkedGraph.preludeCtx.compileDirectives != "") {
@@ -7565,11 +7560,11 @@ resetLiftedOps();
 		if (!result.completed) continue;
 		const modPath = emissionJobs[eri].modPath;
 		if (result.failure != "") {
-			printError(`${modPath}: ${result.failure}`);
+			printError(opts, `${modPath}: ${result.failure}`);
 			emissionFailed = true;
 		}
 		for (const diagnostic of result.output.errors) {
-			printError(`${modPath}: ${diagnostic.message}`);
+			printError(opts, `${modPath}: ${diagnostic.message}`);
 			emissionFailed = true;
 		}
 	}
@@ -7646,11 +7641,11 @@ resetLiftedOps();
 			if (cj.cacheKey != "") writeCompileFingerprintFp(opts.cacheState, cj.cacheKey, cj.baseFp);
 			oSlots[cj.slot] = [cj.fp != "" ? publishModuleObject(opts.cacheState, cj.modPath, cj.baseFp, cj.cFile, cj.oFile, cj.fp, headerSearch(opts.cacheState, opts.ccCompiler, opts.ccBinary, false, opts.mode, cj.flags)) : cj.oFile];
 		} else if (cj.modPath == "") {
-			printError(`compile failed for test dispatcher ${dim(`(exit ${code})`)}`);
+			printError(opts, `compile failed for test dispatcher ${dim(`(exit ${code})`)}`);
 			testFailed = true;
 		} else {
 			invalidateCompileCache(opts.cacheState, cj.modPath, cj.fp);
-			printError(`compile failed for ${cj.modPath} ${dim(`(exit ${code})`)}`);
+			printError(opts, `compile failed for ${cj.modPath} ${dim(`(exit ${code})`)}`);
 			testFailed = true;
 		}
 		cji = cji + 1;
@@ -7680,7 +7675,7 @@ resetLiftedOps();
 	const linkRes = linkObjects(oFiles, testBin, testLink, opts.mode, opts.ccCompiler, opts.ccBinary, opts.targetOs);
 	flowStop("phase.link", fLink);
 	if (!linkRes.ok) {
-		printError(`link failed ${dim(`(exit ${linkRes.error.exitCode})`)}`);
+		printError(opts, `link failed ${dim(`(exit ${linkRes.error.exitCode})`)}`);
 		if (linkRes.error.errorOutput != "") printDiag(linkRes.error.errorOutput);
 		exit(1);
 	}
@@ -7696,7 +7691,7 @@ resetLiftedOps();
 		if (!exists(opts.depFile)) writeBuildDepFile(opts.cacheState, opts.depFile, testBin, sources, opts.ccCompiler, opts.ccBinary);
 	}
 	if (!exists(testBin)) {
-		printError(`test binary not found at ${testBin}: the link reported success but wrote no such file`);
+		printError(opts, `test binary not found at ${testBin}: the link reported success but wrote no such file`);
 		exit(1);
 	}
 	if (opts.testsNoExec) {
@@ -7706,19 +7701,19 @@ resetLiftedOps();
 	}
 	if (opts.verbose) verboseLog("running tests");
 	const fRun = flowStart();
-	const runCode = opts.testsTimeoutSecs > 0 ? runWithDeadlines(testBin, opts.testsTimeoutSecs) : opts.testsIsolated ? runEachModule(testBin, tested) : execFile(testBin);
+	const runCode = opts.testsTimeoutSecs > 0 ? runWithDeadlines(opts, testBin, opts.testsTimeoutSecs) : opts.testsIsolated ? runEachModule(opts, testBin, tested) : execFile(testBin);
 	flowStop("test.run", fRun);
 	flowStop("total", fTotal);
 	flowsWrite();
 	if (runCode < 0) {
-		printError(`could not start test binary ${testBin}: the operating system refused to launch it`);
+		printError(opts, `could not start test binary ${testBin}: the operating system refused to launch it`);
 		exit(1);
 	}
 	if (platform == "windows" && runCode >= 0xC0000000) {
-		printError(`test binary terminated with status 0x${runCode.toString(16).toUpperCase()}`);
+		printError(opts, `test binary terminated with status 0x${runCode.toString(16).toUpperCase()}`);
 		exit(1);
 	}
-	if (runCode > 128) printError(`test binary terminated by signal ${runCode - 128}`);
+	if (runCode > 128) printError(opts, `test binary terminated by signal ${runCode - 128}`);
 	exit(runCode);
 }
 
@@ -7736,7 +7731,7 @@ function countLine(label: string, passed: int64, failed: int64): string {
 
 // One process of the linked binary per tested module: each module's tests run in a fresh process,
 // so a module that crashes or leaves state behind fails alone, and only one link is paid.
-function runEachModule(testBin: string, tested: string[]): number {
+function runEachModule(opts: CliOptions, testBin: string, tested: string[]): number {
 	const countsFile = `${testBin}.counts`;
 	const start = performance.now();
 	let filesPassed = 0;
@@ -7750,7 +7745,7 @@ function runEachModule(testBin: string, tested: string[]): number {
 		const counts = read != null && read.ok ? read.value.trim().split(" ") : [];
 		const ended = abnormalEnd(code) ?? (counts.length == 2 ? null : "wrote no counts");
 		if (ended != null) {
-			printError(`${module}: its test process ${ended}`);
+			printError(opts, `${module}: its test process ${ended}`);
 			filesFailed += 1;
 			continue;
 		}
@@ -7789,7 +7784,7 @@ interface ActiveTest {
 
 // --tests-timeout: the binary announces each test and `msc test` holds the deadline of the running one; a test past it, or one
 // its process died in, fails by name and the binary starts again after it, so one hung test costs its deadline, not the run.
-function runWithDeadlines(testBin: string, timeoutSecs: number): number {
+function runWithDeadlines(opts: CliOptions, testBin: string, timeoutSecs: number): number {
 	const token = `MSTEST${pid}x${Math.floor(performance.now())}`;
 	const start = performance.now();
 	const files: string[] = [];
@@ -7876,7 +7871,7 @@ function runWithDeadlines(testBin: string, timeoutSecs: number): number {
 		child.close();
 		if (finished) break;
 		if (stopped == null) {
-			printError(`test binary ${testBin} stopped before its last test: ${status.ok ? `exit status ${status.value.code}` : status.error.message}`);
+			printError(opts, `test binary ${testBin} stopped before its last test: ${status.ok ? `exit status ${status.value.code}` : status.error.message}`);
 			return 2;
 		}
 		const how = timedOut ? `timed out after ${timeoutSecs} s` : `the test process ${abnormalEnd(status.ok ? status.value.code as number : -1) ?? "ended"} while it ran`;
@@ -8175,13 +8170,13 @@ function dropUntestedTestDecls(graph: ModuleGraph, tested: string[]): void {
 function listedTests(opts: CliOptions, file: string): ListedTest[] {
 	const text = readFile(file);
 	if (!text.ok) {
-		printError(`--tests-skip-from: cannot read ${file}: ${text.error.message}`);
+		printError(opts, `--tests-skip-from: cannot read ${file}: ${text.error.message}`);
 		stopBuild(opts);
 		return [];
 	}
 	const listed = parseListedTests(opts.system, text.value);
 	if (!listed.ok) {
-		printError(`${file}: ${listed.error}`);
+		printError(opts, `${file}: ${listed.error}`);
 		stopBuild(opts);
 		return [];
 	}
@@ -8253,7 +8248,7 @@ function emitJSModuleTree(filePath: string, opts: CliOptions, isTestBuild: boole
 		const outRel = outRelForModule(modPath, projectRoot, stdRoot);
 		const taken = modulePathOfOutRel.get(outRel);
 		if (taken != null) {
-			printError(`${taken} and ${modPath} would both be written to ${outRoot}/${outRel}`);
+			printError(opts, `${taken} and ${modPath} would both be written to ${outRoot}/${outRel}`);
 			exit(1);
 		}
 		modulePathOfOutRel.set(outRel, modPath);
@@ -8691,15 +8686,15 @@ function jsTestHarnessSource(): string {
 
 export function cmdTestJS(filePath: string, opts: CliOptions): void {
 	if (opts.testsIsolated) {
-		printError("--tests-isolated runs a C test binary once per module; the JS test flow has no such run");
+		printError(opts, "--tests-isolated runs a C test binary once per module; the JS test flow has no such run");
 		exit(1);
 	}
 	if (opts.testsNoExec) {
-		printError("--tests-no-exec links a C test binary; the JS test flow links none");
+		printError(opts, "--tests-no-exec links a C test binary; the JS test flow links none");
 		exit(1);
 	}
 	if (opts.testsTimeoutSecs > 0) {
-		printError("--tests-timeout holds a deadline on each test of a C test binary; the JS test flow runs none");
+		printError(opts, "--tests-timeout holds a deadline on each test of a C test binary; the JS test flow runs none");
 		exit(1);
 	}
 	filePath = canonicalModulePath(opts.system, filePath);
