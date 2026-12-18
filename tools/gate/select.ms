@@ -5,7 +5,7 @@ import { entryModule, malformedEntry, SUITE_SLOW } from "./suiteSlow";
 export const ORDER = ["tools", "build", "boundary", "cache", "suite", "lsp", "hcr", "tests", "crypto", "wasmmix", "fmt", "corpus", "san", "tsan", "guard", "solana", "toolchain"];
 export const LADDER = ["tools", "build", "boundary", "cache", "suite", "lsp", "hcr", "tests", "crypto", "wasmmix", "fmt", "corpus", "san", "guard", "solana", "toolchain"];
 export const LAND_LANES = ["tools", "build", "suite", "tests", "fmt", "corpus", "san"];
-export const PHASES = [["tools", "build", "boundary", "cache", "suite", "tests", "crypto", "wasmmix", "fmt", "lsp", "guard"], ["hcr"], ["corpus"], ["san"], ["tsan"], ["solana"], ["toolchain"]];
+export const LANE_ORDER = ["tools", "build", "boundary", "cache", "suite", "tests", "crypto", "wasmmix", "fmt", "lsp", "guard", "hcr", "corpus", "san", "tsan", "solana", "toolchain"];
 const FLOOR = ["build", "suite"];
 const PROGRAMS = "src/test/corpus/programs/";
 

@@ -1,10 +1,10 @@
 import { env, envPairs, execFileCapture, pid, platform } from "std/process";
 import { appendFile, chmod, copyFile, ensureDir, fileSize, isDir, isExecutable, isFile, readDirNames, readFile, remove, removeAll, rename, writeFile } from "std/fs";
 import { availableParallelism } from "std/os";
-import { BUILDER_PREDATES, Choice, PHASES } from "./select";
+import { BUILDER_PREDATES, Choice, LANE_ORDER } from "./select";
 import { Ended, Job, runJobs, TIMED_OUT } from "./jobs";
-import { killedForMemory, blindToTiers, builtDirectory, candidateArgs, joinedJobs, joinedTiers, fmtRoots, GRAPH_LANES_WINDOWS, compilerPath, graphArgs, hcrWantsIcOracle, isModulePath, laneLog, LaneLog, LaneRun, partName, solanaJobs, solanaWantsReplays, scopeTiers, TestJob, testJobs, testNode, testMode, tierCompiles, TIERS, toolsLaneNodes } from "./lanes";
-import { capJobs, freeCores, idleBetween, idleOfTop, jobsInRam, lanePeaksKb, owedKb, peakKbOf, ramRoom, roomKb, shareOfCores, TEST_JOB_KB, TIER_EMIT_KB } from "./host";
+import { killedForMemory, blindToTiers, builtDirectory, candidateArgs, joinedJobs, joinedTiers, fmtRoots, GRAPH_LANES_WINDOWS, compilerPath, hcrWantsIcOracle, isModulePath, laneLog, LaneLog, LaneRun, maxRssMib, oneGraphArgs, partName, solanaWantsReplays, scopeTiers, TestJob, testJobs, testNode, testMode, tierCompiles, TIERS, toolsLaneNodes } from "./lanes";
+import { capJobs, freeCores, idleBetween, idleOfTop, jobsInRam, lanePeaksKb, owedKb, roomKb, shareOfCores, TEST_JOB_KB, TIER_EMIT_KB } from "./host";
 import { busy, green, keptFrom, logEnded, opened, resumeKey, ResumeFacts } from "./resume";
 import { addLog, Finished, freshOf, judge, Judged, shortSubjects, Lane, linesOf as fileLines, mainRedsPath, notRemembered, plain, readKnown, redOnMainBefore, rerunLanes, rerunReds, rerunSubjects, rerunsWholeLane, Scope, subjectOf, summary, mainRerunFailure } from "./verdict";
 import { formatKnown, heldRows, recordedKnown, unnotedRows } from "./known";
@@ -127,6 +127,17 @@ export function laneNodesIn(output: string, states: string[]): string[] {
 		if (at < 0) continue;
 		const words = line.substring(at + "- lane ".length).split(" ");
 		if (words.length > 1 && states.includes(words[1])) found.push(words[0]);
+	}
+	return found;
+}
+
+export function laneNodesOutside(output: string, states: string[]): string[] {
+	const found: string[] = [];
+	for (const line of output.split("\n")) {
+		const at = line.indexOf("- lane ");
+		if (at < 0) continue;
+		const words = line.substring(at + "- lane ".length).split(" ");
+		if (words.length > 1 && !states.includes(words[1])) found.push(words[0]);
 	}
 	return found;
 }
@@ -300,10 +311,6 @@ function putPeak(ram: string, name: string, kb: number): void {
 	rename(`${ram}/${name}.${pid}`, `${ram}/${name}`);
 }
 
-function recordTestPeak(ram: string, node: string, output: string): void {
-	putPeak(ram, `peak.${node}`, peakKbOf(output));
-}
-
 function recordLanePeaks(ram: string, output: string): void {
 	for (const [node, kb] of lanePeaksKb(output)) putPeak(ram, `lane.${node}`, kb);
 }
@@ -331,12 +338,6 @@ function testRssKb(): number {
 	return Math.max(0, wholeNumber(held.text));
 }
 
-function roomForTest(ram: string, node: string): boolean {
-	if (!procReadable("/proc/meminfo")) return true;
-	const owed = owedKb(liveTickets(ram).map((t: Ticket): number => t.kb), testRssKb());
-	return ramRoom(call("cat", ["/proc/meminfo"], "").text, testPeakKb(ram, node), owed);
-}
-
 function emitRoomKb(): number {
 	if (procReadable("/proc/meminfo")) return roomKb(call("cat", ["/proc/meminfo"], "").text, 0);
 	return Math.floor(Math.max(0, wholeNumber(call("sysctl", ["-n", "hw.memsize"], "").text)) / 1024 * 0.9);
@@ -351,10 +352,6 @@ export function ticketOf(ram: string, kb: number): string {
 	const path = `${ram}/run.${pid}.${performance.now()}`;
 	if (ensureDir(ram).ok) writeFile(path, `${kb} ${pid}\n`);
 	return path;
-}
-
-function takeTicket(ram: string, node: string): string {
-	return ticketOf(ram, testPeakKb(ram, node));
 }
 
 function childEnvironment(buildJobs: number): Record<string, string> {
@@ -481,6 +478,9 @@ function driven(top: string, asked: Asked, choice: Choice): number {
 	let parGiven = env.get("GATE_PAR");
 	let workersGiven = buildLimit;
 	const laneLimit = setting("GATE_LANE_LIMIT", 5400);
+	const roomGiven = env.get("GATE_MAXRSS");
+	const roomMib = roomGiven == "" ? Math.floor(emitRoomKb() / 1024) : maxRssMib(roomGiven) ?? die(`GATE_MAXRSS=${roomGiven}: expected a size with its unit, as --maxrss takes it (32Gi, 30518Mi)`);
+	if (roomGiven == "") say(`gate: GATE_MAXRSS unset, so the lanes hold this host's room, ${roomMib} MiB`);
 
 	const environment: string[] = [];
 	for (const pair of envPairs()) environment.push(`${pair[0]}=${pair[1]}`);
@@ -561,7 +561,7 @@ function driven(top: string, asked: Asked, choice: Choice): number {
 		ledger(["candidate", `${candidateSecs}`, candidateFailure == "" ? "0" : "1", "0", "0", "0", "0"]);
 	}
 
-	for (const phase of PHASES) {
+	for (const phase of [LANE_ORDER]) {
 		const fromFile = wholeNumber(read(env.get("GATE_PAR_FILE")) ?? "");
 		if (env.get("GATE_PAR_FILE") != "" && fromFile >= 1 && `${fromFile}` != parGiven) {
 			say(`gate: ${fromFile} lanes from ${env.get("GATE_PAR_FILE")} (was ${parGiven == "" ? "unset" : parGiven})`);
@@ -577,8 +577,7 @@ function driven(top: string, asked: Asked, choice: Choice): number {
 			continue;
 		}
 		if (todo.join(" ") != "tools" && todo.some((lane: string): boolean => !skips(lane)) && !coresFree()) return 75;
-		const heavy = Math.max(1, todo.filter((lane: string): boolean => lane == "corpus" || lane == "san" || lane == "tsan").length);
-		const width = capJobs(shareOfCores(hostCores(), liveGates(home), heavy), [workersGiven != "" ? workersGiven : parGiven]);
+		const width = capJobs(shareOfCores(hostCores(), liveGates(home), 1), [workersGiven != "" ? workersGiven : parGiven]);
 		if (!width.ok) die(width.error);
 		const variables = childEnvironment(width.ok ? width.value : 1);
 		const programsOnly = (): void => {
@@ -590,6 +589,7 @@ function driven(top: string, asked: Asked, choice: Choice): number {
 
 		const phaseStart = performance.now();
 		const jobs: Job[] = [];
+		const graphNodes: string[] = [];
 		const launched: string[] = [];
 		const scopes = new Map<string, string[]>();
 		const state = new Map<string, Running>();
@@ -602,48 +602,41 @@ function driven(top: string, asked: Asked, choice: Choice): number {
 		const ram = env.get("GATE_TEST_RAM") != "" ? env.get("GATE_TEST_RAM") : `${home}/.metascript/gate-test-ram`;
 		const laneRun = (only: string): LaneRun => ({
 			subject: cand, limitSecs: laneLimit, par: slots, guardShards: setting("GATE_GUARD_SHARDS", slots), hcrShards: setting("GATE_HCR_SHARDS", slots),
-			testShards: setting("GATE_TEST_SHARDS", 0), raiser: choice.raiser, only, release: asked.release, solanaReplays: solanaWantsReplays(asked.release, solanaPaths), solanaJobs: solanaJobs(testRoomKb(ram)),
+			testShards: setting("GATE_TEST_SHARDS", 0), raiser: choice.raiser, only, release: asked.release, solanaReplays: solanaWantsReplays(asked.release, solanaPaths),
 			hcrIcOracle: hcrWantsIcOracle(asked.release, hcrPaths), suiteSkip,
 			fmtRoots: fmtRoots(choice.land, asked.paths, (path: string): boolean => isFile(`${top}/${path}`)), joined: joinedTiers(tiersKept ?? []),
 		});
-		const buildArgs = (node: string, nodes: string, only: string): string[] => {
-			const args = graphArgs(node, nodes, laneRun(only));
-			if (!args.includes("--summary=all")) args.splice(args.length - 1, 0, "--summary=all");
-			return args;
-		};
-		const onlyOf = new Map<string, string>();
-		const graphJob = (name: string, node: string, nodes: string, only: string): Job => {
-			onlyOf.set(node, only);
-			return { name, program: builder, args: buildArgs(node, nodes, only), cwd: top, environment: variables, limitSecs: laneJobLimitSecs(laneLimit) };
-		};
-		const greenLogs = (node: string, first: Ended): { logs: NodeLog[]; note: string } => {
+		let programs = "";
+		const graphArgsOf = (nodes: string[]): string[] => oneGraphArgs(todo, nodes, laneRun(programs), roomMib, slots);
+		const lanesJob = (nodes: string[]): Job => ({ name: "lanes", program: builder, args: graphArgsOf(nodes), cwd: top, environment: variables, limitSecs: laneJobLimitSecs(laneLimit * todo.length) });
+		const greenLogs = (first: Ended): { logs: NodeLog[]; note: string } => {
 			const green = laneNodesIn(first.output, ["success", "reused"]);
 			if (green.length == 0) return { logs: [], note: "" };
-			const again = call(builder, buildArgs(node, green.join(","), onlyOf.get(node) ?? ""), top);
+			const again = call(builder, graphArgsOf(green), top);
 			const dir = builtDirectory(again.text);
-			if (again.code != 0 || dir == null || !isDir(dir)) return { logs: [], note: `graph: the second build of the green nodes of lane ${node} failed: ${tail(again.text, 3).trim()}\n` };
+			if (again.code != 0 || dir == null || !isDir(dir)) return { logs: [], note: `graph: the second build of the green nodes failed: ${tail(again.text, 3).trim()}\n` };
 			const logs: NodeLog[] = [];
 			const names = readDirNames(dir);
 			for (const name of names.ok ? names.value : []) if (name.endsWith(".log")) logs.push({ name: name.substring(0, name.length - 4), text: read(`${dir}/${name}`) ?? "" });
 			const ran = laneNodesIn(again.text, ["success"]);
-			return { logs, note: ran.length == 0 ? "" : `graph: the second build of lane ${node} ran ${ran.join(", ")} again: stored by no earlier build\n` };
+			return { logs, note: ran.length == 0 ? "" : `graph: the second build of the green nodes ran ${ran.join(", ")} again: stored by no earlier build\n` };
 		};
-		const outcome = (node: string, e: Ended): LaneLog => {
+		const outcome = (lane: string, e: Ended, green: { logs: NodeLog[]; note: string } | null): LaneLog => {
 			if (e.code == TIMED_OUT) return { text: tail(e.output, 40), rc: 124 };
 			if (e.code != 0) {
-				const seen = failedBuildLog(node, e.output, []);
-				if (seen != null) {
-					const green = greenLogs(node, e);
-					const red = failedBuildLog(node, e.output, green.logs);
-					if (red != null) return { text: `${red.text}${green.note}`, rc: red.rc };
-				}
-				return { text: `${failureTail(e.output, 40)}graph: the build of lane ${node} failed\n`, rc: 1 };
+				const logs = green == null ? [] : green.logs;
+				const red = failedBuildLog(lane, e.output, logs);
+				if (red != null) return { text: `${red.text}${green == null ? "" : green.note}`, rc: red.rc };
+				const unfinished = laneNodesOutside(e.output, ["success", "reused"]).filter((node: string): boolean => node == lane || node.startsWith(`${lane}.`));
+				const passed = laneLog(lane, logs.map((log: NodeLog): string => `${log.name}.log`), (name: string): string | null => logs.find((log: NodeLog): boolean => `${log.name}.log` == name)?.text ?? null);
+				if (unfinished.length == 0 && passed.rc == 0) return passed;
+				return { text: `${failureTail(e.output, 40)}graph: the build of lane ${lane} failed${unfinished.length > 0 ? ` (${unfinished.join(", ")} did not pass)` : ""}\n`, rc: 1 };
 			}
 			const dir = builtDirectory(e.output);
-			if (dir == null || !isDir(dir)) return { text: `${failureTail(e.output, 40)}graph: the build of lane ${node} named no log directory\n`, rc: 1 };
+			if (dir == null || !isDir(dir)) return { text: `${failureTail(e.output, 40)}graph: the build of lane ${lane} named no log directory\n`, rc: 1 };
 			const names = readDirNames(dir);
-			const made = laneLog(node, names.ok ? names.value : [], (name: string): string | null => read(`${dir}/${name}`));
-			if (made.rc < 0) return { text: `graph: the build wrote no log of lane ${node} in ${dir}\n`, rc: 1 };
+			const made = laneLog(lane, names.ok ? names.value : [], (name: string): string | null => read(`${dir}/${name}`));
+			if (made.rc < 0) return { text: `graph: the build wrote no log of lane ${lane} in ${dir}\n`, rc: 1 };
 			return made;
 		};
 		let scanBefore = "";
@@ -686,7 +679,7 @@ function driven(top: string, asked: Asked, choice: Choice): number {
 					held.secs = candidateSecs;
 					held.done = true;
 				} else {
-					jobs.push(graphJob(lane, lane, lane, ""));
+					graphNodes.push("build");
 					if (choice.rcScan) {
 						scanBefore = fileDigest(cand);
 						jobs.push({ name: "scan", program: cand, args: ["run"].concat(compilerFlag).concat(["src/test/emitRcScan.ms", cand]).concat(compilerFlag), cwd: top, environment: variables, limitSecs: laneLimit });
@@ -694,7 +687,7 @@ function driven(top: string, asked: Asked, choice: Choice): number {
 				}
 			} else if (lane == "tools") {
 				const nodes = toolsLaneNodes(asked.release || asked.record, asked.lanesAsked, toolPaths, (path: string): boolean => isFile(`${top}/${path}`));
-				if (nodes.length > 0) jobs.push(graphJob(lane, lane, nodes.join(","), ""));
+				for (const node of nodes) graphNodes.push(node);
 			} else if (lane == "suite") {
 				remove(`${out}/suite.skip`);
 				if (choice.suiteSkips.length > 0 && !builderSkipsTests(builder)) say(`gate: suite runs whole <- ${BUILDER_PREDATES}`);
@@ -748,58 +741,47 @@ function driven(top: string, asked: Asked, choice: Choice): number {
 				const tiers = joinedJobs(testJobs(setting("GATE_TEST_SHARDS", 0)).filter((job: TestJob): boolean => scoped.includes(job.file)));
 				for (const job of tiers) parts.push(testPart(lane, job));
 			} else {
-				jobs.push(graphJob(lane, lane, lane, only));
+				if (only != "") programs = only;
+				graphNodes.push(lane);
 			}
 		}
-		const testJob = (part: Part): Job => graphJob(`part ${part.file}`, part.node, part.node, "");
-		const tickets = new Map<string, string>();
-		for (const part of parts) jobs.push(testJob(part));
-		const partOf = (name: string): Part | null => parts.find((part: Part): boolean => `part ${part.file}` == name) ?? null;
+		for (const part of parts) graphNodes.push(part.node);
+		if (graphNodes.length > 0) jobs.push(lanesJob(graphNodes));
+		let rerun: Part[] | null = null;
 		const ended = (e: Ended): void => {
 			if (e.name == "scan") {
 				scans.push(e);
 				return;
 			}
-			const part = partOf(e.name);
-			if (part != null) {
-				const made = outcome(part.node, e);
+			recordLanePeaks(ram, e.output);
+			const green = e.code != 0 && e.code != TIMED_OUT ? greenLogs(e) : null;
+			for (const part of rerun ?? parts) {
+				const made = outcome(part.node, e, green);
 				const shardWord = part.job.shard == "-" ? "" : ` --tests-shard=${part.job.shard}`;
 				partText.set(part.file, `gate: test job=${part.file}${part.lane == "tests" ? ` --tests-in-dir${shardWord}` : suiteSkip != "" ? ` --tests-skip-from=${suiteSkip}` : " "} node=${part.node}\n${made.text}${made.rc == 137 || made.rc == 143 ? `(exit ${made.rc})\n` : ""}`);
 				partCode.set(part.file, made.rc);
 				const held = state.get(part.lane);
 				if (held != null) held.secs = seconds(phaseStart);
-				remove(tickets.get(part.file) ?? "");
-				tickets.delete(part.file);
-				if (e.code == 0) recordTestPeak(ram, part.node, e.output);
-				return;
 			}
-			const held = state.get(e.name);
-			if (held == null) return;
-			recordLanePeaks(ram, e.output);
-			const made = outcome(e.name, e);
-			held.text = made.text;
-			held.rc = made.rc;
-			held.secs = seconds(phaseStart);
-			held.done = true;
-		};
-		// a test waits while another test on the host runs and the RAM cannot hold its peak beside what running tests still owe;
-		// with nothing of this gate running there is no output to pump, so it waits here
-		const room = (next: Job, startedAt: number[]): boolean => {
-			const part = partOf(next.name);
-			if (part == null) return true;
-			while (!roomForTest(ram, part.node) && liveTickets(ram).length > 0) {
-				if (startedAt.length > 0) return false;
-				call("sleep", ["2"], "");
+			if (rerun != null) return;
+			for (const held of state.values()) {
+				if (held.done || held.lane == "suite" || held.lane == "tests") continue;
+				const made = outcome(held.lane, e, green);
+				held.text = made.text;
+				held.rc = made.rc;
+				held.secs = seconds(phaseStart);
+				held.done = true;
 			}
-			tickets.set(part.file, takeTicket(ram, part.node));
-			return true;
 		};
-		runJobs(jobs, slots, room, ended);
-		for (const part of parts) {
-			if (!killedForMemory(partCode.get(part.file) ?? 1, partText.get(part.file) ?? "")) continue;
-			const held = state.get(part.lane);
-			if (held != null) held.text += `gate: ${part.file} was killed under host memory pressure; running it again once the RAM holds it\n`;
-			runJobs([testJob(part)], 1, room, ended);
+		runJobs(jobs, jobs.length, (next: Job, startedAt: number[]): boolean => true, ended);
+		const killed = parts.filter((part: Part): boolean => killedForMemory(partCode.get(part.file) ?? 1, partText.get(part.file) ?? ""));
+		if (killed.length > 0) {
+			for (const part of killed) {
+				const held = state.get(part.lane);
+				if (held != null) held.text += `gate: ${part.file} was killed under host memory pressure; running it again\n`;
+			}
+			rerun = killed;
+			runJobs([lanesJob(killed.map((part: Part): string => part.node))], 1, (next: Job, startedAt: number[]): boolean => true, ended);
 		}
 		const buildState = state.get("build");
 		for (const scanned of scans) {

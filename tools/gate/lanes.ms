@@ -119,7 +119,7 @@ const TREE_PEAKS_SAMPLED_ON_RTX_2026_12_18: TreePeak[] = [
 ];
 const TREE_PEAKS_NOT_YET_SAMPLED_FROM_CGROUP_OR_LARGEST_OF_KIND: TreePeak[] = [
 	{ node: "corpus", mib: 23654 }, { node: "san", mib: 37478 }, { node: "tsan", mib: 37478 }, { node: "toolchain", mib: 37478 },
-	{ node: "solana", mib: 17510 }, { node: "main", mib: 16140 }, { node: "tests", mib: 13317 },
+	{ node: "solana", mib: 2572 }, { node: "main", mib: 16140 }, { node: "tests", mib: 13317 },
 	{ node: "cache", mib: 2048 }, { node: "crypto", mib: 2048 }, { node: "lsp", mib: 2048 }, { node: "tools", mib: 1024 },
 ];
 
@@ -212,18 +212,12 @@ export interface LaneRun {
 	only: string;
 	release: boolean;
 	solanaReplays: boolean;
-	solanaJobs: number;
 	hcrIcOracle: boolean;
 	suiteSkip: string;
 	fmtRoots: string;
 	joined: string;
 }
 
-export const SOLANA_NODE_KB = 2633000;
-
-export function solanaJobs(roomKb: number | null): number {
-	return roomKb == null ? 0 : Math.max(1, Math.floor(roomKb / SOLANA_NODE_KB));
-}
 
 const CANDIDATE_OPTIONS = ["-DcandidateLto=1"];
 
@@ -246,11 +240,7 @@ export function laneOptions(lane: string, r: LaneRun): string[] {
 	}
 	if (lane == "guard") return [`-DguardShards=${r.guardShards}`];
 	if (lane == "hcr") return r.hcrIcOracle ? [`-DhcrShards=${r.hcrShards}`] : [`-DhcrShards=${r.hcrShards}`, "-DhcrIcOracle=0"];
-	if (lane == "solana") {
-		const more = r.solanaReplays ? [] : ["-DsolanaReplays=0"];
-		if (r.solanaJobs > 0) more.push(`-j${r.solanaJobs}`);
-		return more;
-	}
+	if (lane == "solana") return r.solanaReplays ? [] : ["-DsolanaReplays=0"];
 	if (lane == "wasmmix") return r.release ? ["-DwasmmixModes=dev release danger"] : [];
 	if (lane == "crypto") return r.release ? ["-DcryptoSlow=1"] : [];
 	if (lane == "fmt") return r.fmtRoots == "" ? [] : [`-DfmtRoots=${r.fmtRoots}`];
@@ -263,6 +253,27 @@ export function testMode(release: boolean): string {
 
 export function graphArgs(lane: string, nodes: string, r: LaneRun): string[] {
 	return ["build", "--colors=off", `-Dlanes=${nodes}`, `-Dsubject=${r.subject}`, `-DlaneLimit=${r.limitSecs}`, `-DtestMode=${testMode(r.release)}`].concat(laneOptions(lane, r)).concat(["lanes"]);
+}
+
+export function oneGraphArgs(names: string[], nodes: string[], r: LaneRun, roomMib: number, jobs: number): string[] {
+	const options: string[] = [];
+	for (const name of names.concat(nodes)) for (const option of laneOptions(name, r)) if (!option.startsWith("-j") && option != "--summary=all" && !options.includes(option)) options.push(option);
+	return ["build", "--colors=off", `-Dlanes=${nodes.join(",")}`, `-Dsubject=${r.subject}`, `-DlaneLimit=${r.limitSecs}`, `-DtestMode=${testMode(r.release)}`, `-DgateRoomMib=${roomMib}`, `--maxrss=${roomMib}Mi`, `-j${jobs}`].concat(options).concat(["--summary=all", "lanes"]);
+}
+
+interface SizeUnit {
+	suffix: string;
+	mib: number;
+}
+const SIZE_UNITS: SizeUnit[] = [{ suffix: "Gi", mib: 1024 }, { suffix: "Mi", mib: 1 }, { suffix: "G", mib: 1e9 / 1048576 }, { suffix: "M", mib: 1e6 / 1048576 }];
+
+export function maxRssMib(text: string): number | null {
+	for (const unit of SIZE_UNITS) {
+		if (!text.endsWith(unit.suffix)) continue;
+		const n = text.substring(0, text.length - unit.suffix.length).parseFloat();
+		return n > 0 ? Math.floor(n * unit.mib) : null;
+	}
+	return null;
 }
 
 export function builtDirectory(output: string): string | null {
@@ -418,7 +429,7 @@ test "the ladder and a --lanes naming tools run every tool check, and a land the
 }
 
 test "a lane's build names its nodes, the candidate, its limit and what the lane asks for" {
-	const r: LaneRun = { subject: "/c/msc", limitSecs: 5400, par: 4, guardShards: 4, hcrShards: 2, testShards: 3, raiser: true, only: "a,b", release: false, solanaReplays: false, solanaJobs: 0, hcrIcOracle: true, suiteSkip: "", fmtRoots: "", joined: "" };
+	const r: LaneRun = { subject: "/c/msc", limitSecs: 5400, par: 4, guardShards: 4, hcrShards: 2, testShards: 3, raiser: true, only: "a,b", release: false, solanaReplays: false, hcrIcOracle: true, suiteSkip: "", fmtRoots: "", joined: "" };
 	assert graphArgs("corpus", "corpus", r).join(" ") == "build --colors=off -Dlanes=corpus -Dsubject=/c/msc -DlaneLimit=5400 -DtestMode=release -DcorpusRaiser=1 -DcorpusOnly=a,b lanes";
 	assert laneOptions("san", r).join(" ") == "-DcorpusOnly=a,b" && laneOptions("guard", r).join(" ") == "-DguardShards=4" && laneOptions("hcr", r).join(" ") == "-DhcrShards=2";
 	assert laneOptions("hcr", { ...r, hcrIcOracle: false }).join(" ") == "-DhcrShards=2 -DhcrIcOracle=0";
@@ -435,15 +446,14 @@ test "a lane's build names its nodes, the candidate, its limit and what the lane
 }
 
 test "the candidate node is built with the build lane's options, so the build lane takes both generations from the store" {
-	const r: LaneRun = { subject: "/c/msc", limitSecs: 5400, par: 4, guardShards: 4, hcrShards: 2, testShards: 3, raiser: true, only: "", release: false, solanaReplays: false, solanaJobs: 0, hcrIcOracle: true, suiteSkip: "", fmtRoots: "", joined: "" };
+	const r: LaneRun = { subject: "/c/msc", limitSecs: 5400, par: 4, guardShards: 4, hcrShards: 2, testShards: 3, raiser: true, only: "", release: false, solanaReplays: false, hcrIcOracle: true, suiteSkip: "", fmtRoots: "", joined: "" };
 	assert candidateArgs().join(" ") == `build --colors=off -Dlanes=candidate ${laneOptions("build", r).join(" ")} lanes`;
 }
 
 test "a release ladder runs wasmmix in its three modes, and solana runs as many nodes at once as the free RAM holds" {
-	const r: LaneRun = { subject: "/c/msc", limitSecs: 5400, par: 4, guardShards: 4, hcrShards: 2, testShards: 3, raiser: false, only: "", release: false, solanaReplays: true, solanaJobs: 0, hcrIcOracle: true, suiteSkip: "", fmtRoots: "", joined: "" };
+	const r: LaneRun = { subject: "/c/msc", limitSecs: 5400, par: 4, guardShards: 4, hcrShards: 2, testShards: 3, raiser: false, only: "", release: false, solanaReplays: true, hcrIcOracle: true, suiteSkip: "", fmtRoots: "", joined: "" };
 	assert laneOptions("wasmmix", r).length == 0 && laneOptions("wasmmix", { ...r, release: true }).join(" ") == "-DwasmmixModes=dev release danger";
-	assert laneOptions("solana", r).length == 0 && laneOptions("solana", { ...r, solanaReplays: false, solanaJobs: 4 }).join(" ") == "-DsolanaReplays=0 -j4";
-	assert solanaJobs(null) == 0 && solanaJobs((20 - 9) * 1048576) == 4 && solanaJobs(SOLANA_NODE_KB - 1) == 1 && solanaJobs(-5) == 1;
+	assert laneOptions("solana", r).length == 0 && laneOptions("solana", { ...r, solanaReplays: false }).join(" ") == "-DsolanaReplays=0";
 }
 
 test "a land that changes no formatter path formats only its own .ms files, and a formatter path or a full gate every root" {
@@ -451,7 +461,7 @@ test "a land that changes no formatter path formats only its own .ms files, and 
 	assert fmtRoots(true, ["src/utils/a.ms", "std/x/b.ms", "src/utils/gone.ms", "runtime/drc.h", "docs/a.md"], there) == "src/utils/a.ms,std/x/b.ms";
 	assert fmtRoots(true, ["src/utils/a.ms", "src/parser/x.ms"], there) == "" && fmtRoots(true, ["src/test/fmt/run.ms"], there) == "";
 	assert fmtRoots(false, ["src/utils/a.ms"], there) == "";
-	const r: LaneRun = { subject: "/c/msc", limitSecs: 5400, par: 4, guardShards: 4, hcrShards: 2, testShards: 3, raiser: true, only: "", release: false, solanaReplays: false, solanaJobs: 0, hcrIcOracle: true, suiteSkip: "", fmtRoots: "src/utils/a.ms,std/x/b.ms", joined: "" };
+	const r: LaneRun = { subject: "/c/msc", limitSecs: 5400, par: 4, guardShards: 4, hcrShards: 2, testShards: 3, raiser: true, only: "", release: false, solanaReplays: false, hcrIcOracle: true, suiteSkip: "", fmtRoots: "src/utils/a.ms,std/x/b.ms", joined: "" };
 	assert laneOptions("fmt", r).join(" ") == "-DfmtRoots=src/utils/a.ms,std/x/b.ms" && laneOptions("fmt", { ...r, fmtRoots: "" }).length == 0;
 }
 
