@@ -14,7 +14,7 @@ ITERS="${1:-200}"
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../../.." && pwd)"
 PROG="$ROOT/src/test/corpus/programs/410-awaitStructSpawnStored.ms"
 OUTDIR="$(mktemp -d)"
-EXPECT="await-struct-spawn-stored acc=380000"
+EXPECT="$(sed -n 's#^// @stdout: ##p' "$PROG" | head -1)"
 CC_FLAGS="-O0 -g -fsanitize=address -DMS_SLAB_MAX=0"
 LD_FLAGS="-fsanitize=address"
 RC=0
