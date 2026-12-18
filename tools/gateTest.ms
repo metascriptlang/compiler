@@ -329,7 +329,7 @@ for a in "$@"; do case "$a" in -Dlanes=*) lanes="\${a#-Dlanes=}";; esac; done
 echo "start $lanes" >>"$calls"
 dir="$PWD/out/fake/$lanes"
 mkdir -p "$dir"
-if [ "$lanes" = candidate ]; then cp "$0" "$dir/candidate"; else sleep 1; printf 'ran %s\\n\\nSECS=1\\nRC=0\\nEND\\n' "$lanes" >"$dir/$lanes.log"; fi
+if [ "$lanes" = candidate ]; then cp "$0" "$dir/candidate"; else sleep 1; for lane in \${lanes//,/ }; do printf 'ran %s\\n\\nSECS=1\\nRC=0\\nEND\\n' "$lane" >"$dir/$lane.log"; done; fi
 echo "end $lanes" >>"$calls"
 echo "Built lanes → $dir"
 `;
@@ -341,13 +341,13 @@ if (platform != "windows") {
 	const calls = readFile(`${driven}/calls`);
 	const order = (calls.ok ? calls.value : "").trim().split("\n");
 	const seen: string[] = [];
-	if (order.length == 6 && order[0] == "start candidate" && order[1] == "end candidate") seen.push("the candidate is built first");
+	if (order.length == 4 && order[0] == "start candidate" && order[1] == "end candidate") seen.push("the candidate is built first");
 	else seen.push(`order ${order.join(", ")}`);
-	if (order.length == 6 && order[2].startsWith("start ") && order[3].startsWith("start ")) seen.push("build and fmt run at once");
+	if (order.length == 4 && order[2] == "start build,fmt") seen.push("build and fmt run in one build");
 	if (exists(`${driven}/out/gate/msc`)) seen.push("the candidate is the gate's subject");
 	seen.push(said.includes("gate: GREEN (") ? "GREEN" : said.trim());
-	record("a gate builds the candidate first, then runs the build lane's fixed point beside the lanes that test it",
-		"the candidate is built first|build and fmt run at once|the candidate is the gate's subject|GREEN", seen.join("|"));
+	record("a gate builds the candidate first, then runs the build lane's fixed point in one build with the lanes that test it",
+		"the candidate is built first|build and fmt run in one build|the candidate is the gate's subject|GREEN", seen.join("|"));
 }
 
 function inCheckout(program: string, args: string[]): string[] {
