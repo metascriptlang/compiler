@@ -377,6 +377,33 @@ if (platform != "windows") {
 		"build green|fmt red|cache red", [red("build"), red("fmt"), red("cache")].join("|"));
 }
 
+const FAKE_SAME_ENVIRONMENT_BUILDER = `#!/bin/bash
+lanes=""
+for a in "$@"; do case "$a" in -Dlanes=*) lanes="\${a#-Dlanes=}";; esac; done
+dir="$PWD/out/fake/$lanes"
+mkdir -p "$dir"
+if [ "$lanes" = candidate ]; then cp "$0" "$dir/candidate"; echo "Built lanes → $dir"; exit 0; fi
+if [ -z "$MSCORPUS_BUILD_JOBS" ]; then echo "error: lane $lanes: built in another environment than the first build, so every node runs again"; exit 1; fi
+if [ "$lanes" = build,cache,fmt ]; then
+	printf 'FAIL cache: broke\\n\\nSECS=1\\nRC=3\\nEND\\n'
+	echo "error: lane cache: cache exited with 3"
+	printf '+- lane build success\\n+- lane fmt.runner success\\n+- lane fmt success\\n|  +- lane fmt.runner (shown above)\\n+- lane cache failure\\n'
+	exit 1
+fi
+for lane in \${lanes//,/ }; do printf 'ran %s\\n\\nSECS=1\\nRC=0\\nEND\\n' "$lane" >"$dir/$lane.log"; done
+echo "Built lanes → $dir"
+`;
+if (platform != "windows") {
+	const same = `${root}/same`;
+	put(`${same}/msc`, FAKE_SAME_ENVIRONMENT_BUILDER);
+	const ran = execFileCapture(shell, ["-c", `chmod +x msc && git init -q -b main . && ${commit} --allow-empty -m base && unset MSCORPUS_BUILD_JOBS && HOME=${root}/home GATE_QUEUE=0 GATE_PAR=2 GATE_TRIAGE=0 GATE_WAIT_MAX=-1 ${tool} run --lanes=build,fmt,cache`], same);
+	const said = ran.ok ? ran.value : `${ran.error.output}${ran.error.errorOutput}exit ${ran.error.exitCode}`;
+	const lines = said.split("\n").filter((line: string): boolean => line.startsWith("gate: build ") || line.startsWith("gate: fmt ") || line.startsWith("gate: cache "));
+	const red = (lane: string): string => lines.find((line: string): boolean => line.startsWith(`gate: ${lane} `) && line.includes(" red · "))?.includes(" · 0 red") ? `${lane} green` : `${lane} red`;
+	record("a lane beside a red one is green when its nodes passed, though the summary draws one twice, and its second build runs in the first build's environment",
+		"build green|fmt green|cache red", [red("build"), red("fmt"), red("cache")].join("|"));
+}
+
 function inCheckout(program: string, args: string[]): string[] {
 	const r = execFileCapture(program == "bash" ? shell : program, args, cwd());
 	return (r.ok ? r.value : `${r.error.output}${r.error.errorOutput}exit ${r.error.exitCode}`).split("\n");

@@ -2,7 +2,7 @@ import { env, envPairs, execFileCapture, pid, platform } from "std/process";
 import { appendFile, chmod, copyFile, ensureDir, fileSize, isDir, isExecutable, isFile, readDirNames, readFile, remove, removeAll, rename, writeFile } from "std/fs";
 import { availableParallelism } from "std/os";
 import { BUILDER_PREDATES, Choice, LANE_ORDER } from "./select";
-import { Ended, Job, runJobs, TIMED_OUT } from "./jobs";
+import { Ended, Job, NOT_STARTED, runJobs, TIMED_OUT } from "./jobs";
 import { killedForMemory, blindToTiers, builtDirectory, candidateArgs, joinedJobs, joinedTiers, fmtRoots, GRAPH_LANES_WINDOWS, compilerPath, hcrWantsIcOracle, treePeakKey, isModulePath, laneLog, LaneLog, LaneRun, maxRssMib, oneGraphArgs, partName, solanaWantsReplays, scopeTiers, TestJob, testJobs, testNode, testMode, tierCompiles, TIERS, toolsLaneNodes } from "./lanes";
 import { capJobs, freeCores, idleBetween, idleOfTop, jobsInRam, lanePeaksKb, owedKb, roomKb, shareOfCores, TEST_JOB_KB, TIER_EMIT_KB } from "./host";
 import { busy, green, keptFrom, logEnded, opened, resumeKey, ResumeFacts } from "./resume";
@@ -677,13 +677,16 @@ function driven(top: string, asked: Asked, choice: Choice): number {
 		const greenLogs = (lane: string, first: Ended): GreenLogs => {
 			const green = laneNodesIn(first.output, ["success", "reused"]).filter((node: string): boolean => node == lane || node.startsWith(`${lane}.`));
 			if (green.length == 0) return { logs: [], note: "" };
-			const again = call(builder, graphArgsOf(green), top);
-			const dir = builtDirectory(again.text);
-			if (again.code != 0 || dir == null || !isDir(dir)) return { logs: [], note: `${failureTail(again.text, 20)}graph: the second build of lane ${lane}'s green nodes failed\n` };
+			let again: Ended = { name: "lanes", code: NOT_STARTED, output: "", secs: 0 };
+			runJobs([lanesJob(green)], 1, (next: Job, startedAt: number[]): boolean => true, (e: Ended): void => {
+				again = e;
+			});
+			const dir = builtDirectory(again.output);
+			if (again.code != 0 || dir == null || !isDir(dir)) return { logs: [], note: `${failureTail(again.output, 20)}graph: the second build of lane ${lane}'s green nodes failed\n` };
 			const logs: NodeLog[] = [];
 			const names = readDirNames(dir);
 			for (const name of names.ok ? names.value : []) if (name.endsWith(".log")) logs.push({ name: name.substring(0, name.length - 4), text: read(`${dir}/${name}`) ?? "" });
-			const ran = laneNodesIn(again.text, ["success"]);
+			const ran = laneNodesIn(again.output, ["success"]);
 			return { logs, note: ran.length == 0 ? "" : `graph: the second build of the green nodes ran ${ran.join(", ")} again: stored by no earlier build\n` };
 		};
 		const outcome = (lane: string, e: Ended, green: GreenLogs | null): LaneLog => {
