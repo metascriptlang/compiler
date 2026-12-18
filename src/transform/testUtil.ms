@@ -26,6 +26,11 @@ export function bindCStd(): void {
 	bindStdFuncs(standalonePreludeCtx(".cms"));
 }
 
+// A test's own checker context under the C std's compiler procs, as a module context shares them.
+export function shareCStdProcs(cc: CheckerContext): void {
+	cc.compilerFuncs = standalonePreludeCtx(".cms").compilerFuncs;
+}
+
 export function checkedCtx(checkerCtx: CheckerContext): TransformContext {
 	bindStdFuncs(checkerCtx);
 	return createTransformContextWithChecker(checkerCtx);
