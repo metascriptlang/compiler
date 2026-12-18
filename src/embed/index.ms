@@ -852,6 +852,35 @@ test "evalModule reloads an edited macro in an imported module" {
 	removeAll(dir);
 }
 
+function subclassEntryOutputs(dir: string, shape: string): string {
+	writeFile(`${dir}/shape.ms`, shape);
+	const interp = testInterpreter();
+	let out = "";
+	for (const marker of ["one", "two"]) {
+		writeFile(`${dir}/first.ms`, `import { Sub } from "./shape";\nconst made = new Sub();\nconsole.log(\`${marker} \${made.value()}\`);\n`);
+		out += outputOf(interp, `${dir}/first.ms`);
+	}
+	return out;
+}
+
+test "a fresh interpreter builds and reloads a macro entry after other interpreters built other entries in the process and were dropped" {
+	const dir = scratchDir();
+	const shapes = [
+		`export class Base {\n\tvalue(): int32 { return 0; }\n}\nexport class Sub extends Base {\n\tconstructor() { super(); }\n\tvalue(): int32 { return 7; }\n}\n`,
+		`export class Base {\n\tvalue(): int32 { return 0; }\n}\nexport class Mid extends Base {\n\tconstructor() { super(); }\n\tvalue(): int32 { return 3; }\n}\nexport class Sub extends Mid {\n\tconstructor() { super(); }\n\tvalue(): int32 { return 7; }\n}\n`,
+	];
+	for (const shape of shapes) assert subclassEntryOutputs(dir, shape) == "one 7\ntwo 7\n";
+	writeFile(`${dir}/second.ms`, `import { flag } from "./flags";\nconsole.log(\`\${flag()}\`);\n`);
+	const interp = testInterpreter();
+	writeFile(`${dir}/flags.ms`, `import { Node, NodeKind } from "std/meta";\n`
+		+ `export macro flag(): Node { return { kind: NodeKind.BooleanLiteral, line: 1, column: 1, boolValue: 1 + 1 == 2 }; }\n`);
+	assert outputOf(interp, `${dir}/second.ms`) == "true\n";
+	writeFile(`${dir}/flags.ms`, `import { Node, NodeKind } from "std/meta";\n`
+		+ `export macro flag(): Node { return { kind: NodeKind.BooleanLiteral, line: 1, column: 1, boolValue: 1 + 1 == 3 }; }\n`);
+	assert outputOf(interp, `${dir}/second.ms`) == "false\n";
+	removeAll(dir);
+}
+
 test "evalModule returns a runtime error and an exit code without leaving the host" {
 	const dir = scratchDir();
 	writeFile(`${dir}/main.ms`, `const xs: int32[] = [1];\nconsole.log(xs[5]);\n`);
