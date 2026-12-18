@@ -31,7 +31,7 @@ import {
 import { TransformContext, ModuleFact, noteFact } from "../context";
 import { RoutineFlag, routineFlagSet } from "../../checker/symbol";
 import { walkExpandBlocksHooked } from "../walker";
-import { cloneIdent, makeCall, makeExprStmt, makeNumber, makeNull, makeObjectLiteral, runtimeRef } from "../util";
+import { cloneIdent, makeCall, makeExprStmt, makeNumber, makeNull, makeObjectLiteral, compilerProcRef } from "../util";
 import { awaitedType, createPromise, createPtr, voidType } from "../../checker/types";
 import { getSpawnInfo, awaitWrittenWhole, makeTempDecl, emitAwaitGroupWait, armGroupDeadline, throwIfTimedOut, readGroupSlot, voidPtrType } from "./awaitLower";
 import { injectCancelSafePoints } from "./cancelSafePoints";
@@ -99,20 +99,20 @@ function expandSpawnGroup(slots: SpawnSlot[], joined: Type | null, loc: SourceLo
 
 	// 1. const $ag = msAwaitGroupInit(N);
 	const ag = makeTempDecl(ctx, "ag",
-		makeCall(runtimeRef("msAwaitGroupInit", loc), [makeNumber(n, loc)], loc),
+		makeCall(compilerProcRef(ctx, "msAwaitGroupInit", loc), [makeNumber(n, loc)], loc),
 		voidPtrType(), loc);
 	stmts.push(ag.decl);
 
 	// The last slot completes doneFut only if it is set when that slot finishes.
 	let doneFut: { decl: Node, ident: Node } | null = null;
 	if (isAsync) {
-		const created = makeCall(runtimeRef("msFutureCreate", loc), [], loc);
+		const created = makeCall(compilerProcRef(ctx, "msFutureCreate", loc), [], loc);
 		created.nodeType = createPromise(voidType());
 		const lends = !ctx.raiserBackend && slots.some((s: SpawnSlot): boolean => s.lends);
-		doneFut = makeTempDecl(ctx, "doneFut", lends ? lendFuture(created, loc) : created, createPromise(voidType()), loc);
+		doneFut = makeTempDecl(ctx, "doneFut", lends ? lendFuture(created, loc, ctx) : created, createPromise(voidType()), loc);
 		stmts.push(doneFut.decl);
 		stmts.push(makeExprStmt(
-			makeCall(runtimeRef("msAwaitGroupSetDoneFut", loc), [cloneIdent(ag.ident, loc), doneFut.ident], loc), loc));
+			makeCall(compilerProcRef(ctx, "msAwaitGroupSetDoneFut", loc), [cloneIdent(ag.ident, loc), doneFut.ident], loc), loc));
 	}
 
 	// 2. Inject cancel safe-points + submit tasks; the first timeout found is the group's, for every slot
@@ -133,14 +133,14 @@ function expandSpawnGroup(slots: SpawnSlot[], joined: Type | null, loc: SourceLo
 		if (slot.innerType != null) {
 			if (thunk.kind == NodeKind.FunctionExpr) {
 				const fd = thunk.data as FunctionExprData;
-				if (fd.funcExprBody != null) { boxReturns(fd.funcExprBody, slot.innerType, ctx.raiserBackend); }
+				if (fd.funcExprBody != null) { boxReturns(fd.funcExprBody, slot.innerType, ctx.raiserBackend, ctx); }
 			} else if (thunk.kind == NodeKind.ArrowFunction) {
 				const ad = thunk.data as ArrowFunctionData;
 				if (ad.arrowBody != null) {
 					if (ad.arrowBody.kind == NodeKind.BlockStmt) {
-						boxReturns(ad.arrowBody, slot.innerType, ctx.raiserBackend);
+						boxReturns(ad.arrowBody, slot.innerType, ctx.raiserBackend, ctx);
 					} else {
-						ad.arrowBody = boxForType(ad.arrowBody, slot.innerType, ctx.raiserBackend, ad.arrowBody.location);
+						ad.arrowBody = boxForType(ad.arrowBody, slot.innerType, ctx.raiserBackend, ad.arrowBody.location, ctx);
 					}
 				}
 			}
@@ -151,7 +151,7 @@ function expandSpawnGroup(slots: SpawnSlot[], joined: Type | null, loc: SourceLo
 				slot.closure.nodeType.typeReturn = createPtr(voidType());
 			}
 		}
-		if (groupTimeout != null) injectCancelSafePoints(thunk, cloneIdent(ag.ident, loc), loc);
+		if (groupTimeout != null) injectCancelSafePoints(thunk, cloneIdent(ag.ident, loc), loc, ctx);
 		disownMovedCaptures(slot.closure, ctx);
 		// Wrap bare function reference as msClosure {fn, env: null}
 		let closure = slot.closure;
@@ -163,7 +163,7 @@ function expandSpawnGroup(slots: SpawnSlot[], joined: Type | null, loc: SourceLo
 		}
 		// msSpawnTaskSubmit($ag, i, closure);
 		stmts.push(makeExprStmt(
-			makeCall(runtimeRef("msSpawnTaskSubmit", loc), [cloneIdent(ag.ident, loc), makeNumber(si, loc), closure], loc), loc));
+			makeCall(compilerProcRef(ctx, "msSpawnTaskSubmit", loc), [cloneIdent(ag.ident, loc), makeNumber(si, loc), closure], loc), loc));
 		si = si + 1;
 	}
 
@@ -188,7 +188,7 @@ function expandSpawnGroup(slots: SpawnSlot[], joined: Type | null, loc: SourceLo
 
 	// 4. Wait
 	if (doneFut != null) {
-		const deadline = groupTimeout != null ? armGroupDeadline(ag.ident, groupTimeout!, loc) : null;
+		const deadline = groupTimeout != null ? armGroupDeadline(ag.ident, groupTimeout!, loc, ctx) : null;
 		if (deadline != null) stmts.push(deadline.arm);
 		// Emit: await $doneFut — asyncDesugar converts to yield, stepper handles cooperatively
 		const awaitData: NodeData = { awaitArg: doneFut.ident };
@@ -197,18 +197,18 @@ function expandSpawnGroup(slots: SpawnSlot[], joined: Type | null, loc: SourceLo
 		stmts.push(makeExprStmt(awaitNode, loc));
 		if (deadline != null) stmts.push(deadline.disarmBeforeGroupFree);
 		for (const r of reads) stmts.push(r);
-		if (deadline != null) stmts.push(throwIfTimedOut(ag.ident, loc));
+		if (deadline != null) stmts.push(throwIfTimedOut(ag.ident, loc, ctx));
 	} else {
 		// Sync: blocking wait (with optional timeout)
 		const waitStmts = emitAwaitGroupWait(cloneIdent(ag.ident, loc), groupTimeout, loc, ctx, reads);
 		for (const ws of waitStmts) stmts.push(ws);
 	}
 	stmts.push(makeExprStmt(
-		makeCall(runtimeRef("msAwaitGroupCheckFailed", loc), [cloneIdent(ag.ident, loc)], loc), loc));
+		makeCall(compilerProcRef(ctx, "msAwaitGroupCheckFailed", loc), [cloneIdent(ag.ident, loc)], loc), loc));
 
 	// 5. msAwaitGroupFree($ag);
 	stmts.push(makeExprStmt(
-		makeCall(runtimeRef("msAwaitGroupFree", loc), [cloneIdent(ag.ident, loc)], loc), loc));
+		makeCall(compilerProcRef(ctx, "msAwaitGroupFree", loc), [cloneIdent(ag.ident, loc)], loc), loc));
 
 	return { stmts, resultExpr };
 }

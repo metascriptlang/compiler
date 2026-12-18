@@ -116,8 +116,8 @@ export function isActorCall(e: Node): boolean {
 // A read of an owning future that may not be its last: bind from the value's own
 // location (the slot, or the box it points at), so the binding copies through the
 // type's hook and the future keeps its value for the next reader.
-export function makeFutureCopyRead(fut: Node, t: Type, raiser: boolean, loc: SourceLocation): Node {
-	const at = makeCall(runtimeRef(boxedInFuture(t, raiser) ? "msFutureBoxAt" : "msFutureValueAt", loc), [fut], loc);
+export function makeFutureCopyRead(fut: Node, t: Type, raiser: boolean, loc: SourceLocation, ctx: TransformContext): Node {
+	const at = makeCall(compilerProcRef(ctx, boxedInFuture(t, raiser) ? "msFutureBoxAt" : "msFutureValueAt", loc), [fut], loc);
 	at.nodeType = createPtr(voidType());
 	// Var<T> is T's address in C for every T, a handle's slot included.
 	const slot = makeHiddenDeref(makeHiddenStdConv(at, createVar(t), loc), loc);
@@ -155,7 +155,7 @@ export function makeValueShareFn(t: Type, ctx: TransformContext, loc: SourceLoca
 	if (ownedInFuture(t, ctx.raiserBackend)) {
 		const slot = makeHiddenDeref(makeHiddenStdConv(makeTypedIdentResolved(dstSym, voidPtrType, loc), createVar(t), loc), loc);
 		slot.nodeType = t;
-		const copy = makeFutureCopyRead(makeTypedIdentResolved(futSym, voidPtrType, loc), t, ctx.raiserBackend, loc);
+		const copy = makeFutureCopyRead(makeTypedIdentResolved(futSym, voidPtrType, loc), t, ctx.raiserBackend, loc, ctx);
 		stmts.push(makeExprStmt(makeAssign(slot, copy, loc), loc));
 	}
 	const fnNode = makeFnDecl(sym.name, [dstSym, futSym], ["Ptr<void>", "Ptr<void>"], makeBlock(stmts, loc), "", "void", loc);
@@ -184,17 +184,17 @@ export function makeValueDropStmts(t: Type, futSym: Symbol, ctx: TransformContex
 	const stmts: Node[] = [];
 	if (boxedInFuture(t, ctx.raiserBackend)) {
 		const rawSym = mintSym(ctx, SymbolKind.Variable, "$raw", voidPtrType);
-		const take = makeCall(runtimeRef("msFutureTakeRaw", loc), [makeTypedIdentResolved(futSym, voidPtrType, loc)], loc);
+		const take = makeCall(compilerProcRef(ctx, "msFutureTakeRaw", loc), [makeTypedIdentResolved(futSym, voidPtrType, loc)], loc);
 		take.nodeType = voidPtrType;
 		stmts.push(makeLocalDecl(rawSym, take, voidPtrType, loc));
-		const unbox = makeCall(runtimeRef("msUnboxStruct", loc), [makeTypedIdentResolved(rawSym, voidPtrType, loc)], loc);
+		const unbox = makeCall(compilerProcRef(ctx, "msUnboxStruct", loc), [makeTypedIdentResolved(rawSym, voidPtrType, loc)], loc);
 		unbox.nodeType = t;
 		const held = makeBinary(makeTypedIdentResolved(rawSym, voidPtrType, loc), "!=", makeNull(loc), loc);
 		held.nodeType = booleanType();
 		const droppedSym = mintSym(ctx, SymbolKind.Variable, "$dropped", t);
 		stmts.push(makeIf(held, makeBlock([makeLocalDecl(droppedSym, unbox, t, loc)], loc), null, loc));
 	} else {
-		const take = makeCall(runtimeRef(inlineInFuture(t, ctx.raiserBackend) ? "msFutureTakeStringRaw" : "msFutureTakeRaw", loc), [makeTypedIdentResolved(futSym, voidPtrType, loc)], loc);
+		const take = makeCall(compilerProcRef(ctx, inlineInFuture(t, ctx.raiserBackend) ? "msFutureTakeStringRaw" : "msFutureTakeRaw", loc), [makeTypedIdentResolved(futSym, voidPtrType, loc)], loc);
 		take.nodeType = t;
 		const droppedSym = mintSym(ctx, SymbolKind.Variable, "$dropped", t);
 		stmts.push(makeLocalDecl(droppedSym, take, t, loc));
@@ -239,11 +239,11 @@ export function makeValueTraceStmt(fut: Node, t: Type | null, ctx: TransformCont
 		proc = "msFutureValueTracedAsClosure";
 	}
 	if (proc == "") return null;
-	return makeExprStmt(makeCall(runtimeRef(proc, loc), [fut], loc), loc);
+	return makeExprStmt(makeCall(compilerProcRef(ctx, proc, loc), [fut], loc), loc);
 }
 
-export function makeOwnsValueCheck(fut: Node, loc: SourceLocation): Node {
-	const call = makeCall(runtimeRef("msFutureOwnsValue", loc), [fut], loc);
+export function makeOwnsValueCheck(fut: Node, loc: SourceLocation, ctx: TransformContext): Node {
+	const call = makeCall(compilerProcRef(ctx, "msFutureOwnsValue", loc), [fut], loc);
 	call.nodeType = booleanType();
 	return call;
 }
@@ -256,12 +256,12 @@ function isNarrowIntFuture(raw: Type | null): boolean {
 }
 
 // The value in the slot read at its own width, as an expression; a failed future raises and yields the zero.
-function makeFutureSlotCopy(fut: () => Node, t: Type, loc: SourceLocation): Node {
-	const at = makeCall(runtimeRef("msFutureValueAt", loc), [fut()], loc);
+function makeFutureSlotCopy(fut: () => Node, t: Type, loc: SourceLocation, ctx: TransformContext): Node {
+	const at = makeCall(compilerProcRef(ctx, "msFutureValueAt", loc), [fut()], loc);
 	at.nodeType = createPtr(voidType());
 	const slot = makeHiddenDeref(makeHiddenStdConv(at, createVar(t), loc), loc);
 	slot.nodeType = t;
-	const failed = makeCall(runtimeRef("msFutureCheckErr", loc), [fut()], loc);
+	const failed = makeCall(compilerProcRef(ctx, "msFutureCheckErr", loc), [fut()], loc);
 	failed.nodeType = booleanType();
 	const read = makeConditional(failed, makeDefaultValue(t, loc), slot, loc);
 	read.nodeType = t;
@@ -272,27 +272,27 @@ function makeFutureSlotCopy(fut: () => Node, t: Type, loc: SourceLocation): Node
 // routine for the value, or the slot's raw bits taken out of the future. `waits` reads through
 // msWaitFor, which also runs the callbacks queued behind the await; otherwise the raw read is
 // msFutureRead, and a value the future does not own is copied so a second read finds it.
-export function makeFutureTakeRead(fut: () => Node, t: Type, waits: boolean, raiser: boolean, loc: SourceLocation): Node {
+export function makeFutureTakeRead(fut: () => Node, t: Type, waits: boolean, raiser: boolean, loc: SourceLocation, ctx: TransformContext): Node {
 	const readFn = typedFutureReadFn(t);
 	if (readFn != "") {
-		if (!raiser && isNarrowIntFuture(t)) return makeFutureSlotCopy(fut, t, loc);
-		const typed = makeCall(runtimeRef(readFn, loc), [fut()], loc);
+		if (!raiser && isNarrowIntFuture(t)) return makeFutureSlotCopy(fut, t, loc, ctx);
+		const typed = makeCall(compilerProcRef(ctx, readFn, loc), [fut()], loc);
 		typed.nodeType = t;
 		return typed;
 	}
-	if (!waits && !ownedInFuture(t, raiser) && !raiser) return makeFutureSlotCopy(fut, t, loc);
-	const raw = makeCall(runtimeRef(waits ? "msWaitFor" : "msFutureRead", loc), [fut()], loc);
+	if (!waits && !ownedInFuture(t, raiser) && !raiser) return makeFutureSlotCopy(fut, t, loc, ctx);
+	const raw = makeCall(compilerProcRef(ctx, waits ? "msWaitFor" : "msFutureRead", loc), [fut()], loc);
 	raw.nodeType = createPtr(voidType());
-	return unboxVoidPtrToTyped(raw, t, raiser, loc);
+	return unboxVoidPtrToTyped(raw, t, raiser, loc, ctx);
 }
 
 // msPromiseRead<T>: the value of a finished promise. An owning future keeps its value and is
 // copied from; any other read goes through makeFutureTakeRead.
-export function makeFutureRead(fut: () => Node, t: Type, raiser: boolean, loc: SourceLocation): Node {
-	const take = makeFutureTakeRead(fut, t, false, raiser, loc);
+export function makeFutureRead(fut: () => Node, t: Type, raiser: boolean, loc: SourceLocation, ctx: TransformContext): Node {
+	const take = makeFutureTakeRead(fut, t, false, raiser, loc, ctx);
 	if (!ownedInFuture(t, raiser)) return take;
-	const copy = makeFutureCopyRead(fut(), t, raiser, loc);
-	const read = makeConditional(makeOwnsValueCheck(fut(), loc), copy, take, loc);
+	const copy = makeFutureCopyRead(fut(), t, raiser, loc, ctx);
+	const read = makeConditional(makeOwnsValueCheck(fut(), loc, ctx), copy, take, loc);
 	read.nodeType = t;
 	return read;
 }
@@ -359,17 +359,17 @@ export function typedFutureReadFn(raw: Type | null): string {
 //   struct-like     → msUnboxStruct(voidPtr)     (cast+deref+free — heap-boxed)
 //   pointer-shape   → voidPtr unchanged           (Ref/Ptr — already void*)
 //   void            → voidPtr unchanged           (no value to extract)
-export function unboxVoidPtrToTyped(voidPtrExpr: Node, innerType: Type | null, raiser: boolean, loc: SourceLocation): Node {
+export function unboxVoidPtrToTyped(voidPtrExpr: Node, innerType: Type | null, raiser: boolean, loc: SourceLocation, ctx: TransformContext): Node {
 	if (innerType == null || innerType.kind == TypeKind.Void) return voidPtrExpr;
 	const fn = unboxFnNameForType(innerType);
 	if (fn != "") {
-		const c = makeCall(runtimeRef(fn, loc), [voidPtrExpr], loc);
+		const c = makeCall(compilerProcRef(ctx, fn, loc), [voidPtrExpr], loc);
 		c.nodeType = innerType;
 		return c;
 	}
 	// Heap-boxed via msSinkBoxStruct → cast+deref+free shell.
 	if (boxedInFuture(innerType, raiser) || innerType.kind == TypeKind.String) {
-		const call = makeCall(runtimeRef("msUnboxStruct", loc), [voidPtrExpr], loc);
+		const call = makeCall(compilerProcRef(ctx, "msUnboxStruct", loc), [voidPtrExpr], loc);
 		call.nodeType = innerType;
 		return call;
 	}
@@ -498,14 +498,6 @@ export function generatedRef(procName: string, loc: SourceLocation): Node {
 	return makeTypedIdentResolved(generatedProcSym(procName), null, loc);
 }
 
-// A reference to a JS global spelled through `globalThis`, which the JS emitter
-// never lets a user binding take, so no binding in scope can capture it.
-export function jsGlobalRef(globalName: string, loc: SourceLocation): Node {
-	const sym = generatedProcSym(`globalThis.${globalName}`);
-	sym.nativeName = sym.name;
-	return makeTypedIdentResolved(sym, null, loc);
-}
-
 // The routine the compile's system module declares under `procName`, read through the module's checker context.
 export function compilerProc(cc: CheckerContext, procName: string): Symbol {
 	return declaredProc(cc.compilerFuncs, procName);
@@ -527,6 +519,8 @@ export function generatedProcRef(ctx: TransformContext, procName: string, loc: S
 	return makeTypedIdentResolved(generatedProc(mintingChecker(ctx, procName), procName), null, loc);
 }
 
+// A reference to a JS global spelled through `globalThis`, which the JS emitter
+// never lets a user binding take, so no binding in scope can capture it.
 export function jsGlobalProcRef(ctx: TransformContext, globalName: string, loc: SourceLocation): Node {
 	const sym = generatedProc(mintingChecker(ctx, globalName), `globalThis.${globalName}`);
 	sym.nativeName = sym.name;
@@ -565,7 +559,14 @@ export function runtimeRef(procName: string, loc: SourceLocation): Node {
 }
 
 export function attachedOpSym(name: string, op: AttachedOp): Symbol {
-	const sym = runtimeProcSym(name);
+	return markAttachedOp(runtimeProcSym(name), name, op);
+}
+
+export function attachedOpProc(cc: CheckerContext, name: string, op: AttachedOp): Symbol {
+	return markAttachedOp(compilerProc(cc, name), name, op);
+}
+
+function markAttachedOp(sym: Symbol, name: string, op: AttachedOp): Symbol {
 	if (hasFlag(sym, SymbolFlag.ImportC)) setFlag(sym, SymbolFlag.NeverRaises);
 	if (op == AttachedOp.AttachedDestructor) {
 		if (hasFlag(sym, SymbolFlag.WasMovedOp)) throw new Error(`internal: runtime routine '${name}' is asked for as a destroy operation and is a wasMoved operation`);

@@ -27,7 +27,7 @@ import { userHookOf } from "./destructorLifting";
 import {
 	syntheticToken, makeIdentResolved, makeTypedIdentResolved, makeCall, makeExprStmt, makeReturn,
 	makeVarDecl, makeMember, makeNumber, makeNull, makeAbsent, makeBlock, makeBinary,
-	isValueLayoutType, makeHiddenAddr, makeHiddenDeref, makeHiddenStdConv, makeTryFinally, makeTryCatch, makeCatchSym, runtimeRef,
+	isValueLayoutType, makeHiddenAddr, makeHiddenDeref, makeHiddenStdConv, makeTryFinally, makeTryCatch, makeCatchSym, compilerProcRef,
 	makeFnDecl, makeLocalDecl, addGeneratedFn, generatedFnCount, makeMoveExpr, makeDefaultValue, makeAssign, makeIf,
 	ownedInFuture, makeFutureDropClosure,
 } from "../util";
@@ -171,7 +171,7 @@ function totalSlotCount(params: Symbol[], paramTypes: readonly Unowned<Type>[]):
 }
 
 // Value-layout PARAMs ("struct"/"array") heap-boxed via msSinkBoxStruct → msMsgSetPtr.
-function packArgsIntoMsg(stmts: Node[], msgSym: Symbol, params: Symbol[], paramTypes: readonly Unowned<Type>[], loc: SourceLocation): void {
+function packArgsIntoMsg(stmts: Node[], msgSym: Symbol, params: Symbol[], paramTypes: readonly Unowned<Type>[], loc: SourceLocation, ctx: TransformContext): void {
 	let slot = 0;
 	for (let ai = 1; ai < params.length; ai = ai + 1) {
 		const mk = paramMsgKind(paramTypes, ai);
@@ -180,12 +180,12 @@ function packArgsIntoMsg(stmts: Node[], msgSym: Symbol, params: Symbol[], paramT
 		if (mk == "array" || mk == "struct") {
 			const handedOver = makeMoveExpr(makeTypedIdentResolved(params[ai], paramTypes[ai], loc), loc);
 			handedOver.nodeType = paramTypes[ai];
-			const boxCall = makeCall(runtimeRef("msSinkBoxStruct", loc), [handedOver], loc);
+			const boxCall = makeCall(compilerProcRef(ctx, "msSinkBoxStruct", loc), [handedOver], loc);
 			boxCall.nodeType = VOID_PTR;
 			valueArg = boxCall;
 			setter = "msMsgSetPtr";
 		} else if (mk == "bigint") {
-			valueArg = makeCall(runtimeRef("msBigIntClone", loc), [makeTypedIdentResolved(params[ai], paramTypes[ai], loc)], loc);
+			valueArg = makeCall(compilerProcRef(ctx, "msBigIntClone", loc), [makeTypedIdentResolved(params[ai], paramTypes[ai], loc)], loc);
 			valueArg.nodeType = VOID_PTR;
 			setter = "msMsgSetPtr";
 		} else {
@@ -197,7 +197,7 @@ function packArgsIntoMsg(stmts: Node[], msgSym: Symbol, params: Symbol[], paramT
 				setter = "msMsgSetPtrShared";
 			}
 		}
-		stmts.push(makeExprStmt(makeCall(runtimeRef(setter, loc), [
+		stmts.push(makeExprStmt(makeCall(compilerProcRef(ctx, setter, loc), [
 			makeIdentResolved(msgSym, loc),
 			makeNumber(slot, loc),
 			valueArg,
@@ -213,13 +213,13 @@ function buildSendProxy(kind: number, proxyParams: Symbol[], paramTypes: readonl
 	const futDecl = makeVarDecl(futSym.name, makeNull(loc), DeclKind.Let, loc);
 	futDecl.resolvedSym = futSym;
 	futDecl.nodeType = VOID_PTR;
-	const futCreate = makeCall(runtimeRef("msFutureCreate", loc), [], loc);
+	const futCreate = makeCall(compilerProcRef(ctx, "msFutureCreate", loc), [], loc);
 	futCreate.nodeType = createPromise(voidType());
 	const createReply = makeIf(makeTypedIdentResolved(replySym, booleanType(), loc),
 		makeBlock([makeExprStmt(makeAssign(makeIdentResolved(futSym, loc), futCreate, loc), loc)], loc), null, loc);
 	const msgSym = freshTempSym(ctx, "amsg", VOID_PTR);
 	const slotCount = totalSlotCount(params, paramTypes);
-	const msgAlloc = makeCall(runtimeRef("msMsgAllocSized", loc), [
+	const msgAlloc = makeCall(compilerProcRef(ctx, "msMsgAllocSized", loc), [
 		makeNumber(kind, loc),
 		makeIdentResolved(futSym, loc),
 		makeNumber(slotCount, loc),
@@ -230,11 +230,11 @@ function buildSendProxy(kind: number, proxyParams: Symbol[], paramTypes: readonl
 	msgDecl.nodeType = VOID_PTR;
 	const stmts: Node[] = [futDecl, createReply, msgDecl];
 	for (let ai = 1; ai < params.length; ai += 1) {
-		if (paramMsgKind(paramTypes, ai) == "ptr" && mayHoldCycleRoot(paramTypes[ai], ctx)) stmts.push(disownStmt(makeTypedIdentResolved(params[ai], paramTypes[ai], loc), paramTypes[ai], loc));
+		if (paramMsgKind(paramTypes, ai) == "ptr" && mayHoldCycleRoot(paramTypes[ai], ctx)) stmts.push(disownStmt(makeTypedIdentResolved(params[ai], paramTypes[ai], loc), paramTypes[ai], loc, ctx));
 	}
-	packArgsIntoMsg(stmts, msgSym, params, paramTypes, loc);
-	const actorPtr = makeCall(runtimeRef("msActorFromPid", loc), [makeTypedIdentResolved(params[0], null, loc)], loc);
-	const sendCall = makeCall(runtimeRef("msActorSendOrDrop", loc), [actorPtr, makeIdentResolved(msgSym, loc), makeIdentResolved(dropSym, loc)], loc);
+	packArgsIntoMsg(stmts, msgSym, params, paramTypes, loc, ctx);
+	const actorPtr = makeCall(compilerProcRef(ctx, "msActorFromPid", loc), [makeTypedIdentResolved(params[0], null, loc)], loc);
+	const sendCall = makeCall(compilerProcRef(ctx, "msActorSendOrDrop", loc), [actorPtr, makeIdentResolved(msgSym, loc), makeIdentResolved(dropSym, loc)], loc);
 	stmts.push(makeExprStmt(sendCall, loc));
 	stmts.push(makeReturn(makeIdentResolved(futSym, loc), loc));
 	return makeBlock(stmts, loc);
@@ -263,19 +263,19 @@ function buildCallProxy(kind: number, params: Symbol[], keptSyms: Symbol[] | nul
 	const isStringReturn = retType != null && literalBase(retType).kind == TypeKind.String;
 	let futCreate: Node;
 	if (isStringReturn) {
-		futCreate = makeCall(runtimeRef("msFutureCreateInline", loc), [], loc);
+		futCreate = makeCall(compilerProcRef(ctx, "msFutureCreateInline", loc), [], loc);
 		// nodeType MUST be Promise<T> (not raw T) so codegen's intercept can
 		// extract T via awaitedType — mirrors asyncBridge.makeRetFutAlloc.
 		futCreate.nodeType = createPromise(retType);
 	} else {
-		futCreate = makeCall(runtimeRef("msFutureCreate", loc), [], loc);
+		futCreate = makeCall(compilerProcRef(ctx, "msFutureCreate", loc), [], loc);
 		futCreate.nodeType = createPromise(retType);
 	}
 	const futDecl = makeVarDecl(futSym.name, futCreate, DeclKind.Const, loc);
 	futDecl.resolvedSym = futSym;
 	futDecl.nodeType = VOID_PTR;
 	const slotCount = totalSlotCount(params, paramTypes);
-	const msgAlloc = makeCall(runtimeRef("msMsgAllocSized", loc), [
+	const msgAlloc = makeCall(compilerProcRef(ctx, "msMsgAllocSized", loc), [
 		makeNumber(kind, loc),
 		makeIdentResolved(futSym, loc),
 		makeNumber(slotCount, loc),
@@ -286,25 +286,25 @@ function buildCallProxy(kind: number, params: Symbol[], keptSyms: Symbol[] | nul
 	msgDecl.nodeType = VOID_PTR;
 	const stmts: Node[] = [futDecl, msgDecl];
 	if (ownedInFuture(retType, ctx.raiserBackend)) {
-		stmts.push(makeExprStmt(makeCall(runtimeRef("msFutureSetValueDrop", loc), [makeIdentResolved(futSym, loc), makeFutureDropClosure(retType, ctx, loc)], loc), loc));
+		stmts.push(makeExprStmt(makeCall(compilerProcRef(ctx, "msFutureSetValueDrop", loc), [makeIdentResolved(futSym, loc), makeFutureDropClosure(retType, ctx, loc)], loc), loc));
 	}
 	for (let ai = 1; ai < params.length; ai += 1) {
-		if (keepsMovedArgument(keptSyms, ai) && paramMsgKind(paramTypes, ai) == "ptr" && mayHoldCycleRoot(paramTypes[ai], ctx)) stmts.push(disownStmt(makeTypedIdentResolved(params[ai], paramTypes[ai], loc), paramTypes[ai], loc));
+		if (keepsMovedArgument(keptSyms, ai) && paramMsgKind(paramTypes, ai) == "ptr" && mayHoldCycleRoot(paramTypes[ai], ctx)) stmts.push(disownStmt(makeTypedIdentResolved(params[ai], paramTypes[ai], loc), paramTypes[ai], loc, ctx));
 	}
-	packArgsIntoMsg(stmts, msgSym, params, paramTypes, loc);
+	packArgsIntoMsg(stmts, msgSym, params, paramTypes, loc, ctx);
 	for (let ai = 1; ai < params.length; ai += 1) {
 		if (!keepsMovedArgument(keptSyms, ai)) continue;
-		stmts.push(makeExprStmt(makeCall(runtimeRef("msPtrWasMoved", loc), [makeTypedIdentResolved(params[ai], paramTypes[ai], loc)], loc), loc));
+		stmts.push(makeExprStmt(makeCall(compilerProcRef(ctx, "msPtrWasMoved", loc), [makeTypedIdentResolved(params[ai], paramTypes[ai], loc)], loc), loc));
 	}
 	for (let ai = 1; ai < params.length; ai += 1) {
 		const op = ai < paramTypes.length && !keepsMovedArgument(keptSyms, ai) ? lentReturnOp(paramTypes[ai], ctx) : -1;
 		if (op < 0) continue;
 		const handedOver = makeMoveExpr(makeTypedIdentResolved(params[ai], paramTypes[ai], loc), loc);
 		handedOver.nodeType = paramTypes[ai];
-		stmts.push(makeExprStmt(makeCall(runtimeRef("msFutureKeepLent", loc), [makeIdentResolved(futSym, loc), handedOver, makeNumber(op, loc)], loc), loc));
+		stmts.push(makeExprStmt(makeCall(compilerProcRef(ctx, "msFutureKeepLent", loc), [makeIdentResolved(futSym, loc), handedOver, makeNumber(op, loc)], loc), loc));
 	}
-	const actorPtr2 = makeCall(runtimeRef("msActorFromPid", loc), [makeTypedIdentResolved(params[0], null, loc)], loc);
-	const sendCall = makeCall(runtimeRef("msActorSendOrDrop", loc), [actorPtr2, makeIdentResolved(msgSym, loc), makeIdentResolved(dropSym, loc)], loc);
+	const actorPtr2 = makeCall(compilerProcRef(ctx, "msActorFromPid", loc), [makeTypedIdentResolved(params[0], null, loc)], loc);
+	const sendCall = makeCall(compilerProcRef(ctx, "msActorSendOrDrop", loc), [actorPtr2, makeIdentResolved(msgSym, loc), makeIdentResolved(dropSym, loc)], loc);
 	stmts.push(makeExprStmt(sendCall, loc));
 	const retFut = makeReturn(makeIdentResolved(futSym, loc), loc);
 	stmts.push(retFut);
@@ -333,7 +333,7 @@ function actorImplOf(ctx: TransformContext, method: Node): Symbol {
 	return implSym;
 }
 
-function messageArgs(m: Node, msgParamSym: Symbol, loc: SourceLocation): Node[] {
+function messageArgs(m: Node, msgParamSym: Symbol, loc: SourceLocation, ctx: TransformContext): Node[] {
 	const md = m.data as MethodDeclData;
 	const mParamTypes = m.nodeType != null ? m.nodeType.typeChildren : [];
 	const args: Node[] = [];
@@ -343,11 +343,11 @@ function messageArgs(m: Node, msgParamSym: Symbol, loc: SourceLocation): Node[] 
 		if (mk == "array" || mk == "struct") {
 			// "struct" needs explicit HiddenAddr (ccgIntroducedPtr=false for small structs);
 			// "array" gets & via shimCallArg (ccgIntroducedPtr=true unconditionally).
-			const getPtrCall = makeCall(runtimeRef("msMsgGetPtr", loc), [
+			const getPtrCall = makeCall(compilerProcRef(ctx, "msMsgGetPtr", loc), [
 				makeTypedIdentResolved(msgParamSym, null, loc),
 				makeNumber(dSlot, loc),
 			], loc);
-			const unboxCall = makeCall(runtimeRef("msUnboxStruct", loc), [getPtrCall], loc);
+			const unboxCall = makeCall(compilerProcRef(ctx, "msUnboxStruct", loc), [getPtrCall], loc);
 			unboxCall.nodeType = mParamTypes[ai];
 			if (mk == "struct") {
 				args.push(makeHiddenAddr(unboxCall, loc));
@@ -356,7 +356,7 @@ function messageArgs(m: Node, msgParamSym: Symbol, loc: SourceLocation): Node[] 
 			}
 		} else {
 			const getter = msgGetterName(mk);
-			const getCall = makeCall(runtimeRef(getter, loc), [
+			const getCall = makeCall(compilerProcRef(ctx, getter, loc), [
 				makeTypedIdentResolved(msgParamSym, null, loc),
 				makeNumber(dSlot, loc),
 			], loc);
@@ -373,13 +373,13 @@ function messageArgs(m: Node, msgParamSym: Symbol, loc: SourceLocation): Node[] 
 	return args;
 }
 
-function replyOf(msgParamSym: Symbol, loc: SourceLocation): Node {
-	return makeCall(runtimeRef("msMsgReplyFuture", loc), [makeTypedIdentResolved(msgParamSym, null, loc)], loc);
+function replyOf(msgParamSym: Symbol, loc: SourceLocation, ctx: TransformContext): Node {
+	return makeCall(compilerProcRef(ctx, "msMsgReplyFuture", loc), [makeTypedIdentResolved(msgParamSym, null, loc)], loc);
 }
 
 function thrownInto(ctx: TransformContext, tryBody: Node, sink: string, before: Node[], loc: SourceLocation): Node {
 	const excSym = makeCatchSym(ctx, "$e");
-	const take = makeCall(runtimeRef(sink, loc), before.concat([makeTypedIdentResolved(excSym, null, loc)]), loc);
+	const take = makeCall(compilerProcRef(ctx, sink, loc), before.concat([makeTypedIdentResolved(excSym, null, loc)]), loc);
 	return makeTryCatch(tryBody, excSym, makeBlock([makeExprStmt(take, loc)], loc), makeBlock([], loc), loc);
 }
 
@@ -404,12 +404,12 @@ function buildDispatchBody(methods: Node[], actorRefType: Type, thisSym: Symbol,
 		const md = m.data as MethodDeclData;
 		const isVoid = md.methodReturnType == "" || md.methodReturnType == "void";
 		// Condition: msMsgKind(_dmsg) === N
-		const kindCall = makeCall(runtimeRef("msMsgKind", loc), [makeTypedIdentResolved(msgParamSym, null, loc)], loc);
+		const kindCall = makeCall(compilerProcRef(ctx, "msMsgKind", loc), [makeTypedIdentResolved(msgParamSym, null, loc)], loc);
 		const cond = makeBinary(kindCall, "===", makeNumber(msgKind, loc), loc);
 		const selfRef = makeIdentResolved(selfSym, loc);
 		selfRef.nodeType = actorRefType;
 		const handlerArgs: Node[] = [selfRef];
-		for (const arg of messageArgs(m, msgParamSym, loc)) handlerArgs.push(arg);
+		for (const arg of messageArgs(m, msgParamSym, loc, ctx)) handlerArgs.push(arg);
 		// Callee resolved (forward-decl correctness) but CallExpr.resolvedSym=null
 		// to avoid emitNativeCall path which skips ccgIntroducedPtr promotion.
 		const handlerCall = makeCall(makeIdentResolved(actorImplOf(ctx, m), loc), handlerArgs, loc);
@@ -425,7 +425,7 @@ function buildDispatchBody(methods: Node[], actorRefType: Type, thisSym: Symbol,
 			implFutDecl.resolvedSym = implFutSym;
 			bodyStmts.push(implFutDecl);
 			const suspendFn = isVoid ? "msActorSuspendReplyVoid" : suspendReplyFnForReturn(m.nodeType);
-			const futAccessCall = makeCall(runtimeRef("msMsgReplyFuture", loc), [makeTypedIdentResolved(msgParamSym, null, loc)], loc);
+			const futAccessCall = makeCall(compilerProcRef(ctx, "msMsgReplyFuture", loc), [makeTypedIdentResolved(msgParamSym, null, loc)], loc);
 			const replyFutSym = mintSym(ctx, SymbolKind.Variable, "_replyFut", VOID_PTR);
 			const replyDecl = makeVarDecl(replyFutSym.name, futAccessCall, DeclKind.Const, loc);
 			replyDecl.nodeType = VOID_PTR;
@@ -435,15 +435,15 @@ function buildDispatchBody(methods: Node[], actorRefType: Type, thisSym: Symbol,
 			// Derive msActor* from _self.pid, pass reply future for R1 stop
 			const selfPid = makeMember(makeIdentResolved(selfSym, loc), "pid", loc);
 			selfPid.nodeType = getSysType(TypeKind.Int64);
-			const actorPtr = makeCall(runtimeRef("msActorFromPid", loc), [
+			const actorPtr = makeCall(compilerProcRef(ctx, "msActorFromPid", loc), [
 				selfPid,
 			], loc);
 			bodyStmts.push(makeExprStmt(
-				makeCall(runtimeRef(suspendFn, loc), [actorPtr, makeIdentResolved(implFutSym, loc), replyFutArg], loc), loc));
+				makeCall(compilerProcRef(ctx, suspendFn, loc), [actorPtr, makeIdentResolved(implFutSym, loc), replyFutArg], loc), loc));
 			body = makeBlock(bodyStmts, loc);
 		} else if (isVoid) {
-			const completeCall = makeCall(runtimeRef("msMsgCompleteVoid", loc), [replyOf(msgParamSym, loc)], loc);
-			body = makeBlock([thrownInto(ctx, makeBlock([makeExprStmt(handlerCall, loc), makeExprStmt(completeCall, loc)], loc), "msMsgCompleteFailed", [replyOf(msgParamSym, loc)], loc)], loc);
+			const completeCall = makeCall(compilerProcRef(ctx, "msMsgCompleteVoid", loc), [replyOf(msgParamSym, loc, ctx)], loc);
+			body = makeBlock([thrownInto(ctx, makeBlock([makeExprStmt(handlerCall, loc), makeExprStmt(completeCall, loc)], loc), "msMsgCompleteFailed", [replyOf(msgParamSym, loc, ctx)], loc)], loc);
 		} else {
 			const retType = m.nodeType != null && m.nodeType.typeReturn != null ? m.nodeType.typeReturn : null;
 			const retMk = typeMsgKind(retType);
@@ -454,24 +454,24 @@ function buildDispatchBody(methods: Node[], actorRefType: Type, thisSym: Symbol,
 			resultDecl.resolvedSym = resultSym;
 			resultDecl.nodeType = resultType;
 			const lentArgumentsEndBeforeTheReply = makeBlock([makeExprStmt(makeAssign(makeTypedIdentResolved(resultSym, resultType, loc), handlerCall, loc), loc)], loc);
-			const futAccessCall = makeCall(runtimeRef("msMsgReplyFuture", loc), [makeTypedIdentResolved(msgParamSym, null, loc)], loc);
+			const futAccessCall = makeCall(compilerProcRef(ctx, "msMsgReplyFuture", loc), [makeTypedIdentResolved(msgParamSym, null, loc)], loc);
 			if ((retMk == "array" || retMk == "struct") && retType != null) {
 				// Heap-box: msSinkBoxStruct → msMsgCompletePtr → await side's
 				// msUnboxStruct unboxes. Reply future stays a uniform 8-byte slot.
 				// boxCall.nodeType = void* per PARALOCK I13 (asyncBridge canonical).
 				const reply = makeMoveExpr(makeTypedIdentResolved(resultSym, resultType, loc), loc);
 				reply.nodeType = resultType;
-				const boxCall = makeCall(runtimeRef("msSinkBoxStruct", loc), [reply], loc);
+				const boxCall = makeCall(compilerProcRef(ctx, "msSinkBoxStruct", loc), [reply], loc);
 				boxCall.nodeType = VOID_PTR;
 				const boxedSym = mintSym(ctx, SymbolKind.Variable, "_boxed", VOID_PTR);
 				const boxDecl = makeVarDecl(boxedSym.name, boxCall, DeclKind.Const, loc);
 				boxDecl.nodeType = VOID_PTR;
 				boxDecl.resolvedSym = boxedSym;
-				const completeCall = makeCall(runtimeRef(completeFn, loc), [futAccessCall, makeIdentResolved(boxedSym, loc)], loc);
-				body = makeBlock([resultDecl, thrownInto(ctx, makeBlock([lentArgumentsEndBeforeTheReply, boxDecl, makeExprStmt(completeCall, loc)], loc), "msMsgCompleteFailed", [replyOf(msgParamSym, loc)], loc)], loc);
+				const completeCall = makeCall(compilerProcRef(ctx, completeFn, loc), [futAccessCall, makeIdentResolved(boxedSym, loc)], loc);
+				body = makeBlock([resultDecl, thrownInto(ctx, makeBlock([lentArgumentsEndBeforeTheReply, boxDecl, makeExprStmt(completeCall, loc)], loc), "msMsgCompleteFailed", [replyOf(msgParamSym, loc, ctx)], loc)], loc);
 			} else {
-				const completeCall = makeCall(runtimeRef(completeFn, loc), [futAccessCall, makeIdentResolved(resultSym, loc)], loc);
-				body = makeBlock([resultDecl, thrownInto(ctx, makeBlock([lentArgumentsEndBeforeTheReply, makeExprStmt(completeCall, loc)], loc), "msMsgCompleteFailed", [replyOf(msgParamSym, loc)], loc)], loc);
+				const completeCall = makeCall(compilerProcRef(ctx, completeFn, loc), [futAccessCall, makeIdentResolved(resultSym, loc)], loc);
+				body = makeBlock([resultDecl, thrownInto(ctx, makeBlock([lentArgumentsEndBeforeTheReply, makeExprStmt(completeCall, loc)], loc), "msMsgCompleteFailed", [replyOf(msgParamSym, loc, ctx)], loc)], loc);
 			}
 		}
 		const emptyBlock = makeBlock([], loc);
@@ -602,8 +602,8 @@ function keptReleasesBeforeDisown(method: Node, paramTypes: readonly Unowned<Typ
 			const t = ai < paramTypes.length ? paramTypes[ai] : null;
 			if (t == null || !keepsMovedArgument(syms, ai)) continue;
 			const fn = canFormAcycle(t, ctx.cycles) ? "msDecrefCyclic" : "msDecref";
-			out.push(makeExprStmt(makeCall(runtimeRef(fn, loc), [makeTypedIdentResolved(syms[ai], t, loc)], loc), loc));
-			out.push(makeExprStmt(makeCall(runtimeRef("msPtrWasMoved", loc), [makeTypedIdentResolved(syms[ai], t, loc)], loc), loc));
+			out.push(makeExprStmt(makeCall(compilerProcRef(ctx, fn, loc), [makeTypedIdentResolved(syms[ai], t, loc)], loc), loc));
+			out.push(makeExprStmt(makeCall(compilerProcRef(ctx, "msPtrWasMoved", loc), [makeTypedIdentResolved(syms[ai], t, loc)], loc), loc));
 		}
 		return out;
 	};
@@ -636,7 +636,7 @@ function boundaryReleases(methodName: string, params: string[], paramSyms: Symbo
 		}
 		if (paramSyms == null || ai >= paramSyms.length) throw new Error(`internal: actor method '${methodName}' reached its boundary release without the symbol of parameter '${params[ai]}'`);
 		const argIdent = makeTypedIdentResolved(paramSyms[ai], t, loc);
-		releases.push(makeExprStmt(makeCall(runtimeRef(releaseFn, loc), [argIdent], loc), loc));
+		releases.push(makeExprStmt(makeCall(compilerProcRef(ctx, releaseFn, loc), [argIdent], loc), loc));
 	}
 	return releases;
 }
@@ -896,9 +896,9 @@ function emitActorDrop(name: string, methods: Node[], dropSym: Symbol, ctx: Tran
 		markValueLayoutParamsAsMutated(handlerSym, types.slice(1));
 		handler.resolvedSym = handlerSym;
 		result.push(handler);
-		const call = makeCall(makeIdentResolved(handlerSym, loc), messageArgs(m, dropParamSyms[0], loc), loc);
+		const call = makeCall(makeIdentResolved(handlerSym, loc), messageArgs(m, dropParamSyms[0], loc, ctx), loc);
 		call.resolvedSym = null;
-		const kindCall = makeCall(runtimeRef("msMsgKind", loc), [makeTypedIdentResolved(dropParamSyms[0], null, loc)], loc);
+		const kindCall = makeCall(compilerProcRef(ctx, "msMsgKind", loc), [makeTypedIdentResolved(dropParamSyms[0], null, loc)], loc);
 		stmts.push(createNode(NodeKind.IfStmt, {
 			condition: makeBinary(kindCall, "===", makeNumber(kind, loc), loc),
 			consequent: makeBlock([makeExprStmt(call, loc)], loc),
@@ -999,7 +999,7 @@ function lowerActorDecl(node: Node, loc: SourceLocation, ctx: TransformContext, 
 		const systemMessage = (kind: int32, impl: Symbol, fields: int32): void => {
 			const args: Node[] = [selfRef];
 			for (let f = 0; f < fields; f += 1) {
-				args.push(makeCall(runtimeRef("msMsgGetDouble", loc), [makeTypedIdentResolved(smsg, null, loc), makeNumber(f, loc)], loc));
+				args.push(makeCall(compilerProcRef(ctx, "msMsgGetDouble", loc), [makeTypedIdentResolved(smsg, null, loc), makeNumber(f, loc)], loc));
 			}
 			const call = makeCall(makeIdentResolved(impl, loc), args, loc);
 			call.resolvedSym = null;
@@ -1014,8 +1014,8 @@ function lowerActorDecl(node: Node, loc: SourceLocation, ctx: TransformContext, 
 				selfPid.nodeType = getSysType(TypeKind.Int64);
 				const noReply = makeNull(loc);
 				noReply.nodeType = VOID_PTR;
-				branch.push(makeExprStmt(makeCall(runtimeRef("msActorSuspendReplyVoid", loc), [
-					makeCall(runtimeRef("msActorFromPid", loc), [selfPid], loc),
+				branch.push(makeExprStmt(makeCall(compilerProcRef(ctx, "msActorSuspendReplyVoid", loc), [
+					makeCall(compilerProcRef(ctx, "msActorFromPid", loc), [selfPid], loc),
 					makeIdentResolved(implFutSym, loc),
 					noReply,
 				], loc), loc));
@@ -1023,7 +1023,7 @@ function lowerActorDecl(node: Node, loc: SourceLocation, ctx: TransformContext, 
 				branch.push(makeExprStmt(call, loc));
 			}
 			const isKind = makeBinary(
-				makeCall(runtimeRef("msMsgKind", loc), [makeTypedIdentResolved(smsg, null, loc)], loc),
+				makeCall(compilerProcRef(ctx, "msMsgKind", loc), [makeTypedIdentResolved(smsg, null, loc)], loc),
 				"===", makeNumber(kind, loc), loc);
 			stmts.push(createNode(NodeKind.IfStmt, {
 				condition: isKind, consequent: makeBlock(branch, loc),
@@ -1126,35 +1126,35 @@ function generateActorWiring(thisSym: Symbol, actor: ActorLowered, loc: SourceLo
 	const actorName = actor.actorSym.name;
 	const dSym = actor.dispatch;
 	if (dSym == null) throw new Error(`internal: actor '${actorName}' declares no message method, so its constructor has no dispatch to wire`);
-	const createCall = makeCall(runtimeRef("msActorCreatePid", loc), [
+	const createCall = makeCall(compilerProcRef(ctx, "msActorCreatePid", loc), [
 		makeIdentResolved(thisSym, loc),
 		makeIdentResolved(dSym, loc),
 		makeIdentResolved(actor.drop, loc),
 	], loc);
 	result.push(makeExprStmt(makeBinary(actorPidMember(thisSym, loc), "=", createCall, loc), loc));
-	const registerCall = makeCall(runtimeRef("msActorRegister", loc), [
-		makeCall(runtimeRef("msActorFromPid", loc), [actorPidMember(thisSym, loc)], loc),
+	const registerCall = makeCall(compilerProcRef(ctx, "msActorRegister", loc), [
+		makeCall(compilerProcRef(ctx, "msActorFromPid", loc), [actorPidMember(thisSym, loc)], loc),
 	], loc);
 	result.push(makeExprStmt(registerCall, loc));
-	result.push(makeExprStmt(makeCall(runtimeRef("msIncRef", loc), [makeIdentResolved(thisSym, loc)], loc), loc));
+	result.push(makeExprStmt(makeCall(compilerProcRef(ctx, "msIncRef", loc), [makeIdentResolved(thisSym, loc)], loc), loc));
 	const onTerminate = actor.onTerminate;
 	if (onTerminate != null) {
-		const setTermCall = makeCall(runtimeRef("msActorSetOnTerminate", loc), [
-			makeCall(runtimeRef("msActorFromPid", loc), [actorPidMember(thisSym, loc)], loc),
+		const setTermCall = makeCall(compilerProcRef(ctx, "msActorSetOnTerminate", loc), [
+			makeCall(compilerProcRef(ctx, "msActorFromPid", loc), [actorPidMember(thisSym, loc)], loc),
 			makeIdentResolved(onTerminate, loc),
 		], loc);
 		result.push(makeExprStmt(setTermCall, loc));
 	}
 	const sysMsg = actor.sysMsg;
 	if (sysMsg != null) {
-		const setSysCall = makeCall(runtimeRef("msActorSetSystemMsgHandler", loc), [
-			makeCall(runtimeRef("msActorFromPid", loc), [actorPidMember(thisSym, loc)], loc),
+		const setSysCall = makeCall(compilerProcRef(ctx, "msActorSetSystemMsgHandler", loc), [
+			makeCall(compilerProcRef(ctx, "msActorFromPid", loc), [actorPidMember(thisSym, loc)], loc),
 			makeIdentResolved(sysMsg, loc),
 		], loc);
 		result.push(makeExprStmt(setSysCall, loc));
 	}
 	if (actor.onExit != null) {
-		const trapCall = makeCall(runtimeRef("msActorTrapExits", loc), [
+		const trapCall = makeCall(compilerProcRef(ctx, "msActorTrapExits", loc), [
 			actorPidMember(thisSym, loc),
 			makeNumber(1, loc),
 		], loc);
@@ -1170,7 +1170,7 @@ function generateActorWiring(thisSym: Symbol, actor: ActorLowered, loc: SourceLo
 				ctorArgs.push(makeIdentResolved(param, loc));
 				continue;
 			}
-			result.push(disownStmt(makeIdentResolved(param, loc), param.symbolType, loc));
+			result.push(disownStmt(makeIdentResolved(param, loc), param.symbolType, loc, ctx));
 			const taken = freshOwnedSym(ctx, "taken_" + param.name, param.symbolType);
 			const src = makeMoveExpr(makeIdentResolved(param, loc), loc);
 			src.nodeType = param.symbolType;
@@ -1182,8 +1182,8 @@ function generateActorWiring(thisSym: Symbol, actor: ActorLowered, loc: SourceLo
 		}
 		const ctorCall = makeCall(makeIdentResolved(ctor, loc), ctorArgs, loc);
 		ctorCall.resolvedSym = null;
-		result.push(makeExprStmt(makeCall(runtimeRef("msActorCtorEnter", loc), [actorPidMember(thisSym, loc)], loc), loc));
-		const leave = makeExprStmt(makeCall(runtimeRef("msActorCtorLeave", loc), [actorPidMember(thisSym, loc)], loc), loc);
+		result.push(makeExprStmt(makeCall(compilerProcRef(ctx, "msActorCtorEnter", loc), [actorPidMember(thisSym, loc)], loc), loc));
+		const leave = makeExprStmt(makeCall(compilerProcRef(ctx, "msActorCtorLeave", loc), [actorPidMember(thisSym, loc)], loc), loc);
 		result.push(makeTryFinally(makeBlock(takes.concat([makeExprStmt(ctorCall, loc)]), loc), makeBlock([leave], loc), loc));
 	}
 	return result;
@@ -1219,11 +1219,11 @@ function wireActorConstructor(classNode: Node, actor: ActorLowered, actorType: T
 	for (const stmt of generateActorWiring(params[0], actor, loc, params, ctx)) body.statements.push(stmt);
 }
 
-function injectActorPoll(program: Node): Node {
+function injectActorPoll(program: Node, ctx: TransformContext): Node {
 	if (program.kind != NodeKind.Program) return program;
 	const pd = program.data as ProgramData;
 	const exitLoc = program.location;
-	pd.programStmts.push(makeExprStmt(makeCall(runtimeRef("msActorPollAll", exitLoc), [], exitLoc), exitLoc));
+	pd.programStmts.push(makeExprStmt(makeCall(compilerProcRef(ctx, "msActorPollAll", exitLoc), [], exitLoc), exitLoc));
 	return program;
 }
 
@@ -1447,10 +1447,10 @@ function receiverHandle(h: ActorHandles, receiver: Node, actor: Symbol): Node {
 // pin the actor in an exact hazard slot, copy the field into an independent value, unpin,
 // return the copy. The pin never reaches a caller's expression, so operand order and the
 // short-circuit and ternary positions keep the read's own place.
-function nonisolatedCopy(read: Node, fieldType: Type, loc: SourceLocation): Node {
+function nonisolatedCopy(read: Node, fieldType: Type, loc: SourceLocation, ctx: TransformContext): Node {
 	const base = literalBase(fieldType);
-	if (base.kind == TypeKind.String) return makeCall(runtimeRef("msActorCopyString", loc), [read], loc);
-	if (base.kind == TypeKind.BigInt) return makeCall(runtimeRef("msBigIntClone", loc), [read], loc);
+	if (base.kind == TypeKind.String) return makeCall(compilerProcRef(ctx, "msActorCopyString", loc), [read], loc);
+	if (base.kind == TypeKind.BigInt) return makeCall(compilerProcRef(ctx, "msBigIntClone", loc), [read], loc);
 	return read;
 }
 
@@ -1471,15 +1471,15 @@ function nonisolatedReader(h: ActorHandles, owner: Symbol, field: Node, throughD
 	const pidSym = mintSym(h.ctx, SymbolKind.Parameter, "pid", pidType);
 	const slotSym = mintSym(h.ctx, SymbolKind.Variable, "slot", slotType);
 	const valueSym = freshOwnedSym(h.ctx, "nonisolated", fieldType);
-	let state = makeHiddenStdConv(makeCall(runtimeRef("msActorPinnedState", loc), [makeTypedIdentResolved(slotSym, slotType, loc)], loc), stateOf(h, owner), loc);
+	let state = makeHiddenStdConv(makeCall(compilerProcRef(h.ctx, "msActorPinnedState", loc), [makeTypedIdentResolved(slotSym, slotType, loc)], loc), stateOf(h, owner), loc);
 	if (throughDeref) state = makeHiddenDeref(state, loc);
 	const read = makeMember(state, md.property, loc);
 	read.nodeType = fieldType;
 	read.resolvedSym = field.resolvedSym;
 	const stmts: Node[] = [
-		makeLocalDecl(slotSym, makeCall(runtimeRef("msActorPin", loc), [makeTypedIdentResolved(pidSym, pidType, loc)], loc), slotType, loc),
-		makeLocalDecl(valueSym, nonisolatedCopy(read, fieldType, loc), fieldType, loc),
-		makeExprStmt(makeCall(runtimeRef("msActorUnpin", loc), [makeTypedIdentResolved(slotSym, slotType, loc)], loc), loc),
+		makeLocalDecl(slotSym, makeCall(compilerProcRef(h.ctx, "msActorPin", loc), [makeTypedIdentResolved(pidSym, pidType, loc)], loc), slotType, loc),
+		makeLocalDecl(valueSym, nonisolatedCopy(read, fieldType, loc, h.ctx), fieldType, loc),
+		makeExprStmt(makeCall(compilerProcRef(h.ctx, "msActorUnpin", loc), [makeTypedIdentResolved(slotSym, slotType, loc)], loc), loc),
 		makeReturn(makeTypedIdentResolved(valueSym, fieldType, loc), loc),
 	];
 	const fnSym = mintSym(h.ctx, SymbolKind.Function, "$nonisolated" + generatedFnCount().toString(), null);
@@ -1592,7 +1592,7 @@ export function lowerActor(program: Node, ctx: TransformContext): Node {
 	const actors: ActorLowered[] = [];
 	const expanded = expandActorDecls(program, actors, ctx);
 	if (actors.length == 0) return expanded;
-	return injectActorPoll(expanded);
+	return injectActorPoll(expanded, ctx);
 }
 
 function programAwaits(src: string): boolean {

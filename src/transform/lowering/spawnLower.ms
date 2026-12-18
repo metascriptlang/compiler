@@ -14,7 +14,7 @@ import { walkNode, mapChildren, isFuncBoundary } from "../walker";
 import { holdResultPastBody } from "./returnThroughFinallyLower";
 import { bodyAwaits } from "../../ast/visitor";
 import { custodyReaches } from "../cycles";
-import { makeCall, makeNull, makeObjectLiteral, syntheticToken, runtimeRef, isRuntimeProcSym, boxedInFuture, makeBlock, makeExprStmt, makeIdentResolved, makeReturn, makeVarDecl, makeMoveExpr } from "../util";
+import { makeCall, makeNull, makeObjectLiteral, syntheticToken, compilerProcRef, isRuntimeProcSym, boxedInFuture, makeBlock, makeExprStmt, makeIdentResolved, makeReturn, makeVarDecl, makeMoveExpr } from "../util";
 
 export function needsBoxing(t: Type, raiser: boolean): boolean {
 	if (t == null) return false;
@@ -29,14 +29,14 @@ export function needsBoxing(t: Type, raiser: boolean): boolean {
 }
 
 // Build the boxing call for a given type (doesn't rely on retVal.nodeType)
-export function boxForType(retVal: Node, retType: Type, raiser: boolean, loc: SourceLocation): Node {
+export function boxForType(retVal: Node, retType: Type, raiser: boolean, loc: SourceLocation, ctx: TransformContext): Node {
 	if (retVal == null || retType == null) return retVal;
 	return match (literalBase(retType).kind) {
-		TypeKind.Number | TypeKind.Float64 | TypeKind.Float32 => makeCall(runtimeRef("msBoxDouble", loc), [retVal], loc),
-		TypeKind.Boolean => makeCall(runtimeRef("msBoxBool", loc), [retVal], loc),
+		TypeKind.Number | TypeKind.Float64 | TypeKind.Float32 => makeCall(compilerProcRef(ctx, "msBoxDouble", loc), [retVal], loc),
+		TypeKind.Boolean => makeCall(compilerProcRef(ctx, "msBoxBool", loc), [retVal], loc),
 		TypeKind.Int8 | TypeKind.Int16 | TypeKind.Int32
-			| TypeKind.Uint8 | TypeKind.Uint16 | TypeKind.Uint32 => makeCall(runtimeRef("msBoxInt32", loc), [retVal], loc),
-		TypeKind.Int64 | TypeKind.Uint64 => makeCall(runtimeRef("msBoxInt64", loc), [retVal], loc),
+			| TypeKind.Uint8 | TypeKind.Uint16 | TypeKind.Uint32 => makeCall(compilerProcRef(ctx, "msBoxInt32", loc), [retVal], loc),
+		TypeKind.Int64 | TypeKind.Uint64 => makeCall(compilerProcRef(ctx, "msBoxInt64", loc), [retVal], loc),
 		TypeKind.String => {
 			// Same sink contract as the struct case. msBoxString increfs the msString
 			// payload, but strings are value types — the payload has NO refcount header
@@ -45,53 +45,53 @@ export function boxForType(retVal: Node, retType: Type, raiser: boolean, loc: So
 			// 16-byte struct into the shell and memsets the source: payload ownership
 			// transfers to the box, the source's scope-exit destroy becomes a no-op,
 			// and readers (msUnboxString copy-out / worker inline memcpy) are unchanged.
-			return boxValue(retVal, retType, loc);
+			return boxValue(retVal, retType, loc, ctx);
 		},
-		_ => boxedInFuture(retType, raiser) ? boxValue(retVal, retType, loc) : retVal,
+		_ => boxedInFuture(retType, raiser) ? boxValue(retVal, retType, loc, ctx) : retVal,
 	};
 }
 
 // msSinkBoxStruct: codegen expands to malloc+memcpy+wasMoved (DRC-aware)
-function boxValue(retVal: Node, retType: Type, loc: SourceLocation): Node {
-	const call = makeCall(runtimeRef("msSinkBoxStruct", loc), [retVal], loc);
+function boxValue(retVal: Node, retType: Type, loc: SourceLocation, ctx: TransformContext): Node {
+	const call = makeCall(compilerProcRef(ctx, "msSinkBoxStruct", loc), [retVal], loc);
 	call.nodeType = retType;
 	return call;
 }
 
 // Recursively wrap ReturnStmt values in boxing calls.
 // Stops at nested function boundaries. Covers all control flow.
-export function boxReturns(node: Node, retType: Type, raiser: boolean): void {
+export function boxReturns(node: Node, retType: Type, raiser: boolean, ctx: TransformContext): void {
 	if (node == null) return;
 	if (node.kind == NodeKind.FunctionDecl || node.kind == NodeKind.FunctionExpr || node.kind == NodeKind.ArrowFunction) return;
 	match (node.kind) {
 		NodeKind.ReturnStmt => {
 			const d = node.data as ReturnStmtData;
 			if (d.argument != null) {
-				d.argument = boxForType(d.argument, retType, raiser, node.location);
+				d.argument = boxForType(d.argument, retType, raiser, node.location, ctx);
 			}
 		},
 		NodeKind.BlockStmt => {
 			const d = node.data as BlockStmtData;
-			for (const stmt of d.statements) { boxReturns(stmt, retType, raiser); }
+			for (const stmt of d.statements) { boxReturns(stmt, retType, raiser, ctx); }
 		},
 		NodeKind.IfStmt => {
 			const d = node.data as IfStmtData;
-			boxReturns(d.consequent, retType, raiser);
-			boxReturns(d.alternate, retType, raiser);
+			boxReturns(d.consequent, retType, raiser, ctx);
+			boxReturns(d.alternate, retType, raiser, ctx);
 		},
-		NodeKind.WhileStmt => { boxReturns((node.data as WhileStmtData).whileBody, retType, raiser); },
-		NodeKind.ForOfStmt => { boxReturns((node.data as ForOfStmtData).forOfBody, retType, raiser); },
+		NodeKind.WhileStmt => { boxReturns((node.data as WhileStmtData).whileBody, retType, raiser, ctx); },
+		NodeKind.ForOfStmt => { boxReturns((node.data as ForOfStmtData).forOfBody, retType, raiser, ctx); },
 		NodeKind.TryCatchStmt => {
 			const d = node.data as TryCatchStmtData;
-			boxReturns(d.tryBody, retType, raiser);
-			boxReturns(d.catchBody, retType, raiser);
-			boxReturns(d.finallyBody, retType, raiser);
+			boxReturns(d.tryBody, retType, raiser, ctx);
+			boxReturns(d.catchBody, retType, raiser, ctx);
+			boxReturns(d.finallyBody, retType, raiser, ctx);
 		},
 		NodeKind.SwitchStmt => {
 			const d = node.data as SwitchStmtData;
 			for (const caseNode of d.switchCases) {
 				const sc = caseNode.data as SwitchCaseData;
-				for (const stmt of sc.caseStmts) { boxReturns(stmt, retType, raiser); }
+				for (const stmt of sc.caseStmts) { boxReturns(stmt, retType, raiser, ctx); }
 			}
 		},
 		_ => {},
@@ -157,13 +157,13 @@ function isCountedRefTo(t: Type | null): boolean {
 }
 
 // NIM-REF AN-40: a Readonly or Sendable value may be an immortal const, whose header the Ro flavor leaves unwritten.
-export function disownStmt(value: Node, t: Type | null, loc: SourceLocation): Node {
+export function disownStmt(value: Node, t: Type | null, loc: SourceLocation, ctx: TransformContext): Node {
 	const bare = skipModifier(t);
 	const proc = bare != null && bare.kind == TypeKind.Function ? (isSendableFunction(bare) ? "msClosureDisownRo" : "msClosureDisown")
 		: bare != null && isHeldInline(bare) && !isCountedRefTo(bare) ? "msOrcDisownValue"
 		: bare != null && reachedThroughView(bare) ? "msOrcDisownRo"
 		: "msOrcDisown";
-	return makeExprStmt(makeCall(runtimeRef(proc, loc), [value], loc), loc);
+	return makeExprStmt(makeCall(compilerProcRef(ctx, proc, loc), [value], loc), loc);
 }
 
 export function disownProcs(): string[] {
@@ -201,7 +201,7 @@ export function disownMovedCaptures(closure: Node, ctx: TransformContext): void 
 	const atSubmit: Node[] = [];
 	for (let i = 0; i < params.length && i < cd.arguments.length; i += 1) {
 		if (cd.arguments[i].kind == NodeKind.MoveExpr && mayHoldCycleRoot(params[i].symbolType, ctx)) {
-			atSubmit.push(disownStmt(makeIdentResolved(params[i], loc), params[i].symbolType, loc));
+			atSubmit.push(disownStmt(makeIdentResolved(params[i], loc), params[i].symbolType, loc, ctx));
 		}
 	}
 	if (atSubmit.length > 0) prependStmts(iife, atSubmit, loc);
@@ -216,7 +216,7 @@ function disownedReturn(arg: Node, retType: Type, beforeDisown: (() => Node[]) |
 	decl.nodeType = retType;
 	const stmts = [decl];
 	if (beforeDisown != null) for (const s of beforeDisown()) stmts.push(s);
-	stmts.push(disownStmt(makeIdentResolved(tmp, loc), retType, loc));
+	stmts.push(disownStmt(makeIdentResolved(tmp, loc), retType, loc, ctx));
 	stmts.push(makeReturn(makeIdentResolved(tmp, loc), loc));
 	return makeBlock(stmts, loc);
 }
@@ -262,7 +262,7 @@ function disownAfterBody(body: Node, retType: Type, beforeDisown: (() => Node[])
 	decl.resolvedSym = result;
 	const stmts = [decl, holdResultPastBody(body, result)];
 	if (beforeDisown != null) for (const s of beforeDisown()) stmts.push(s);
-	stmts.push(disownStmt(makeIdentResolved(result, loc), retType, loc));
+	stmts.push(disownStmt(makeIdentResolved(result, loc), retType, loc, ctx));
 	stmts.push(makeReturn(makeIdentResolved(result, loc), loc));
 	return makeBlock(stmts, loc);
 }
@@ -388,7 +388,7 @@ export function lowerSpawn(program: Node, ctx: TransformContext): Node {
 				const fnIdent = (closureArg.data as ObjectLiteralData).properties[0];
 				const innerCall = makeCall(fnIdent, [], loc);
 				innerCall.nodeType = closureRetType;
-				cd.arguments[0] = adapterThunk(boxForType(innerCall, closureRetType, ctx.raiserBackend, loc), createPtr(voidType()), loc);
+				cd.arguments[0] = adapterThunk(boxForType(innerCall, closureRetType, ctx.raiserBackend, loc, ctx), createPtr(voidType()), loc);
 				return node;
 			}
 			// Box return values inside the closure body
@@ -396,15 +396,15 @@ export function lowerSpawn(program: Node, ctx: TransformContext): Node {
 				const ad = boxTarget.data as ArrowFunctionData;
 				if (ad.arrowBody != null) {
 					if (ad.arrowBody.kind == NodeKind.BlockStmt) {
-						boxReturns(ad.arrowBody, closureRetType, ctx.raiserBackend);
+						boxReturns(ad.arrowBody, closureRetType, ctx.raiserBackend, ctx);
 					} else {
-						ad.arrowBody = boxForType(ad.arrowBody, closureRetType, ctx.raiserBackend, ad.arrowBody.location);
+						ad.arrowBody = boxForType(ad.arrowBody, closureRetType, ctx.raiserBackend, ad.arrowBody.location, ctx);
 					}
 				}
 			} else if (boxTarget.kind == NodeKind.FunctionExpr) {
 				const fd = boxTarget.data as FunctionExprData;
 				if (fd.funcExprBody != null) {
-					boxReturns(fd.funcExprBody, closureRetType, ctx.raiserBackend);
+					boxReturns(fd.funcExprBody, closureRetType, ctx.raiserBackend, ctx);
 				}
 			}
 			// Update closure return type to void* (boxed) so codegen emits correct signature

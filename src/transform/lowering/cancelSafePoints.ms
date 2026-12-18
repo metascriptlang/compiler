@@ -3,29 +3,31 @@
 // skipped before it started does (ULTRALOCK T5).
 
 import { Node, NodeKind, SourceLocation, Type, TypeKind, BlockStmtData, WhileStmtData, DoWhileStmtData, ForOfStmtData, ForStmtData, ForInStmtData, ArrowFunctionData, FunctionExprData, BooleanLiteralData } from "../../ast/node";
-import { cloneIdent, makeCall, makeIf, makeBlock, makeReturn, makeDefaultValue, runtimeRef } from "../util";
+import { cloneIdent, makeCall, makeIf, makeBlock, makeReturn, makeDefaultValue, compilerProcRef } from "../util";
 import { mapChildren, isFuncBoundary } from "../../ast/visitor";
 import { booleanType } from "../../checker/types";
+import { TransformContext } from "../context";
 
 // `thunk` has its slot return type already (a boxed result is a pointer), so the empty value is null or void.
-export function injectCancelSafePoints(thunk: Node, groupIdent: Node, loc: SourceLocation): void {
+export function injectCancelSafePoints(thunk: Node, groupIdent: Node, loc: SourceLocation, ctx: TransformContext): void {
 	const body = thunk.kind == NodeKind.ArrowFunction ? (thunk.data as ArrowFunctionData).arrowBody
 		: thunk.kind == NodeKind.FunctionExpr ? (thunk.data as FunctionExprData).funcExprBody
 		: null;
 	if (body == null) return;
 	const fnType = thunk.nodeType;
 	const slotType = fnType != null && fnType.kind == TypeKind.Function ? fnType.typeReturn : null;
-	injectInLoops(body, { groupIdent, slotType, loc });
+	injectInLoops(body, { groupIdent, slotType, loc, ctx });
 }
 
 interface SafePoint {
 	groupIdent: Node;
 	slotType: Type | null;
 	loc: SourceLocation;
+	ctx: TransformContext;
 }
 
 function makeCancelCheck(sp: SafePoint): Node {
-	const checkCall = makeCall(runtimeRef("msSpawnCheckCancel", sp.loc), [cloneIdent(sp.groupIdent, sp.loc)], sp.loc);
+	const checkCall = makeCall(compilerProcRef(sp.ctx, "msSpawnCheckCancel", sp.loc), [cloneIdent(sp.groupIdent, sp.loc)], sp.loc);
 	checkCall.nodeType = booleanType();
 	const empty = sp.slotType == null || sp.slotType.kind == TypeKind.Void ? null : makeDefaultValue(sp.slotType, sp.loc);
 	return makeIf(checkCall, makeBlock([makeReturn(empty, sp.loc)], sp.loc), null, sp.loc);

@@ -42,7 +42,7 @@ import { skipsModule } from "../moduleFacts";
 import { forEachChild, anyDescendant, Visit, mapChildren } from "../../ast/visitor";
 import { isRoutineOrTestNode } from "../../ast/shape";
 import { walkExpandBlocksHooked, containsExprKind, walkNode } from "../walker";
-import { cloneIdent, makeCall, makeVarDecl, makeExprStmt, makeNumber, makeIdentResolved, makeBlock, makeReturn, makeString, makeIf, makeBinary, makeAssign, makeDefaultValue, unboxVoidPtrToTyped, runtimeRef, makeNull, attachedOpSym, makeTypedIdentResolved, isRuntimeProcSym, ownedInFuture, isSoleFutureRead, makeFutureCopyRead, makeOwnsValueCheck, makeFutureTakeRead, typedFutureReadFn, makeBool, makeUnary, makeTryFinally } from "../util";
+import { cloneIdent, makeCall, makeVarDecl, makeExprStmt, makeNumber, makeIdentResolved, makeBlock, makeReturn, makeString, makeIf, makeBinary, makeAssign, makeDefaultValue, unboxVoidPtrToTyped, compilerProcRef, makeNull, attachedOpProc, makeTypedIdentResolved, isRuntimeProcSym, ownedInFuture, isSoleFutureRead, makeFutureCopyRead, makeOwnsValueCheck, makeFutureTakeRead, typedFutureReadFn, makeBool, makeUnary, makeTryFinally } from "../util";
 import { lowerDefer } from "./deferLower";
 import { createPtr, createPrimitive, awaitedType, isAwaitable, booleanType, closureStorageType } from "../../checker/types";
 import { isActorMessageCall } from "../../checker/sendable";
@@ -122,16 +122,16 @@ function bindTask(ctx: TransformContext, closure: Node, loc: SourceLocation): { 
 	return { decl, ident: makeIdentResolved(sym, loc), sym };
 }
 
-function dropTask(task: Symbol | null, loc: SourceLocation): Node[] {
+function dropTask(task: Symbol | null, loc: SourceLocation, ctx: TransformContext): Node[] {
 	if (task == null) return [];
-	return [ makeExprStmt(makeCall(makeTypedIdentResolved(attachedOpSym("msClosureDestroy", AttachedOp.AttachedDestructor), null, loc), [makeIdentResolved(task!, loc)], loc), loc)];
+	return [ makeExprStmt(makeCall(makeTypedIdentResolved(attachedOpProc(ctx.checkerCtx, "msClosureDestroy", AttachedOp.AttachedDestructor), null, loc), [makeIdentResolved(task!, loc)], loc), loc)];
 }
 
-function settleOnExit(slot: Symbol, joined: Symbol, task: Symbol | null, loc: SourceLocation): Node {
+function settleOnExit(slot: Symbol, joined: Symbol, task: Symbol | null, loc: SourceLocation, ctx: TransformContext): Node {
 	const notJoined = makeUnary("!", makeIdentResolved(joined, loc), loc);
 	notJoined.nodeType = booleanType();
-	const settle = makeExprStmt(makeCall(runtimeRef("msAwaitSlotSettle", loc), [makeIdentResolved(slot, loc)], loc), loc);
-	const deferData: NodeData = { deferExpr: makeBlock([makeIf(notJoined, makeBlock([settle], loc), null, loc)].concat(dropTask(task, loc)), loc) };
+	const settle = makeExprStmt(makeCall(compilerProcRef(ctx, "msAwaitSlotSettle", loc), [makeIdentResolved(slot, loc)], loc), loc);
+	const deferData: NodeData = { deferExpr: makeBlock([makeIf(notJoined, makeBlock([settle], loc), null, loc)].concat(dropTask(task, loc, ctx)), loc) };
 	_settleDeferred = true;
 	return createNodeAt(NodeKind.DeferStmt, deferData, loc);
 }
@@ -163,8 +163,8 @@ export function makeTempDecl(ctx: TransformContext, prefix: string, initExpr: No
 // ===== Unboxing =====
 // Thin wrapper around the shared util helper. Kept named for callers below.
 // Dispatch lives in util.ts to stay in sync with promiseLower's waitFor.
-export function makeUnboxCall(voidPtrExpr: Node, innerType: Type | null, raiser: boolean, loc: SourceLocation): Node {
-	return unboxVoidPtrToTyped(voidPtrExpr, innerType, raiser, loc);
+export function makeUnboxCall(voidPtrExpr: Node, innerType: Type | null, raiser: boolean, loc: SourceLocation, ctx: TransformContext): Node {
+	return unboxVoidPtrToTyped(voidPtrExpr, innerType, raiser, loc, ctx);
 }
 
 // Get the inner type that an await expression should produce.
@@ -209,7 +209,7 @@ export function getSpawnInfo(node: Node): { closure: Node | null, timeout: Node 
 // skipped slot holds null, which reads as the type's default.
 export function readGroupSlot(ctx: TransformContext, agIdent: Node, slot: int32, innerType: Type | null, loc: SourceLocation): { stmts: Node[], value: Node } {
 	const raw = (): Node => {
-		const c = makeCall(runtimeRef("msAwaitGroupResult", loc), [cloneIdent(agIdent, loc), makeNumber(slot, loc)], loc);
+		const c = makeCall(compilerProcRef(ctx, "msAwaitGroupResult", loc), [cloneIdent(agIdent, loc), makeNumber(slot, loc)], loc);
 		c.nodeType = voidPtrType();
 		return c;
 	};
@@ -221,7 +221,7 @@ export function readGroupSlot(ctx: TransformContext, agIdent: Node, slot: int32,
 	const decl = makeVarDecl(sym.name, makeDefaultValue(innerType, loc), DeclKind.Let, loc);
 	decl.nodeType = innerType;
 	decl.resolvedSym = sym;
-	const value = makeUnboxCall(raw(), innerType, ctx.raiserBackend, loc);
+	const value = makeUnboxCall(raw(), innerType, ctx.raiserBackend, loc, ctx);
 	value.nodeType = innerType;
 	const take = makeExprStmt(makeAssign(makeIdentResolved(sym, loc), value, loc), loc);
 	const present = makeBinary(raw(), "!=", makeDefaultValue(voidPtrType(), loc), loc);
@@ -234,7 +234,7 @@ export function emitAwaitGroupWait(agIdent: Node, timeoutExpr: Node | null, loc:
 	const stmts: Node[] = [];
 	if (timeoutExpr == null) {
 		stmts.push(makeExprStmt(
-			makeCall(runtimeRef("msAwaitGroupBlocking", loc), [cloneIdent(agIdent, loc)], loc), loc));
+			makeCall(compilerProcRef(ctx, "msAwaitGroupBlocking", loc), [cloneIdent(agIdent, loc)], loc), loc));
 		for (const r of reads) stmts.push(r);
 		return stmts;
 	}
@@ -243,7 +243,7 @@ export function emitAwaitGroupWait(agIdent: Node, timeoutExpr: Node | null, loc:
 
 	// msAwaitGroupBlockingWithDeadline($ag, $deadline);
 	stmts.push(makeExprStmt(
-		makeCall(runtimeRef("msAwaitGroupBlockingWithDeadline", loc), [
+		makeCall(compilerProcRef(ctx, "msAwaitGroupBlockingWithDeadline", loc), [
 			cloneIdent(agIdent, loc), dl.ident,
 		], loc), loc));
 
@@ -258,40 +258,40 @@ export function emitAwaitGroupWait(agIdent: Node, timeoutExpr: Node | null, loc:
 	// while waiting, which is exactly what unblocks a timer-parked child.
 	// msAwaitGroupFree reports a child failure only that join observed.
 	const joinCall = makeExprStmt(
-		makeCall(runtimeRef("msAwaitGroupBlocking", loc), [cloneIdent(agIdent, loc)], loc), loc);
-	stmts.push(makeIf(timedOutCall(agIdent, loc), makeBlock([joinCall], loc), null, loc));
+		makeCall(compilerProcRef(ctx, "msAwaitGroupBlocking", loc), [cloneIdent(agIdent, loc)], loc), loc);
+	stmts.push(makeIf(timedOutCall(agIdent, loc, ctx), makeBlock([joinCall], loc), null, loc));
 	for (const r of reads) stmts.push(r);
-	stmts.push(throwIfTimedOut(agIdent, loc));
+	stmts.push(throwIfTimedOut(agIdent, loc, ctx));
 
 	return stmts;
 }
 
-export function armGroupDeadline(agIdent: Node, timeoutExpr: Node, loc: SourceLocation): { arm: Node, disarmBeforeGroupFree: Node } {
-	const arm = makeExprStmt(makeCall(runtimeRef("msAwaitGroupArmDeadline", loc), [cloneIdent(agIdent, loc), timeoutExpr], loc), loc);
-	const disarm = makeExprStmt(makeCall(runtimeRef("msAwaitGroupDisarmDeadline", loc), [cloneIdent(agIdent, loc)], loc), loc);
+export function armGroupDeadline(agIdent: Node, timeoutExpr: Node, loc: SourceLocation, ctx: TransformContext): { arm: Node, disarmBeforeGroupFree: Node } {
+	const arm = makeExprStmt(makeCall(compilerProcRef(ctx, "msAwaitGroupArmDeadline", loc), [cloneIdent(agIdent, loc), timeoutExpr], loc), loc);
+	const disarm = makeExprStmt(makeCall(compilerProcRef(ctx, "msAwaitGroupDisarmDeadline", loc), [cloneIdent(agIdent, loc)], loc), loc);
 	return { arm, disarmBeforeGroupFree: disarm };
 }
 
 // The group keeps the deadline too, for the clock its children read at their safe points.
 function deadlineDecl(agIdent: Node, timeoutExpr: Node, loc: SourceLocation, ctx: TransformContext): { decl: Node, ident: Node, sym: Symbol } {
 	const int64Type = createPrimitive(TypeKind.Int64);
-	const setCall = makeCall(runtimeRef("msAwaitGroupSetDeadline", loc), [agIdent, timeoutExpr], loc);
+	const setCall = makeCall(compilerProcRef(ctx, "msAwaitGroupSetDeadline", loc), [agIdent, timeoutExpr], loc);
 	setCall.nodeType = int64Type;
 	return makeTempDecl(ctx, "deadline", setCall, int64Type, loc);
 }
 
-function timedOutCall(agIdent: Node, loc: SourceLocation): Node {
-	const c = makeCall(runtimeRef("msAwaitGroupTimedOut", loc), [cloneIdent(agIdent, loc)], loc);
+function timedOutCall(agIdent: Node, loc: SourceLocation, ctx: TransformContext): Node {
+	const c = makeCall(compilerProcRef(ctx, "msAwaitGroupTimedOut", loc), [cloneIdent(agIdent, loc)], loc);
 	c.nodeType = booleanType();
 	return c;
 }
 
-export function throwIfTimedOut(agIdent: Node, loc: SourceLocation): Node {
+export function throwIfTimedOut(agIdent: Node, loc: SourceLocation, ctx: TransformContext): Node {
 	const freeCall = makeExprStmt(
-		makeCall(runtimeRef("msAwaitGroupFree", loc), [cloneIdent(agIdent, loc)], loc), loc);
+		makeCall(compilerProcRef(ctx, "msAwaitGroupFree", loc), [cloneIdent(agIdent, loc)], loc), loc);
 	const throwData: NodeData = { throwArg: makeString("await timeout", loc) };
 	const throwNode = createNodeAt(NodeKind.ThrowStmt, throwData, loc);
-	return makeIf(timedOutCall(agIdent, loc), makeBlock([freeCall, throwNode], loc), null, loc);
+	return makeIf(timedOutCall(agIdent, loc, ctx), makeBlock([freeCall, throwNode], loc), null, loc);
 }
 
 // ===== Fused Path: await spawn(fn) → zero-alloc or AwaitGroup lifecycle =====
@@ -305,27 +305,27 @@ function expandFusedAwait(closureArg: Node, loc: SourceLocation, ctx: TransformC
 	const stmts: Node[] = [];
 
 	// 1. const $as = msAwaitSlotCreate(1);
-	const as = makeTempDecl(ctx, "as", makeCall(runtimeRef("msAwaitSlotCreate", loc), [makeNumber(1, loc)], loc), voidPtrType(), loc);
+	const as = makeTempDecl(ctx, "as", makeCall(compilerProcRef(ctx, "msAwaitSlotCreate", loc), [makeNumber(1, loc)], loc), voidPtrType(), loc);
 	stmts.push(as.decl);
 
 	// 2. msSpawnSlotSubmit($as, 0, closure);
 	const task = bindTask(ctx, closureArg, loc);
 	if (task != null) stmts.push(task!.decl);
 	stmts.push(makeExprStmt(
-		makeCall(runtimeRef("msSpawnSlotSubmit", loc), [cloneIdent(as.ident, loc), makeNumber(0, loc), task != null ? task!.ident : closureArg], loc), loc));
+		makeCall(compilerProcRef(ctx, "msSpawnSlotSubmit", loc), [cloneIdent(as.ident, loc), makeNumber(0, loc), task != null ? task!.ident : closureArg], loc), loc));
 
 	// 3. msAwaitSlotWait($as); the joined task's closure and its moved captures drop here.
 	stmts.push(makeExprStmt(
-		makeCall(runtimeRef("msAwaitSlotWait", loc), [cloneIdent(as.ident, loc)], loc), loc));
-	for (const d of dropTask(task != null ? task!.sym : null, loc)) stmts.push(d);
+		makeCall(compilerProcRef(ctx, "msAwaitSlotWait", loc), [cloneIdent(as.ident, loc)], loc), loc));
+	for (const d of dropTask(task != null ? task!.sym : null, loc, ctx)) stmts.push(d);
 
 	// 4. const $agr = msAwaitSlotResult($as);
-	const agr = makeTempDecl(ctx, "agr", makeCall(runtimeRef("msAwaitSlotResult", loc), [cloneIdent(as.ident, loc)], loc), voidPtrType(), loc);
+	const agr = makeTempDecl(ctx, "agr", makeCall(compilerProcRef(ctx, "msAwaitSlotResult", loc), [cloneIdent(as.ident, loc)], loc), voidPtrType(), loc);
 	stmts.push(agr.decl);
 
 	// 5. msAwaitSlotRelease($as);
 	stmts.push(makeExprStmt(
-		makeCall(runtimeRef("msAwaitSlotRelease", loc), [cloneIdent(as.ident, loc)], loc), loc));
+		makeCall(compilerProcRef(ctx, "msAwaitSlotRelease", loc), [cloneIdent(as.ident, loc)], loc), loc));
 
 	return { stmts, resultIdent: agr.ident };
 }
@@ -336,26 +336,26 @@ function expandFusedAwaitHeap(closureArg: Node, loc: SourceLocation, ctx: Transf
 	const stmts: Node[] = [];
 
 	// 1. const $ag = msAwaitGroupInit(1);
-	const ag = makeTempDecl(ctx, "ag", makeCall(runtimeRef("msAwaitGroupInit", loc), [makeNumber(1, loc)], loc), voidPtrType(), loc);
+	const ag = makeTempDecl(ctx, "ag", makeCall(compilerProcRef(ctx, "msAwaitGroupInit", loc), [makeNumber(1, loc)], loc), voidPtrType(), loc);
 	stmts.push(ag.decl);
 
 	// 2. Inject cancel safe-points into the closure body
-	injectCancelSafePoints(spawnThunk(closureArg), cloneIdent(ag.ident, loc), loc);
+	injectCancelSafePoints(spawnThunk(closureArg), cloneIdent(ag.ident, loc), loc, ctx);
 
 	// 3. msSpawnTaskSubmit($ag, 0, closure);
 	stmts.push(makeExprStmt(
-		makeCall(runtimeRef("msSpawnTaskSubmit", loc), [cloneIdent(ag.ident, loc), makeNumber(0, loc), closureArg], loc), loc));
+		makeCall(compilerProcRef(ctx, "msSpawnTaskSubmit", loc), [cloneIdent(ag.ident, loc), makeNumber(0, loc), closureArg], loc), loc));
 
 	// 4. Blocking wait with deadline, the result read before any raise
 	const read = readGroupSlot(ctx, cloneIdent(ag.ident, loc), 0, innerType, loc);
 	const waitStmts = emitAwaitGroupWait(cloneIdent(ag.ident, loc), timeoutExpr, loc, ctx, read.stmts);
 	for (const ws of waitStmts) stmts.push(ws);
 	stmts.push(makeExprStmt(
-		makeCall(runtimeRef("msAwaitGroupCheckFailed", loc), [cloneIdent(ag.ident, loc)], loc), loc));
+		makeCall(compilerProcRef(ctx, "msAwaitGroupCheckFailed", loc), [cloneIdent(ag.ident, loc)], loc), loc));
 
 	// 5. msAwaitGroupFree($ag);
 	stmts.push(makeExprStmt(
-		makeCall(runtimeRef("msAwaitGroupFree", loc), [cloneIdent(ag.ident, loc)], loc), loc));
+		makeCall(compilerProcRef(ctx, "msAwaitGroupFree", loc), [cloneIdent(ag.ident, loc)], loc), loc));
 
 	return { stmts, resultIdent: read.value };
 }
@@ -398,14 +398,14 @@ function expandDeferredAwait(handleExpr: Node, loc: SourceLocation, ctx: Transfo
 	// then the typed read extracts the typed value from the future struct.
 	if (typedFutureReadFn(innerType) != "") {
 		stmts.push(makeExprStmt(
-			makeCall(runtimeRef("msWaitForReady", loc), [cloneIdent(futIdent, loc)], loc), loc));
-		const res = makeTempDecl(ctx, "aw", makeFutureTakeRead((): Node => cloneIdent(futIdent, loc), innerType!, true, ctx.raiserBackend, loc), innerType, loc);
+			makeCall(compilerProcRef(ctx, "msWaitForReady", loc), [cloneIdent(futIdent, loc)], loc), loc));
+		const res = makeTempDecl(ctx, "aw", makeFutureTakeRead((): Node => cloneIdent(futIdent, loc), innerType!, true, ctx.raiserBackend, loc, ctx), innerType, loc);
 		stmts.push(res.decl);
 		return { stmts, resultIdent: res.ident, typed: true };
 	}
 
 	// Fallback: void* path (structs, refs, strings) — caller must apply unboxing
-	const res = makeTempDecl(ctx, "aw", makeCall(runtimeRef("msWaitFor", loc), [cloneIdent(futIdent, loc)], loc), voidPtrType(), loc);
+	const res = makeTempDecl(ctx, "aw", makeCall(compilerProcRef(ctx, "msWaitFor", loc), [cloneIdent(futIdent, loc)], loc), voidPtrType(), loc);
 	stmts.push(res.decl);
 	return { stmts, resultIdent: res.ident, typed: false };
 }
@@ -415,13 +415,13 @@ function expandDeferredAwait(handleExpr: Node, loc: SourceLocation, ctx: Transfo
 // reader, which takes the value as before.
 function expandSharedAwait(futIdent: Node, stmts: Node[], loc: SourceLocation, ctx: TransformContext, innerType: Type): { stmts: Node[], resultIdent: Node, typed: boolean } {
 	const fut = (): Node => futIdent.resolvedSym != null ? makeIdentResolved(futIdent.resolvedSym!, loc) : cloneIdent(futIdent, loc);
-	stmts.push(makeExprStmt(makeCall(runtimeRef("msWaitForReady", loc), [fut()], loc), loc));
+	stmts.push(makeExprStmt(makeCall(compilerProcRef(ctx, "msWaitForReady", loc), [fut()], loc), loc));
 	const res = makeTempDecl(ctx, "aw", makeDefaultValue(innerType, loc), innerType, loc);
 	(res.decl.data as VariableDeclData).declKind = DeclKind.Let;
 	stmts.push(res.decl);
-	const take = makeFutureTakeRead(fut, innerType, true, ctx.raiserBackend, loc);
-	const copy = makeFutureCopyRead(fut(), innerType, ctx.raiserBackend, loc);
-	stmts.push(makeIf(makeOwnsValueCheck(fut(), loc),
+	const take = makeFutureTakeRead(fut, innerType, true, ctx.raiserBackend, loc, ctx);
+	const copy = makeFutureCopyRead(fut(), innerType, ctx.raiserBackend, loc, ctx);
+	stmts.push(makeIf(makeOwnsValueCheck(fut(), loc, ctx),
 		makeBlock([makeExprStmt(makeAssign(makeIdentResolved(res.sym, loc), copy, loc), loc)], loc),
 		makeBlock([makeExprStmt(makeAssign(makeIdentResolved(res.sym, loc), take, loc), loc)], loc), loc));
 	return { stmts, resultIdent: makeIdentResolved(res.sym, loc), typed: true };
@@ -441,7 +441,7 @@ function expandSingleAwait(awaitArg: Node, loc: SourceLocation, ctx: TransformCo
 		// Fused path: AwaitGroup → void* results, needs unboxing
 		let expansion = expandFusedAwait(spawnInfo.closure, loc, ctx);
 		if (innerType != null) {
-			expansion.resultIdent = makeUnboxCall(expansion.resultIdent, innerType, ctx.raiserBackend, loc);
+			expansion.resultIdent = makeUnboxCall(expansion.resultIdent, innerType, ctx.raiserBackend, loc, ctx);
 		}
 		return expansion;
 	}
@@ -455,20 +455,20 @@ function expandSingleAwait(awaitArg: Node, loc: SourceLocation, ctx: TransformCo
 			const stmts: Node[] = [];
 			// msAwaitSlotWait($slot);
 			stmts.push(makeExprStmt(
-				makeCall(runtimeRef("msAwaitSlotWait", loc), [cloneIdent(slotEntry.slotIdent, loc)], loc), loc));
-			for (const d of dropTask(slotEntry.task, loc)) stmts.push(d);
+				makeCall(compilerProcRef(ctx, "msAwaitSlotWait", loc), [cloneIdent(slotEntry.slotIdent, loc)], loc), loc));
+			for (const d of dropTask(slotEntry.task, loc, ctx)) stmts.push(d);
 			if (slotEntry.joined != null) {
 				stmts.push(makeExprStmt(makeAssign(makeIdentResolved(slotEntry.joined!, loc), makeBool(true, loc), loc), loc));
 			}
 			// const $agr = msAwaitSlotResult($slot);
-			const agr = makeTempDecl(ctx, "agr", makeCall(runtimeRef("msAwaitSlotResult", loc), [cloneIdent(slotEntry.slotIdent, loc)], loc), voidPtrType(), loc);
+			const agr = makeTempDecl(ctx, "agr", makeCall(compilerProcRef(ctx, "msAwaitSlotResult", loc), [cloneIdent(slotEntry.slotIdent, loc)], loc), voidPtrType(), loc);
 			stmts.push(agr.decl);
 			// msAwaitSlotRelease($slot);
 			stmts.push(makeExprStmt(
-				makeCall(runtimeRef("msAwaitSlotRelease", loc), [cloneIdent(slotEntry.slotIdent, loc)], loc), loc));
+				makeCall(compilerProcRef(ctx, "msAwaitSlotRelease", loc), [cloneIdent(slotEntry.slotIdent, loc)], loc), loc));
 			let resultIdent = agr.ident;
 			if (slotEntry.innerType != null) {
-				resultIdent = makeUnboxCall(resultIdent, slotEntry.innerType, ctx.raiserBackend, loc);
+				resultIdent = makeUnboxCall(resultIdent, slotEntry.innerType, ctx.raiserBackend, loc, ctx);
 			}
 			return { stmts, resultIdent };
 		}
@@ -479,7 +479,7 @@ function expandSingleAwait(awaitArg: Node, loc: SourceLocation, ctx: TransformCo
 	// (no unboxing needed) or fell back to void* msWaitFor (needs unboxing).
 	let expansion = expandDeferredAwait(awaitArg, loc, ctx, innerType);
 	if (!expansion.typed && innerType != null) {
-		expansion.resultIdent = makeUnboxCall(expansion.resultIdent, innerType, ctx.raiserBackend, loc);
+		expansion.resultIdent = makeUnboxCall(expansion.resultIdent, innerType, ctx.raiserBackend, loc, ctx);
 	}
 	return { stmts: expansion.stmts, resultIdent: expansion.resultIdent };
 }
@@ -531,7 +531,7 @@ function expandStmt(stmt: Node, ctx: TransformContext): Node[] {
 					const stmts: Node[] = [];
 					const loc = stmt.location;
 					// const $slot = msAwaitSlotCreate(1);
-					const slot = makeTempDecl(ctx, "sl", makeCall(runtimeRef("msAwaitSlotCreate", loc), [makeNumber(1, loc)], loc), voidPtrType(), loc);
+					const slot = makeTempDecl(ctx, "sl", makeCall(compilerProcRef(ctx, "msAwaitSlotCreate", loc), [makeNumber(1, loc)], loc), voidPtrType(), loc);
 					stmts.push(slot.decl);
 					const flag = makeTempDecl(ctx, "joined", makeBool(false, loc), booleanType(), loc);
 					(flag.decl.data as VariableDeclData).declKind = DeclKind.Let;
@@ -541,8 +541,8 @@ function expandStmt(stmt: Node, ctx: TransformContext): Node[] {
 					const taskSym = task != null ? task!.sym : null;
 					if (task != null) stmts.push(task!.decl);
 					stmts.push(makeExprStmt(
-						makeCall(runtimeRef("msSpawnSlotSubmit", loc), [cloneIdent(slot.ident, loc), makeNumber(0, loc), task != null ? task!.ident : si.closure!], loc), loc));
-					stmts.push(settleOnExit(slot.sym, flag.sym, taskSym, loc));
+						makeCall(compilerProcRef(ctx, "msSpawnSlotSubmit", loc), [cloneIdent(slot.ident, loc), makeNumber(0, loc), task != null ? task!.ident : si.closure!], loc), loc));
+					stmts.push(settleOnExit(slot.sym, flag.sym, taskSym, loc, ctx));
 					// Register for later `await h` lookup
 					_spawnSlotMap.set(stmt.resolvedSym, { slotIdent: slot.ident, task: taskSym, innerType, joined: flag.sym });
 					return stmts;  // Original VarDecl is eliminated (h is never emitted)
@@ -812,8 +812,8 @@ function scanJoins(n: Node | null, nested: boolean, awaited: SymSet, others: Sym
 	forEachChild(n, (c: Node): void => { scanJoins(c, inner, awaited, others); });
 }
 
-function keepStmt(lends: Symbol, promise: Symbol, loc: SourceLocation): Node {
-	return makeExprStmt(makeCall(runtimeRef("msSpawnHeldKeep", loc), [heldList(lends, loc), makeIdentResolved(promise, loc)], loc), loc);
+function keepStmt(lends: Symbol, promise: Symbol, loc: SourceLocation, ctx: TransformContext): Node {
+	return makeExprStmt(makeCall(compilerProcRef(ctx, "msSpawnHeldKeep", loc), [heldList(lends, loc), makeIdentResolved(promise, loc)], loc), loc);
 }
 
 function joinHeldInBlock(block: Node, ctx: TransformContext): void {
@@ -842,7 +842,7 @@ function joinHeldInBlock(block: Node, ctx: TransformContext): void {
 				const e = elems[i];
 				const t = makeTempDecl(ctx, "lent", e, e.nodeType, e.location);
 				out.push(t.decl);
-				if (isLendingCall(e)) out.push(keepStmt(lends, t.sym, e.location));
+				if (isLendingCall(e)) out.push(keepStmt(lends, t.sym, e.location, ctx));
 				elems[i] = t.ident;
 			}
 			kept = true;
@@ -851,7 +851,7 @@ function joinHeldInBlock(block: Node, ctx: TransformContext): void {
 		const bound = boundLendingCall(s);
 		if (bound == null) continue;
 		const here = symSetContains(awaited, bound);
-		out.push(keepStmt(here ? lends : _heldFrame.held!, bound, s.location));
+		out.push(keepStmt(here ? lends : _heldFrame.held!, bound, s.location, ctx));
 		if (here) kept = true;
 		else _heldUsed = true;
 	}
@@ -861,10 +861,10 @@ function joinHeldInBlock(block: Node, ctx: TransformContext): void {
 }
 
 function heldListOpens(list: Symbol, ctx: TransformContext, loc: SourceLocation): Node[] {
-	const decl = makeVarDecl(list.name, makeCall(runtimeRef("msSpawnHeldCreate", loc), [], loc), DeclKind.Const, loc);
+	const decl = makeVarDecl(list.name, makeCall(compilerProcRef(ctx, "msSpawnHeldCreate", loc), [], loc), DeclKind.Const, loc);
 	decl.resolvedSym = list;
 	decl.nodeType = voidPtrType();
-	const join = makeCall(runtimeRef("msSpawnHeldSettle", loc), [makeIdentResolved(list, loc)], loc);
+	const join = makeCall(compilerProcRef(ctx, "msSpawnHeldSettle", loc), [makeIdentResolved(list, loc)], loc);
 	const settle = makeExprStmt(_heldJs ? createNodeAt(NodeKind.AwaitExpr, { awaitArg: join }, loc) : join, loc);
 	const deferData: NodeData = { deferExpr: makeBlock([settle], loc) };
 	noteFact(ctx, ModuleFact.Defer);
@@ -970,25 +970,25 @@ export function noteLendsJs(n: Node, ctx: TransformContext, raiser: boolean): No
 		if (!raiser && isRoutineOrTestNode(n)) scopeAwaitsJs(n, ctx);
 		return n;
 	}
-	if (raiser) return isActorLend(n) ? wrapActorLend(n, "msRaiserActorLend") : n;
+	if (raiser) return isActorLend(n) ? wrapActorLend(n, "msRaiserActorLend", ctx) : n;
 	stampPromiseHandlersJs(n, ctx);
-	return noteActorLendJs(n);
+	return noteActorLendJs(n, ctx);
 }
 
 function isActorLend(n: Node): boolean {
 	return isSpawnNode(n) ? !n.flags.has(NodeFlag.Isolated) : n.flags.has(NodeFlag.LendsPastCall) && isActorMessageCall(n);
 }
 
-function wrapActorLend(n: Node, lendRoutine: string): Node {
-	const noted = makeCall(runtimeRef(lendRoutine, n.location), [n], n.location);
+function wrapActorLend(n: Node, lendRoutine: string, ctx: TransformContext): Node {
+	const noted = makeCall(compilerProcRef(ctx, lendRoutine, n.location), [n], n.location);
 	noted.nodeType = n.nodeType;
 	return noted;
 }
 
-function noteActorLendJs(n: Node): Node {
-	if (isActorLend(n)) return wrapActorLend(n, "msActorLendFuture");
+function noteActorLendJs(n: Node, ctx: TransformContext): Node {
+	if (isActorLend(n)) return wrapActorLend(n, "msActorLendFuture", ctx);
 	if (!n.flags.has(NodeFlag.LendsPastCall)) return n;
-	const noted = makeCall(runtimeRef("msLendWatch", n.location), [n, makeNull(n.location)], n.location);
+	const noted = makeCall(compilerProcRef(ctx, "msLendWatch", n.location), [n, makeNull(n.location)], n.location);
 	noted.nodeType = n.nodeType;
 	return noted;
 }
@@ -1002,7 +1002,7 @@ function stampPromiseHandlersJs(call: Node, ctx: TransformContext): void {
 	if ((member.property != "then" && member.property != "catch" && member.property != "finally") || !isAwaitable(member.object.nodeType) || !programHasActorsJs(ctx)) return;
 	for (let i = 0; i < cd.arguments.length; i += 1) {
 		const handler = cd.arguments[i];
-		const stamped = makeCall(runtimeRef("msScopeStamp", call.location), [handler], call.location);
+		const stamped = makeCall(compilerProcRef(ctx, "msScopeStamp", call.location), [handler], call.location);
 		stamped.nodeType = handler.nodeType;
 		cd.arguments[i] = stamped;
 	}
@@ -1026,7 +1026,7 @@ function scopeAwaitsJs(fn: Node, ctx: TransformContext): void {
 	}
 	const scope = freshTempSym(ctx, "scope", voidPtrType());
 	const scopeRef = (): Node => makeIdentResolved(scope, loc);
-	const back = (): Node => makeExprStmt(makeCall(runtimeRef("msScopeBack", loc), [scopeRef()], loc), loc);
+	const back = (): Node => makeExprStmt(makeCall(compilerProcRef(ctx, "msScopeBack", loc), [scopeRef()], loc), loc);
 	const reenter = (b: Node): void => {
 		if (b != null && b.kind == NodeKind.BlockStmt) (b.data as BlockStmtData).statements = [back()].concat((b.data as BlockStmtData).statements);
 	};
@@ -1042,28 +1042,28 @@ function scopeAwaitsJs(fn: Node, ctx: TransformContext): void {
 		}
 		if (c.kind == NodeKind.YieldExpr) {
 			const y = c.data as YieldExprData;
-			const left = y.yieldArg != null ? makeCall(runtimeRef("msScopeOut", loc), [scopeRef(), y.yieldArg], loc) : makeCall(runtimeRef("msScopeLeave", loc), [scopeRef()], loc);
+			const left = y.yieldArg != null ? makeCall(compilerProcRef(ctx, "msScopeOut", loc), [scopeRef(), y.yieldArg], loc) : makeCall(compilerProcRef(ctx, "msScopeLeave", loc), [scopeRef()], loc);
 			left.nodeType = y.yieldArg != null ? y.yieldArg.nodeType : null;
 			y.yieldArg = left;
-			const resumedYield = makeCall(runtimeRef("msScopeIn", loc), [scopeRef(), c], loc);
+			const resumedYield = makeCall(compilerProcRef(ctx, "msScopeIn", loc), [scopeRef(), c], loc);
 			resumedYield.nodeType = c.nodeType;
 			return resumedYield;
 		}
 		if (c.kind != NodeKind.AwaitExpr) return c;
 		const d = c.data as AwaitExprData;
 		const resumed = d.awaitArg;
-		const out = makeCall(runtimeRef("msScopeOut", loc), [scopeRef(), resumed], loc);
+		const out = makeCall(compilerProcRef(ctx, "msScopeOut", loc), [scopeRef(), resumed], loc);
 		out.nodeType = resumed.nodeType;
 		d.awaitArg = out;
-		const entered = makeCall(runtimeRef("msScopeIn", loc), [scopeRef(), c], loc);
+		const entered = makeCall(compilerProcRef(ctx, "msScopeIn", loc), [scopeRef(), c], loc);
 		entered.nodeType = c.nodeType;
 		return entered;
 	};
 	mapChildren(block, wrap);
-	const decl = makeVarDecl(scope.name, makeCall(runtimeRef("msScopeCapture", loc), [], loc), DeclKind.Const, loc);
+	const decl = makeVarDecl(scope.name, makeCall(compilerProcRef(ctx, "msScopeCapture", loc), [], loc), DeclKind.Const, loc);
 	decl.resolvedSym = scope;
 	decl.nodeType = voidPtrType();
-	const end = makeBlock([makeExprStmt(makeCall(runtimeRef("msScopeEnd", loc), [scopeRef()], loc), loc)], loc);
+	const end = makeBlock([makeExprStmt(makeCall(compilerProcRef(ctx, "msScopeEnd", loc), [scopeRef()], loc), loc)], loc);
 	const inner = makeTryFinally(makeBlock((block.data as BlockStmtData).statements, loc), end, loc);
 	(block.data as BlockStmtData).statements = [decl, inner];
 }

@@ -21,7 +21,7 @@ import {
 	Symbol, SymbolKind, Type, TypeKind,
 } from "../../ast/node";
 import { TransformContext, newLoweredSym, freshOwnedSym, mintSym } from "../context";
-import { makeString, makeCall, makeBlock, makeTryFinally, makeExprStmt, makeReturn, makeMember, makeIdentResolved, makeTypedIdentResolved, makeLocalDecl, makeIf, runtimeRef, syntheticToken } from "../util";
+import { makeString, makeCall, makeBlock, makeTryFinally, makeExprStmt, makeReturn, makeMember, makeIdentResolved, makeTypedIdentResolved, makeLocalDecl, makeIf, compilerProcRef, syntheticToken } from "../util";
 import { createFunction, createClosureType, createPromise, createSink, isCountedRef, isAtomicRef, unwrapRefNullUnion, voidType, booleanType, getSysType, isAwaitable, awaitedType } from "../../checker/types";
 import { routineFlagSet, RoutineFlag, setFlag, SymbolFlag } from "../../checker/symbol";
 import { bodyAwaits } from "../../ast/visitor";
@@ -59,8 +59,8 @@ function makeArrow(params: Symbol[], paramTypes: Type[], body: Node, ret: Type, 
 	return arrow;
 }
 
-function typedCall(name: string, args: Node[], t: Type, loc: SourceLocation): Node {
-	const call = makeCall(runtimeRef(name, loc), args, loc);
+function typedCall(name: string, args: Node[], t: Type, loc: SourceLocation, ctx: TransformContext): Node {
+	const call = makeCall(compilerProcRef(ctx, name, loc), args, loc);
 	call.nodeType = t;
 	return call;
 }
@@ -160,15 +160,15 @@ function proxify(method: Node, impls: Node[], ctx: TransformContext): void {
 			ranValue = createNode(NodeKind.AwaitExpr, { awaitArg: ran }, syntheticToken(loc));
 			ranValue.nodeType = voidType();
 		}
-		const settle = typedCall("msActorReplySettle", [makeIdentResolved(replySym, loc)], voidType(), loc);
+		const settle = typedCall("msActorReplySettle", [makeIdentResolved(replySym, loc)], voidType(), loc, ctx);
 		const callJob = makeArrow([], [], makeBlock([makeExprStmt(ranValue, loc), makeExprStmt(settle, loc)], loc), waits ? promised : voidType(), waits, loc);
-		const callPost = typedCall(waits ? "msActorPostCallAsync" : "msActorPostCall", [pidOf(thisSym, loc), callJob, makeIdentResolved(replySym, loc)], voidType(), loc);
+		const callPost = typedCall(waits ? "msActorPostCallAsync" : "msActorPostCall", [pidOf(thisSym, loc), callJob, makeIdentResolved(replySym, loc)], voidType(), loc, ctx);
 		const awaited = makeBlock([
-			makeLocalDecl(replySym, typedCall("msActorReplyNew", [], promised, loc), promised, loc),
+			makeLocalDecl(replySym, typedCall("msActorReplyNew", [], promised, loc, ctx), promised, loc),
 			makeExprStmt(callPost, loc),
 			makeReturn(makeIdentResolved(replySym, loc), loc),
 		], loc);
-		const sendPost = typedCall(waits ? "msActorPostAsync" : "msActorPost", [pidOf(thisSym, loc), makeIdentResolved(runSym, loc)], voidType(), loc);
+		const sendPost = typedCall(waits ? "msActorPostAsync" : "msActorPost", [pidOf(thisSym, loc), makeIdentResolved(runSym, loc)], voidType(), loc, ctx);
 		stmts.push(makeLocalDecl(runSym, makeArrow([], [], original, waits ? promised : voidType(), waits, loc), runSym.symbolType!, loc));
 		stmts.push(makeIf(makeTypedIdentResolved(replyParam, booleanType(), loc), awaited, null, loc));
 		stmts.push(makeExprStmt(sendPost, loc));
@@ -194,10 +194,10 @@ function proxify(method: Node, impls: Node[], ctx: TransformContext): void {
 			value = createNode(NodeKind.AwaitExpr, { awaitArg: ran }, syntheticToken(loc));
 			value.nodeType = held;
 		}
-		const settle = typedCall("msActorReplySettle", [makeIdentResolved(replySym, loc), value], voidType(), loc);
+		const settle = typedCall("msActorReplySettle", [makeIdentResolved(replySym, loc), value], voidType(), loc, ctx);
 		const job = makeArrow([], [], makeBlock([makeExprStmt(settle, loc)], loc), waits ? createPromise(voidType()) : voidType(), waits, loc);
-		const post = typedCall(waits ? "msActorPostCallAsync" : "msActorPostCall", [pidOf(thisSym, loc), job, makeIdentResolved(replySym, loc)], voidType(), loc);
-		stmts.push(makeLocalDecl(replySym, typedCall("msActorReplyNew", [], promised, loc), promised, loc));
+		const post = typedCall(waits ? "msActorPostCallAsync" : "msActorPostCall", [pidOf(thisSym, loc), job, makeIdentResolved(replySym, loc)], voidType(), loc, ctx);
+		stmts.push(makeLocalDecl(replySym, typedCall("msActorReplyNew", [], promised, loc, ctx), promised, loc));
 		stmts.push(makeLocalDecl(runSym, makeArrow([], [], original, bodyRet, waits, loc), runSym.symbolType!, loc));
 		stmts.push(makeExprStmt(post, loc));
 		stmts.push(makeReturn(makeIdentResolved(replySym, loc), loc));
@@ -227,7 +227,7 @@ function convert(node: Node, impls: Node[], ctx: TransformContext): void {
 		propIsStatic: false,
 		propIsReadonly: true,
 		propVisibility: "",
-		propInitializer: typedCall("msActorOpen", [makeString(d.actorName, loc)], getSysType(TypeKind.Int64), loc),
+		propInitializer: typedCall("msActorOpen", [makeString(d.actorName, loc)], getSysType(TypeKind.Int64), loc, ctx),
 	}, syntheticToken(loc));
 	pid.nodeType = getSysType(TypeKind.Int64);
 	const body: Node[] = [pid];
@@ -319,13 +319,13 @@ function registerHook(classNode: Node, ctx: TransformContext, hookName: string, 
 	const hookCall = makeCall(makeTypedIdentResolved(hook.resolvedSym, null, loc), args, loc);
 	hookCall.nodeType = voidType();
 	const arrow = makeArrow(paramSyms, paramTypes, makeBlock([makeExprStmt(hookCall, loc)], loc), voidType(), false, loc);
-	const registered = makeExprStmt(typedCall(register, [pidOf(thisSym, loc), arrow], voidType(), loc), loc);
+	const registered = makeExprStmt(typedCall(register, [pidOf(thisSym, loc), arrow], voidType(), loc, ctx), loc);
 	const merged: Node[] = [body.statements[0], self, registered];
 	for (let i = 1; i < body.statements.length; i += 1) merged.push(body.statements[i]);
 	body.statements = merged;
 }
 
-function scopeConstructor(classNode: Node): void {
+function scopeConstructor(classNode: Node, ctx: TransformContext): void {
 	const cd = classNode.data as ClassDeclData;
 	const ctor = memberNamed(cd, NodeKind.ConstructorDecl, "");
 	if (ctor == null || ctor.paramSyms == null || ctor.paramSyms.length == 0) return;
@@ -335,15 +335,15 @@ function scopeConstructor(classNode: Node): void {
 	}
 	const loc = ctor.location;
 	const thisSym = ctor.paramSyms[0];
-	const enter = makeExprStmt(typedCall("msRaiserActorCtorEnter", [pidOf(thisSym, loc)], voidType(), loc), loc);
-	const leave = makeExprStmt(typedCall("msRaiserActorCtorLeave", [pidOf(thisSym, loc)], voidType(), loc), loc);
+	const enter = makeExprStmt(typedCall("msRaiserActorCtorEnter", [pidOf(thisSym, loc)], voidType(), loc, ctx), loc);
+	const leave = makeExprStmt(typedCall("msRaiserActorCtorLeave", [pidOf(thisSym, loc)], voidType(), loc, ctx), loc);
 	const inside = [enter];
 	for (let i = 1; i < body.statements.length; i += 1) inside.push(body.statements[i]);
 	body.statements = [body.statements[0], makeTryFinally(makeBlock(inside, loc), makeBlock([leave], loc), loc)];
 }
 
 function registerHooks(classNode: Node, ctx: TransformContext): void {
-	scopeConstructor(classNode);
+	scopeConstructor(classNode, ctx);
 	registerHook(classNode, ctx, "onTerminate", "msActorOnTerminate");
 	registerHook(classNode, ctx, "onExit", "msActorOnExit");
 	registerHook(classNode, ctx, "onDown", "msActorOnDown");

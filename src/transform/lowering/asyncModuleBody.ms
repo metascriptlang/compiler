@@ -8,7 +8,7 @@ import {
 	ProgramData, ExportDeclData, DecoratedDeclData, VariableDeclData,
 } from "../../ast/node";
 import { TransformContext, ModuleFact, mintSym, noteFact } from "../context";
-import { makeFnDecl, makeBlock, makeExprStmt, makeAssign, makeCall, makeTypedIdentResolved, runtimeRef } from "../util";
+import { makeFnDecl, makeBlock, makeExprStmt, makeAssign, makeCall, makeTypedIdentResolved, compilerProcRef } from "../util";
 import { createFunction, createPromise, voidType } from "../../checker/types";
 import { hasFlag, SymbolFlag } from "../../checker/symbol";
 import { addError } from "../../checker/context";
@@ -67,7 +67,7 @@ export function lowerAsyncModuleBody(program: Node, ctx: TransformContext): Node
 	fnSym.declNode = fn;
 	const start = makeCall(makeTypedIdentResolved(fnSym, fnType, loc), [], loc);
 	start.nodeType = createPromise(voidType());
-	const handOff = makeCall(runtimeRef("msModuleAsyncBody", loc), [start], loc);
+	const handOff = makeCall(compilerProcRef(ctx, "msModuleAsyncBody", loc), [start], loc);
 	handOff.nodeType = voidType();
 	kept.push(fn);
 	kept.push(makeExprStmt(handOff, loc));

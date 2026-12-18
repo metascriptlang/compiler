@@ -8,7 +8,7 @@
 import { Node, NodeKind, CallExprData } from "../../ast/node";
 import { TransformContext } from "../context";
 import { walkNode } from "../walker";
-import { runtimeRef } from "../util";
+import { compilerProcRef } from "../util";
 
 function runtimeNameOf(native: string): string {
 	return match (native) {
@@ -42,14 +42,14 @@ export function lowerRuntimeNames(program: Node, ctx: TransformContext): Node {
 		if (!isNameRef(d.callee)) return n;
 		const runtime = runtimeNameOf(d.callee.resolvedSym!.nativeName);
 		if (runtime == "") return n;
-		d.callee = runtimeRef(runtime, d.callee.location);
+		d.callee = compilerProcRef(ctx, runtime, d.callee.location);
 		return n;
 	});
 	return walkNode(afterCalls, (n: Node): Node => {
 		if (!isNameRef(n)) return n;
 		const runtime = runtimeNameOf(n.resolvedSym!.nativeName);
 		if (runtime == "") return n;
-		const ref = runtimeRef(runtime, n.location);
+		const ref = compilerProcRef(ctx, runtime, n.location);
 		ref.nodeType = n.nodeType;
 		return ref;
 	});

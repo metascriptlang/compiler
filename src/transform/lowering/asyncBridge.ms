@@ -28,7 +28,7 @@ import { TransformContext, mintSym, keepOutOfTree, freshOwnedSym } from "../cont
 import {
 	makeTypedIdentResolved, makeVarDecl, makeExprStmt, makeReturn,
 	makeCall, makeBlock, makeNull, makeDefaultValue, makeIf, makeUnary, makeWhile, makeBool, makeNumber,
-	makeAssign, makeBinary, makeMoveExpr, makeTryCatch, makeCatchSym, syntheticToken, extractBodyStmts, runtimeRef, runtimeProcSym,
+	makeAssign, makeBinary, makeMoveExpr, makeTryCatch, makeCatchSym, syntheticToken, extractBodyStmts, compilerProcRef, compilerProc,
 	isSoleFutureRead, makeFutureCopyRead, makeOwnsValueCheck, makeIdentResolved, makeBreak,
 } from "../util";
 import { SymSet, createSymSet, symSetAdd, symSetContains } from "../context";
@@ -82,13 +82,13 @@ import { isStructLikeType, inlineInFuture, boxedInFuture, ownedInFuture, makeVal
 // $retFut allocation: String needs the 16-byte inline slot; everything else uses
 // the 8-byte generic future (boxed types store a void*). nodeType carries
 // Promise<T> so DRC's cross-pass contract holds; codegen extracts T via awaitedType.
-export function makeRetFutAlloc(innerType: Type | null, raiser: boolean, loc: SourceLocation): Node {
+export function makeRetFutAlloc(innerType: Type | null, raiser: boolean, loc: SourceLocation, ctx: TransformContext): Node {
 	if (inlineInFuture(innerType, raiser)) {
-		const inlineCall = makeCall(runtimeRef("msFutureCreateInline", loc), [], loc);
+		const inlineCall = makeCall(compilerProcRef(ctx, "msFutureCreateInline", loc), [], loc);
 		inlineCall.nodeType = promiseTypeFor(innerType);
 		return inlineCall;
 	}
-	const call = makeCall(runtimeRef("msFutureCreate", loc), [], loc);
+	const call = makeCall(compilerProcRef(ctx, "msFutureCreate", loc), [], loc);
 	call.nodeType = promiseTypeFor(innerType);
 	return call;
 }
@@ -114,7 +114,7 @@ function makeValueDropFn(t: Type, ctx: TransformContext, loc: SourceLocation): N
 // msFutureSetValueDrop($retFut, drop): the async function's future owns its value.
 function makeOwnValueStmt(retFutSym: Symbol, retFutType: Type, fnReturnInner: Type | null, ctx: TransformContext, loc: SourceLocation): Node | null {
 	if (!ownedInFuture(fnReturnInner, ctx.raiserBackend)) return null;
-	const call = makeCall(runtimeRef("msFutureSetValueDrop", loc),
+	const call = makeCall(compilerProcRef(ctx, "msFutureSetValueDrop", loc),
 		[makeTypedIdentResolved(retFutSym, retFutType, loc), makeValueDropFn(fnReturnInner!, ctx, loc)], loc);
 	const trace = makeValueTraceStmt(makeTypedIdentResolved(retFutSym, retFutType, loc), fnReturnInner, ctx, loc);
 	return trace != null ? makeBlock([makeExprStmt(call, loc), trace], loc) : makeExprStmt(call, loc);
@@ -146,7 +146,7 @@ function makeFutureCompleteStmts(valueExprIn: Node | null, isVoid: boolean, prom
 	if (isVoid || valueExpr == null) {
 		if (valueExpr != null) settledAfter.push(makeExprStmt(valueExpr, loc));
 		settledAfter.push(makeExprStmt(makeCall(
-			runtimeRef("msFutureCompleteVoid", loc),
+			compilerProcRef(ctx, "msFutureCompleteVoid", loc),
 			[makeTypedIdentResolved(retFutSym, promiseType, loc)],
 			loc,
 		), loc));
@@ -170,32 +170,32 @@ function completeWithValue(valueExpr: Node, promiseType: Type, fnReturnInner: Ty
 	// void* pointer. Codegen reads sizeof(T) from the box arg's nodeType.
 	if (boxedInFuture(fnReturnInner, ctx.raiserBackend)) {
 		const voidPtrType = createPtr(createPrimitive(TypeKind.Void));
-		const boxCall = makeCall(runtimeRef("msSinkBoxStruct", loc), [valueExpr], loc);
+		const boxCall = makeCall(compilerProcRef(ctx, "msSinkBoxStruct", loc), [valueExpr], loc);
 		boxCall.nodeType = voidPtrType;
 		const boxSym = mintSym(ctx, SymbolKind.Variable, retFutSym.name + "_b", voidPtrType);
 		const boxDecl = makeVarDecl(boxSym.name, boxCall, DeclKind.Const, loc);
 		boxDecl.nodeType = voidPtrType;  // variable holds void* (the boxed pointer)
 		boxDecl.resolvedSym = boxSym;
 		const completeStmt = makeExprStmt(makeCall(
-			runtimeRef("msFutureComplete", loc),
+			compilerProcRef(ctx, "msFutureComplete", loc),
 			[makeTypedIdentResolved(retFutSym, promiseType, loc), makeTypedIdentResolved(boxSym, voidPtrType, loc)],
 			loc,
 		), loc);
 		return [boxDecl, completeStmt];
 	}
 	return [makeExprStmt(makeCall(
-		runtimeRef("msFutureCompleteT", loc),
+		compilerProcRef(ctx, "msFutureCompleteT", loc),
 		[makeTypedIdentResolved(retFutSym, promiseType, loc), valueExpr],
 		loc,
 	), loc)];
 }
 
-export function promisePendingAlloc(node: Node, raiser: boolean): Node {
-	return makeRetFutAlloc(awaitedType(node.nodeType), raiser, node.location);
+export function promisePendingAlloc(node: Node, raiser: boolean, ctx: TransformContext): Node {
+	return makeRetFutAlloc(awaitedType(node.nodeType), raiser, node.location, ctx);
 }
 
-function futurePending(futSym: Symbol, promiseType: Type, loc: SourceLocation): Node {
-	const pending = makeUnary("!", makeCall(runtimeRef("msFutureFinished", loc), [makeTypedIdentResolved(futSym, promiseType, loc)], loc), loc);
+function futurePending(futSym: Symbol, promiseType: Type, loc: SourceLocation, ctx: TransformContext): Node {
+	const pending = makeUnary("!", makeCall(compilerProcRef(ctx, "msFutureFinished", loc), [makeTypedIdentResolved(futSym, promiseType, loc)], loc), loc);
 	pending.nodeType = booleanType();
 	return pending;
 }
@@ -213,7 +213,7 @@ export function promiseSettleStmts(call: Node, ctx: TransformContext): Node {
 	futDecl.resolvedSym = futSym;
 	const value = isVoid ? null : cd.arguments[1];
 	const complete = makeBlock(ownedCompletion(futSym, inner, value, promiseType, loc, ctx), loc);
-	return makeBlock([futDecl, makeIf(futurePending(futSym, promiseType, loc), complete, null, loc)], loc);
+	return makeBlock([futDecl, makeIf(futurePending(futSym, promiseType, loc, ctx), complete, null, loc)], loc);
 }
 
 // The statements that complete `fut` with `written` by the writer contract an async
@@ -223,7 +223,7 @@ export function ownedCompletion(futSym: Symbol, held: Type | null, written: Node
 	const isVoid = held == null || held.kind == TypeKind.Void || written == null;
 	const out: Node[] = [];
 	if (!isVoid && ownedInFuture(held, ctx.raiserBackend)) {
-		out.push(makeExprStmt(makeCall(runtimeRef("msFutureOwnResult", loc), [makeTypedIdentResolved(futSym, promiseType, loc), makeFutureDropClosure(held, ctx, loc)], loc), loc));
+		out.push(makeExprStmt(makeCall(compilerProcRef(ctx, "msFutureOwnResult", loc), [makeTypedIdentResolved(futSym, promiseType, loc), makeFutureDropClosure(held, ctx, loc)], loc), loc));
 		const trace = makeValueTraceStmt(makeTypedIdentResolved(futSym, promiseType, loc), held, ctx, loc);
 		if (trace != null) out.push(trace);
 	}
@@ -240,9 +240,9 @@ export function promiseFailStmts(call: Node, ctx: TransformContext): Node {
 	futDecl.nodeType = promiseType;
 	futDecl.resolvedSym = futSym;
 	const reason = cd.arguments[1];
-	const pending = futurePending(futSym, promiseType, loc);
-	const owned = makeExprStmt(makeCall(runtimeRef("msIncref", loc), [reason], loc), loc);
-	const fail = makeExprStmt(makeCall(runtimeRef("msFutureFail", loc), [makeTypedIdentResolved(futSym, promiseType, loc), reason], loc), loc);
+	const pending = futurePending(futSym, promiseType, loc, ctx);
+	const owned = makeExprStmt(makeCall(compilerProcRef(ctx, "msIncref", loc), [reason], loc), loc);
+	const fail = makeExprStmt(makeCall(compilerProcRef(ctx, "msFutureFail", loc), [makeTypedIdentResolved(futSym, promiseType, loc), reason], loc), loc);
 	return makeBlock([futDecl, makeIf(pending, makeBlock([owned, fail], loc), null, loc)], loc);
 }
 
@@ -279,7 +279,7 @@ function isReleaseMarker(n: Node, releaseSym: Symbol): boolean {
 // disowned: a count dropped after the disown roots a cell of the reply on the actor again.
 function releaseKeptParam(sym: Symbol, loc: SourceLocation, ctx: TransformContext): Node {
 	const releaseFn = canFormAcycle(sym.symbolType, ctx.cycles) ? "msDecrefCyclic" : "msDecref";
-	return makeExprStmt(makeCall(runtimeRef(releaseFn, loc), [makeTypedIdentResolved(sym, sym.symbolType, loc)], loc), loc);
+	return makeExprStmt(makeCall(compilerProcRef(ctx, releaseFn, loc), [makeTypedIdentResolved(sym, sym.symbolType, loc)], loc), loc);
 }
 
 function releaseStructInPlace(sym: Symbol, loc: SourceLocation): Node {
@@ -332,7 +332,7 @@ function handOutAfterScopes(block: Node, releaseSym: Symbol | null, handOut: Rep
 	const call = (stmts[n - 2].data as ExprStmtData).expr;
 	if (call.kind != NodeKind.CallExpr) return false;
 	const callee = (call.data as CallExprData).callee.resolvedSym;
-	if (callee == null || !disownProcs().some((name: string): boolean => callee == runtimeProcSym(name))) return false;
+	if (callee == null || !disownProcs().some((name: string): boolean => callee == compilerProc(ctx.checkerCtx, name))) return false;
 	const loc = block.location;
 	if (handOut.reply == null) {
 		handOut.reply = freshOwnedSym(ctx, "reply", fnReturnInner);
@@ -350,11 +350,11 @@ function handOutAfterScopes(block: Node, releaseSym: Symbol | null, handOut: Rep
 
 // An atomic release after the disown roots nothing on this executor: a shared cell has no root
 // entry, so only another finally can put a count back under the reply's cells.
-function finalliesRootNothing(finallies: Node[]): boolean {
+function finalliesRootNothing(finallies: Node[], ctx: TransformContext): boolean {
 	for (const fs of finallies) {
 		if (fs.kind != NodeKind.ExprStmt) return false;
 		const call = (fs.data as ExprStmtData).expr;
-		if (call.kind != NodeKind.CallExpr || (call.data as CallExprData).callee.resolvedSym != runtimeProcSym("msAtomicDecref")) return false;
+		if (call.kind != NodeKind.CallExpr || (call.data as CallExprData).callee.resolvedSym != compilerProc(ctx.checkerCtx, "msAtomicDecref")) return false;
 	}
 	return true;
 }
@@ -371,7 +371,7 @@ function buildsFreshValue(e: Node): boolean {
 
 function rewriteAsyncReturn(node: Node, promiseType: Type, fnReturnInner: Type | null, loc: SourceLocation, retFutSym: Symbol, pendingFinallies: Node[][], stateSym: Symbol, releaseSym: Symbol | null, completing: Symbol[], handOut: ReplyHandOut, ctx: TransformContext): Node {
 	if (node == null || isFuncBoundary(node)) return node;
-	if (node.kind == NodeKind.BlockStmt && finalliesRootNothing(finalliesBeforeReturn(pendingFinallies)) && handOutAfterScopes(node, releaseSym, handOut, finalliesBeforeReturn(pendingFinallies), fnReturnInner, ctx)) return node;
+	if (node.kind == NodeKind.BlockStmt && finalliesRootNothing(finalliesBeforeReturn(pendingFinallies), ctx) && handOutAfterScopes(node, releaseSym, handOut, finalliesBeforeReturn(pendingFinallies), fnReturnInner, ctx)) return node;
 	if (node.kind == NodeKind.ReturnStmt) {
 		const rd = node.data as ReturnStmtData;
 		const isVoidReturn = fnReturnInner == null || fnReturnInner.kind == TypeKind.Void;
@@ -534,7 +534,7 @@ function buildAsyncStateDispatch(sc: StateCollector, yfs: YieldFuture[], lifted:
 			// raises). The per-call check appends the goto to the catch.
 			const yfSym = yieldFutureSym(yfs, voidPrevIdx);
 			const yfType = promiseTypeFor(sc.items[voidPrevIdx].yieldVarType);
-			const checkCall = makeCall(runtimeRef("msFutureCheckErr", loc), [makeTypedIdentResolved(yfSym, yfType, loc)], loc);
+			const checkCall = makeCall(compilerProcRef(ctx, "msFutureCheckErr", loc), [makeTypedIdentResolved(yfSym, yfType, loc)], loc);
 			stateStmts.push(makeExprStmt(checkCall, loc));
 		}
 		if (prevIdx >= 0) {
@@ -547,16 +547,16 @@ function buildAsyncStateDispatch(sc: StateCollector, yfs: YieldFuture[], lifted:
 			const readFn = typedFutureReadFn(varType);
 			let readExpr: Node | null = null;
 			if (readFn != "") {
-				readExpr = makeCall(runtimeRef(readFn, loc), [makeTypedIdentResolved(prevYfSym, prevYfType, loc)], loc);
+				readExpr = makeCall(compilerProcRef(ctx, readFn, loc), [makeTypedIdentResolved(prevYfSym, prevYfType, loc)], loc);
 				readExpr.nodeType = varType;
 			} else {
 				// Boxed types (struct/tuple/GI/array) — read the void* then copy out via
 				// msUnboxStruct. String never reaches here (typedFutureReadFn handles it).
 				const takes = soleRead[prevIdx];
-				if (takes) stateStmts.push(makeExprStmt(makeCall(runtimeRef("msFutureCheckErr", loc), [makeTypedIdentResolved(prevYfSym, prevYfType, loc)], loc), loc));
-				const rawRead = makeCall(runtimeRef(takes ? "msFutureTakeRaw" : "msFutureRead", loc), [makeTypedIdentResolved(prevYfSym, prevYfType, loc)], loc);
+				if (takes) stateStmts.push(makeExprStmt(makeCall(compilerProcRef(ctx, "msFutureCheckErr", loc), [makeTypedIdentResolved(prevYfSym, prevYfType, loc)], loc), loc));
+				const rawRead = makeCall(compilerProcRef(ctx, takes ? "msFutureTakeRaw" : "msFutureRead", loc), [makeTypedIdentResolved(prevYfSym, prevYfType, loc)], loc);
 				if (boxedInFuture(varType, ctx.raiserBackend)) {
-					readExpr = makeCall(runtimeRef("msUnboxStruct", loc), [rawRead], loc);
+					readExpr = makeCall(compilerProcRef(ctx, "msUnboxStruct", loc), [rawRead], loc);
 					readExpr.nodeType = varType;
 				} else {
 					readExpr = rawRead;
@@ -576,9 +576,9 @@ function buildAsyncStateDispatch(sc: StateCollector, yfs: YieldFuture[], lifted:
 			if (soleRead[prevIdx] || !ownedInFuture(varType, ctx.raiserBackend)) {
 				stateStmts.push(takeStmt);
 			} else {
-				const copyRead = makeFutureCopyRead(makeTypedIdentResolved(prevYfSym, prevYfType, loc), varType!, ctx.raiserBackend, loc);
+				const copyRead = makeFutureCopyRead(makeTypedIdentResolved(prevYfSym, prevYfType, loc), varType!, ctx.raiserBackend, loc, ctx);
 				const copyStmt = makeExprStmt(makeAssign(cloneNodeKeepSem(written), copyRead, loc), loc);
-				const owns = makeOwnsValueCheck(makeTypedIdentResolved(prevYfSym, prevYfType, loc), loc);
+				const owns = makeOwnsValueCheck(makeTypedIdentResolved(prevYfSym, prevYfType, loc), loc, ctx);
 				stateStmts.push(makeIf(owns, makeBlock([copyStmt], loc), makeBlock([takeStmt], loc), loc));
 			}
 		}
@@ -708,7 +708,7 @@ function rewriteAwaitAsyncBody(body: Node, fnReturnInner: Type | null, keptParam
 	// 3b. Implicit void completion at body end
 	bodyStmts.push(releaseMarker(releaseSym, loc));
 	bodyStmts.push(makeExprStmt(makeCall(
-		runtimeRef("msFutureCompleteVoid", loc),
+		compilerProcRef(ctx, "msFutureCompleteVoid", loc),
 		[makeTypedIdentResolved(retFutSym, retFutType, loc)],
 		loc,
 	), loc));
@@ -779,7 +779,7 @@ function rewriteAwaitAsyncBody(body: Node, fnReturnInner: Type | null, keptParam
 	const excSym = makeCatchSym(ctx, "$e");
 	const failCall = makeExprStmt(
 		makeCall(
-			runtimeRef("msFutureFail", loc),
+			compilerProcRef(ctx, "msFutureFail", loc),
 			[makeTypedIdentResolved(retFutSym, retFutType, loc), makeTypedIdentResolved(excSym, null, loc)],
 			loc,
 		),
@@ -808,7 +808,7 @@ function rewriteAwaitAsyncBody(body: Node, fnReturnInner: Type | null, keptParam
 	// const $retFut = msFutureCreate[Inline]();
 	// Primitives use the generic 16-byte slot. Struct/tuple/generic-instance types
 	// larger than 16 bytes need typed-sized allocation via msFutureCreateInline.
-	const retFutInit = makeRetFutAlloc(fnReturnInner, ctx.raiserBackend, loc);
+	const retFutInit = makeRetFutAlloc(fnReturnInner, ctx.raiserBackend, loc, ctx);
 	if (!isStructLikeType(fnReturnInner)) retFutInit.nodeType = retFutType;
 	const retFutDecl = makeVarDecl(retFutName, retFutInit, DeclKind.Const, loc);
 	retFutDecl.nodeType = retFutType;
@@ -853,7 +853,7 @@ function rewriteAwaitAsyncBody(body: Node, fnReturnInner: Type | null, keptParam
 
 	// msAsyncStart($retFut, $stepper) — createCb pattern: C callback drives the stepper
 	const kickoffCall = makeCall(
-		runtimeRef("msAsyncStart", loc),
+		compilerProcRef(ctx, "msAsyncStart", loc),
 		[makeTypedIdentResolved(retFutSym, retFutType, loc), makeTypedIdentResolved(stepperSym, closureType, loc)],
 		loc,
 	);
@@ -873,7 +873,7 @@ function replyAfterExit(tryCatch: Node, handOut: ReplyHandOut, retFutType: Type,
 	decl.nodeType = fnReturnInner;
 	decl.resolvedSym = reply;
 	const settle = rewriteAsyncReturn(makeReturn(makeIdentResolved(reply, loc), loc), retFutType, fnReturnInner, loc, retFutSym, [], stateSym, null, completing, handOut, ctx);
-	const afterExit = makeBlock([releaseMarker(releaseSym, loc), disownStmt(makeIdentResolved(reply, loc), fnReturnInner, loc), settle], loc);
+	const afterExit = makeBlock([releaseMarker(releaseSym, loc), disownStmt(makeIdentResolved(reply, loc), fnReturnInner, loc, ctx), settle], loc);
 	fillReleaseMarkers(afterExit, releaseSym, owned, keptParams, ctx);
 	return [decl, exitBlock(makeBlock([tryCatch], loc), handOut.exit!), afterExit];
 }
@@ -927,7 +927,7 @@ function rewriteSimpleAsyncBody(body: Node, fnReturnInner: Type | null, ctx: Tra
 	const promiseVoidType = createPromise(voidType());
 
 	// const $retFut = msFutureCreate[Inline]();  (see makeRetFutAlloc)
-	const retFutInit = makeRetFutAlloc(fnReturnInner, ctx.raiserBackend, loc);
+	const retFutInit = makeRetFutAlloc(fnReturnInner, ctx.raiserBackend, loc, ctx);
 	if (!isStructLikeType(fnReturnInner)) retFutInit.nodeType = retFutType;
 	const retFutDecl = makeVarDecl(retFutName, retFutInit, DeclKind.Const, loc);
 	retFutDecl.nodeType = retFutType;
@@ -948,7 +948,7 @@ function rewriteSimpleAsyncBody(body: Node, fnReturnInner: Type | null, ctx: Tra
 	// msFutureDrcDestroy, balancing the rc=0 sole-owner allocation.
 	if (rewrittenStmts.length == 0 || rewrittenStmts[rewrittenStmts.length - 1].kind != NodeKind.ReturnStmt) {
 		const completeCall = makeCall(
-			runtimeRef("msFutureCompleteVoid", loc),
+			compilerProcRef(ctx, "msFutureCompleteVoid", loc),
 			[makeTypedIdentResolved(retFutSym, retFutType, loc)],
 			loc,
 		);
@@ -962,7 +962,7 @@ function rewriteSimpleAsyncBody(body: Node, fnReturnInner: Type | null, ctx: Tra
 	const excSym = makeCatchSym(ctx, "$e");
 	const failCall = makeExprStmt(
 		makeCall(
-			runtimeRef("msFutureFail", loc),
+			compilerProcRef(ctx, "msFutureFail", loc),
 			[makeTypedIdentResolved(retFutSym, retFutType, loc), makeTypedIdentResolved(excSym, null, loc)],
 			loc,
 		),

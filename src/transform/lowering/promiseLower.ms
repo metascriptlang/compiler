@@ -26,7 +26,7 @@ import { awaitedType, unwrapRef, createFunction, typeDisplayName, literalBase, i
 import { TransformContext, mintSym } from "../context";
 import { clonePlace } from "../place";
 import { promisePendingAlloc, makeRetFutAlloc, ownedCompletion } from "./asyncBridge";
-import { makeCall, makeNumber, inlineInFuture, boxedInFuture, runtimeRef, generatedProcSym, makeTypedIdentResolved, makeValueShareFn, makeLocalDecl, makeReturn, makeBlock, makeFnDecl, generatedFnCount, addGeneratedFn, ownedInFuture, makeFutureDropClosure, futureRepr, makeFutureRead, cloneIdent, makeIdentResolved, makeArrayAccess, makeNull } from "../util";
+import { makeCall, makeNumber, inlineInFuture, boxedInFuture, compilerProcRef, generatedProc, makeTypedIdentResolved, makeValueShareFn, makeLocalDecl, makeReturn, makeBlock, makeFnDecl, generatedFnCount, addGeneratedFn, ownedInFuture, makeFutureDropClosure, futureRepr, makeFutureRead, cloneIdent, makeIdentResolved, makeArrayAccess, makeNull } from "../util";
 
 // ===== Type-tag dispatch =====
 
@@ -100,8 +100,8 @@ function promiseAllFnForInner(raw: Type | null, raiser: boolean): string {
 // Build a call to `fnName(args...)` and tag it with the requested result type.
 // Consolidates the "makeCall + nodeType + return" pattern used by builtin
 // replacements.
-function mkTypedCall(fnName: string, args: Node[], nodeType: Type | null, loc: SourceLocation): Node {
-	const call = makeCall(runtimeRef(fnName, loc), args, loc);
+function mkTypedCall(fnName: string, args: Node[], nodeType: Type | null, loc: SourceLocation, ctx: TransformContext): Node {
+	const call = makeCall(compilerProcRef(ctx, fnName, loc), args, loc);
 	call.nodeType = nodeType;
 	return call;
 }
@@ -113,7 +113,7 @@ function mkTypedCall(fnName: string, args: Node[], nodeType: Type | null, loc: S
 // read input.value via the correct typed struct cast, preserving msString
 // (16B) and primitive widths on pass-through. Struct/array/void/unknown
 // fall back to the legacy tag-dispatch path.
-function lowerPromiseThenCatchFinally(node: Node, builtinKind: BuiltinKind, loc: SourceLocation, raiser: boolean): Node {
+function lowerPromiseThenCatchFinally(node: Node, builtinKind: BuiltinKind, loc: SourceLocation, raiser: boolean, ctx: TransformContext): Node {
 	const cd = node.data as CallExprData;
 	const receiverFirst = cd.callee.kind != NodeKind.MemberExpr;
 	if (cd.arguments.length < (receiverFirst ? 2 : 1)) return node;
@@ -127,26 +127,26 @@ function lowerPromiseThenCatchFinally(node: Node, builtinKind: BuiltinKind, loc:
 			const onRejected = handlers.length > 1 ? handlers[1] : null;
 			const typedFn = futureThenFnForInner(innerType);
 			if (typedFn != "") {
-				if (onRejected != null) return mkTypedCall(typedFn + "WithRejected", [receiver, cb, onRejected], node.nodeType, loc);
-				return mkTypedCall(typedFn, [receiver, cb], node.nodeType, loc);
+				if (onRejected != null) return mkTypedCall(typedFn + "WithRejected", [receiver, cb, onRejected], node.nodeType, loc, ctx);
+				return mkTypedCall(typedFn, [receiver, cb], node.nodeType, loc, ctx);
 			}
 			if (boxedInFuture(innerType, raiser) && innerType!.kind != TypeKind.Array) {
-				return mkTypedCall("msFutureThenBoxed", onRejected != null ? [receiver, cb, onRejected] : [receiver, cb], node.nodeType, loc);
+				return mkTypedCall("msFutureThenBoxed", onRejected != null ? [receiver, cb, onRejected] : [receiver, cb], node.nodeType, loc, ctx);
 			}
 			const tag = makeNumber(typeTagFor(innerType), loc);
-			if (onRejected != null) return mkTypedCall("msFutureThenTypedWithRejected", [receiver, cb, tag, onRejected], node.nodeType, loc);
-			return mkTypedCall("msFutureThenTyped", [receiver, cb, tag], node.nodeType, loc);
+			if (onRejected != null) return mkTypedCall("msFutureThenTypedWithRejected", [receiver, cb, tag, onRejected], node.nodeType, loc, ctx);
+			return mkTypedCall("msFutureThenTyped", [receiver, cb, tag], node.nodeType, loc, ctx);
 		},
 		BuiltinKind.PromiseCatch => {
 			const typedFn = futureCatchFnForInner(innerType);
-			if (typedFn != "") return mkTypedCall(typedFn, [receiver, cb], node.nodeType, loc);
-			return mkTypedCall("msFutureCatchTyped", [receiver, cb, makeNumber(0, loc)], node.nodeType, loc);
+			if (typedFn != "") return mkTypedCall(typedFn, [receiver, cb], node.nodeType, loc, ctx);
+			return mkTypedCall("msFutureCatchTyped", [receiver, cb, makeNumber(0, loc)], node.nodeType, loc, ctx);
 		},
 		_ => {
 			// PromiseFinally — wildcard is safe: outer dispatch restricts to these three.
 			const finallyArgs: Node[] = [receiver];
 			for (const a of handlers) { finallyArgs.push(a); }
-			return mkTypedCall("msFutureFinally", finallyArgs, node.nodeType, loc);
+			return mkTypedCall("msFutureFinally", finallyArgs, node.nodeType, loc, ctx);
 		},
 	};
 }
@@ -164,7 +164,7 @@ function lowerPromiseResolve(node: Node, loc: SourceLocation, ctx: TransformCont
 	const valueSym = mintSym(ctx, SymbolKind.Parameter, "value", held);
 	const futSym = mintSym(ctx, SymbolKind.Variable, "$fut", promiseType);
 	const written = held.kind == TypeKind.Void ? null : makeTypedIdentResolved(valueSym, held, loc);
-	const stmts: Node[] = [makeLocalDecl(futSym, makeRetFutAlloc(held, ctx.raiserBackend, loc), promiseType, loc)];
+	const stmts: Node[] = [makeLocalDecl(futSym, makeRetFutAlloc(held, ctx.raiserBackend, loc, ctx), promiseType, loc)];
 	for (const s of ownedCompletion(futSym, held, written, promiseType, loc, ctx)) stmts.push(s);
 	stmts.push(makeReturn(makeTypedIdentResolved(futSym, promiseType, loc), loc));
 
@@ -192,7 +192,7 @@ function lowerPromiseResolve(node: Node, loc: SourceLocation, ctx: TransformCont
 // held variants, which run it under the list's cancel flag and keep a reference.
 // A timed spawn's options object is never such a list: the checker requires a
 // timed spawn to be awaited where it is written, and the await joins it.
-function lowerPromiseSpawn(node: Node, loc: SourceLocation, raiser: boolean): Node {
+function lowerPromiseSpawn(node: Node, loc: SourceLocation, raiser: boolean, ctx: TransformContext): Node {
 	const cd = node.data as CallExprData;
 	const innerType = awaitedType(node.nodeType);
 	// The list is typed Ptr<void>; a generator frame or a closure env may have
@@ -201,23 +201,23 @@ function lowerPromiseSpawn(node: Node, loc: SourceLocation, raiser: boolean): No
 	const held = last != null && last.nodeType != null && last.nodeType.kind == TypeKind.Ptr ? last : null;
 	const lends = !raiser && !node.flags.has(NodeFlag.Isolated);
 	if (inlineInFuture(innerType, raiser)) {
-		const futAlloc = makeCall(runtimeRef("msFutureCreateInline", loc), [], loc);
+		const futAlloc = makeCall(compilerProcRef(ctx, "msFutureCreateInline", loc), [], loc);
 		futAlloc.nodeType = node.nodeType;  // Promise<T>
 		const spawnInto = held != null
-			? makeCall(runtimeRef("msSpawnIntoHeldSubmit", loc), [futAlloc, cd.arguments[0], held], loc)
-			: makeCall(runtimeRef("msSpawnInto", loc), [futAlloc, cd.arguments[0]], loc);
+			? makeCall(compilerProcRef(ctx, "msSpawnIntoHeldSubmit", loc), [futAlloc, cd.arguments[0], held], loc)
+			: makeCall(compilerProcRef(ctx, "msSpawnInto", loc), [futAlloc, cd.arguments[0]], loc);
 		spawnInto.nodeType = node.nodeType;  // Promise<T>
-		return held == null && lends ? lendFuture(spawnInto, loc) : spawnInto;
+		return held == null && lends ? lendFuture(spawnInto, loc, ctx) : spawnInto;
 	}
 	const spawnCall = held != null
-		? makeCall(runtimeRef("msSpawnHeldSubmit", loc), [held, cd.arguments[0]], loc)
-		: makeCall(runtimeRef("msSpawn", loc), cd.arguments, loc);
+		? makeCall(compilerProcRef(ctx, "msSpawnHeldSubmit", loc), [held, cd.arguments[0]], loc)
+		: makeCall(compilerProcRef(ctx, "msSpawn", loc), cd.arguments, loc);
 	spawnCall.nodeType = node.nodeType;
-	return held == null && lends ? lendFuture(spawnCall, loc) : spawnCall;
+	return held == null && lends ? lendFuture(spawnCall, loc, ctx) : spawnCall;
 }
 
-export function lendFuture(fut: Node, loc: SourceLocation): Node {
-	const noted = makeCall(runtimeRef("msActorLendFuture", loc), [fut], loc);
+export function lendFuture(fut: Node, loc: SourceLocation, ctx: TransformContext): Node {
+	const noted = makeCall(compilerProcRef(ctx, "msActorLendFuture", loc), [fut], loc);
 	noted.nodeType = fut.nodeType;
 	return noted;
 }
@@ -227,7 +227,7 @@ export function lendFuture(fut: Node, loc: SourceLocation): Node {
 function dropUnreadResult(spawnCall: Node, ctx: TransformContext, loc: SourceLocation): Node {
 	const innerType = awaitedType(spawnCall.nodeType);
 	if (!ownedInFuture(innerType, ctx.raiserBackend)) return spawnCall;
-	const call = makeCall(runtimeRef("msFutureDropUnread", loc), [spawnCall, makeFutureDropClosure(innerType, ctx, loc)], loc);
+	const call = makeCall(compilerProcRef(ctx, "msFutureDropUnread", loc), [spawnCall, makeFutureDropClosure(innerType, ctx, loc)], loc);
 	call.nodeType = spawnCall.nodeType;
 	return call;
 }
@@ -243,14 +243,14 @@ function lowerPromiseAll(node: Node, loc: SourceLocation, ctx: TransformContext)
 	const cd = node.data as CallExprData;
 	if (cd.arguments.length < 1 || cd.arguments[0].nodeType == null) return node;
 	const argArrType = unwrapRef(cd.arguments[0].nodeType!);
-	if (argArrType.kind == TypeKind.Tuple) return awaitedType(node.nodeType)!.kind == TypeKind.Void ? lowerPromiseJoinSlots(node, loc) : node;
+	if (argArrType.kind == TypeKind.Tuple) return awaitedType(node.nodeType)!.kind == TypeKind.Void ? lowerPromiseJoinSlots(node, loc, ctx) : node;
 	// argArrType peels Ref<Array<Promise<T>>> to Array<Promise<T>>;
 	// typeReturn is Promise<T>; awaitedType is T.
 	const elementPromise = argArrType.typeReturn;
 	const innerT = elementPromise != null ? awaitedType(elementPromise) : null;
 	const typedFn = promiseAllFnForInner(innerT, ctx.raiserBackend);
 	if (typedFn == "") return node;
-	const typedCallee = makeTypedIdentResolved(generatedProcSym(typedFn), null, loc);
+	const typedCallee = makeTypedIdentResolved(generatedProc(ctx.checkerCtx, typedFn), null, loc);
 	const typedSym = typedCallee.resolvedSym;
 	if (typedSym.builtinKind != BuiltinKind.None && typedSym.builtinKind != BuiltinKind.PromiseAllFor) {
 		throw new Error(`internal: typed Promise.all '${typedFn}' is already the builtin '${typedSym.builtinKind}'`);
@@ -267,7 +267,7 @@ function lowerPromiseFirst(node: Node, builtinKind: BuiltinKind, loc: SourceLoca
 	const innerT = awaitedType(node.nodeType);
 	if (innerT == null || innerT.kind == TypeKind.Void || innerT.kind == TypeKind.Never || innerT.kind == TypeKind.Array) return node;
 	const kind = builtinKind == BuiltinKind.PromiseRace ? BuiltinKind.PromiseRaceFor : BuiltinKind.PromiseAnyFor;
-	const typedCallee = makeTypedIdentResolved(generatedProcSym("ms" + kind), null, loc);
+	const typedCallee = makeTypedIdentResolved(generatedProc(ctx.checkerCtx, "ms" + kind), null, loc);
 	const typedSym = typedCallee.resolvedSym;
 	if (typedSym.builtinKind != BuiltinKind.None && typedSym.builtinKind != kind) {
 		throw new Error(`internal: typed ${builtinKind} 'ms${kind}' is already the builtin '${typedSym.builtinKind}'`);
@@ -288,7 +288,7 @@ function slotRead(values: Node, index: int32, ctx: TransformContext, loc: Source
 	const slot = values.nodeType!.typeChildren[index];
 	if (!isAwaitable(slot)) return slotOf(values, index, loc);
 	const held = awaitedType(slot)!;
-	return held.kind == TypeKind.Void ? makeNull(loc) : makeFutureRead((): Node => slotOf(values, index, loc), held, ctx.raiserBackend, loc);
+	return held.kind == TypeKind.Void ? makeNull(loc) : makeFutureRead((): Node => slotOf(values, index, loc), held, ctx.raiserBackend, loc, ctx);
 }
 
 function tupleSlots(values: Node): readonly Unowned<Type>[] {
@@ -298,7 +298,7 @@ function tupleSlots(values: Node): readonly Unowned<Type>[] {
 }
 
 // msPromiseJoinSlots(values): settles as Promise.all of the tuple's promises does, with no value.
-function lowerPromiseJoinSlots(node: Node, loc: SourceLocation): Node {
+function lowerPromiseJoinSlots(node: Node, loc: SourceLocation, ctx: TransformContext): Node {
 	const values = (node.data as CallExprData).arguments[0];
 	const slots = tupleSlots(values);
 	const promises: Node[] = [];
@@ -307,7 +307,7 @@ function lowerPromiseJoinSlots(node: Node, loc: SourceLocation): Node {
 	}
 	const list = createNodeAt(NodeKind.ArrayLiteral, { elements: promises }, loc);
 	list.nodeType = createRef(createArray(createPromise(voidType())));
-	const join = mkTypedCall("msPromiseAll", [list], node.nodeType, loc);
+	const join = mkTypedCall("msPromiseAll", [list], node.nodeType, loc, ctx);
 	join.flags = node.flags;
 	return join;
 }
@@ -333,12 +333,12 @@ function lowerPromiseRead(node: Node, loc: SourceLocation, ctx: TransformContext
 	if (arg.kind != NodeKind.Identifier) throw new Error("internal: msPromiseRead takes a plain identifier, got " + arg.kind);
 	if (t == null) throw new Error("internal: msPromiseRead has no result type");
 	if (t.kind == TypeKind.Void) {
-		const check = makeCall(runtimeRef("msFutureCheckErr", loc), [arg], loc);
+		const check = makeCall(compilerProcRef(ctx, "msFutureCheckErr", loc), [arg], loc);
 		check.nodeType = t;
 		return check;
 	}
 	const fut = (): Node => arg.resolvedSym != null ? makeIdentResolved(arg.resolvedSym!, loc) : cloneIdent(arg, loc);
-	return makeFutureRead(fut, t, ctx.raiserBackend, loc);
+	return makeFutureRead(fut, t, ctx.raiserBackend, loc, ctx);
 }
 
 // ===== Public dispatch =====
@@ -353,14 +353,14 @@ export function tryLowerPromiseBuiltin(node: Node, builtinKind: BuiltinKind, ctx
 	if (ctx.jsBackend) return null as unknown as Node;
 	const loc = node.location;
 	if (builtinKind == BuiltinKind.PromiseThen || builtinKind == BuiltinKind.PromiseCatch || builtinKind == BuiltinKind.PromiseFinally) {
-		return lowerPromiseThenCatchFinally(node, builtinKind, loc, ctx.raiserBackend);
+		return lowerPromiseThenCatchFinally(node, builtinKind, loc, ctx.raiserBackend, ctx);
 	}
 	if (builtinKind == BuiltinKind.PromiseResolve) return lowerPromiseResolve(node, loc, ctx);
-	if (builtinKind == BuiltinKind.PromiseSpawn) return dropUnreadResult(lowerPromiseSpawn(node, loc, ctx.raiserBackend), ctx, loc);
+	if (builtinKind == BuiltinKind.PromiseSpawn) return dropUnreadResult(lowerPromiseSpawn(node, loc, ctx.raiserBackend, ctx), ctx, loc);
 	if (builtinKind == BuiltinKind.PromiseAll) return lowerPromiseAll(node, loc, ctx);
 	if (builtinKind == BuiltinKind.PromiseRace || builtinKind == BuiltinKind.PromiseAny) return lowerPromiseFirst(node, builtinKind, loc, ctx);
 	if (builtinKind == BuiltinKind.PromiseRead) return lowerPromiseRead(node, loc, ctx);
-	if (builtinKind == BuiltinKind.PromisePending) return promisePendingAlloc(node, ctx.raiserBackend);
+	if (builtinKind == BuiltinKind.PromisePending) return promisePendingAlloc(node, ctx.raiserBackend, ctx);
 	if (builtinKind == BuiltinKind.PromiseSettle || builtinKind == BuiltinKind.PromiseFail) return node;
 	return null as unknown as Node;
 }
