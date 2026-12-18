@@ -3628,6 +3628,23 @@ test "a macro first built inside another macro's run keeps the symbol its body b
 	}
 }
 
+test "a kept db expands in a later check the macro body an earlier check baked, and its bound symbol still resolves" {
+	const db = createTransAmDb();
+	dbSetStdPath(db, resolveRuntimeDir() + "/std");
+	dbSetFileText(db, "/k/hlib.ms", HANDLE_LIB);
+	dbSetFileText(db, "/k/use.ms", HANDLE_USE);
+	recordModuleImport(db.moduleDeps, getFileId(db.fileInput, "/k/use.ms"), getFileId(db.fileInput, "/k/hlib.ms"));
+	assert checkMessages(db, "/k/use.ms") == "";
+	const built = macroCompileCount();
+	const baked = db.dispatchRegistry.metaHandles.bakedSyms.length;
+	assert baked > 0;
+	dbSetFileText(db, "/k/use.ms", HANDLE_USE + "const later2: int32 = wrapped(7);\n");
+	const messages = checkMessages(db, "/k/use.ms");
+	assert messages == "", messages;
+	assert macroCompileCount() == built, `${macroCompileCount() - built} macro builds in the later check`;
+	assert db.dispatchRegistry.metaHandles.bakedSyms.length == baked;
+}
+
 function typedNodeCount(node: Node): int32 {
 	const counts: int32[] = [node.nodeType != null ? 1 : 0];
 	forEachChild(node, (child: Node): void => { counts[0] += typedNodeCount(child); });
