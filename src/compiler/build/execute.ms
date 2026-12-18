@@ -2,7 +2,7 @@ import { BuildGraph, GraphNode, GraphConfigValue, GraphPath, GraphArg, GraphChec
 import { CliOptions, buildCpu } from "../options";
 import { windowsOutputPath, targetBinarySuffix } from "../compile";
 import {
-	hashFile, loadFileHashes, saveFileHashes, buildStartMark, changedSinceBuild,
+	hashFile, loadFileHashes, saveFileHashes, buildStartMark, compileCacheDir, changedSinceBuild,
 	resetHeaderPresence, projectDependencyCurrent, PROJECT_DEP_COMMENT, PROJECT_DEP_HEADER, queryEntryKeptIn, queryRecordFile,
 } from "../cache";
 import { hashContent } from "../../utils/contentHash";
@@ -1649,7 +1649,7 @@ function executePlan(x: Execution, id: int32): string {
 					continue;
 				}
 				j.startedAt = startedAt;
-				j.startMark = buildStartMark();
+				j.startMark = buildStartMark(compileCacheDir(x.opts));
 				// On Windows a child's peakRss counts the processes it started only when it leads its own group.
 				const ownGroup = n.timeout > 0 || (n.maxRss > 0 && platform == "windows");
 				let child = spawnJob(j, ownGroup);

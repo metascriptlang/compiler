@@ -18,18 +18,24 @@ function fixture(tag: string): string {
 	return dir;
 }
 
+function cacheOf(dir: string): BuildCacheState {
+	const state = new BuildCacheState();
+	state.cacheDir = dir;
+	return state;
+}
+
 function linkCurrent(dir: string): boolean {
-	return isLinkCached(new BuildCacheState(), [], [], "-flags", `${dir}/loop.js`, 0, "cc");
+	return isLinkCached(cacheOf(dir), [], [], "-flags", `${dir}/loop.js`, 0, "cc");
 }
 
 function projectCurrent(dir: string): boolean {
-	return projectRecordCurrent(new BuildCacheState(), `${dir}/loop.js`, 0, "cc", 0, "-flags");
+	return projectRecordCurrent(cacheOf(dir), `${dir}/loop.js`, 0, "cc", 0, "-flags");
 }
 
 function recorded(dir: string): void {
 	const sidecars = emccSidecars(`${dir}/loop.js`);
-	writeLinkCache([], [], "-flags", `${dir}/loop.js`, 0, "cc", "", sidecars);
-	writeProjectCache(new BuildCacheState(), [`${dir}/dep.ms`], `${dir}/loop.js`, 0, "cc", 0, "-flags", sidecars);
+	writeLinkCache(cacheOf(dir), [], [], "-flags", `${dir}/loop.js`, 0, "cc", "", sidecars);
+	writeProjectCache(cacheOf(dir), [`${dir}/dep.ms`], `${dir}/loop.js`, 0, "cc", 0, "-flags", sidecars);
 }
 
 test "an emcc output with both files untouched is current" {
@@ -61,8 +67,8 @@ test "an emcc output whose wasm sidecar is missing is not current" {
 test "a js output recorded without sidecars stays current with no wasm beside it" {
 	const dir = fixture("JsOnly");
 	assert remove(`${dir}/loop.wasm`).ok;
-	writeLinkCache([], [], "-flags", `${dir}/loop.js`, 0, "cc");
-	writeProjectCache(new BuildCacheState(), [`${dir}/dep.ms`], `${dir}/loop.js`, 0, "cc", 0, "-flags");
+	writeLinkCache(cacheOf(dir), [], [], "-flags", `${dir}/loop.js`, 0, "cc");
+	writeProjectCache(cacheOf(dir), [`${dir}/dep.ms`], `${dir}/loop.js`, 0, "cc", 0, "-flags");
 	assert linkCurrent(dir);
 	assert projectCurrent(dir);
 	assert linkCurrent(dir);

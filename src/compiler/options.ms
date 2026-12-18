@@ -51,6 +51,8 @@ export const MODE_DANGER = 2;
 export const CC_PREPARED = 3;
 
 export class BuildCacheState {
+	cacheDir: string = "";
+	cacheListing: string[] | null = null;
 	forceRebuild: boolean = false;
 	startMark: number = 0;
 	envReads: HashSet<string> = new HashSet<string>();

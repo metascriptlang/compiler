@@ -5,6 +5,7 @@
 import { writeFile, removeAll, ensureDir, exists, readDir } from "std/fs";
 import { join, dirname } from "std/fs/path";
 import { cwd, env } from "std/process";
+import { localCacheDir } from "../../utils/cachePaths";
 import { hashContent } from "../../utils/contentHash";
 import { createFileSystemProvider, registerHeaderCache, loadModule, useImportRecords, importRecordReport } from "../../module/loader";
 import { createModuleGraph, ModuleGraph, findModule } from "../../module/graph";
@@ -44,6 +45,7 @@ function load(dir: string, records: boolean, defines: DefineTable = createDefine
 	config.defines = defines;
 	const out = new Load();
 	const provider = createFileSystemProvider();
+	provider.cacheDir = localCacheDir();
 	useImportRecords(provider, records, config);
 	flowsEnable(true);
 	loadModule(out.graph, join(dir, "m0.ms"), provider, config, 1);
