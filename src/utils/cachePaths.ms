@@ -17,7 +17,11 @@ export function configureCachePaths(
 }
 
 export function localCacheDir(release: boolean = false): string {
-	if (configuredLocalDir != "") return configuredLocalDir;
+	return localCacheDirOf(configuredLocalDir, release);
+}
+
+export function localCacheDirOf(selected: string, release: boolean = false): string {
+	if (selected != "") return selected;
 	const envDir = env.get("MSC_CACHE_DIR");
 	if (envDir != "") return envDir;
 	return join(release ? "out/release" : "out/debug", ".cache");

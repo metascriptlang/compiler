@@ -17,7 +17,7 @@ import { env, platform, cwd, execFileCapture, execFileResult, findOnPath } from 
 import { exists, isDir, readFile, readFileBytes, writeFile, writeFileBytes, fileSize, modifiedTime, changedTime, changeStamp, remove, removeAll, readDir, realpath } from "std/fs";
 import { join, dirname, basename, normalize, isAbsolute } from "std/fs/path";
 import { resolveRuntimeDir, compilerExe } from "../utils/path";
-import { localCacheDir, globalCacheRoot, stampMemoRoot } from "../utils/cachePaths";
+import { localCacheDir, localCacheDirOf, globalCacheRoot, stampMemoRoot } from "../utils/cachePaths";
 import { collectStaleEntries, collectStaleFlatEntries, markUsed, nowSeconds, copyTmp, publishRows, checkedRowPayload } from "../utils/stampDirs";
 import { ensureDir, atomicWriteFile, atomicCopyFile, renameReplace, stopBuild } from "./io";
 import { CliOptions, BuildCacheState } from "./options";
@@ -245,7 +245,7 @@ function treesStamp(subject: string, dirs: string[], prefixes: string[]): string
 export function initCache(opts: CliOptions, trimRoots: string[] = []): void {
 	_stemRoots = stemRootsOf(trimRoots);
 	const state = new BuildCacheState();
-	state.cacheDir = localCacheDir(opts.mode >= 1);
+	state.cacheDir = localCacheDirOf(opts.cacheDir, opts.mode >= 1);
 	if (!openLocalCache(state.cacheDir)) stopBuild(opts);
 	state.forceRebuild = opts.forceRebuild;
 	opts.cacheState = state;
@@ -260,7 +260,7 @@ export function cacheDir(state: Readonly<BuildCacheState>): string {
 }
 
 export function compileCacheDir(opts: CliOptions): string {
-	return opts.cacheState.cacheDir != "" ? opts.cacheState.cacheDir : localCacheDir();
+	return opts.cacheState.cacheDir != "" ? opts.cacheState.cacheDir : localCacheDirOf(opts.cacheDir);
 }
 
 // ===== Per-File Cache (Layer 1) =====
