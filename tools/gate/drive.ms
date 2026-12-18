@@ -354,6 +354,10 @@ function putPeak(ram: string, name: string, kb: number): void {
 	rename(`${ram}/${name}.${pid}`, `${ram}/${name}`);
 }
 
+export function measuresOnlyItsScope(node: string, programs: string): boolean {
+	return programs != "" && ["corpus", "san", "tsan"].includes(treePeakKey(node));
+}
+
 function recordTreePeak(ram: string, node: string, kb: number): void {
 	const file = `tree.${treePeakKey(node)}`;
 	putPeak(ram, file, Math.max(kb, wholeNumber(read(`${ram}/${file}`) ?? "")));
@@ -815,12 +819,12 @@ function driven(top: string, asked: Asked, choice: Choice): number {
 			if (e.name == "treepeak") {
 				for (const line of e.output.split("\n")) {
 					const words = line.trim().split(" ");
-					if (words.length == 2 && wholeNumber(words[1]) > 0) recordTreePeak(ram, words[0], wholeNumber(words[1]));
+					if (words.length == 2 && wholeNumber(words[1]) > 0 && !measuresOnlyItsScope(words[0], programs)) recordTreePeak(ram, words[0], wholeNumber(words[1]));
 				}
 				return;
 			}
 			recordLanePeaks(ram, e.output);
-			if (windows) for (const [node, kb] of lanePeaksKb(e.output)) recordTreePeak(ram, node, kb);
+			if (windows) for (const [node, kb] of lanePeaksKb(e.output)) if (!measuresOnlyItsScope(node, programs)) recordTreePeak(ram, node, kb);
 			const green = e.code != 0 && e.code != TIMED_OUT ? greenLogs(e) : null;
 			for (const part of rerun ?? parts) {
 				const made = outcome(part.node, e, green);
@@ -1053,4 +1057,9 @@ function driven(top: string, asked: Asked, choice: Choice): number {
 	ledger(["total", `${total}`, verdict == "GREEN" ? "0" : "1", `${redSum}`, `${redSum - newSum}`, `${newSum}`, `${flakySum}`]);
 	if (verdict == "GREEN") adoptBuilder(top, cand, candKey, ran);
 	return verdict == "GREEN" ? 0 : 1;
+}
+
+test "a corpus lane narrowed to some programs leaves the host's peak of its whole run alone" {
+	assert measuresOnlyItsScope("corpus", "a,b") && measuresOnlyItsScope("san", "a") && measuresOnlyItsScope("tsan", "a");
+	assert !measuresOnlyItsScope("corpus", "") && !measuresOnlyItsScope("suite", "a,b") && !measuresOnlyItsScope("tests.c3", "a");
 }
