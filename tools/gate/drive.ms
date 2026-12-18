@@ -3,7 +3,7 @@ import { appendFile, chmod, copyFile, ensureDir, fileSize, isDir, isExecutable, 
 import { availableParallelism } from "std/os";
 import { BUILDER_PREDATES, Choice, LANE_ORDER } from "./select";
 import { Ended, Job, runJobs, TIMED_OUT } from "./jobs";
-import { killedForMemory, blindToTiers, builtDirectory, candidateArgs, joinedJobs, joinedTiers, fmtRoots, GRAPH_LANES_WINDOWS, compilerPath, hcrWantsIcOracle, isModulePath, laneLog, LaneLog, LaneRun, maxRssMib, oneGraphArgs, partName, solanaWantsReplays, scopeTiers, TestJob, testJobs, testNode, testMode, tierCompiles, TIERS, toolsLaneNodes } from "./lanes";
+import { killedForMemory, blindToTiers, builtDirectory, candidateArgs, joinedJobs, joinedTiers, fmtRoots, GRAPH_LANES_WINDOWS, compilerPath, hcrWantsIcOracle, treePeakKey, isModulePath, laneLog, LaneLog, LaneRun, maxRssMib, oneGraphArgs, partName, solanaWantsReplays, scopeTiers, TestJob, testJobs, testNode, testMode, tierCompiles, TIERS, toolsLaneNodes } from "./lanes";
 import { capJobs, freeCores, idleBetween, idleOfTop, jobsInRam, lanePeaksKb, owedKb, roomKb, shareOfCores, TEST_JOB_KB, TIER_EMIT_KB } from "./host";
 import { busy, green, keptFrom, logEnded, opened, resumeKey, ResumeFacts } from "./resume";
 import { addLog, Finished, freshOf, judge, Judged, shortSubjects, Lane, linesOf as fileLines, mainRedsPath, notRemembered, plain, readKnown, redOnMainBefore, rerunLanes, rerunReds, rerunSubjects, rerunsWholeLane, Scope, subjectOf, summary, mainRerunFailure } from "./verdict";
@@ -130,6 +130,49 @@ export function laneNodesIn(output: string, states: string[]): string[] {
 	}
 	return found;
 }
+
+const TREE_PEAK_AWK = `function keyOf(cmd,   at, head, n, w, i, out) {
+	at = index(cmd, " env -u FORCE_COLOR")
+	if (index(cmd, "bash -c ") == 1 && at > 0) {
+		head = substr(cmd, 1, at - 1)
+		n = split(head, w, " ")
+		return n >= 2 ? w[n - 1] : ""
+	}
+	if (index(cmd, "--tests-no-exec") > 0) {
+		n = split(cmd, w, " ")
+		for (i = 1; i <= n; i++) if (index(w[i], "--output=") == 1) { out = w[i]; sub(/.*_test_/, "", out); return "tests." out ".link" }
+		return ""
+	}
+	if (index(cmd, " build ") > 0 && index(cmd, "index.ms") > 0) return "compiler"
+	return ""
+}
+BEGIN {
+	ps = "ps axww -o pid=,ppid=,rss=,command="
+	seen = 0; idle = 0
+	while (1) {
+		delete parent; delete rss; delete cmd; engine = ""
+		while ((ps | getline line) > 0) {
+			n = split(line, f, " ")
+			if (n < 4) continue
+			p = f[1]; parent[p] = f[2]; rss[p] = f[3]
+			c = line; sub(/^ *[0-9]+ +[0-9]+ +[0-9]+ +/, "", c); cmd[p] = c
+			if (engine == "" && index(c, match_) > 0 && index(c, "awk") != 1) engine = p
+		}
+		close(ps)
+		if (engine == "") { if (seen || ++idle > 60) break; system("sleep 2"); continue }
+		seen = 1
+		delete sum
+		for (p in rss) {
+			q = p; child = ""
+			while (q != "" && q != "0" && q != "1" && q != engine) { child = q; q = parent[q] }
+			if (q == engine && child != "") sum[child] += rss[p]
+		}
+		for (c2 in sum) { k = keyOf(cmd[c2]); if (k != "" && sum[c2] > peak[k]) peak[k] = sum[c2] }
+		system("sleep 2")
+	}
+	for (k in peak) print k, peak[k]
+}
+`;
 
 export function laneNodesOutside(output: string, states: string[]): string[] {
 	const found: string[] = [];
@@ -309,6 +352,21 @@ function putPeak(ram: string, name: string, kb: number): void {
 	if (kb == 0 || !ensureDir(ram).ok) return;
 	writeFile(`${ram}/${name}.${pid}`, `${kb}\n`);
 	rename(`${ram}/${name}.${pid}`, `${ram}/${name}`);
+}
+
+function recordTreePeak(ram: string, node: string, kb: number): void {
+	const file = `tree.${treePeakKey(node)}`;
+	putPeak(ram, file, Math.max(kb, wholeNumber(read(`${ram}/${file}`) ?? "")));
+}
+
+export function treePeaksHere(ram: string): string {
+	const names = readDirNames(ram);
+	const pairs: string[] = [];
+	for (const name of (names.ok ? names.value : []).filter((n: string): boolean => n.startsWith("tree.")).sort()) {
+		const kb = wholeNumber(read(`${ram}/${name}`) ?? "");
+		if (kb > 0) pairs.push(`${name.substring(5)}:${Math.ceil(kb / 1024)}`);
+	}
+	return pairs.join(",");
 }
 
 function recordLanePeaks(ram: string, output: string): void {
@@ -607,7 +665,7 @@ function driven(top: string, asked: Asked, choice: Choice): number {
 			fmtRoots: fmtRoots(choice.land, asked.paths, (path: string): boolean => isFile(`${top}/${path}`)), joined: joinedTiers(tiersKept ?? []),
 		});
 		let programs = "";
-		const graphArgsOf = (nodes: string[]): string[] => oneGraphArgs(todo, nodes, laneRun(programs), roomMib, slots);
+		const graphArgsOf = (nodes: string[]): string[] => oneGraphArgs(todo, nodes, laneRun(programs), roomMib, slots, treePeaksHere(ram));
 		const lanesJob = (nodes: string[]): Job => ({ name: "lanes", program: builder, args: graphArgsOf(nodes), cwd: top, environment: variables, limitSecs: laneJobLimitSecs(laneLimit * todo.length) });
 		const greenLogs = (first: Ended): { logs: NodeLog[]; note: string } => {
 			const green = laneNodesIn(first.output, ["success", "reused"]);
@@ -747,13 +805,22 @@ function driven(top: string, asked: Asked, choice: Choice): number {
 		}
 		for (const part of parts) graphNodes.push(part.node);
 		if (graphNodes.length > 0) jobs.push(lanesJob(graphNodes));
+		if (graphNodes.length > 0 && !windows) jobs.push({ name: "treepeak", program: "awk", args: ["-v", `match_=-Dsubject=${cand} `, TREE_PEAK_AWK], cwd: top, environment: null, limitSecs: laneJobLimitSecs(laneLimit * todo.length) });
 		let rerun: Part[] | null = null;
 		const ended = (e: Ended): void => {
 			if (e.name == "scan") {
 				scans.push(e);
 				return;
 			}
+			if (e.name == "treepeak") {
+				for (const line of e.output.split("\n")) {
+					const words = line.trim().split(" ");
+					if (words.length == 2 && wholeNumber(words[1]) > 0) recordTreePeak(ram, words[0], wholeNumber(words[1]));
+				}
+				return;
+			}
 			recordLanePeaks(ram, e.output);
+			if (windows) for (const [node, kb] of lanePeaksKb(e.output)) recordTreePeak(ram, node, kb);
 			const green = e.code != 0 && e.code != TIMED_OUT ? greenLogs(e) : null;
 			for (const part of rerun ?? parts) {
 				const made = outcome(part.node, e, green);

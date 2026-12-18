@@ -5,7 +5,6 @@ import {
 	addLaneFile,
 	addLaneLog,
 	candidate,
-	declaredRoom,
 	lane,
 	laneLimit,
 	laneNode,
@@ -18,6 +17,7 @@ import {
 	withCandidateLibDir,
 } from "./laneGraph";
 import { repoPath, sources } from "./paths";
+import { declaredRoom } from "./room";
 import { guardShards, inProcessTierCheck, suiteCommand } from "./tests";
 
 function addBuildLane(): void {

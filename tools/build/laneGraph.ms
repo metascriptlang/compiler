@@ -1,6 +1,6 @@
 import { Arg, Command, LazyPath, option, systemCommand, writeFiles } from "std/build";
-import { roomOverTheMeasuredPeak } from "../gate/lanes";
 import { msc } from "./compiler";
+import { declaredRoom } from "./room";
 import { repoPath, sources, treeLibDir } from "./paths";
 
 const subject = option("subject", "the compiler the gate lanes and standalone suite and corpus test; the graph's own msc when unset", "");
@@ -16,11 +16,6 @@ export const laneLimit = positiveOption(
 	"seconds a gate lane may run before it is killed",
 	5400,
 );
-const gateRoomMib = option("gateRoomMib", "the MiB the gate's build may hold at once (its --maxrss); a node measured above it declares all of it and so runs alone; unbounded when 0", 0);
-export function declaredRoom(node: string): number {
-	const measured = roomOverTheMeasuredPeak(node);
-	return gateRoomMib > 0 ? Math.min(measured, gateRoomMib * 1024 * 1024) : measured;
-}
 export const laneRun = option(
 	"laneRun",
 	"the run a rerun belongs to, in its key; a gate lane node has no run name, because a red one fails and is never stored",
@@ -104,7 +99,7 @@ function boundedBy(
 ): Command {
 	const colour: Arg[] = noColourVariable.includes(lane) ? ["-u", "NO_COLOR"] : ["NO_COLOR=1"];
 	if (!exitsWithLane && laneRun != "") colour.push(`LANE_RUN=${laneRun}`);
-	const argv: Arg[] = ["bash", "-c", exitsWithLane ? exitsWithItsLane : withTrailer, lane, `${limit}`, "env", "-u", "FORCE_COLOR"];
+	const argv: Arg[] = ["bash", "-c", exitsWithLane ? exitsWithItsLane : withTrailer, node, `${limit}`, "env", "-u", "FORCE_COLOR"];
 	return systemCommand(argv.concat(colour).concat(command), {
 		env: withCandidateLibDir(env), inputs, description, timeout: (limit + 60) * 1000, maxRss: declaredRoom(node),
 	});

@@ -9,7 +9,7 @@ import {
 	option,
 	systemCommand,
 } from "std/build";
-import { roomOverTheMeasuredPeak } from "../gate/lanes";
+import { declaredRoom } from "./room";
 import { repoPath, treeLibDir } from "./paths";
 
 export const optimize = Optimize.ReleaseFast;
@@ -24,7 +24,7 @@ function builtBy(compiler: Executable | null): Executable {
 		entry: repoPath("src/index.ms"),
 		optimize,
 		trimpath: true,
-		maxRss: roomOverTheMeasuredPeak("compiler"),
+		maxRss: declaredRoom("compiler"),
 	};
 	if (candidateLto == 0) options.lto = LtoMode.None;
 	if (compiler != null) options.compiler = compiler;
@@ -73,7 +73,7 @@ export function bootstrapCommand(
 		env,
 		description: "lane build",
 		timeout: timeoutMs,
-		maxRss: roomOverTheMeasuredPeak("build"),
+		maxRss: declaredRoom("build"),
 		expectExitCode: 0,
 	});
 	for (const arg of next) addPrefixed(check, "--next=", arg);

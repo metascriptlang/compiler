@@ -102,7 +102,7 @@ export function testNode(file: string, shard: string): string {
 	return `tests.${name}${shard == "-" ? "" : cut < 0 ? shard : shard.substring(0, cut)}`;
 }
 
-interface TreePeak {
+export interface TreePeak {
 	node: string;
 	mib: number;
 }
@@ -127,20 +127,35 @@ function peakOf(table: TreePeak[], node: string): number | null {
 	return table.find((row: TreePeak): boolean => row.node == node)?.mib ?? null;
 }
 
-function treePeakMib(node: string): number {
+function keysOf(node: string): string[] {
 	let end = node.length;
 	while (end > 0 && node.charCodeAt(end - 1) >= 48 && node.charCodeAt(end - 1) <= 57) end--;
 	const wholeShardedTier = SHARDED_TIERS.some((tier: ShardedTier): boolean => testNode(tier.file, "-") == node);
-	const named = wholeShardedTier ? `${node}.link` : node.startsWith("tests.") ? node.substring(0, end) : node;
-	for (const key of [named, node, node.split(".")[0]]) {
-		const mib = peakOf(TREE_PEAKS_SAMPLED_ON_RTX_2026_12_18, key) ?? peakOf(TREE_PEAKS_NOT_YET_SAMPLED_FROM_CGROUP_OR_LARGEST_OF_KIND, key);
-		if (mib != null) return mib;
+	return [wholeShardedTier ? `${node}.link` : node.startsWith("tests.") ? node.substring(0, end) : node, node, node.split(".")[0]];
+}
+
+export function treePeakKey(node: string): string {
+	const keys = keysOf(node);
+	return keys.find((key: string): boolean => peakOf(TREE_PEAKS_SAMPLED_ON_RTX_2026_12_18, key) != null || peakOf(TREE_PEAKS_NOT_YET_SAMPLED_FROM_CGROUP_OR_LARGEST_OF_KIND, key) != null) ?? keys[0];
+}
+
+export function roomOverTheMeasuredPeak(node: string, measuredHere: TreePeak[] = []): number {
+	for (const key of keysOf(node)) {
+		const mib = peakOf(measuredHere, key) ?? peakOf(TREE_PEAKS_SAMPLED_ON_RTX_2026_12_18, key) ?? peakOf(TREE_PEAKS_NOT_YET_SAMPLED_FROM_CGROUP_OR_LARGEST_OF_KIND, key);
+		if (mib != null) return Math.ceil(mib * 1024 * 1024 * 1.15);
 	}
 	throw new Error(`gate node '${node}' has no measured tree peak: sample it (nodeTreePeak.py) and add its row`);
 }
 
-export function roomOverTheMeasuredPeak(node: string): number {
-	return Math.ceil(treePeakMib(node) * 1024 * 1024 * 1.15);
+export function treePeaksOption(text: string): TreePeak[] {
+	const peaks: TreePeak[] = [];
+	for (const pair of text.split(",").filter((p: string): boolean => p != "")) {
+		const at = pair.lastIndexOf(":");
+		const mib = at > 0 ? pair.substring(at + 1).parseFloat() : 0;
+		if (!(mib > 0)) throw new Error(`-DtreePeaks: '${pair}' is no <node>:<MiB>`);
+		peaks.push({ node: pair.substring(0, at), mib });
+	}
+	return peaks;
 }
 
 export function ownNode(file: string): string {
@@ -255,10 +270,10 @@ export function graphArgs(lane: string, nodes: string, r: LaneRun): string[] {
 	return ["build", "--colors=off", `-Dlanes=${nodes}`, `-Dsubject=${r.subject}`, `-DlaneLimit=${r.limitSecs}`, `-DtestMode=${testMode(r.release)}`].concat(laneOptions(lane, r)).concat(["lanes"]);
 }
 
-export function oneGraphArgs(names: string[], nodes: string[], r: LaneRun, roomMib: number, jobs: number): string[] {
+export function oneGraphArgs(names: string[], nodes: string[], r: LaneRun, roomMib: number, jobs: number, treePeaks: string): string[] {
 	const options: string[] = [];
 	for (const name of names.concat(nodes)) for (const option of laneOptions(name, r)) if (!option.startsWith("-j") && option != "--summary=all" && !options.includes(option)) options.push(option);
-	return ["build", "--colors=off", `-Dlanes=${nodes.join(",")}`, `-Dsubject=${r.subject}`, `-DlaneLimit=${r.limitSecs}`, `-DtestMode=${testMode(r.release)}`, `-DgateRoomMib=${roomMib}`, `--maxrss=${roomMib}Mi`, `-j${jobs}`].concat(options).concat(["--summary=all", "lanes"]);
+	return ["build", "--colors=off", `-Dlanes=${nodes.join(",")}`, `-Dsubject=${r.subject}`, `-DlaneLimit=${r.limitSecs}`, `-DtestMode=${testMode(r.release)}`, `-DgateRoomMib=${roomMib}`, `--maxrss=${roomMib}Mi`, `-j${jobs}`].concat(treePeaks == "" ? [] : [`-DtreePeaks=${treePeaks}`]).concat(options).concat(["--summary=all", "lanes"]);
 }
 
 interface SizeUnit {
@@ -512,4 +527,18 @@ test "a node declares its own measured tree peak, a shard its tier's run, a whol
 		refused = e.message;
 	}
 	assert refused.includes("'nosuchlane' has no measured tree peak");
+}
+
+test "a host's own measured tree peak replaces the table's row, under the key the table files the node by" {
+	assert treePeakKey("tests.c7") == "tests.c" && treePeakKey("tests.c") == "tests.c.link" && treePeakKey("guard.3") == "guard" && treePeakKey("boundary.preludePackKey") == "boundary.preludePackKey";
+	const here = treePeaksOption("tests.c:1000,suite:2000");
+	assert Math.round(roomOverTheMeasuredPeak("tests.c4", here) / 1048576 / 1.15) == 1000 && Math.round(roomOverTheMeasuredPeak("suite", here) / 1048576 / 1.15) == 2000;
+	assert Math.round(roomOverTheMeasuredPeak("guard.1", here) / 1048576 / 1.15) == 3428;
+	let refused = "";
+	try {
+		treePeaksOption("suite:");
+	} catch (e) {
+		refused = e.message;
+	}
+	assert refused.includes("'suite:' is no <node>:<MiB>");
 }
